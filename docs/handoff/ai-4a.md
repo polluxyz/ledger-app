@@ -16,3 +16,9 @@ AI 線協調者保留 `ai-4a` 及直屬的 `voice-acceptance`。本線的 2 個�
 - De-identify cloud resources, requests, logs and reports. Explain to the developer before creating resources or increasing permissions.
 - 11-28 後若新模型不可用，依[規格決策 405](../specs/phase-4a-ai-haiku.md)關閉 AI 解析。
 - Reassess tail latency and privacy before opening to external users. 舊模型的驗收數字、已知問題與本機工具位置見[歷史交接](https://github.com/polluxyz/ledger-app/blob/d190f4fd76c6f261e0bd84ff68d43eb46b2c4f25/docs/handoff/ai-4a.md)。
+
+## 2026-11-29 每週補查
+
+AI 線協調者保留本區與直屬的 `voice-acceptance`。本區有進行中的聊天與 1 個連線終端。2 個獨有提交 `6a926c5`、`c3f3356` 均列於已合併的 [#244](https://github.com/polluxyz/ledger-app/pull/244)。
+
+語音區有 1 份未提交的驗收表、1 個聊天及 1 個連線終端。派工 `ctx_6c473e9890b7` 沒有完成回報，Orca 記錄使用者要求保留對話。語音負責人完成桌機現場驗收並回報時重查。

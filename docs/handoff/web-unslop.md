@@ -33,3 +33,9 @@
 
 - 測試資料庫 `ledger_web_unslop_test`、`ledger_web_unslop_demo_test` 已刪；demo 伺服器 3200、5190、5181 已停；舊分支 `feature/web-unslop-pages` 本機與遠端都已刪。
 - 新 PR 若需資料庫測試，重建 `ledger_web_unslop_test`（見 `docs/operations/test-environment.md`）。
+
+## 2026-11-29 每週補查
+
+[#252](https://github.com/polluxyz/ledger-app/pull/252) 已合併，3 項檢查通過。工作區停在合併提交 `9774e55`，沒有獨有提交。實作派工 `ctx_3bb63f349f23` 及本頁記錄的 2 筆顧問派工均回報成功。3 筆對話均已釋放。
+
+本區仍有 16 個未追蹤工具檔、Git 忽略的截圖、1 個聊天與 1 個連線終端。工具與截圖的其他保存位置待確認。Web 規劃者於網頁定案後檢查手機版面。若先確認成果保存且終端已釋出，可提前重查本區。
