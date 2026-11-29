@@ -17,3 +17,9 @@ R5 已選自管 Linux。兩位 advisor 各完成 2 輪審閱。規劃者等待�
 - R5 保留的編號見[交接入口](../handoff.md)。 Start only after approval of the spec, then the plan and task list.
 - Run this workspace’s two e2e suites separately. Both use `ledger_review_test`.
 - For local Web unit tests use `pnpm --filter @ledger/web exec vitest run --maxWorkers=6`. 預設並行數曾使不同測試逾時。[歷史交接](https://github.com/polluxyz/ledger-app/blob/d190f4fd76c6f261e0bd84ff68d43eb46b2c4f25/docs/handoff/review-specs.md)
+
+## 2026-11-29 每週補查
+
+審查區的本機交接已記錄開發者於 11-25 核可 R5 規格。本區有 4 個已追蹤變更與 3 個未追蹤檔。R5 派工 `ctx_1cf49c673b35` 仍在進行。顧問派工 `ctx_1cebcc1e3bfd` 已回報成功，已核對對話釋放。盤點時另一顧問派工 `ctx_d94df83ae26b` 仍在進行。審查線協調者在審閱完成、計畫定案時重查。歷史聊天若無明確保留理由，原因待確認。
+
+直屬的 `debt-f12-close` 沒有聊天、終端或子區。派工 `ctx_ef4d1992db6b` 已回報成功並釋放對話。獨有提交 `54f62e2` 列於 [#246](https://github.com/polluxyz/ledger-app/pull/246)，3 項檢查通過。本機驗收成果仍需保留。審查線協調者於 F12 現場驗收或取得誤建成員清理授權時重查。
