@@ -11,7 +11,7 @@
 
 ### 下一步
 
-1. 「同一家銀行多個子帳戶」advisor 徵詢中：run `run_5b0dfbc3b990`，Codex `ctx_fef164a304d8`、Gemini `ctx_a8b6f8e0d746`，題目在 chat-scratch `advisor-bank-subaccounts.md`。兩份回來後整理給開發者拍板，必要時改 spec。
+1. 「同一家銀行多個子帳戶」：advisor 3 輪後一致（run `run_5b0dfbc3b990`）——2q 加選填 `institution`、帳戶頁「種類 → 機構」分組、只列本人用過的機構值、不顯示小計、AI catalog 投影非空機構並在多個候選時回 `?`、CHECK 寫成 `("type" IS NOT NULL AND "type" <> 'CASH') OR "institution" IS NULL`、空字串回 400。等開發者核可（會改決策 452、W333、§6 與 4a 決策 253 的外送資料邊界）；核可後新增決策 456 起、W334 起。
 2. 開發者核可 spec、plan、todo。
 3. 依 todo 從 T1 開始執行。
 
@@ -28,3 +28,4 @@
 
 - 11-30：advisor dispatch Codex `ctx_64cd30e92b56`、Gemini `ctx_97d1e49592a8`（run `run_254989f4a256`）已釋放，逐字稿已保存。
 - 11-30：名稱徵詢 run `run_73d76e424513` 的 Codex `ctx_6f4cd1e008ed`／`ctx_c81847469eee`、Gemini `ctx_ad1df1345303`／`ctx_3d48ca658356` 已釋放（`ctx_ad1df1345303` 回報 retained，原因是擁有權移轉給後續 dispatch，後續已釋放）。
+- 11-30：機構徵詢 run `run_5b0dfbc3b990` 的 Codex `ctx_fef164a304d8`／`ctx_0e1b055f16c9`／`ctx_cc8f6d4e80ad`、Gemini `ctx_a8b6f8e0d746`／`ctx_437164f6ff8e` 已釋放（前段回報 retained 均因擁有權移轉，最後一段已釋放）。
