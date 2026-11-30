@@ -25,6 +25,7 @@
   - 發現與修正：(1) `rethrowConstraint` 遇到預期外錯誤回 500 但完全不記 log，伺服器端無從追查；改成只記錯誤名稱與 Prisma 代碼，加 1 個單元測試確認 log 不含末碼。(2) schema 5 個新欄位補繁中註解。
   - 重跑（T4 修正後的工作樹）：API 單元 76 suites、1280 tests；API e2e 69 suites、863 tests（目標 `ledger_account_types_test`）；account-types 單獨 92/92；API typecheck、`pnpm lint`、`pnpm format:check` 通過。
 - [ ] **T5 Web 實作（Codex）**：先交 W333 分段、分組 2～3 個方案的截圖給開發者選；選定後實作 W331～W335；元件測試（含 SC-AT15、AT18）；`apps/web/e2e/api.ts` 的 `createAccount` 與所有呼叫補 `type`；新增 SC-AT10 的帳戶頁 e2e。
+  - T5a（12-01）：Codex 交 A、B 兩案 × 淺深 × 1280／390 共 8 張截圖（`docs/artifacts/account-types/options/`，不進版控）。兩位 advisor 3 輪一致建議 A＋修正，開發者選定，記在 spec W333 與 §10。
   - 驗收：開發者選定方案的紀錄；首頁帳戶列、記帳下拉選單的既有測試未改且通過（SC-AT11）。
 - [ ] **T6 全套驗證與截圖（Codex）**：`pnpm format:check`（本次檔案）、`lint`、`typecheck`、`test`、build、API e2e、Web e2e；淺深 × 1280／390 共 4 張帳戶頁截圖（含同一機構 2 個銀行帳戶與 1 張信用卡），放 `docs/artifacts/account-types/`（不進版控）。
   - 驗收：各指令的通過數；4 張截圖路徑。
