@@ -10,13 +10,14 @@ import {
   Post,
   Query,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiCreatedResponse, ApiOkResponse, ApiTags } from '@nestjs/swagger';
 import type { Account, BalanceTrend, JwtPayload } from '@ledger/shared';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { AccountsService } from './accounts.service';
 import { CreateAccountDto } from './dto/create-account.dto';
 import { UpdateAccountDto } from './dto/update-account.dto';
 import { GetBalanceTrendQueryDto } from './dto/get-balance-trend-query.dto';
+import { AccountResponseDto } from './dto/account-response.dto';
 
 /**
  * 帳戶端點。與分類／交易不同，這裡**不在 `/ledgers/:id` 之下**，也不掛
@@ -33,6 +34,7 @@ export class AccountsController {
   constructor(private readonly accounts: AccountsService) {}
 
   @Get()
+  @ApiOkResponse({ type: [AccountResponseDto] })
   list(@CurrentUser() user: JwtPayload): Promise<Account[]> {
     return this.accounts.list(user.sub);
   }
@@ -46,11 +48,13 @@ export class AccountsController {
   }
 
   @Post()
+  @ApiCreatedResponse({ type: AccountResponseDto })
   create(@CurrentUser() user: JwtPayload, @Body() dto: CreateAccountDto): Promise<Account> {
-    return this.accounts.create(user.sub, dto.name, dto.initialBalance);
+    return this.accounts.create(user.sub, dto);
   }
 
   @Patch(':accountId')
+  @ApiOkResponse({ type: AccountResponseDto })
   update(
     @CurrentUser() user: JwtPayload,
     @Param('accountId') accountId: string,

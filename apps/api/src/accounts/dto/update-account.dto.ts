@@ -1,10 +1,13 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsString, MaxLength, MinLength, ValidateIf } from 'class-validator';
+import { IsEnum, IsString, MaxLength, MinLength, ValidateIf } from 'class-validator';
+import { ACCOUNT_TYPES } from '@ledger/shared';
+import type { AccountType } from '@ledger/shared';
+import { UpdateAccountDetailsDto } from './account-details.dto';
 import type { UpdateAccountRequest } from '@ledger/shared';
 import { TrimName } from '../../common/decorators/trim-name.decorator';
 
 /**
- * 更新帳戶的請求形狀。**只能改名**。
+ * 更新帳戶的請求形狀。可改名與種類相關資料。
  *
  * `initialBalance` 刻意不列在這裡。它是建立帳戶時記下的歷史事實，一旦開放事後修改，
  * 所有歷史餘額都會跟著平移，而畫面上看不出發生過這件事。
@@ -13,7 +16,11 @@ import { TrimName } from '../../common/decorators/trim-name.decorator';
  * `initialBalance` 的請求會被退回 400，而不是被默默丟棄——規則因此真的擋得住，
  * 不只是前端不顯示欄位而已。
  */
-export class UpdateAccountDto implements UpdateAccountRequest {
+export class UpdateAccountDto extends UpdateAccountDetailsDto implements UpdateAccountRequest {
+  @ApiPropertyOptional({ enum: ACCOUNT_TYPES, enumName: 'AccountType' })
+  @ValidateIf((_object, value: unknown) => value !== undefined)
+  @IsEnum(ACCOUNT_TYPES, { message: 'type must be a valid account type' })
+  type?: AccountType;
   @ApiPropertyOptional({
     example: '台灣銀行',
     description: '去掉前後空白後驗證。',

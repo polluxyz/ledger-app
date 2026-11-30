@@ -45,4 +45,16 @@ describe('UpdateAccountDto name', () => {
     expect(await errors({})).toHaveLength(0);
     expect(await errors({ name: null })).not.toHaveLength(0);
   });
+
+  it('accepts omitted type and rejects null type', async () => {
+    expect(await errors({})).toHaveLength(0);
+    expect(await errors({ type: null })).not.toHaveLength(0);
+  });
+
+  it('accepts nullable details and rejects invalid card days', async () => {
+    expect(
+      await errors({ institution: null, bankAccountLastDigits: null, creditCard: null }),
+    ).toHaveLength(0);
+    expect(await errors({ creditCard: { statementDay: 32 } })).not.toHaveLength(0);
+  });
 });

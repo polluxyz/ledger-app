@@ -100,7 +100,7 @@ describe('AuthService', () => {
     // 一登入就記不了任何一筆帳（連動帳本必須指定帳戶），而且畫面上毫無線索。
     expect(prisma.account.createMany).toHaveBeenCalledWith({
       data: [
-        ...DEFAULT_ACCOUNTS.map((name) => ({ userId: dbUser.id, name })),
+        ...DEFAULT_ACCOUNTS.map(({ name, type }) => ({ userId: dbUser.id, name, type })),
         // 3h 決策 167：每個使用者剛好一個臨時帳戶，註冊時一起建。
         { userId: dbUser.id, name: TEMPORARY_ACCOUNT_NAME, isTemporary: true },
       ],

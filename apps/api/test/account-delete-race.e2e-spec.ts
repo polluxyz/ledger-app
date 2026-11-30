@@ -83,7 +83,9 @@ describe('Account deletion race (e2e)', () => {
       const user = await registerAndLogin(app, 'race@example.com');
       const ledgerId = await firstLedgerId(app, user.token);
       const accountId = await firstAccountId(app, user.token);
-      const other = await prisma.account.create({ data: { userId: user.userId, name: 'Bank' } });
+      const other = await prisma.account.create({
+        data: { type: 'BANK', userId: user.userId, name: 'Bank' },
+      });
       const auth = { Authorization: `Bearer ${user.token}` };
       const lock = await holdLock(
         prisma,

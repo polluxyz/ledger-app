@@ -36,6 +36,11 @@ describe('AccountsService', () => {
     name: '現金',
     initialBalance: 0,
     isTemporary: false,
+    type: 'CASH',
+    institution: null,
+    bankAccountLastDigits: null,
+    statementDay: null,
+    paymentDueDay: null,
     createdAt,
   };
   const p2002 = new Prisma.PrismaClientKnownRequestError('unique', {
@@ -90,13 +95,19 @@ describe('AccountsService', () => {
   it('creates an account and reports its initial balance', async () => {
     prisma.account.create.mockResolvedValue({ ...row, name: '國泰世華', initialBalance: 5000 });
 
-    await expect(service.create(userId, '國泰世華', 5000)).resolves.toEqual({
+    await expect(
+      service.create(userId, { name: '國泰世華', initialBalance: 5000, type: 'CASH' }),
+    ).resolves.toEqual({
       id: accountId,
       name: '國泰世華',
       initialBalance: 5000,
       balance: 5000,
       isTemporary: false,
       hasTransactions: false,
+      type: 'CASH',
+      institution: null,
+      bankAccountLastDigits: null,
+      creditCard: null,
       createdAt: createdAt.toISOString(),
     });
   });
@@ -104,16 +115,46 @@ describe('AccountsService', () => {
   it('accepts a negative initial balance (a credit card can start in debt)', async () => {
     prisma.account.create.mockResolvedValue({ ...row, name: '信用卡', initialBalance: -12000 });
 
-    const account = await service.create(userId, '信用卡', -12000);
+    const account = await service.create(userId, {
+      name: '信用卡',
+      initialBalance: -12000,
+      type: 'CASH',
+    });
     expect(account.balance).toBe(-12000);
   });
 
   it('maps a duplicate name to 409 ACCOUNT_NAME_TAKEN', async () => {
     prisma.account.create.mockRejectedValue(p2002);
 
-    await expect(service.create(userId, '現金')).rejects.toMatchObject({
+    await expect(service.create(userId, { name: '現金', type: 'CASH' })).rejects.toMatchObject({
       status: 409,
       errorCode: 'ACCOUNT_NAME_TAKEN',
+    });
+  });
+
+  it('maps a database CHECK constraint violation without exposing its message', async () => {
+    prisma.account.create.mockRejectedValue(
+      new Prisma.PrismaClientKnownRequestError('private SQL', {
+        code: 'P2004',
+        clientVersion: 'test',
+      }),
+    );
+    await expect(service.create(userId, { name: 'bank', type: 'BANK' })).rejects.toMatchObject({
+      status: 409,
+      errorCode: 'VALIDATION_FAILED',
+    });
+  });
+
+  it('maps the Prisma pg adapter CHECK error without exposing its details', async () => {
+    const error = new Error('private SQL', {
+      cause: { originalCode: '23514', detail: 'private value' },
+    });
+    error.name = 'DriverAdapterError';
+    prisma.account.create.mockRejectedValue(error);
+    await expect(service.create(userId, { name: 'bank', type: 'BANK' })).rejects.toMatchObject({
+      status: 409,
+      errorCode: 'VALIDATION_FAILED',
+      message: 'Account details are inconsistent.',
     });
   });
 
@@ -193,7 +234,7 @@ describe('AccountsService', () => {
 
     await service.remove(userId, accountId);
 
-    expect(prisma.account.delete).toHaveBeenCalledWith({ where: { id: accountId } });
+    expect(prisma.account.delete).toHaveBeenCalledWith({ where: { id: accountId, userId } });
   });
 
   // ── 餘額計算 ─────────────────────────────────────────────────────────────

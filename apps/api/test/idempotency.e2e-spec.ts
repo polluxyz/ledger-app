@@ -636,7 +636,7 @@ describe('Idempotency (e2e)', () => {
     await request(server())
       .post('/api/accounts')
       .set(auth(f.who.token))
-      .send({ name: '額外帳戶', initialBalance: 0 })
+      .send({ type: 'CASH', name: '額外帳戶', initialBalance: 0 })
       .expect(201);
     expect(await prisma.category.count()).toBe(categoriesBefore + 1);
     expect(await prisma.account.count()).toBe(accountsBefore + 1);

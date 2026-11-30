@@ -14,8 +14,8 @@ describe('AI draft validation', () => {
       { id: 'tripFood', name: '餐飲', ledgerId: 'trip', type: 'EXPENSE' },
     ],
     [
-      { id: 'cash', name: '現金' },
-      { id: 'bank', name: '銀行' },
+      { id: 'cash', name: '現金', institution: null },
+      { id: 'bank', name: '銀行', institution: null },
     ],
     'daily',
     '2040-03-01',

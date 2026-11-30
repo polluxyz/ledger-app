@@ -57,7 +57,7 @@ describe('Personal ledger deletion with moves (e2e)', () => {
         await request(server())
           .post('/api/accounts')
           .set(auth(who.token))
-          .send({ name, initialBalance })
+          .send({ type: 'CASH', name, initialBalance })
           .expect(201)
       ).body as { id: string }
     ).id;

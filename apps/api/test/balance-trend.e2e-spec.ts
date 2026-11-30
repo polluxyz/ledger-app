@@ -120,7 +120,7 @@ describe('Balance trend (e2e)', () => {
     await request(server())
       .post('/api/accounts')
       .set(auth(s.mei.token))
-      .send({ name: '別人的存款', initialBalance: 2000000000 })
+      .send({ type: 'BANK', name: '別人的存款', initialBalance: 2000000000 })
       .expect(201);
     await createStatisticsTransaction(prisma, {
       ledgerId: s.homeLedgerId,
@@ -174,6 +174,7 @@ describe('Balance trend (e2e)', () => {
     const me = await person(app, 'negative@example.com', '信用卡');
     await prisma.account.create({
       data: {
+        type: 'CASH',
         userId: me.userId,
         name: '負餘額',
         initialBalance: -12000,
@@ -189,7 +190,7 @@ describe('Balance trend (e2e)', () => {
     const created = await request(server())
       .post('/api/accounts')
       .set(auth(me.token))
-      .send({ name: '新增存款', initialBalance: 5000000 })
+      .send({ type: 'BANK', name: '新增存款', initialBalance: 5000000 })
       .expect(201);
     expect(totals(await trend(me))).toEqual(before.map((total) => total + 5000000));
     await request(server())
@@ -201,7 +202,9 @@ describe('Balance trend (e2e)', () => {
 
   it('SC-R29 includes borrowing, lending, collection, repayment and transfers before the first month', async () => {
     const me = await person(app, 'history@example.com', '歷史');
-    const savings = await prisma.account.create({ data: { userId: me.userId, name: '儲蓄' } });
+    const savings = await prisma.account.create({
+      data: { type: 'BANK', userId: me.userId, name: '儲蓄' },
+    });
     const base = {
       ledgerId: me.ledgerId,
       creatorId: me.userId,

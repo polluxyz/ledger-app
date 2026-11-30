@@ -81,7 +81,7 @@ export class AuthService {
         // 臨時帳戶也在這裡建（3h 決策 167），每個使用者剛好一個。
         await tx.account.createMany({
           data: [
-            ...DEFAULT_ACCOUNTS.map((name) => ({ userId: created.id, name })),
+            ...DEFAULT_ACCOUNTS.map(({ name, type }) => ({ userId: created.id, name, type })),
             { userId: created.id, name: TEMPORARY_ACCOUNT_NAME, isTemporary: true },
           ],
         });

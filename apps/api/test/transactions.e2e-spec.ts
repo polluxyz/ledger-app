@@ -175,7 +175,7 @@ describe('Transactions (e2e)', () => {
     const bankRes = await request(server())
       .post('/api/accounts')
       .set(auth(alice.token))
-      .send({ name: '國泰世華' });
+      .send({ type: 'BANK', name: '國泰世華' });
     const bank = (bankRes.body as Account).id;
 
     const base = { type: 'TRANSFER', amount: 1000, date: '2026-08-13T00:00:00.000Z' };
@@ -217,7 +217,7 @@ describe('Transactions (e2e)', () => {
     const bankRes = await request(server())
       .post('/api/accounts')
       .set(auth(alice.token))
-      .send({ name: '國泰世華', initialBalance: 10000 });
+      .send({ type: 'BANK', name: '國泰世華', initialBalance: 10000 });
     const bank = (bankRes.body as Account).id;
 
     const post = (body: Record<string, unknown>) =>

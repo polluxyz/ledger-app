@@ -208,20 +208,33 @@ model FriendInviteLink {
   @@index([inviterId])
 }
 
+/// 帳戶種類只用於呈現，不影響餘額計算。
+enum AccountType {
+  CASH
+  BANK
+  CREDIT_CARD
+  STORED_VALUE
+}
+
 /// 錢實際放在哪裡（現金、某家銀行、某張信用卡）。
 /// 帳戶屬於「使用者」而非帳本：同一張信用卡若綁帳本，在多本帳本要各建一次、
 /// 餘額各算各的，必定是錯的。因此帳戶跨帳本共用。
 model Account {
-  id             String   @id @default(uuid())
-  userId         String
-  name           String
+  id                    String       @id @default(uuid())
+  userId                String
+  name                  String
   /// 開始使用本系統時該帳戶已有的金額；單位：分（0.01 元），可為負（例如信用卡既有欠款）
-  initialBalance Int      @default(0)
+  initialBalance        Int          @default(0)
   /// 臨時帳戶（3h 決策 167）：每個使用者剛好一個（migration 另加部分唯一索引）。共享帳本裡別人替我記、
   /// 選不到我的帳戶時，金額先記在這裡，之後由我本人換到真正的帳戶。不能手動選、改名或刪除。
-  isTemporary    Boolean  @default(false)
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  isTemporary           Boolean      @default(false)
+  type                  AccountType?
+  institution           String?
+  bankAccountLastDigits String?
+  statementDay          Int?
+  paymentDueDay         Int?
+  createdAt             DateTime     @default(now())
+  updatedAt             DateTime     @updatedAt
 
   // Cascade: 使用者被刪除時，其帳戶一併移除。
   // 對 Transaction 則採預設的 Restrict——仍被引用的帳戶不可刪（app 層先擋並回 409，
