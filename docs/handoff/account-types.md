@@ -12,7 +12,7 @@
 ### 下一步
 
 1. T1～T4 已完成（後端 commit `a560537` 與 T4 修正；證據記在 todo）。
-2. 派 T5 給 Codex Web worker：先交 W333 帳戶頁 2～3 個方案截圖給開發者選，選定後再實作。
+2. T5a 已派給 Codex（run `run_81aa94e0d55c`、dispatch `ctx_07be3c632425`）：只交 W333 帳戶頁 2～3 個方案截圖，不提交程式碼。開發者選定後派 T5b 實作 W331～W335。
 
 ### 開發者決定紀錄
 
@@ -31,3 +31,4 @@
 - 11-30：名稱徵詢 run `run_73d76e424513` 的 Codex `ctx_6f4cd1e008ed`／`ctx_c81847469eee`、Gemini `ctx_ad1df1345303`／`ctx_3d48ca658356` 已釋放（`ctx_ad1df1345303` 回報 retained，原因是擁有權移轉給後續 dispatch，後續已釋放）。
 - 11-30：機構徵詢 run `run_5b0dfbc3b990` 的 Codex `ctx_fef164a304d8`／`ctx_0e1b055f16c9`／`ctx_cc8f6d4e80ad`、Gemini `ctx_a8b6f8e0d746`／`ctx_437164f6ff8e` 已釋放（前段回報 retained 均因擁有權移轉，最後一段已釋放）。
 - 11-30：末碼徵詢 run `run_b3c4cc9603f6` 的 Codex `ctx_cbe8aa191464`／`ctx_b3811c6cff9c`、Gemini `ctx_8c7c88b8d7ed`／`ctx_9fb7e818fd9f` 已釋放（第 2 輪是同一終端機的 follow-up，釋放後終端機已關閉）。
+- 11-30：T3 backend worker `ctx_1b0544d1b5e9`（run `run_9456ac414a8b`）已釋放，逐字稿已保存。
