@@ -29,6 +29,20 @@ export const ICON_PATHS = {
       <path d="M16 12.5h2" />
     </>
   ),
+  cash: (
+    <>
+      <rect x="3" y="6" width="18" height="12" rx="2" />
+      <circle cx="12" cy="12" r="3" />
+      <path d="M6 12h1M17 12h1" />
+    </>
+  ),
+  bank: <path d="M3 9l9-5 9 5H3zM5 11v7M10 11v7M14 11v7M19 11v7M3 20h18" />,
+  creditCard: (
+    <>
+      <rect x="3" y="5" width="18" height="14" rx="2" />
+      <path d="M3 10h18M6 15h4" />
+    </>
+  ),
   tag: (
     <>
       <path d="M3 3h8l10 10-8 8L3 11z" />

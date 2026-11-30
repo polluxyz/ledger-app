@@ -99,6 +99,7 @@ async function createTripScenario(request: APIRequestContext, page: Page): Promi
     throw new Error('建立花蓮三日前置資料時找不到支出分類或真正的現金帳戶。');
   }
   const creditCard = await createAccount(request, owner.token, {
+    type: 'CREDIT_CARD',
     name: '信用卡',
     initialBalance: 0,
   });

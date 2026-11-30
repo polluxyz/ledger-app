@@ -767,7 +767,7 @@ async function createPersonalAiCatalog(
   const accounts = await listAccounts(request, token);
   const cash = accounts.find((account) => account.name === '現金' && !account.isTemporary);
   if (!cash) throw new Error('測試帳號缺少預設的「現金」帳戶。');
-  const credit = await createAccount(request, token, { name: '信用卡' });
+  const credit = await createAccount(request, token, { type: 'CASH', name: '信用卡' });
   const breakfastCategory = await createCategory(request, token, personal.id, {
     name: '早餐',
     type: 'EXPENSE',

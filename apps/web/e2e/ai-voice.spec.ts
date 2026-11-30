@@ -106,7 +106,7 @@ async function createVoiceCatalog(
   if (!accounts.some((account) => account.name === '現金' && !account.isTemporary)) {
     throw new Error('測試帳號缺少預設的「現金」帳戶。');
   }
-  await createAccount(request, token, { name: '信用卡' });
+  await createAccount(request, token, { type: 'CASH', name: '信用卡' });
   await createCategory(request, token, personal.id, { name: '早餐', type: 'EXPENSE' });
   await createCategory(request, token, personal.id, { name: '午餐', type: 'EXPENSE' });
 }

@@ -54,10 +54,12 @@ test.describe('3l 刪除搬移、複製與標註', () => {
       throw new Error('找不到甲的現金帳戶。');
     }
     const creditCard = await createAccount(request, userA.token, {
+      type: 'CREDIT_CARD',
       name: '信用卡',
       initialBalance: 0,
     });
     const travelAccount = await createAccount(request, userA.token, {
+      type: 'CASH',
       name: '旅行帳戶',
       initialBalance: 0,
     });

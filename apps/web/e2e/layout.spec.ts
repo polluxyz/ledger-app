@@ -134,7 +134,10 @@ test('SC-T2：有名稱、無名稱、借還、分帳與轉帳列等高', async 
   const [cash] = await listAccounts(request, userA.token);
   const categories = await listCategories(request, userA.token, ledger.id);
   const expense = categories.find((category) => category.type === 'EXPENSE')!;
-  const secondAccount = await createAccount(request, userA.token, { name: 'SC-T2 轉入' });
+  const secondAccount = await createAccount(request, userA.token, {
+    type: 'CASH',
+    name: 'SC-T2 轉入',
+  });
   const today = new Date().toISOString();
 
   await createTransaction(request, userA.token, ledger.id, {

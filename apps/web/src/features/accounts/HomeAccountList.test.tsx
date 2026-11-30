@@ -15,6 +15,10 @@ describe('HomeAccountList', () => {
       initialBalance: 0,
       balance: index === 1 ? -12500 : (index + 1) * 10000,
       isTemporary: index === 7,
+      type: index === 7 ? null : 'CASH',
+      institution: null,
+      bankAccountLastDigits: null,
+      creditCard: null,
       hasTransactions: index === 7,
       createdAt: '2026-10-01T00:00:00.000Z',
     }));
@@ -27,6 +31,10 @@ describe('HomeAccountList', () => {
       initialBalance: 0,
       balance: 5000,
       isTemporary: true,
+      type: null,
+      institution: null,
+      bankAccountLastDigits: null,
+      creditCard: null,
       hasTransactions,
       createdAt: '2026-10-01T00:00:00.000Z',
     };

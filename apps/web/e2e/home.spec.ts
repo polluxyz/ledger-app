@@ -426,6 +426,7 @@ test.describe('2l 首頁 A+ 版面端對端', () => {
   }, testInfo) => {
     const setup = await getHomeSetup(request, userA);
     await createAccount(request, userA.token, {
+      type: 'CASH',
       name: '記帳驗收現金',
       initialBalance: 100_000,
     });
@@ -661,6 +662,7 @@ test.describe('2l 首頁 A+ 版面端對端', () => {
   }, testInfo) => {
     for (let index = 2; index <= 5; index += 1) {
       await createAccount(request, userA.token, {
+        type: 'CASH',
         name: `首頁帳戶 ${String(index).padStart(2, '0')}`,
       });
     }
@@ -689,7 +691,7 @@ test.describe('2l 首頁 A+ 版面端對端', () => {
       (element as HTMLElement).style.width = '';
     });
 
-    await createAccount(request, userA.token, { name: '首頁帳戶 06' });
+    await createAccount(request, userA.token, { type: 'CASH', name: '首頁帳戶 06' });
     await page.reload();
     const apiOrder = (await listAccounts(request, userA.token))
       .filter((account) => !account.isTemporary || account.hasTransactions)
@@ -901,11 +903,12 @@ test.describe('2l 首頁 A+ 版面端對端', () => {
     const setup = await getHomeSetup(request, userA);
     const longAccountName = '這是一個很長的首頁帳戶名稱用來檢查換行能力';
     await createAccount(request, userA.token, {
+      type: 'CASH',
       name: longAccountName,
       initialBalance: 1_234_567_800,
     });
     for (let index = 2; index <= 11; index += 1) {
-      await createAccount(request, userA.token, { name: `手機首頁帳戶 ${index}` });
+      await createAccount(request, userA.token, { type: 'CASH', name: `手機首頁帳戶 ${index}` });
     }
 
     const longCategoryName = '這是一個很長的首頁支出分類名稱用來檢查換行';
@@ -1125,11 +1128,12 @@ test.describe('2l 首頁 A+ 版面端對端', () => {
   }) => {
     const longAccountName = '這是一個很長的首頁帳戶名稱用來檢查換行能力';
     await createAccount(request, userA.token, {
+      type: 'CASH',
       name: longAccountName,
       initialBalance: 1_234_567_800,
     });
     for (let index = 2; index <= 11; index += 1) {
-      await createAccount(request, userA.token, { name: `手機首頁帳戶 ${index}` });
+      await createAccount(request, userA.token, { type: 'CASH', name: `手機首頁帳戶 ${index}` });
     }
 
     for (const width of [309, 560]) {
@@ -1601,6 +1605,7 @@ async function prepareHomePaletteData(
 
   for (let index = 2; index <= 6; index += 1) {
     await createAccount(request, userA.token, {
+      type: 'CASH',
       name: `A+ 展示帳戶 ${index}`,
       initialBalance: index * 100_000,
     });

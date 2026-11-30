@@ -229,7 +229,11 @@ async function seedDailyLedger(
     title: '薪水',
   });
 
-  const savings = await createAccount(request, user.token, { name: '儲蓄', initialBalance: 0 });
+  const savings = await createAccount(request, user.token, {
+    type: 'BANK',
+    name: '儲蓄',
+    initialBalance: 0,
+  });
   await createTransaction(request, user.token, ledger.id, {
     type: 'TRANSFER',
     amount: 100_000,

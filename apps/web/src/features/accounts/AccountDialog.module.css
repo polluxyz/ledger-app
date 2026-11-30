@@ -1,0 +1,25 @@
+/* 機構候選值可點選；長名稱也不撐開面板。 */
+.suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+  margin: calc(-1 * var(--space-sm)) 0 var(--space-md);
+}
+
+.suggestion {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  padding: var(--space-xs) var(--space-sm);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-fill);
+  color: var(--color-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.days {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-sm);
+}
