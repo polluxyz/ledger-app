@@ -1,19 +1,18 @@
 # account-types 工作區交接
 
-## 2026-11-30 協調者交接（2q 帳戶種類：規劃中）
+## 2026-11-30 協調者交接（2q 帳戶種類：已核可，實作中）
 
 ### 現況
 
 - 分支 `feature/account-types`，起點 `d35fc13`。
-- [spec 2q](../specs/phase-2q-account-types.md)、[plan](../../tasks/account-types-plan.md)、[todo](../../tasks/account-types-todo.md) 已寫好，待開發者核可。
-- 編號：main 分配決策 443～462、W331～W340、前綴 `SC-AT`。spec 用到決策 443～455、W331～W333、SC-AT1～AT12。下一個可用：決策 456、W334。
+- [spec 2q](../specs/phase-2q-account-types.md)、[plan](../../tasks/account-types-plan.md)、[todo](../../tasks/account-types-todo.md) 開發者 11-30 核可（含 schema、API 改動與機構欄位）。
+- 編號：main 分配決策 443～462、W331～W340、前綴 `SC-AT`。spec 用到決策 443～459、W331～W334、SC-AT1～AT16。下一個可用：決策 460、W335、SC-AT17。
 - 測試資料庫：`ledger_account_types_test`（見 `docs/operations/test-environment.md`）。
 
 ### 下一步
 
-1. 「同一家銀行多個子帳戶」：advisor 3 輪後一致（run `run_5b0dfbc3b990`）——2q 加選填 `institution`、帳戶頁「種類 → 機構」分組、只列本人用過的機構值、不顯示小計、AI catalog 投影非空機構並在多個候選時回 `?`、CHECK 寫成 `("type" IS NOT NULL AND "type" <> 'CASH') OR "institution" IS NULL`、空字串回 400。等開發者核可（會改決策 452、W333、§6 與 4a 決策 253 的外送資料邊界）；核可後新增決策 456 起、W334 起。
-2. 開發者核可 spec、plan、todo。
-3. 依 todo 從 T1 開始執行。
+1. 銀行帳號末碼：開發者 11-30 提出銀行帳戶可填末 5 或 6 碼，供轉帳、匯入對照。advisor 徵詢中（run `run_b3c4cc9603f6`，Codex `ctx_cbe8aa191464` 已回、Gemini `ctx_8c7c88b8d7ed`）。定案後請開發者拍板，再補 spec（決策 460 起）。
+2. 依 todo 從 T1 開始執行（T1 可與末碼徵詢並行）。
 
 ### 開發者決定紀錄
 
@@ -22,6 +21,7 @@
 - 11-30：電子錢包／票證指有自己預存餘額的錢包或卡片（街口、悠遊付錢包、悠遊卡、一卡通）；綁卡付款記在那張卡上。實體悠遊卡屬電子票證、不算行動支付，因此不用「行動支付」。
 - 11-30：首頁不變，種類只在帳戶頁與表單顯示；註冊的「現金」種類為現金。
 - 11-30：綁在電子錢包上的銀行子帳戶（街口綁的台新街利存）歸銀行，建議命名「街口（街利存）」讓 AI 對得到（決策 449）。
+- 11-30：銀行、信用卡、電子錢包／票證可選填機構；帳戶頁依「種類 → 機構」分組，不顯示小計；AI 多送非空機構名稱，多個候選時回 `?`（決策 456～459）。
 - 11-30：dev 資料全是測試資料，部署時可以清空 `ledger_dev`；清空前再問一次並先通知 main。
 
 ### 已清理
