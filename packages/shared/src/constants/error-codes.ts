@@ -134,6 +134,10 @@ export const ErrorCode = {
   TEMPORARY_ACCOUNT_NOT_SELECTABLE: 'TEMPORARY_ACCOUNT_NOT_SELECTABLE',
   /** 改名或刪除臨時帳戶（3h 決策 169）。409。 */
   TEMPORARY_ACCOUNT_LOCKED: 'TEMPORARY_ACCOUNT_LOCKED',
+  /** 非信用卡帶了 `creditCard` 物件（含空物件）（2q 決策 455）。400。 */
+  CREDIT_CARD_DETAILS_NOT_ALLOWED: 'CREDIT_CARD_DETAILS_NOT_ALLOWED',
+  /** 種類是現金卻帶了非 null 的機構（2q 決策 457）。400。 */
+  INSTITUTION_NOT_ALLOWED: 'INSTITUTION_NOT_ALLOWED',
   /** 結清的付錢的人與收錢的人是同一個（3e §5.4）。400。 */
   SETTLEMENT_SAME_PERSON: 'SETTLEMENT_SAME_PERSON',
   /** 結清產生的交易只能從結清端點修改或刪除（3e 決策 132）。409。 */

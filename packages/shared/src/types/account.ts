@@ -1,6 +1,33 @@
 import type { Cents } from '../money';
 
 /**
+ * 帳戶種類（2q 決策 443）：固定 4 種，**不設「其他」**——每個帳戶一定是付款或收款的管道。
+ * 畫面名稱依序為「現金」「銀行」「信用卡」「電子錢包／票證」；帳戶頁也照這個順序分段（決策 458）。
+ *
+ * 種類只用於呈現（決策 451）：不限制轉帳、不改餘額公式與總資產。
+ */
+export const ACCOUNT_TYPES = ['CASH', 'BANK', 'CREDIT_CARD', 'STORED_VALUE'] as const;
+export type AccountType = (typeof ACCOUNT_TYPES)[number];
+
+/** 機構名稱去前後空白後的最大字數（2q 決策 456）。 */
+export const ACCOUNT_INSTITUTION_MAX_LENGTH = 50;
+
+/** 信用卡每月日號的範圍（2q 決策 446）：1～31，31 代表月底。 */
+export const CREDIT_CARD_DAY_MIN = 1;
+export const CREDIT_CARD_DAY_MAX = 31;
+
+/**
+ * 信用卡的每月結帳日與繳款日（2q 決策 446、447）。
+ *
+ * 只存、只顯示：後端不算本期帳單、不依假日順延、不提醒、不扣款。
+ * 兩者都選填，null＝還沒填。
+ */
+export interface CreditCardDetails {
+  statementDay: number | null;
+  paymentDueDay: number | null;
+}
+
+/**
  * 帳戶——錢實際放在哪裡（現金、某家銀行、某張信用卡）。
  *
  * 帳戶屬於**使用者**而非帳本：同一張信用卡若綁在帳本上，在多本帳本就得各建一次、
@@ -37,6 +64,15 @@ export interface Account {
    * （W174：裡面有交易才顯示，全部換到別的帳戶後就消失）；餘額為 0 不代表沒有交易。
    */
   hasTransactions: boolean;
+  /** 帳戶種類（2q 決策 444）。只有臨時帳戶是 null。 */
+  type: AccountType | null;
+  /**
+   * 機構簡稱，例如「台新」（2q 決策 456）。帳戶頁依它在種類段內分組。
+   * 現金與臨時帳戶一定是 null；其餘 null＝沒填。依完整值比對，不合併別名。
+   */
+  institution: string | null;
+  /** `type` 為 `CREDIT_CARD` 時一定是物件，其餘一定是 null（2q 決策 455）。 */
+  creditCard: CreditCardDetails | null;
   /** ISO 8601 時間戳。 */
   createdAt: string;
 }
@@ -46,12 +82,27 @@ export interface CreateAccountRequest {
   name: string;
   /** 單位：分；省略時視為 0，可為負數。 */
   initialBalance?: Cents;
+  /** 必填（2q 決策 444）。 */
+  type: AccountType;
+  /**
+   * 省略或 null＝沒填。去前後空白後 1～50 字；空字串回 400。
+   * 現金帶非 null 回 400 `INSTITUTION_NOT_ALLOWED`（2q 決策 457）。
+   */
+  institution?: string | null;
+  /**
+   * 只有 `CREDIT_CARD` 可以帶；其他種類帶了（含空物件）回 400 `CREDIT_CARD_DETAILS_NOT_ALLOWED`。
+   * 省略的子欄位存 null。
+   */
+  creditCard?: Partial<CreditCardDetails>;
 }
 
 /**
- * PATCH /accounts/{accountId} 的請求 body。**只能改名**。
+ * PATCH /accounts/{accountId} 的請求 body：可以改名、改種類、改機構、改信用卡日期。
  *
  * 改名不影響歷史交易，因為交易存的是 id，不是名稱快照。
+ *
+ * 跨欄位規則依「更新後的種類」判斷（2q spec §4.3）：改離信用卡時日期在同一次更新清空；
+ * 改成現金時機構在同一次更新清空；違反規則時整筆不寫入。
  *
  * `initialBalance` 刻意不在這裡：它是「開始使用本系統那一刻」的歷史事實，不是設定值。
  * 開放事後修改，等於讓一個數字無聲地改變所有歷史餘額。填錯的補救方式是刪掉帳戶重建
@@ -59,6 +110,15 @@ export interface CreateAccountRequest {
  */
 export interface UpdateAccountRequest {
   name?: string;
+  /** 省略＝不改；不接受 null。 */
+  type?: AccountType;
+  /** 省略＝不改；null＝清除。 */
+  institution?: string | null;
+  /**
+   * 省略＝不改（改離信用卡時仍清空）。物件＝只寫有帶的子欄位，子欄位 null＝清空該日期。
+   * null＝兩個日期都清空。
+   */
+  creditCard?: Partial<CreditCardDetails> | null;
 }
 
 /**

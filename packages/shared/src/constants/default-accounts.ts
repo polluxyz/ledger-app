@@ -1,3 +1,5 @@
+import type { AccountType } from '../types/account';
+
 /**
  * 每位使用者**註冊時**會自動取得的預設帳戶。
  *
@@ -14,8 +16,12 @@
  *
  * 與預設分類一樣，它被視為「使用者資料」（可改名、可刪除），而非固定的系統值。
  * 初始餘額為 0，使用者可自行調整成導入當下的真實金額。
+ *
+ * 2q 決策 453：預設帳戶同時帶種類，現金的種類就是 `CASH`；機構留空、沒有信用卡日期。
  */
-export const DEFAULT_ACCOUNTS: readonly string[] = ['現金'] as const;
+export const DEFAULT_ACCOUNTS: readonly { readonly name: string; readonly type: AccountType }[] = [
+  { name: '現金', type: 'CASH' },
+] as const;
 
 /**
  * 臨時帳戶存在資料庫裡的名稱（3h 決策 167）。畫面一律顯示「臨時帳戶」，不看這個欄位：
