@@ -1,4 +1,4 @@
-# 2q 帳戶種類、機構與信用卡結帳日、繳款日：計畫
+# 2q 帳戶種類、機構、銀行帳號末碼與信用卡結帳日、繳款日：計畫
 
 依據 [spec 2q](../docs/specs/phase-2q-account-types.md)（開發者 2026-11-30 核可）。工作區 `account-types`，分支 `feature/account-types`，一個 PR。
 
@@ -6,17 +6,17 @@
 
 - 協調者（Claude，account-types）：spec、plan、todo；shared 型別與錯誤碼；先寫授權與隔離測試並確認失敗；派工；逐行審 schema、API 與授權；自己重跑隔離測試與兩套 e2e；開 PR。
 - `backend` worker（Codex）：migration、DTO、service、註冊種子、既有 API 測試補 `type`。在本工作區作業，不另開工作區、不開 PR、不合併。
-- `default` worker（Codex）：Web 表單與帳戶頁（W331～W334）、Web 測試、截圖。依賴 backend 完成。
+- `default` worker（Codex）：Web 表單與帳戶頁（W331～W335）、Web 測試、截圖。依賴 backend 完成。
 - 開發者：核可 spec 與本計畫；選帳戶頁分段、分組的呈現方式；看截圖後決定合併；另外授權清空 `ledger_dev`。
 
 ## 順序與相依
 
 1. T0 協調者：spec、plan、todo；`docs/README.md` 規格表加 2q；2c 決策 5 與 §8 加註；`docs/operations/test-environment.md` 登記 `ledger_account_types_test`；`docs/handoff/account-types.md` 交接檔。同一個 docs commit。
-2. T1 協調者：`packages/shared` 加 `AccountType`、`CreditCardDetails`、`Account` 與請求型別的新欄位（`type`、`creditCard`、`institution`）、錯誤碼 `CREDIT_CARD_DETAILS_NOT_ALLOWED` 與 `INSTITUTION_NOT_ALLOWED`、預設帳戶種類。執行 `pnpm --filter @ledger/shared build`。依賴 T0。
-3. T2 協調者：先寫 SC-AT1～AT7、AT13、AT14 的 API e2e（含 6 個 CHECK 約束、臨時帳戶 409、他人帳戶 404），在現行程式上執行並記錄失敗。依賴 T1。
-4. T3 backend：schema、migration（§4.2）、DTO、`AccountsService` 規則（§4.3）、註冊種子、既有測試補 `type`、migration 驗證（SC-AT8）；`ai-catalog.ts` 投影機構與 prompt 規則、`ai-catalog.spec.ts`（SC-AT16）。T2 測試必須轉為通過，且不得修改 T2 的斷言。依賴 T2。
+2. T1 協調者：`packages/shared` 加 `AccountType`、`CreditCardDetails`、`Account` 與請求型別的新欄位（`type`、`creditCard`、`institution`、`bankAccountLastDigits`）、末碼格式常數、錯誤碼 `CREDIT_CARD_DETAILS_NOT_ALLOWED`、`INSTITUTION_NOT_ALLOWED`、`BANK_ACCOUNT_LAST_DIGITS_NOT_ALLOWED`、預設帳戶種類。執行 `pnpm --filter @ledger/shared build`。依賴 T0。
+3. T2 協調者：先寫 SC-AT1～AT7、AT13、AT14、AT17 的 API e2e（含 8 個 CHECK 約束、臨時帳戶 409、他人帳戶 404），在現行程式上執行並記錄失敗。依賴 T1。
+4. T3 backend：schema、migration（§4.2）、DTO、`AccountsService` 規則（§4.3）、註冊種子、既有測試補 `type`、migration 驗證（SC-AT8）；`ai-catalog.ts` 投影機構與 prompt 規則、不選末碼、`ai-catalog.spec.ts`（SC-AT16、AT17）。T2 測試必須轉為通過，且不得修改 T2 的斷言。依賴 T2。
 5. T4 協調者驗收後端：逐行讀 migration SQL、DTO、service；自己重跑 API 單元與 API e2e；確認 OpenAPI。依賴 T3。
-6. T5 default（Codex）：先交帳戶頁分段、分組的 2～3 個方案截圖（W333），開發者選定後實作 W331～W334、元件測試（含 SC-AT15）、Web e2e、`apps/web/e2e/api.ts` 的 `createAccount` 補 `type`。依賴 T4。
+6. T5 default（Codex）：先交帳戶頁分段、分組的 2～3 個方案截圖（W333），開發者選定後實作 W331～W335、元件測試（含 SC-AT15、AT18）、Web e2e、`apps/web/e2e/api.ts` 的 `createAccount` 補 `type`。依賴 T4。
 7. T6 Codex：全套驗證與淺深 × 1280／390 共 4 張截圖。依賴 T5。
 8. T7 協調者驗收與 PR：讀完整 diff；自己重跑 typecheck、lint、單元、隔離測試、API e2e、Web e2e；開 PR、CI 全綠。依賴 T6。
 9. T8 開發者看截圖後合併；plan、todo 移到 `tasks/archive/`；交接檔更新；清 worker 與測試資料庫；通知 main（API 契約變更）。
@@ -37,6 +37,8 @@
 | 機構 CHECK 只寫 `"type" IN (...)`，臨時帳戶得到 NULL 而放行                  | spec §4.2 指定先判斷 `"type" IS NOT NULL`；SC-AT13 以 SQL 對臨時帳戶寫入機構，必須被拒絕                                |
 | `TrimName()` 只去空白、不轉 null，空字串或純空白被存成 `""`                  | DTO 驗去空白後 1～50 字；CHECK `Account_institution_format` 是最後防線；Web 空欄送 null；SC-AT13 涵蓋                   |
 | AI 遇到只提機構（例如「台新」）時，模型猜其中一個帳戶                        | prompt 規則要求多個候選回 `"?"`；`?` 讓帳戶欄留空；SC-AT16 只驗投影與流程，真實模型判斷另由開發者試用觀察               |
+| Web 輸入框設 `maxLength`，貼上的完整帳號被瀏覽器截成前 6 碼，存錯且看不出來  | W335 不設 `maxLength`，超長提示並擋送出；SC-AT18 驗貼上 14 碼不送請求                                                   |
+| 末碼被回顯在錯誤訊息、寫進 log 或送給 AI                                     | 自訂驗證訊息、不記 log；`ai-catalog.ts` 明確 `select`；SC-AT17 驗 400 回應不含輸入值、AI 資料不含末碼                   |
 
 ## 替代方案與取捨
 
@@ -47,10 +49,12 @@
 - 依名稱把「現金」回填為 `CASH`、其餘留給使用者：開發者選擇測試資料全刪重建，migration 只需一個能成功的技術預設（決策 454）。
 - Web 新增表單預選「現金」：少點一下，但容易選錯且不會被發現；採用不預選、必選（W331）。
 - 機構：只靠命名、父子帳戶（`parentId`）、獨立機構資料表三案都不採用。命名無法分組；父子帳戶影響轉帳與刪除；資料表對目前需求太重。採用選填自由文字 `institution`（決策 456，advisor 3 輪一致）。
+- 末碼：`bank: {…} | null` 物件、存成數字、設唯一性都不採用。物件對單一欄位太重；數字會丟前導 0；同一帳號可能在不同帳戶重建。採用扁平字串 `bankAccountLastDigits`（決策 460，advisor 2 輪一致）。
 
 ## 實作紀錄
 
-- 2026-11-30：開發者核可時把機構欄位併入 2q（決策 456～459、W334、SC-AT13～AT16），T1、T2、T3、T5 範圍隨之擴充。銀行帳號末碼另在 advisor 徵詢中，定案後再補。
+- 2026-11-30：開發者核可時把機構欄位併入 2q（決策 456～459、W334、SC-AT13～AT16），T1、T2、T3、T5 範圍隨之擴充。
+- 2026-11-30：開發者同意銀行帳號末碼 2q 一併做（決策 460、461、W335、SC-AT17、AT18），T1、T2、T3、T5 範圍再擴充；CHECK 約束由 6 個增為 8 個。
 
 ## 未處理
 
