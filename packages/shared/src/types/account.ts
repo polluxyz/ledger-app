@@ -12,6 +12,12 @@ export type AccountType = (typeof ACCOUNT_TYPES)[number];
 /** 機構名稱去前後空白後的最大字數（2q 決策 456）。 */
 export const ACCOUNT_INSTITUTION_MAX_LENGTH = 50;
 
+/**
+ * 銀行帳號末碼的格式（2q 決策 460）：半形數字 5～6 碼，去前後空白後比對。
+ * 存成字串以保留前導 0。Web 用它擋送出、後端 DTO 用它驗證，兩邊規則一致。
+ */
+export const BANK_ACCOUNT_LAST_DIGITS_PATTERN = /^[0-9]{5,6}$/;
+
 /** 信用卡每月日號的範圍（2q 決策 446）：1～31，31 代表月底。 */
 export const CREDIT_CARD_DAY_MIN = 1;
 export const CREDIT_CARD_DAY_MAX = 31;
@@ -71,6 +77,11 @@ export interface Account {
    * 現金與臨時帳戶一定是 null；其餘 null＝沒填。依完整值比對，不合併別名。
    */
   institution: string | null;
+  /**
+   * 銀行帳號末 5～6 碼（2q 決策 460），只用來讓使用者對照是哪個戶頭。
+   * 只有 `BANK` 可以有值，其餘一定是 null。只在帳戶頁與表單顯示，不送 AI。
+   */
+  bankAccountLastDigits: string | null;
   /** `type` 為 `CREDIT_CARD` 時一定是物件，其餘一定是 null（2q 決策 455）。 */
   creditCard: CreditCardDetails | null;
   /** ISO 8601 時間戳。 */
@@ -90,6 +101,11 @@ export interface CreateAccountRequest {
    */
   institution?: string | null;
   /**
+   * 省略或 null＝沒填。去前後空白後必須符合 `BANK_ACCOUNT_LAST_DIGITS_PATTERN`；空字串、數字型別回 400。
+   * 非銀行帶非 null 回 400 `BANK_ACCOUNT_LAST_DIGITS_NOT_ALLOWED`（2q 決策 461）。
+   */
+  bankAccountLastDigits?: string | null;
+  /**
    * 只有 `CREDIT_CARD` 可以帶；其他種類帶了（含空物件）回 400 `CREDIT_CARD_DETAILS_NOT_ALLOWED`。
    * 省略的子欄位存 null。
    */
@@ -102,7 +118,7 @@ export interface CreateAccountRequest {
  * 改名不影響歷史交易，因為交易存的是 id，不是名稱快照。
  *
  * 跨欄位規則依「更新後的種類」判斷（2q spec §4.3）：改離信用卡時日期在同一次更新清空；
- * 改成現金時機構在同一次更新清空；違反規則時整筆不寫入。
+ * 改成現金時機構在同一次更新清空；改離銀行時末碼在同一次更新清空；違反規則時整筆不寫入。
  *
  * `initialBalance` 刻意不在這裡：它是「開始使用本系統那一刻」的歷史事實，不是設定值。
  * 開放事後修改，等於讓一個數字無聲地改變所有歷史餘額。填錯的補救方式是刪掉帳戶重建
@@ -114,6 +130,8 @@ export interface UpdateAccountRequest {
   type?: AccountType;
   /** 省略＝不改；null＝清除。 */
   institution?: string | null;
+  /** 省略＝不改（改離銀行時仍清空）；null＝清除。 */
+  bankAccountLastDigits?: string | null;
   /**
    * 省略＝不改（改離信用卡時仍清空）。物件＝只寫有帶的子欄位，子欄位 null＝清空該日期。
    * null＝兩個日期都清空。

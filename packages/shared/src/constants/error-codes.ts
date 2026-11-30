@@ -138,6 +138,8 @@ export const ErrorCode = {
   CREDIT_CARD_DETAILS_NOT_ALLOWED: 'CREDIT_CARD_DETAILS_NOT_ALLOWED',
   /** 種類是現金卻帶了非 null 的機構（2q 決策 457）。400。 */
   INSTITUTION_NOT_ALLOWED: 'INSTITUTION_NOT_ALLOWED',
+  /** 更新後的種類不是銀行，卻帶了非 null 的銀行帳號末碼（2q 決策 461）。400。 */
+  BANK_ACCOUNT_LAST_DIGITS_NOT_ALLOWED: 'BANK_ACCOUNT_LAST_DIGITS_NOT_ALLOWED',
   /** 結清的付錢的人與收錢的人是同一個（3e §5.4）。400。 */
   SETTLEMENT_SAME_PERSON: 'SETTLEMENT_SAME_PERSON',
   /** 結清產生的交易只能從結清端點修改或刪除（3e 決策 132）。409。 */
