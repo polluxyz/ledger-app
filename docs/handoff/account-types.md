@@ -11,8 +11,8 @@
 
 ### 下一步
 
-1. T1、T2 已完成（兩個 env 檔已指 `ledger_account_types_test`；T2 的 92 個 e2e 有 72 個失敗，原因記在 todo）。
-2. 派 T3 給 backend Codex worker，在本工作區作業；完成後協調者做 T4 驗收。
+1. T1～T4 已完成（後端 commit `a560537` 與 T4 修正；證據記在 todo）。
+2. 派 T5 給 Codex Web worker：先交 W333 帳戶頁 2～3 個方案截圖給開發者選，選定後再實作。
 
 ### 開發者決定紀錄
 

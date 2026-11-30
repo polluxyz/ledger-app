@@ -55,6 +55,7 @@
 
 - 2026-11-30：開發者核可時把機構欄位併入 2q（決策 456～459、W334、SC-AT13～AT16），T1、T2、T3、T5 範圍隨之擴充。
 - 2026-11-30：開發者同意銀行帳號末碼 2q 一併做（決策 460、461、W335、SC-AT17、AT18），T1、T2、T3、T5 範圍再擴充；CHECK 約束由 6 個增為 8 個。
+- 2026-11-30：T3 發現 Prisma 7 pg adapter 的 CHECK 違反是 `DriverAdapterError`（PostgreSQL 23514）而不是 P2004，service 兩者都轉 409 `VALIDATION_FAILED`。T4 發現預期外的寫入錯誤回 500 但不記 log，改成只記錯誤名稱與 Prisma 代碼，避免末碼進 log。
 
 ## 未處理
 

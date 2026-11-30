@@ -1,4 +1,4 @@
-import { BadRequestException, HttpStatus, Injectable } from '@nestjs/common';
+import { BadRequestException, HttpStatus, Injectable, Logger } from '@nestjs/common';
 import {
   Account,
   BalanceTrend,
@@ -69,6 +69,8 @@ function safeBalance(value: number): number {
 
 @Injectable()
 export class AccountsService {
+  private readonly logger = new Logger(AccountsService.name);
+
   constructor(private readonly prisma: PrismaService) {}
 
   /**
@@ -395,7 +397,12 @@ export class AccountsService {
       throw new AppException(HttpStatus.NOT_FOUND, ErrorCode.NOT_FOUND, 'Account not found.');
     }
     if (error instanceof AppException) throw error;
-    // 資料庫錯誤可能包含帳號末碼，不能交給全域 filter 記錄原始錯誤。
+    // 資料庫錯誤可能包含帳號末碼，不能交給全域 filter 記錄原始錯誤（訊息與堆疊會帶出參數）。
+    // 只記錯誤種類與代碼，讓伺服器端仍查得到發生過什麼。
+    const code = error instanceof Prisma.PrismaClientKnownRequestError ? error.code : '(none)';
+    this.logger.error(
+      `Unable to save account: ${error instanceof Error ? error.name : typeof error} code=${code}`,
+    );
     throw new AppException(
       HttpStatus.INTERNAL_SERVER_ERROR,
       ErrorCode.INTERNAL_ERROR,

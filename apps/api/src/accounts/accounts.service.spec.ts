@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { AccountsService } from './accounts.service';
 import { AppException } from '../common/exceptions/app.exception';
 import { Prisma } from '../generated/prisma/client';
@@ -156,6 +157,19 @@ describe('AccountsService', () => {
       errorCode: 'VALIDATION_FAILED',
       message: 'Account details are inconsistent.',
     });
+  });
+
+  // 預期外的寫入錯誤：回通用 500，伺服器端只記錯誤種類與代碼，訊息裡的末碼不能進 log。
+  it('logs an unexpected write error without its message', async () => {
+    const logError = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    prisma.account.create.mockRejectedValue(new Error('bankAccountLastDigits: "012345"'));
+
+    await expect(
+      service.create(userId, { name: 'bank', type: 'BANK', bankAccountLastDigits: '012345' }),
+    ).rejects.toMatchObject({ status: 500, errorCode: 'INTERNAL_ERROR' });
+    expect(logError).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(logError.mock.calls)).not.toContain('012345');
+    logError.mockRestore();
   });
 
   it('only ever writes the name when renaming', async () => {
