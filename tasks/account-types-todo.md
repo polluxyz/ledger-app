@@ -7,8 +7,13 @@
 - [x] **T1 shared 契約（協調者）**：`AccountType`、`ACCOUNT_TYPES`、`CreditCardDetails`；`Account`、`CreateAccountRequest`、`UpdateAccountRequest` 新欄位 `type`、`creditCard`、`institution`、`bankAccountLastDigits`（spec §4.3）；末碼格式常數；錯誤碼 `CREDIT_CARD_DETAILS_NOT_ALLOWED`、`INSTITUTION_NOT_ALLOWED`、`BANK_ACCOUNT_LAST_DIGITS_NOT_ALLOWED`；`DEFAULT_ACCOUNTS` 帶種類。
   - 驗收：`pnpm --filter @ledger/shared build`、shared 測試通過；在 shared 測試檔只用 `import type`。
   - 證據（11-30）：shared build 成功；shared 測試 161 個全過。API typecheck 在 T3 前會因 `DEFAULT_ACCOUNTS` 改成物件而失敗，由 T3 修正。
-- [ ] **T2 先寫失敗的 API e2e（協調者）**：SC-AT1～AT7、AT13、AT14、AT17 每條路徑，含 8 個 CHECK 約束的 `$executeRaw`、臨時帳戶 409、他人帳戶 404。
+- [x] **T2 先寫失敗的 API e2e（協調者）**：SC-AT1～AT7、AT13、AT14、AT17 每條路徑，含 8 個 CHECK 約束的 `$executeRaw`、臨時帳戶 409、他人帳戶 404。
   - 驗收：在 T3 之前對 `ledger_account_types_test` 執行，記錄失敗的測試數與原因（缺欄位或缺約束，而不是測試本身寫錯）。
+  - 證據（2026-11-30）：`apps/api/test/account-types.e2e-spec.ts` 共 92 個測試，72 個失敗、20 個通過。連線目標印出為 `ledger_account_types_test`（第一次執行時由 `migrate deploy` 建立）。
+  - 前提：T1 把 `DEFAULT_ACCOUNTS` 改成物件後，`auth.service.ts:84` 在執行時把物件當名稱，註冊失敗，全套 69 個檔案都紅。為了看到真正的失敗原因，跑測試時暫時把該行改成 `({ name }) =>`，跑完已還原、沒有提交；正式修正屬 T3。
+  - 失敗原因：15 個 CHECK 測試回 `42703 column "type"／"institution"／"bankAccountLastDigits"／"paymentDueDay" does not exist`，或建立帳戶前置步驟失敗；其餘是帶 `type` 等新欄位的請求被 `forbidNonWhitelisted` 回 400、缺 `type` 仍回 201、新錯誤碼不存在、臨時帳戶 PATCH 新欄位回 400 而非 409。沒有發現測試本身寫錯。
+  - 現在就通過的 20 個是「拒絕」類測試：無效種類 2、無效信用卡日期 7、無效機構 4、無效末碼 7。它們現在通過只因為未知欄位一律被擋；T3 後必須仍然通過，且原因變成格式驗證。
+  - 同一次全套執行另有 `accounts.e2e-spec.ts` SC-C1 失敗（用 `DEFAULT_ACCOUNTS` 比名稱），屬 T3「既有測試補 `type`」範圍。
 - [ ] **T3 後端實作（backend worker）**：schema 與 migration（spec §4.1、§4.2）；`CreateAccountDto`、`UpdateAccountDto` 與巢狀 DTO；`AccountsService` 的 create、update 規則與 CHECK 違反轉換；`auth.service.ts` 註冊種子；既有 API 測試補 `type`；SC-AT8 migration 驗證；OpenAPI 註解；`ai-catalog.ts` 依決策 459 投影機構並加 prompt 規則、依決策 461 不選末碼，`ai-catalog.spec.ts` 涵蓋 SC-AT16 與 AT17 的 AI 部分；末碼驗證訊息不回顯輸入值。
   - 驗收：T2 測試全部通過且斷言未改；`pnpm --filter @ledger/api test`、API e2e 全綠；SC-AT9 既有餘額與轉帳測試的數值斷言未改；回報實際連線的測試資料庫名稱。
 - [ ] **T4 後端驗收（協調者）**：逐行讀 migration SQL、DTO、service、種子；自己重跑 API 單元、隔離測試、API e2e；確認 OpenAPI 含 enum、`institution`、`bankAccountLastDigits` 與巢狀 schema；讀 `ai-catalog.ts` 確認只投影 `{code, name, institution}`；搜尋 log 與錯誤訊息沒有帶出末碼。

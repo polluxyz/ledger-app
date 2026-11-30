@@ -11,7 +11,8 @@
 
 ### 下一步
 
-1. 依 todo 從 T2 開始：先把兩個 env 檔改指 `ledger_account_types_test`，再寫失敗的 API e2e。
+1. T1、T2 已完成（兩個 env 檔已指 `ledger_account_types_test`；T2 的 92 個 e2e 有 72 個失敗，原因記在 todo）。
+2. 派 T3 給 backend Codex worker，在本工作區作業；完成後協調者做 T4 驗收。
 
 ### 開發者決定紀錄
 
