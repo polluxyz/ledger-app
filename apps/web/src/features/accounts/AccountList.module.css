@@ -43,7 +43,6 @@
 }
 
 .institution {
-  margin-inline-start: var(--space-md);
   border-inline-start: 1px solid var(--color-border);
   min-width: 0;
 }
@@ -83,7 +82,7 @@
 }
 
 .institution .item {
-  padding-inline-start: calc(var(--space-md) + var(--space-sm));
+  padding-inline-start: calc(var(--space-md) - 1px);
 }
 
 .details {
@@ -191,7 +190,7 @@
   }
 
   .institution .item {
-    padding-inline-start: calc(var(--space-sm) + var(--space-md));
+    padding-inline-start: calc(var(--space-sm) - 1px);
   }
 
   .action {
