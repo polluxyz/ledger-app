@@ -4,7 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../../App';
 
 vi.mock('./institution-logos/institution-logo-assets', () => ({
-  institutionLogoAssets: { taishin: '/fake.svg', cathay: '/fake-cathay.svg' },
+  institutionLogoAssets: {
+    taishin: { url: '/fake.svg', tile: false },
+    cathay: { url: '/fake-cathay.svg', tile: true },
+  },
 }));
 
 /**

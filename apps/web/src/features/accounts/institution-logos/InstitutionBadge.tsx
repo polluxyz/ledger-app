@@ -11,12 +11,18 @@ export function InstitutionBadge({
   type: AccountType;
 }) {
   const code = matchInstitutionBrand(institution, type);
-  const url = code ? institutionLogoAssets[code] : undefined;
+  const asset = code ? institutionLogoAssets[code] : undefined;
   const [failedUrl, setFailedUrl] = useState<string>();
+  const visible = asset && failedUrl !== asset.url;
   return (
-    <span className={styles.badge} aria-hidden="true">
-      {url && failedUrl !== url ? (
-        <img src={url} alt="" onError={() => setFailedUrl(url)} />
+    <span
+      className={
+        visible ? `${styles.badge} ${asset.tile ? styles.tile : styles.transparent}` : styles.badge
+      }
+      aria-hidden="true"
+    >
+      {visible ? (
+        <img src={asset.url} alt="" onError={() => setFailedUrl(asset.url)} />
       ) : (
         Array.from(institution.trim())[0]?.toUpperCase()
       )}

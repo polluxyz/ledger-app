@@ -5,8 +5,12 @@ const files = import.meta.glob<string>('./local/*.{svg,png}', {
   query: '?url',
   import: 'default',
 });
-export const institutionLogoAssets: Partial<Record<InstitutionBrandCode, string>> = {};
+export const institutionLogoAssets: Partial<
+  Record<InstitutionBrandCode, { url: string; tile: boolean }>
+> = {};
 for (const { code } of INSTITUTION_BRANDS) {
   const url = files[`./local/${code}.svg`] ?? files[`./local/${code}.png`];
-  if (url) institutionLogoAssets[code] = url;
+  const tileUrl = files[`./local/${code}.tile.svg`] ?? files[`./local/${code}.tile.png`];
+  if (url) institutionLogoAssets[code] = { url, tile: false };
+  else if (tileUrl) institutionLogoAssets[code] = { url: tileUrl, tile: true };
 }
