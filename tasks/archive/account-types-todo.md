@@ -1,6 +1,6 @@
 # 2q 帳戶種類、機構、銀行帳號末碼與信用卡結帳日、繳款日：todo
 
-依據 [spec 2q](../docs/specs/phase-2q-account-types.md) 與 [plan](account-types-plan.md)。每項完成後勾選並填驗收證據。
+依據 [spec 2q](../../docs/specs/phase-2q-account-types.md) 與 [plan](account-types-plan.md)。每項完成後勾選並填驗收證據。
 
 - [x] **T0 文件（協調者）**：spec、plan、todo；`docs/README.md` 規格表加 2q；2c 決策 5 與 §8 加註；4a 決策 253 加註；`docs/operations/test-environment.md` 登記 `account-types` → `ledger_account_types_test`；`docs/handoff/account-types.md`。
   - 驗收：diff 只含 `docs/`、`tasks/`；本次檔案 `prettier --check` 通過。
@@ -32,12 +32,14 @@
 - [x] **T6 全套驗證與截圖（Codex）**：`pnpm format:check`（本次檔案）、`lint`、`typecheck`、`test`、build、API e2e、Web e2e；淺深 × 1280／390 共 4 張帳戶頁截圖（含同一機構 2 個銀行帳戶與 1 張信用卡），放 `docs/artifacts/account-types/`（不進版控）。
   - 驗收：各指令的通過數；4 張截圖路徑。
   - 證據（12-01，與 T5b 同一次 dispatch，見 plan 實作紀錄）：lint、typecheck、build、format:check 通過；shared 161、API 單元 76 suites／1280、Web 單元 142 檔／1352；API e2e 69 suites／863；Web e2e 147。兩個 env 檔 `SELECT current_database()` 都是 `ledger_account_types_test`。截圖在 `docs/artifacts/account-types/final/{light,dark}-{1280,390}.png`。
-- [ ] **T7 協調者驗收與 PR**：讀完整 `git status`、`git diff`；自己重跑 typecheck、lint、單元、隔離測試、API e2e、Web e2e；逐張看截圖；用 pr skill 開 PR；CI 全綠。
+- [x] **T7 協調者驗收與 PR**：讀完整 `git status`、`git diff`；自己重跑 typecheck、lint、單元、隔離測試、API e2e、Web e2e；逐張看截圖；用 pr skill 開 PR；CI 全綠。
   - 驗收：PR 連結、重跑的 commit 與測試數、CI run 編號。
   - 重跑（12-01，commit `64a7819`）：`pnpm typecheck`、`lint`、`format:check` 通過；shared 161、API 單元 76 suites／1280、Web 單元 142 檔／1352；API e2e 69 suites／863；Web e2e 147（目標 `ledger_account_types_test`，兩套依序執行）。4 張截圖逐張看過，符合 W333 選定版面；手機詞中換行記在 plan「未處理」。
   - PR 與 CI：[#255](https://github.com/polluxyz/ledger-app/pull/255)；head `4c9c8f3` CI 3 項全過（run `46550640804`、`46550640807`）。
   - 開發者回饋修正（12-01，commit `dc33564`）：移除機構組左側縮排。Codex 回報 lint、typecheck、format:check 通過；shared 161、API 單元 1280、Web 單元 1352；`account-types.spec.ts` 1/1。協調者看過 diff 與 4 張新截圖，左緣對齊；開發者確認照此版合併。
-- [ ] **T8 收尾**：開發者看截圖後 squash merge；plan、todo 移到 `tasks/archive/`；spec 與 `docs/README.md` 改「已完成」；交接檔更新；清 worker、測試資料庫；通知 main API 契約已變更。
+  - 最終 head `5da4c7d` CI 3 項全過（CodeQL、Analyze、Lint/typecheck/test/build run `46559455450`）。
+- [x] **T8 收尾**：開發者看截圖後 squash merge；plan、todo 移到 `tasks/archive/`；spec 與 `docs/README.md` 改「已完成」；交接檔更新；清 worker、測試資料庫；通知 main API 契約已變更。
   - 驗收：合併 commit、清理清單。
+  - 證據（12-01）：PR #255 squash merge 為 `544cf3f`；main 工作區已 `git pull --ff-only` 到 `544cf3f`。`ledger_account_types_test` 已刪除（`pg_database` 查詢為 0）。本工作區所有 dispatch 都是 succeeded、exited、released。已用 `orca orchestration send` 通知 main：`POST /accounts` 必填 `type`，並申請 logo 功能編號（`msg_55e11fa76721`）。歸檔與狀態更新在收尾 PR。
 - [ ] **T9 部署 dev**：取得開發者明確授權、先通知 main 後，清空 `ledger_dev`，依部署手冊從 main 工作區部署。
   - 驗收：授權紀錄；部署後新註冊帳號只有「現金（現金、機構空白）」與臨時帳戶。
