@@ -316,7 +316,7 @@ export async function createSplit(
   return readJson<Split>(response, '建立分帳');
 }
 
-/** 新增一個帳戶。`initialBalance` 省略時是 0，可為負數（信用卡既有欠款）。 */
+/** 新增指定種類的帳戶。`initialBalance` 省略時是 0，可為負數（信用卡既有欠款）。 */
 export async function createAccount(
   request: APIRequestContext,
   token: string,

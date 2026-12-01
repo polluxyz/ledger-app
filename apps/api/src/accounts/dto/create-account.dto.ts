@@ -1,11 +1,36 @@
 import { ApiPropertyOptional, ApiProperty } from '@nestjs/swagger';
-import { IsInt, IsOptional, IsString, Max, MaxLength, Min, MinLength } from 'class-validator';
-import { MAX_INITIAL_BALANCE_CENTS } from '@ledger/shared';
+import {
+  IsEnum,
+  IsInt,
+  IsObject,
+  IsOptional,
+  IsString,
+  Max,
+  MaxLength,
+  Min,
+  MinLength,
+  ValidateIf,
+  ValidateNested,
+} from 'class-validator';
+import { ACCOUNT_TYPES, MAX_INITIAL_BALANCE_CENTS } from '@ledger/shared';
+import type { AccountType } from '@ledger/shared';
+import { Type } from 'class-transformer';
+import { AccountDetailsDto, CreditCardDetailsDto } from './account-details.dto';
 import type { CreateAccountRequest } from '@ledger/shared';
 import { TrimName } from '../../common/decorators/trim-name.decorator';
 
 /** 新增帳戶的請求形狀。 */
-export class CreateAccountDto implements CreateAccountRequest {
+export class CreateAccountDto extends AccountDetailsDto implements CreateAccountRequest {
+  @ApiProperty({ enum: ACCOUNT_TYPES, enumName: 'AccountType' })
+  @IsEnum(ACCOUNT_TYPES, { message: 'type must be a valid account type' })
+  type!: AccountType;
+
+  @ApiPropertyOptional({ type: CreditCardDetailsDto })
+  @ValidateIf((_object, value: unknown) => value !== undefined)
+  @IsObject()
+  @ValidateNested()
+  @Type(() => CreditCardDetailsDto)
+  creditCard?: CreditCardDetailsDto;
   @ApiProperty({
     example: '國泰世華',
     description: '去掉前後空白後驗證。',

@@ -210,7 +210,9 @@ describe('Ledger merged transactions (e2e)', () => {
       const category = await prisma.category.create({
         data: { ledgerId: s.targetId, name: '合併專用分類', type: 'EXPENSE' },
       });
-      const bank = await prisma.account.create({ data: { userId: s.me.userId, name: '銀行' } });
+      const bank = await prisma.account.create({
+        data: { type: 'BANK', userId: s.me.userId, name: '銀行' },
+      });
       const response = await request(server())
         .patch(`${s.root}/${s.advance.id}`)
         .set(auth(s.me.token))
@@ -333,7 +335,9 @@ describe('Ledger merged transactions (e2e)', () => {
 
   it('allows standalone debt-type merges, accountless shares and transfers to be edited', async () => {
     const s = await scene();
-    const bank = await prisma.account.create({ data: { userId: s.me.userId, name: '銀行' } });
+    const bank = await prisma.account.create({
+      data: { type: 'BANK', userId: s.me.userId, name: '銀行' },
+    });
     for (const type of ['LEND', 'BORROW', 'COLLECT'] as const) {
       const row = await prisma.transaction.create({
         data: { ...s.base, mergedFromId: randomUUID(), type, amount: 1000 },

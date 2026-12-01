@@ -203,7 +203,7 @@ describe('Ledger split transactions (e2e)', () => {
       'SPLIT_SUM_MISMATCH',
     );
     const secondAccount = await prisma.account.create({
-      data: { userId: s.me.userId, name: '銀行' },
+      data: { type: 'BANK', userId: s.me.userId, name: '銀行' },
     });
     const transfer = (
       await patch(s, transaction.id, { type: 'TRANSFER', toAccountId: secondAccount.id }).expect(

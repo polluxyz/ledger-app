@@ -4,7 +4,8 @@ import { CreateAccountDto } from './create-account.dto';
 
 /** 以 class-transformer 與 class-validator 驗證帳戶名稱修剪及原有長度規則。 */
 describe('CreateAccountDto name', () => {
-  const createDto = (body: Record<string, unknown>) => plainToInstance(CreateAccountDto, body);
+  const createDto = (body: Record<string, unknown>) =>
+    plainToInstance(CreateAccountDto, { type: 'CASH', ...body });
   const errors = (body: Record<string, unknown>) => validate(createDto(body));
 
   it.each([
@@ -43,5 +44,22 @@ describe('CreateAccountDto name', () => {
 
   it('維持建立帳戶名稱必填', async () => {
     expect(await errors({})).not.toHaveLength(0);
+  });
+
+  it.each([undefined, null, 'OTHER'])('rejects invalid type %s', async (type) => {
+    expect(await errors({ name: 'test', type })).not.toHaveLength(0);
+  });
+
+  it('rejects unknown nested fields and preserves trimmed bank digits', async () => {
+    const options = { whitelist: true, forbidNonWhitelisted: true };
+    expect(
+      await validate(
+        createDto({ name: 'test', type: 'CREDIT_CARD', creditCard: { unknown: 1 } }),
+        options,
+      ),
+    ).not.toHaveLength(0);
+    const dto = createDto({ name: 'test', type: 'BANK', bankAccountLastDigits: ' 012345 ' });
+    expect(dto.bankAccountLastDigits).toBe('012345');
+    expect(await validate(dto, options)).toHaveLength(0);
   });
 });

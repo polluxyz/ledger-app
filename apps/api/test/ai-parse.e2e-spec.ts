@@ -88,7 +88,7 @@ describe('AI parse transaction (e2e)', () => {
         await request(httpServer(app))
           .post('/api/accounts')
           .set(auth(bob.token))
-          .send({ name: '信用卡', initialBalance: 0 })
+          .send({ type: 'CREDIT_CARD', name: '信用卡', initialBalance: 0 })
           .expect(201)
       ).body as Account
     ).id;
@@ -97,7 +97,7 @@ describe('AI parse transaction (e2e)', () => {
         await request(httpServer(app))
           .post('/api/accounts')
           .set(auth(bob.token))
-          .send({ name: '儲蓄', initialBalance: 0 })
+          .send({ type: 'BANK', name: '儲蓄', initialBalance: 0 })
           .expect(201)
       ).body as Account
     ).id;

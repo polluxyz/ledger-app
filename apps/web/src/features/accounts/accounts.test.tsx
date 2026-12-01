@@ -18,6 +18,11 @@ describe('Accounts page', () => {
     initialBalance: 0,
     balance: 380000,
     isTemporary: false,
+    type: 'CASH',
+    institution: null,
+    bankAccountLastDigits: null,
+    creditCard: null,
+    createdAt: '2026-10-01T00:00:00.000Z',
     hasTransactions: true,
   };
   const card = {
@@ -26,6 +31,11 @@ describe('Accounts page', () => {
     initialBalance: -1200000,
     balance: -1200000,
     isTemporary: false,
+    type: 'CREDIT_CARD',
+    institution: null,
+    bankAccountLastDigits: null,
+    creditCard: { statementDay: null, paymentDueDay: null },
+    createdAt: '2026-10-02T00:00:00.000Z',
     hasTransactions: true,
   };
 
@@ -93,6 +103,215 @@ describe('Accounts page', () => {
   }
 
   const dialog = () => within(screen.getByRole('dialog'));
+  const writeBody = (method: string) => {
+    const call = fetchMock.mock.calls.find(
+      (call) => (call[1] as RequestInit | undefined)?.method === method,
+    );
+    return call ? (JSON.parse((call[1] as RequestInit).body as string) as unknown) : undefined;
+  };
+  const bank = {
+    ...cash,
+    id: 'bank-a',
+    name: '台新 A',
+    type: 'BANK',
+    institution: '台新',
+    bankAccountLastDigits: '012345',
+    createdAt: '2026-10-03T00:00:00.000Z',
+  };
+
+  it('SC-AT10 requires a type, exposes only the applicable fields, and submits card days including month end', async () => {
+    routeFetch();
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '新增帳戶' }));
+    await user.type(dialog().getByLabelText('名稱'), '新卡');
+    expect(dialog().getByLabelText('種類')).toHaveValue('');
+    expect(dialog().getByLabelText('種類')).toBeRequired();
+    expect(
+      dialog()
+        .getAllByRole('option')
+        .map((option) => option.textContent),
+    ).toEqual(['請選擇', '現金', '銀行', '信用卡', '電子錢包／票證']);
+    expect(dialog().getByRole('button', { name: '新增' })).toBeDisabled();
+    expect(dialog().queryByLabelText('機構')).not.toBeInTheDocument();
+    expect(dialog().queryByLabelText('結帳日')).not.toBeInTheDocument();
+    expect(dialog().queryByLabelText('帳號末碼')).not.toBeInTheDocument();
+    await user.selectOptions(dialog().getByLabelText('種類'), 'CREDIT_CARD');
+    expect(dialog().getByLabelText('結帳日')).toHaveValue('');
+    expect(dialog().getByLabelText('繳款日')).toHaveValue('');
+    expect(dialog().getByLabelText('機構')).toBeInTheDocument();
+    expect(dialog().queryByLabelText('帳號末碼')).not.toBeInTheDocument();
+    await user.selectOptions(dialog().getByLabelText('結帳日'), '31');
+    expect(dialog().getByLabelText('結帳日')).toHaveDisplayValue('月底');
+    await user.selectOptions(dialog().getByLabelText('繳款日'), '15');
+    await user.click(dialog().getByRole('button', { name: '新增' }));
+    expect(writeBody('POST')).toEqual({
+      name: '新卡',
+      type: 'CREDIT_CARD',
+      initialBalance: 0,
+      institution: null,
+      bankAccountLastDigits: null,
+      creditCard: { statementDay: 31, paymentDueDay: 15 },
+    });
+  });
+
+  it('SC-AT10 changes a card into a bank and clears hidden dates in PATCH', async () => {
+    routeFetch({
+      accounts: [
+        { ...card, institution: '台新', creditCard: { statementDay: 31, paymentDueDay: 15 } },
+      ],
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '編輯信用卡' }));
+    expect(dialog().getByLabelText('結帳日')).toHaveValue('31');
+    await user.selectOptions(dialog().getByLabelText('種類'), 'BANK');
+    expect(dialog().queryByLabelText('結帳日')).not.toBeInTheDocument();
+    expect(dialog().queryByLabelText('繳款日')).not.toBeInTheDocument();
+    expect(dialog().getByLabelText('帳號末碼')).toBeInTheDocument();
+    expect(dialog().getByLabelText('機構')).toHaveValue('台新');
+    await user.click(dialog().getByRole('button', { name: '儲存' }));
+    expect(writeBody('PATCH')).toEqual({
+      name: '信用卡',
+      type: 'BANK',
+      creditCard: null,
+      institution: '台新',
+      bankAccountLastDigits: null,
+    });
+  });
+
+  it('SC-AT15 groups by exact institution within type, preserving first-created order, and clears institution with null', async () => {
+    routeFetch({
+      accounts: [
+        { ...bank, id: 'bank-c', name: '台新 C', createdAt: '2026-10-05T00:00:00.000Z' },
+        {
+          ...bank,
+          id: 'bank-b',
+          name: '國泰 B',
+          institution: '國泰',
+          bankAccountLastDigits: null,
+          createdAt: '2026-10-04T00:00:00.000Z',
+        },
+        { ...card, name: '台新卡', institution: '台新' },
+        bank,
+        {
+          ...bank,
+          id: 'none',
+          name: '未分組',
+          institution: null,
+          bankAccountLastDigits: null,
+          createdAt: '2026-10-06T00:00:00.000Z',
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const banks = await screen.findByRole('region', { name: '銀行' });
+    expect(
+      within(banks)
+        .getAllByRole('heading', { level: 4 })
+        .map((node) => node.textContent),
+    ).toEqual(['台新', '國泰']);
+    expect(
+      within(banks)
+        .getAllByRole('listitem')
+        .map((node) => node.querySelector('[aria-label]')?.getAttribute('aria-label')),
+    ).toEqual(['台新 A餘額', '台新 C餘額', '國泰 B餘額', '未分組餘額']);
+    expect(
+      within(screen.getByRole('region', { name: '信用卡' })).getByRole('heading', { name: '台新' }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: '現金' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: '電子錢包／票證' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/小計/)).not.toBeInTheDocument();
+    await user.click(within(banks).getByRole('button', { name: '編輯台新 A' }));
+    expect(dialog().getByLabelText('機構')).toHaveValue('台新');
+    await user.click(dialog().getByRole('button', { name: '國泰' }));
+    expect(dialog().getByLabelText('機構')).toHaveValue('國泰');
+    await user.clear(dialog().getByLabelText('機構'));
+    await user.click(dialog().getByRole('button', { name: '儲存' }));
+    expect(writeBody('PATCH')).toMatchObject({ institution: null });
+  });
+
+  it('SC-AT18 preserves a pasted overlong value, blocks submission, and sends null on clear', async () => {
+    routeFetch({ accounts: [bank, card] });
+    const user = userEvent.setup();
+    render(<App />);
+    expect(await screen.findByText('末碼 012345')).toBeInTheDocument();
+    expect(
+      within(screen.getByRole('region', { name: '信用卡' })).queryByText(/末碼/),
+    ).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '編輯台新 A' }));
+    const input = dialog().getByLabelText('帳號末碼');
+    expect(input).not.toHaveAttribute('maxLength');
+    expect(input).toHaveAttribute('inputmode', 'numeric');
+    expect(input).toHaveValue('012345');
+    await user.clear(input);
+    await user.paste('01234567890123');
+    expect(input).toHaveValue('01234567890123');
+    expect(dialog().getByText('請輸入 5～6 碼半形數字。')).toBeInTheDocument();
+    expect(dialog().getByRole('button', { name: '儲存' })).toBeDisabled();
+    await user.click(dialog().getByRole('button', { name: '儲存' }));
+    expect(writeBody('PATCH')).toBeUndefined();
+    await user.clear(input);
+    await user.click(dialog().getByRole('button', { name: '儲存' }));
+    expect(writeBody('PATCH')).toMatchObject({ bankAccountLastDigits: null });
+  });
+
+  it('clears bank-only fields when editing to cash, and omits card details on non-card POST', async () => {
+    routeFetch({ accounts: [bank] });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '編輯台新 A' }));
+    await user.selectOptions(dialog().getByLabelText('種類'), 'CASH');
+    expect(dialog().queryByLabelText('機構')).not.toBeInTheDocument();
+    expect(dialog().queryByLabelText('帳號末碼')).not.toBeInTheDocument();
+    await user.click(dialog().getByRole('button', { name: '儲存' }));
+    expect(writeBody('PATCH')).toEqual({
+      name: '台新 A',
+      type: 'CASH',
+      institution: null,
+      bankAccountLastDigits: null,
+      creditCard: null,
+    });
+    await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: '新增帳戶' }));
+    await user.type(dialog().getByLabelText('名稱'), '電子票證');
+    await user.selectOptions(dialog().getByLabelText('種類'), 'STORED_VALUE');
+    expect(dialog().getByLabelText('機構')).toBeInTheDocument();
+    expect(dialog().queryByLabelText('帳號末碼')).not.toBeInTheDocument();
+    expect(dialog().queryByLabelText('結帳日')).not.toBeInTheDocument();
+    await user.click(dialog().getByRole('button', { name: '新增' }));
+    expect(writeBody('POST')).toEqual({
+      name: '電子票證',
+      type: 'STORED_VALUE',
+      initialBalance: 0,
+      institution: null,
+      bankAccountLastDigits: null,
+    });
+  });
+
+  it('shows only entered card dates, with month end and no orphan separator', async () => {
+    routeFetch({
+      accounts: [
+        { ...card, name: '單日卡', creditCard: { statementDay: 31, paymentDueDay: null } },
+        {
+          ...card,
+          id: 'card-2',
+          name: '雙日卡',
+          creditCard: { statementDay: 2, paymentDueDay: 15 },
+        },
+        { ...card, id: 'card-3', name: '空白卡' },
+      ],
+    });
+    render(<App />);
+    expect(await screen.findByText('結帳日 月底', { exact: true })).toBeInTheDocument();
+    expect(screen.getByText('結帳日 2 日 · 繳款日 15 日')).toBeInTheDocument();
+    expect(
+      within(screen.getByRole('button', { name: '編輯空白卡' }).closest('li')!).queryByText(
+        /結帳日|繳款日|·/,
+      ),
+    ).not.toBeInTheDocument();
+  });
 
   it('lists accounts with their balances, negatives marked', async () => {
     routeFetch();
@@ -116,6 +335,11 @@ describe('Accounts page', () => {
       initialBalance: 0,
       balance: 5000,
       isTemporary: true,
+      type: null,
+      institution: null,
+      bankAccountLastDigits: null,
+      creditCard: null,
+      createdAt: '2026-10-03T00:00:00.000Z',
       hasTransactions: true,
     };
     const emptyTemporary = {
@@ -153,6 +377,7 @@ describe('Accounts page', () => {
 
     await user.click(await screen.findByRole('button', { name: '新增帳戶' }));
     await user.type(dialog().getByLabelText('名稱'), '國泰世華');
+    await user.selectOptions(dialog().getByLabelText('種類'), 'BANK');
     await user.click(dialog().getByRole('button', { name: '新增' }));
 
     // 成功就關閉；列表由 react-query 自動重取。
@@ -175,6 +400,7 @@ describe('Accounts page', () => {
 
     await user.click(await screen.findByRole('button', { name: '新增帳戶' }));
     await user.type(dialog().getByLabelText('名稱'), '信用卡');
+    await user.selectOptions(dialog().getByLabelText('種類'), 'CREDIT_CARD');
     const openingBalance = dialog().getByLabelText('初始餘額');
     await user.clear(openingBalance);
     await user.paste('-1,234.56');
@@ -213,8 +439,14 @@ describe('Accounts page', () => {
       string,
       unknown
     >;
-    // 只送名稱。多送 initialBalance 會被後端退回 400。
-    expect(body).toEqual({ name: '零錢包' });
+    // 初始餘額不送；空的選填資料以 null 明確清除。
+    expect(body).toEqual({
+      name: '零錢包',
+      type: 'CASH',
+      institution: null,
+      bankAccountLastDigits: null,
+      creditCard: null,
+    });
   });
 
   it('never shows the initial balance in the list', async () => {
@@ -243,6 +475,7 @@ describe('Accounts page', () => {
 
     await user.click(await screen.findByRole('button', { name: '新增帳戶' }));
     await user.type(dialog().getByLabelText('名稱'), '現金');
+    await user.selectOptions(dialog().getByLabelText('種類'), 'CASH');
     await user.click(dialog().getByRole('button', { name: '新增' }));
 
     // 彈窗留著、輸入留著——關掉的話使用者剛打的字就沒了，也多半沒看到錯誤。
@@ -285,7 +518,7 @@ describe('Accounts page', () => {
 
     // 409 是按下確認之後才發生的，所以訊息必須留在彈窗裡。
     expect(await dialog().findByRole('alert')).toHaveTextContent('已經有交易在用');
-    expect(screen.getByText('現金')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '編輯現金' })).toBeInTheDocument();
   });
 
   it('toggles the create form open and closed from the same button', async () => {
@@ -322,6 +555,7 @@ describe('Accounts page', () => {
     const toggle = await screen.findByRole('button', { name: '新增帳戶' });
     await user.click(toggle);
     await user.type(dialog().getByLabelText('名稱'), '國泰世華');
+    await user.selectOptions(dialog().getByLabelText('種類'), 'BANK');
     await user.click(dialog().getByRole('button', { name: '新增' }));
 
     await vi.waitFor(() => {

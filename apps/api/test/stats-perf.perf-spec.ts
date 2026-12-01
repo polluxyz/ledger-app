@@ -162,6 +162,7 @@ async function seedPerformanceData(
         id: primaryCashId,
         userId,
         name: 'Statistics Perf Cash',
+        type: 'CASH' as const,
         initialBalance: 0,
       },
       {
@@ -175,6 +176,7 @@ async function seedPerformanceData(
         id: primarySavingsId,
         userId,
         name: 'Statistics Perf Savings',
+        type: 'BANK' as const,
         initialBalance: 3_000_000,
       },
       ...extraMembers.flatMap((member, index) => [
@@ -182,6 +184,7 @@ async function seedPerformanceData(
           id: otherAccountIds[index]!.cash,
           userId: member.userId,
           name: 'Statistics Perf Cash',
+          type: 'CASH' as const,
           initialBalance: 0,
         },
         {

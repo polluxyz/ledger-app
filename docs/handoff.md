@@ -2,13 +2,13 @@
 
 On takeover read your workspace handoff. Update it and its index row. Merge both with the final PR for that work.
 
-| 工作區                                  | 現況與下一步                                  |
-| --------------------------------------- | --------------------------------------------- |
-| [main](handoff/main.md)                 | 11-29 補查保留 6 區。下次 12-06。             |
-| [ai-4a](handoff/ai-4a.md)               | Haiku 已結案。語音待現場驗收。                |
-| [review-specs](handoff/review-specs.md) | R5 規格已核可，審查區保留未提交計畫。         |
-| [web-unslop](handoff/web-unslop.md)     | 2p 已合併（#252）。手機版面待網頁定案後大改。 |
-| account-types                           | 帳戶分類假設已核可，下一步撰寫規格。          |
+| 工作區                                    | 現況與下一步                                  |
+| ----------------------------------------- | --------------------------------------------- |
+| [main](handoff/main.md)                   | 11-29 補查保留 6 區。下次 12-06。             |
+| [ai-4a](handoff/ai-4a.md)                 | Haiku 已結案。語音待現場驗收。                |
+| [review-specs](handoff/review-specs.md)   | R5 規格已核可，審查區保留未提交計畫。         |
+| [web-unslop](handoff/web-unslop.md)       | 2p 已合併（#252）。手機版面待網頁定案後大改。 |
+| [account-types](handoff/account-types.md) | 2q PR #255 CI 全綠，待開發者看截圖後合併。    |
 
 ## 共用資源與操作限制
 

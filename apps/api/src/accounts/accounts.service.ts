@@ -1,5 +1,12 @@
-import { BadRequestException, HttpStatus, Injectable } from '@nestjs/common';
-import { Account, BalanceTrend, ErrorCode } from '@ledger/shared';
+import { BadRequestException, HttpStatus, Injectable, Logger } from '@nestjs/common';
+import {
+  Account,
+  BalanceTrend,
+  ErrorCode,
+  AccountType,
+  CreateAccountRequest,
+  UpdateAccountRequest,
+} from '@ledger/shared';
 import { AppException } from '../common/exceptions/app.exception';
 import { Prisma } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -62,6 +69,8 @@ function safeBalance(value: number): number {
 
 @Injectable()
 export class AccountsService {
+  private readonly logger = new Logger(AccountsService.name);
+
   constructor(private readonly prisma: PrismaService) {}
 
   /**
@@ -198,10 +207,20 @@ export class AccountsService {
    * 新增帳戶。名稱在同一使用者下必須唯一（靠 DB 唯一索引擋重複）。
    * 初始餘額可為負——信用卡在導入本系統前就已經有欠款是很正常的事。
    */
-  async create(userId: string, name: string, initialBalance = 0): Promise<Account> {
+  async create(userId: string, input: CreateAccountRequest): Promise<Account> {
+    this.validateDetails(input.type, input);
     try {
       const account = await this.prisma.account.create({
-        data: { userId, name, initialBalance },
+        data: {
+          userId,
+          name: input.name,
+          initialBalance: input.initialBalance ?? 0,
+          type: input.type,
+          institution: input.institution ?? null,
+          bankAccountLastDigits: input.bankAccountLastDigits ?? null,
+          statementDay: input.creditCard?.statementDay ?? null,
+          paymentDueDay: input.creditCard?.paymentDueDay ?? null,
+        },
       });
       // 全新的帳戶不可能有交易，餘額必等於初始餘額，毋須再查一次。
       return this.toAccount(account, account.initialBalance, false);
@@ -209,26 +228,49 @@ export class AccountsService {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         throw this.nameTaken();
       }
-      throw error;
+      this.rethrowConstraint(error);
     }
   }
 
   /**
-   * 改帳戶名稱。
+   * 更新帳戶名稱與種類相關資料。
    *
    * **初始餘額不可更改**：它是建立當下記錄的歷史事實，改了會讓所有歷史餘額一起平移。
    * 帶著 `initialBalance` 的請求在 `ValidationPipe` 那一層就被退回 400（DTO 未宣告
    * 該欄位，且全域開了 `forbidNonWhitelisted`），到不了這裡。
    */
-  async update(userId: string, accountId: string, input: { name?: string }): Promise<Account> {
+  async update(userId: string, accountId: string, input: UpdateAccountRequest): Promise<Account> {
     const owned = await this.getOwned(userId, accountId);
     this.assertNotTemporary(owned);
+    const type = input.type ?? owned.type;
+    this.validateDetails(type, input);
 
     try {
       const account = await this.prisma.account.update({
-        where: { id: accountId },
+        where: { id: accountId, userId },
         data: {
           ...(input.name !== undefined ? { name: input.name } : {}),
+          ...(input.type !== undefined ? { type: input.type } : {}),
+          ...(input.type === 'CASH'
+            ? { institution: null }
+            : input.institution !== undefined
+              ? { institution: input.institution }
+              : {}),
+          ...(input.type !== undefined && type !== 'BANK'
+            ? { bankAccountLastDigits: null }
+            : input.bankAccountLastDigits !== undefined
+              ? { bankAccountLastDigits: input.bankAccountLastDigits }
+              : {}),
+          ...(input.creditCard === null || (input.type !== undefined && type !== 'CREDIT_CARD')
+            ? { statementDay: null, paymentDueDay: null }
+            : {
+                ...(input.creditCard?.statementDay !== undefined
+                  ? { statementDay: input.creditCard.statementDay }
+                  : {}),
+                ...(input.creditCard?.paymentDueDay !== undefined
+                  ? { paymentDueDay: input.creditCard.paymentDueDay }
+                  : {}),
+              }),
         },
       });
       const { balances, used } = await this.calculateBalances([account]);
@@ -237,7 +279,7 @@ export class AccountsService {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         throw this.nameTaken();
       }
-      throw error;
+      this.rethrowConstraint(error);
     }
   }
 
@@ -264,7 +306,7 @@ export class AccountsService {
         );
       }
 
-      await tx.account.delete({ where: { id: accountId } });
+      await tx.account.delete({ where: { id: accountId, userId } });
     });
   }
 
@@ -276,9 +318,9 @@ export class AccountsService {
     userId: string,
     accountId: string,
     client: Prisma.TransactionClient = this.prisma,
-  ): Promise<AccountRow> {
+  ): Promise<Prisma.AccountGetPayload<object>> {
     const account = await client.account.findUnique({
-      where: { id: accountId },
+      where: { id: accountId, userId },
     });
     if (!account || account.userId !== userId) {
       throw new AppException(HttpStatus.NOT_FOUND, ErrorCode.NOT_FOUND, 'Account not found.');
@@ -305,7 +347,74 @@ export class AccountsService {
     }
   }
 
-  private toAccount(account: AccountRow, balance: number, hasTransactions: boolean): Account {
+  /** 依更新後種類驗證整筆請求，避免部分寫入。 */
+  private validateDetails(type: AccountType | null, input: UpdateAccountRequest): void {
+    if (type !== 'CREDIT_CARD' && input.creditCard != null) {
+      throw new AppException(
+        HttpStatus.BAD_REQUEST,
+        ErrorCode.CREDIT_CARD_DETAILS_NOT_ALLOWED,
+        'Credit card details are not allowed.',
+      );
+    }
+    if (type === 'CASH' && input.institution != null) {
+      throw new AppException(
+        HttpStatus.BAD_REQUEST,
+        ErrorCode.INSTITUTION_NOT_ALLOWED,
+        'Institution is not allowed.',
+      );
+    }
+    if (type !== 'BANK' && input.bankAccountLastDigits != null) {
+      throw new AppException(
+        HttpStatus.BAD_REQUEST,
+        ErrorCode.BANK_ACCOUNT_LAST_DIGITS_NOT_ALLOWED,
+        'Bank account last digits are not allowed.',
+      );
+    }
+  }
+
+  /** 交錯更新仍由資料庫約束保護，不回傳 SQL 或輸入值。 */
+  private rethrowConstraint(error: unknown): never {
+    // Prisma 7 的 pg adapter 直接拋出 PostgreSQL 23514，而非一律封裝成 P2004。
+    const cause = error instanceof Error ? error.cause : undefined;
+    const postgresCheck =
+      error instanceof Error &&
+      error.name === 'DriverAdapterError' &&
+      typeof cause === 'object' &&
+      cause !== null &&
+      'originalCode' in cause &&
+      cause.originalCode === '23514';
+    if (
+      postgresCheck ||
+      (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2004')
+    ) {
+      throw new AppException(
+        HttpStatus.CONFLICT,
+        ErrorCode.VALIDATION_FAILED,
+        'Account details are inconsistent.',
+      );
+    }
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+      throw new AppException(HttpStatus.NOT_FOUND, ErrorCode.NOT_FOUND, 'Account not found.');
+    }
+    if (error instanceof AppException) throw error;
+    // 資料庫錯誤可能包含帳號末碼，不能交給全域 filter 記錄原始錯誤（訊息與堆疊會帶出參數）。
+    // 只記錯誤種類與代碼，讓伺服器端仍查得到發生過什麼。
+    const code = error instanceof Prisma.PrismaClientKnownRequestError ? error.code : '(none)';
+    this.logger.error(
+      `Unable to save account: ${error instanceof Error ? error.name : typeof error} code=${code}`,
+    );
+    throw new AppException(
+      HttpStatus.INTERNAL_SERVER_ERROR,
+      ErrorCode.INTERNAL_ERROR,
+      'Unable to save account.',
+    );
+  }
+
+  private toAccount(
+    account: Prisma.AccountGetPayload<object>,
+    balance: number,
+    hasTransactions: boolean,
+  ): Account {
     return {
       id: account.id,
       name: account.name,
@@ -313,6 +422,13 @@ export class AccountsService {
       balance,
       isTemporary: account.isTemporary,
       hasTransactions,
+      type: account.type,
+      institution: account.institution,
+      bankAccountLastDigits: account.bankAccountLastDigits,
+      creditCard:
+        account.type === 'CREDIT_CARD'
+          ? { statementDay: account.statementDay, paymentDueDay: account.paymentDueDay }
+          : null,
       createdAt: account.createdAt.toISOString(),
     };
   }

@@ -37,7 +37,7 @@ describe('Accounts (e2e)', () => {
     const accounts = await listAccounts(app, alice.token);
 
     expect(accounts.map((account) => account.name)).toEqual([
-      ...DEFAULT_ACCOUNTS,
+      ...DEFAULT_ACCOUNTS.map(({ name }) => name),
       TEMPORARY_ACCOUNT_NAME,
     ]);
     expect(accounts).toHaveLength(2);
@@ -71,7 +71,7 @@ describe('Accounts (e2e)', () => {
     const created = await request(server())
       .post('/api/accounts')
       .set(auth(alice.token))
-      .send({ name: '國泰世華', initialBalance: 5000 });
+      .send({ type: 'BANK', name: '國泰世華', initialBalance: 5000 });
     expect(created.status).toBe(201);
     const account = created.body as Account;
     expect(account.balance).toBe(5000);
@@ -96,7 +96,7 @@ describe('Accounts (e2e)', () => {
     const created = await request(server())
       .post('/api/accounts')
       .set(auth(alice.token))
-      .send({ name: '國泰世華', initialBalance: 5000 });
+      .send({ type: 'BANK', name: '國泰世華', initialBalance: 5000 });
     const account = created.body as Account;
 
     // 初始餘額是建立當下的歷史事實。DTO 沒有這個欄位，而全域 ValidationPipe 開了
@@ -118,7 +118,7 @@ describe('Accounts (e2e)', () => {
     const created = await request(server())
       .post('/api/accounts')
       .set(auth(alice.token))
-      .send({ name: '信用卡', initialBalance: -12000 });
+      .send({ type: 'CREDIT_CARD', name: '信用卡', initialBalance: -12000 });
 
     expect(created.status).toBe(201);
     expect((created.body as Account).balance).toBe(-12000);
@@ -131,21 +131,21 @@ describe('Accounts (e2e)', () => {
     const created = await request(server())
       .post('/api/accounts')
       .set(auth(alice.token))
-      .send({ name: '信用卡', initialBalance: -2_000_000_000 })
+      .send({ type: 'CREDIT_CARD', name: '信用卡', initialBalance: -2_000_000_000 })
       .expect(201);
     expect((created.body as Account).balance).toBe(-2_000_000_000);
 
     await request(server())
       .post('/api/accounts')
       .set(auth(alice.token))
-      .send({ name: '超出上限', initialBalance: -2_000_000_001 })
+      .send({ type: 'CASH', name: '超出上限', initialBalance: -2_000_000_001 })
       .expect(400);
 
     // 正向的上限同樣擋下。
     await request(server())
       .post('/api/accounts')
       .set(auth(alice.token))
-      .send({ name: '超出上限', initialBalance: 2_000_000_001 })
+      .send({ type: 'CASH', name: '超出上限', initialBalance: 2_000_000_001 })
       .expect(400);
   });
 
@@ -156,7 +156,7 @@ describe('Accounts (e2e)', () => {
     const account = await request(server())
       .post('/api/accounts')
       .set(auth(alice.token))
-      .send({ name: '銀行', initialBalance: 2_000_000_000 })
+      .send({ type: 'BANK', name: '銀行', initialBalance: 2_000_000_000 })
       .expect(201);
     const accountId = (account.body as Account).id;
     const categories = await request(server())
@@ -188,7 +188,7 @@ describe('Accounts (e2e)', () => {
     const duplicate = await request(server())
       .post('/api/accounts')
       .set(auth(alice.token))
-      .send({ name: '現金' });
+      .send({ type: 'CASH', name: '現金' });
 
     expect(duplicate.status).toBe(409);
     expect((duplicate.body as { errorCode: string }).errorCode).toBe('ACCOUNT_NAME_TAKEN');
@@ -200,14 +200,14 @@ describe('Accounts (e2e)', () => {
     const duplicateCreate = await request(server())
       .post('/api/accounts')
       .set(auth(alice.token))
-      .send({ name: '  現金  ' });
+      .send({ type: 'CASH', name: '  現金  ' });
     expect(duplicateCreate.status).toBe(409);
     expect((duplicateCreate.body as { errorCode: string }).errorCode).toBe('ACCOUNT_NAME_TAKEN');
 
     const created = await request(server())
       .post('/api/accounts')
       .set(auth(alice.token))
-      .send({ name: '日常備用' })
+      .send({ type: 'CASH', name: '日常備用' })
       .expect(201);
     const account = created.body as Account;
     const duplicateRename = await request(server())

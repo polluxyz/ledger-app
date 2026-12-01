@@ -110,7 +110,7 @@ describe('AI parse transaction — isolation (e2e)', () => {
     const eveAccount = await request(server())
       .post('/api/accounts')
       .set(auth(eve.token))
-      .send({ name: EVE_ACCOUNT, initialBalance: 0 })
+      .send({ type: 'CASH', name: EVE_ACCOUNT, initialBalance: 0 })
       .expect(201);
 
     const bobTemporary = await prisma.account.findFirstOrThrow({

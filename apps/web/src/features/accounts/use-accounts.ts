@@ -63,7 +63,7 @@ export function useCreateAccount() {
 }
 
 /**
- * 帳戶改名。**只有名稱可改**——初始餘額在建立時就定案，帶著它送 PATCH 會被
+ * 修改帳戶名稱、種類及相關資料。初始餘額在建立時就定案，帶著它送 PATCH 會被
  * 後端退成 400（理由見 `docs/specs/phase-2c-accounts.md` §8）。
  *
  * 名稱不影響餘額，但仍要讓快取失效，列表上的名稱才會跟著更新。
