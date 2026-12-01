@@ -12,7 +12,8 @@
 ### 下一步
 
 1. T1～T4 已完成（後端 commit `a560537` 與 T4 修正；證據記在 todo）。
-2. T5a 已完成（Codex 交 A、B 兩案截圖）；開發者 12-01 選 A＋修正（spec W333）。下一步派 T5b 實作 W331～W335。
+2. T5a 已完成（Codex 交 A、B 兩案截圖）；開發者 12-01 選 A＋修正（spec W333）。
+3. T5b＋T6 已完成（Codex commit `64a7819`）；協調者 T7 重跑全綠。下一步：開 PR、CI 全綠、開發者看截圖後 squash merge（T8）。
 
 ### 開發者決定紀錄
 
@@ -34,3 +35,4 @@
 - 11-30：末碼徵詢 run `run_b3c4cc9603f6` 的 Codex `ctx_cbe8aa191464`／`ctx_b3811c6cff9c`、Gemini `ctx_8c7c88b8d7ed`／`ctx_9fb7e818fd9f` 已釋放（第 2 輪是同一終端機的 follow-up，釋放後終端機已關閉）。
 - 11-30：T3 backend worker `ctx_1b0544d1b5e9`（run `run_9456ac414a8b`）已釋放，逐字稿已保存。
 - 12-01：T5a worker `ctx_07be3c632425`（run `run_81aa94e0d55c`）、W333 advisor Codex `ctx_3403bbc00434`／`ctx_72fbf5e5727e`／`ctx_153da2c35dfd`、Gemini `ctx_23d3ca23211c`／`ctx_f62013f7a81e`／`ctx_2c2bd095aa15`（run `run_ac42efec9010`）已釋放（同一終端機的 follow-up，最後一段釋放後終端機已關閉）。
+- 12-01：T5b＋T6 worker `ctx_27460fb71e77`（run `run_e63e285e90f4`）已釋放，逐字稿已保存。

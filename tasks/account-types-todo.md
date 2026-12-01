@@ -24,13 +24,17 @@
   - 證據（11-30）：migration 8 個 CHECK 與 spec §4.2 逐字一致；PATCH 各列規則逐一對過 service；既有測試的 word diff 只有補 `type` 與 `DEFAULT_ACCOUNTS` 改取名稱，沒有數值變更；`account-types.e2e-spec.ts` 對 `22b8d1f` 無 diff。`ai-catalog.ts` 明確 `select` id、name、institution，只在非 null 時投影機構。src 內 `bankAccountLastDigits` 只出現在 DTO、service 寫入與回應投影，沒有 log。暫時 e2e 檔產生 OpenAPI 後已刪除：`AccountType` enum 4 值、`institution` nullable 1～50、`bankAccountLastDigits` nullable 與 pattern、`creditCard` 巢狀且 PATCH 與回應 nullable。
   - 發現與修正：(1) `rethrowConstraint` 遇到預期外錯誤回 500 但完全不記 log，伺服器端無從追查；改成只記錯誤名稱與 Prisma 代碼，加 1 個單元測試確認 log 不含末碼。(2) schema 5 個新欄位補繁中註解。
   - 重跑（T4 修正後的工作樹）：API 單元 76 suites、1280 tests；API e2e 69 suites、863 tests（目標 `ledger_account_types_test`）；account-types 單獨 92/92；API typecheck、`pnpm lint`、`pnpm format:check` 通過。
-- [ ] **T5 Web 實作（Codex）**：先交 W333 分段、分組 2～3 個方案的截圖給開發者選；選定後實作 W331～W335；元件測試（含 SC-AT15、AT18）；`apps/web/e2e/api.ts` 的 `createAccount` 與所有呼叫補 `type`；新增 SC-AT10 的帳戶頁 e2e。
+- [x] **T5 Web 實作（Codex）**：先交 W333 分段、分組 2～3 個方案的截圖給開發者選；選定後實作 W331～W335；元件測試（含 SC-AT15、AT18）；`apps/web/e2e/api.ts` 的 `createAccount` 與所有呼叫補 `type`；新增 SC-AT10 的帳戶頁 e2e。
   - T5a（12-01）：Codex 交 A、B 兩案 × 淺深 × 1280／390 共 8 張截圖（`docs/artifacts/account-types/options/`，不進版控）。兩位 advisor 3 輪一致建議 A＋修正，開發者選定，記在 spec W333 與 §10。
   - 驗收：開發者選定方案的紀錄；首頁帳戶列、記帳下拉選單的既有測試未改且通過（SC-AT11）。
-- [ ] **T6 全套驗證與截圖（Codex）**：`pnpm format:check`（本次檔案）、`lint`、`typecheck`、`test`、build、API e2e、Web e2e；淺深 × 1280／390 共 4 張帳戶頁截圖（含同一機構 2 個銀行帳戶與 1 張信用卡），放 `docs/artifacts/account-types/`（不進版控）。
+  - T5b 證據（12-01，Codex `ctx_27460fb71e77`，commit `64a7819`，24 個檔案皆在 `apps/web`）：W331～W335 依 A＋修正實作；`accounts.test.tsx` 新增 6 個測試（SC-AT10 ×2、AT15、AT18、改成現金、日期顯示）；新增 `apps/web/e2e/account-types.spec.ts`（SC-AT10，含以真實 API 核對清空、長名稱不溢出）。
+  - SC-AT11：協調者讀 `git diff 48f7661 64a7819 -- apps/web/e2e/`，既有 11 個 e2e 檔只補 `type`；`HomeAccountList.test.tsx`、`DebtHistoryView.test.tsx`、`AccountsPage.test.tsx` 只補假資料欄位，沒有斷言變更。
+- [x] **T6 全套驗證與截圖（Codex）**：`pnpm format:check`（本次檔案）、`lint`、`typecheck`、`test`、build、API e2e、Web e2e；淺深 × 1280／390 共 4 張帳戶頁截圖（含同一機構 2 個銀行帳戶與 1 張信用卡），放 `docs/artifacts/account-types/`（不進版控）。
   - 驗收：各指令的通過數；4 張截圖路徑。
+  - 證據（12-01，與 T5b 同一次 dispatch，見 plan 實作紀錄）：lint、typecheck、build、format:check 通過；shared 161、API 單元 76 suites／1280、Web 單元 142 檔／1352；API e2e 69 suites／863；Web e2e 147。兩個 env 檔 `SELECT current_database()` 都是 `ledger_account_types_test`。截圖在 `docs/artifacts/account-types/final/{light,dark}-{1280,390}.png`。
 - [ ] **T7 協調者驗收與 PR**：讀完整 `git status`、`git diff`；自己重跑 typecheck、lint、單元、隔離測試、API e2e、Web e2e；逐張看截圖；用 pr skill 開 PR；CI 全綠。
   - 驗收：PR 連結、重跑的 commit 與測試數、CI run 編號。
+  - 重跑（12-01，commit `64a7819`）：`pnpm typecheck`、`lint`、`format:check` 通過；shared 161、API 單元 76 suites／1280、Web 單元 142 檔／1352；API e2e 69 suites／863；Web e2e 147（目標 `ledger_account_types_test`，兩套依序執行）。4 張截圖逐張看過，符合 W333 選定版面；手機詞中換行記在 plan「未處理」。
 - [ ] **T8 收尾**：開發者看截圖後 squash merge；plan、todo 移到 `tasks/archive/`；spec 與 `docs/README.md` 改「已完成」；交接檔更新；清 worker、測試資料庫；通知 main API 契約已變更。
   - 驗收：合併 commit、清理清單。
 - [ ] **T9 部署 dev**：取得開發者明確授權、先通知 main 後，清空 `ledger_dev`，依部署手冊從 main 工作區部署。
