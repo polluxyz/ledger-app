@@ -85,26 +85,11 @@
   padding-inline-start: calc(var(--space-md) - 1px);
 }
 
-.details {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  column-gap: var(--space-md);
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
 .name {
   display: block;
   min-width: 0;
+  overflow-wrap: anywhere;
   font-weight: 600;
-}
-
-.meta {
-  display: block;
-  min-width: 0;
-  color: var(--color-text-muted);
-  font-size: var(--text-sm);
 }
 
 .balance {
@@ -172,10 +157,6 @@
 }
 
 @media (max-width: 900px) {
-  .details {
-    display: block;
-  }
-
   .item {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
     padding-inline: var(--space-sm);

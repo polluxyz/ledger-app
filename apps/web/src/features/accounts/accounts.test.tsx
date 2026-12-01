@@ -236,7 +236,10 @@ describe('Accounts page', () => {
     routeFetch({ accounts: [bank, card] });
     const user = userEvent.setup();
     render(<App />);
-    expect(await screen.findByText('末碼 012345')).toBeInTheDocument();
+    const editBank = await screen.findByRole('button', { name: '編輯台新 A' });
+    const bankRow = within(editBank.closest('li')!);
+    expect(bankRow.queryByText(/末碼/)).not.toBeInTheDocument();
+    expect(bankRow.queryByText(/012345/)).not.toBeInTheDocument();
     expect(
       within(screen.getByRole('region', { name: '信用卡' })).queryByText(/末碼/),
     ).not.toBeInTheDocument();

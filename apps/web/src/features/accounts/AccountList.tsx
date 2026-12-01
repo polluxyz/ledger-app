@@ -95,7 +95,7 @@ export function AccountList({ accounts, isLoading, error, onEdit, onRemove }: Ac
   );
 }
 
-/** 單列只顯示目前餘額與適用於該種類的額外資料。 */
+/** 單列只顯示帳戶名稱、目前餘額與操作。 */
 function AccountRow({
   account,
   onEdit,
@@ -104,12 +104,7 @@ function AccountRow({
   const name = account.isTemporary ? '臨時帳戶' : account.name;
   return (
     <li className={`${styles.item} ${account.isTemporary ? styles.temporaryItem : ''}`}>
-      <div className={styles.details}>
-        <span className={styles.name}>{name}</span>
-        {account.type === 'BANK' && account.bankAccountLastDigits && (
-          <span className={styles.meta}>末碼 {account.bankAccountLastDigits}</span>
-        )}
-      </div>
+      <span className={styles.name}>{name}</span>
       <span
         className={`${styles.balance} ${account.balance < 0 ? styles.negative : ''}`}
         aria-label={`${name}餘額`}
