@@ -1,0 +1,20 @@
+/* 固定尺寸的徽章；圖檔保留原色與比例。 */
+.badge {
+  --badge-background: #f2eee5;
+  --badge-text: #1c1914;
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--badge-background);
+  color: var(--badge-text);
+}
+.badge img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}

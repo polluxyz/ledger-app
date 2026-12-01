@@ -48,8 +48,12 @@
 }
 
 .institutionHeading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
   margin: 0;
   padding: var(--space-sm) var(--space-md);
+  padding-inline-start: calc(var(--space-md) - 1px);
   font-size: var(--text-sm);
   color: var(--color-text);
   background: var(--color-fill);
@@ -168,6 +172,7 @@
 
   .institutionHeading {
     padding-inline: var(--space-sm);
+    padding-inline-start: calc(var(--space-sm) - 1px);
   }
 
   .institution .item {

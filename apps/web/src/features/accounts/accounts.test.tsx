@@ -3,6 +3,10 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../../App';
 
+vi.mock('./institution-logos/institution-logo-assets', () => ({
+  institutionLogoAssets: { taishin: '/fake.svg', cathay: '/fake-cathay.svg' },
+}));
+
 /**
  * 帳戶頁的流程測試（SC-14）：從真實的 App 出發，只把 fetch 換成 mock。
  *
@@ -118,6 +122,34 @@ describe('Accounts page', () => {
     bankAccountLastDigits: '012345',
     createdAt: '2026-10-03T00:00:00.000Z',
   };
+
+  it('SC-IL3 and SC-IL4 keep aliases as separate groups, without badges on ungrouped accounts', async () => {
+    routeFetch({
+      accounts: [
+        bank,
+        {
+          ...bank,
+          id: 'bank-b',
+          name: '另一帳戶',
+          institution: '台新銀行',
+          createdAt: '2026-10-04T00:00:00.000Z',
+        },
+        { ...bank, id: 'bank-c', institution: null },
+        cash,
+        { ...cash, id: 'temp', type: null, isTemporary: true },
+      ],
+    });
+    render(<App />);
+    const banks = await screen.findByRole('region', { name: '銀行' });
+    const headings = within(banks).getAllByRole('heading', { level: 4 });
+    expect(headings.map((h) => h.textContent)).toEqual(['台新', '台新銀行']);
+    for (const heading of headings) {
+      expect(within(heading).getByAltText('')).toHaveAttribute('src', '/fake.svg');
+    }
+    expect(screen.getAllByRole('heading', { level: 4 })).toEqual(headings);
+    expect(screen.getAllByAltText('')).toHaveLength(2);
+    expect(screen.getByText('臨時帳戶')).toBeInTheDocument();
+  });
 
   it('SC-AT10 requires a type, exposes only the applicable fields, and submits card days including month end', async () => {
     routeFetch();

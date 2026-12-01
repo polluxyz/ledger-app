@@ -138,7 +138,23 @@ function sharedPrebundleRefreshPlugin(): Plugin {
 /**
  * Vite 設定：開發伺服器、建置，以及 Vitest（測試沿用同一份設定，不必另立檔案）。
  */
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
+  resolve: {
+    alias:
+      mode === 'family'
+        ? [
+            {
+              find: /^\.\/institution-logo-assets$/,
+              replacement: fileURLToPath(
+                new URL(
+                  './src/features/accounts/institution-logos/institution-logo-assets.family.ts',
+                  import.meta.url,
+                ),
+              ),
+            },
+          ]
+        : [],
+  },
   plugins: [react(), cspMetaPlugin(), sharedPrebundleRefreshPlugin()],
   optimizeDeps: {
     /**
@@ -183,4 +199,4 @@ export default defineConfig({
     css: { include: [/global\.css/] },
     setupFiles: ['./src/test/setup.ts'],
   },
-});
+}));

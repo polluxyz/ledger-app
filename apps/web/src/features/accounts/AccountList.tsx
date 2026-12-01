@@ -4,6 +4,7 @@ import { Icon } from '../../components/Icon';
 import { formatMoney } from '../../lib/format';
 import { LineArt } from '../../components/LineArt';
 import { accountTypeLabels } from './account-type-labels';
+import { InstitutionBadge } from './institution-logos/InstitutionBadge';
 import styles from './AccountList.module.css';
 
 interface AccountListProps {
@@ -79,7 +80,10 @@ export function AccountList({ accounts, isLoading, error, onEdit, onRemove }: Ac
                   className={group.institution !== null ? styles.institution : undefined}
                 >
                   {group.institution !== null && (
-                    <h4 className={styles.institutionHeading}>{group.institution}</h4>
+                    <h4 className={styles.institutionHeading}>
+                      <InstitutionBadge institution={group.institution} type={type} />
+                      <span>{group.institution}</span>
+                    </h4>
                   )}
                   <ul className={styles.list}>{group.accounts.map(renderAccount)}</ul>
                 </div>
