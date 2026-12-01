@@ -1,10 +1,11 @@
 # account-types 工作區交接
 
-## 2026-11-30 協調者交接（2q 帳戶種類：已核可，實作中）
+## 2026-12-01 協調者交接（2q 帳戶種類：PR #255 CI 全綠，待開發者看截圖後合併）
 
 ### 現況
 
-- 分支 `feature/account-types`，起點 `d35fc13`。
+- 分支 `feature/account-types`，起點 `d35fc13`。[PR #255](https://github.com/polluxyz/ledger-app/pull/255) 已開；head `df3c97b`（含 main `9d3ea2f` 的 update-branch）CI 3 項全過（run `46544054443`）。本交接 commit 推上後會重跑 CI，合併前確認最新 head 全綠。
+- 沒有執行中的 worker、沒有未讀訊息。最後綁定的 Run 是 `run_e63e285e90f4`（task `task_5627ebd006ec` 已完成，worker 已釋放）。
 - [spec 2q](../specs/phase-2q-account-types.md)、[plan](../../tasks/account-types-plan.md)、[todo](../../tasks/account-types-todo.md) 開發者 11-30 核可（含 schema、API 改動、機構欄位與銀行帳號末碼）。
 - 編號：main 分配決策 443～462、W331～W340、前綴 `SC-AT`。spec 用到決策 443～461、W331～W335、SC-AT1～AT18。下一個可用：決策 462、W336、SC-AT19。
 - 測試資料庫：`ledger_account_types_test`（見 `docs/operations/test-environment.md`）。
@@ -13,7 +14,15 @@
 
 1. T1～T4 已完成（後端 commit `a560537` 與 T4 修正；證據記在 todo）。
 2. T5a 已完成（Codex 交 A、B 兩案截圖）；開發者 12-01 選 A＋修正（spec W333）。
-3. T5b＋T6 已完成（Codex commit `64a7819`）；協調者 T7 重跑全綠。下一步：開 PR、CI 全綠、開發者看截圖後 squash merge（T8）。
+3. T5b＋T6 已完成（Codex commit `64a7819`）；T7 協調者驗收完成：重跑全綠、4 張截圖看過、PR 已開、CI 全綠（證據在 todo T5～T7）。
+4. **待開發者**：看 `docs/artifacts/account-types/final/{light,dark}-{1280,390}.png`（本機、不進版控），同意後才 squash merge。
+5. 合併後做 T8：todo T7 補 PR 與 CI run 編號；plan、todo 移到 `tasks/archive/`；spec 與 `docs/README.md` 改「已完成」；`docs/handoff.md` 索引列更新；清測試資料庫 `ledger_account_types_test`；通知 main「API 契約已變更（`POST /accounts` 必填 `type`）」。歸檔可照 3l 的做法另開收尾 PR。
+6. T9 部署 dev：需開發者另外明確同意清空 `ledger_dev`，並先通知 main；再依部署手冊從 main 工作區部署。
+
+### 未驗證與已知問題
+
+- 手機 390px 帳戶名稱與信用卡日期會在詞中換行（「繳／款日」）。手機版面暫定，記在 plan「未處理」，不擋合併。
+- 部署後的實際畫面尚未驗證（T9 後確認新註冊只有「現金（現金、機構空白）」與臨時帳戶）。
 
 ### 開發者決定紀錄
 
