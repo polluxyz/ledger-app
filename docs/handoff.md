@@ -8,12 +8,12 @@ On takeover read your workspace handoff. Update it and its index row. Merge both
 | [ai-4a](handoff/ai-4a.md)                 | Haiku 已結案。語音待現場驗收。                |
 | [review-specs](handoff/review-specs.md)   | R5 規格已核可，審查區保留未提交計畫。         |
 | [web-unslop](handoff/web-unslop.md)       | 2p 已合併（#252）。手機版面待網頁定案後大改。 |
-| [account-types](handoff/account-types.md) | 2q 已合併並部署 dev。待寫 logo spec。         |
+| [account-types](handoff/account-types.md) | 2r logo spec 草稿待開發者審閱。               |
 
 ## 共用資源與操作限制
 
-- main 分配新編號。下一個決策號 463、W 號 W341。
-- account-types 保留決策 443～462、W331～W340 與驗收前綴 `SC-AT`。
+- main 分配新編號。下一個決策號 473、W 號 W346。
+- account-types 保留決策 443～462、W331～W340 與驗收前綴 `SC-AT`；2r logo 保留決策 463～472、W341～W345 與 `SC-IL`。
 - web-unslop 保留決策 407～442、W307～W330。R5 保留 385～394、W300～W306 與 `SC-BK`。
 - The workspace merging later resolves shared-file conflicts.
 - Before inviting external testers, complete the privacy policy and AI informed consent, and confirm the use case with the model provider. See [新分類規格 §8](specs/phase-4a-ai-new-category.md)。

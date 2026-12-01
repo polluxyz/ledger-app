@@ -1,20 +1,21 @@
 # account-types 工作區交接
 
-## 2026-12-01 協調者交接（2q 已合併並部署 dev；下一個工作是帳戶頁銀行 logo）
+## 2026-12-01 協調者交接（2q 已合併並部署 dev；2r logo spec 草稿待審）
 
 ### 現況
 
 - 2q [PR #255](https://github.com/polluxyz/ledger-app/pull/255) 已 squash merge 為 `544cf3f`；最終 head `5da4c7d` CI 3 項全過（run `46559455450`）。收尾 PR #256 合併為 `f7cb7db`。
 - [spec 2q](../specs/phase-2q-account-types.md) 狀態「已完成」；[plan](../../tasks/archive/account-types-plan.md)、[todo](../../tasks/archive/account-types-todo.md) 已歸檔。T9 部署 dev 已完成（`ledger_dev` 已清空重建，證據見 todo T9）。
-- 開發者在 dev 看過帳戶頁後，要求帳戶頁不顯示信用卡結帳日、繳款日（PR #257，`956c0de`）與銀行末碼（分支 `fix/account-list-hide-bank-digits`：spec `41653e0`，Codex `ctx_d5149e923fb5`（run `run_ddae128eb261`）程式 `f186745`）。兩者都只在表單看得到。
+- 開發者在 dev 看過帳戶頁後，要求帳戶頁不顯示信用卡結帳日、繳款日（PR #257，`956c0de`）與銀行末碼（PR #258，`df422ec`）。兩者都只在表單看得到。
 - 本工作區沒有執行中的 worker。
-- 已通知 main：`POST /accounts` 必填 `type`，並申請 logo 功能編號（`msg_55e11fa76721`，main 終端機還沒讀）。
-- 編號：main 分配決策 443～462、W331～W340、前綴 `SC-AT`。2q 用到決策 443～461、W331～W335、SC-AT1～AT18。剩決策 462、W336～W340；logo 需另外申請。
-- 測試資料庫 `ledger_account_types_test`：PR #257 合併後已刪除；末碼修正的 e2e 又重建，PR 合併後再刪除，保留登記列。
+- main 現在的位址是 `orca_session_id:5472af3a-e8b1-4b4a-b175-d7d0a3ebcd61`。main 以 `msg_90936c85deaf` 分配 logo 編號：決策 463～472、W341～W345、前綴 `SC-IL`（已登記在 `docs/handoff.md`）。
+- 編號：2q 用到決策 443～461、W331～W335、SC-AT1～AT18，剩決策 462、W336～W340。2r spec 草稿用到決策 463～470、W341～W342、SC-IL1～IL9。
+- 測試資料庫 `ledger_account_types_test`：PR #258 合併後已刪除，保留登記列。
+- dev 測試資料（12-01，開發者要求）：經 API 寫進 `ledger_dev`，不進 repo。test@a.com 有銀行、信用卡、電子錢包各數個帳戶，個人帳本 103 筆（09-03～12-01，含 4 筆借貸）；與 test2 共用「家庭」帳本 25 筆含分帳。腳本在本機 `%TEMP%/ledger-seed/`；dev 清空後要重跑。
 
 ### 下一步
 
-1. 帳戶頁銀行 logo（開發者選「做法 2」）：等 main 回覆編號後，從 main 開新分支，在 `docs/specs/` 寫新 spec（修訂 2q 決策 456），再寫 plan、todo 送審。
+1. 等開發者審閱 [2r spec](../specs/phase-2r-institution-logos.md)（分支 `feature/institution-logos`）。核可後寫 plan、todo 送審，再派 Codex 實作與另一個 worker 下載 logo 到主工作區。
 2. logo advisor 兩輪都在 run `run_64a814f4e10d`（dispatch `ctx_17aa92155487`、`ctx_ad402d527a31`、`ctx_8fcbb6cc3af2`、`ctx_af90d6018750`）。結論見下方「開發者決定紀錄」12-01 logo 各條。
 
 ### 未驗證與已知問題
@@ -53,3 +54,4 @@
 - 12-01：W333 修正 worker `ctx_257cc6c1999a`（run `run_ad182489d926`）、logo advisor 4 個 dispatch（run `run_64a814f4e10d`）都已 exited、released。測試資料庫 `ledger_account_types_test` 已刪除。
 - 12-01：隱藏卡片日期 worker `ctx_8ebe632eae72`（run `run_a2ae3ba73c0c`）已釋放，逐字稿已保存。
 - 12-01：隱藏末碼 worker `ctx_d5149e923fb5`（run `run_ddae128eb261`）已釋放，逐字稿已保存。
+- 12-01：測試資料 worker `ctx_c4d714cfe4e8`、`ctx_40a7020fc5a2`（run `run_03776c8469c8`）已釋放。分支 `fix/account-list-hide-bank-digits` 已刪除。

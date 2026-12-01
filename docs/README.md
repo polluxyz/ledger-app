@@ -77,6 +77,7 @@ Do not implement later phases or create files for them early.
 | [`phase-2o-pages-unslop.md`](specs/phase-2o-pages-unslop.md)                       | 2o 登入、註冊、個人資料與統計頁去除冗餘，全站風格一致   | 已完成（#251）     |
 | [`phase-2p-stats-balance-ring.md`](specs/phase-2p-stats-balance-ring.md)           | 2p 統計頁結餘小圓環                                     | 已完成（#252）     |
 | [`phase-2q-account-types.md`](specs/phase-2q-account-types.md)                     | 2q 帳戶種類、機構、銀行帳號末碼與信用卡結帳日、繳款日   | 已完成             |
+| [`phase-2r-institution-logos.md`](specs/phase-2r-institution-logos.md)             | 2r 帳戶頁機構 logo（本機圖檔、文字頭像）                | 草稿               |
 | [`r1-idempotency.md`](specs/r1-idempotency.md)                                     | R1 防重複送出（Idempotency-Key）                        | 已完成（#223）     |
 | [`r6-token-revocation.md`](specs/r6-token-revocation.md)                           | R6 登出讓憑證失效（登入紀錄表）                         | 已完成（#227）     |
 | [`security-baseline.md`](specs/security-baseline.md)                               | 跨階段的安全基準                                        | 長期有效           |
