@@ -1,27 +1,25 @@
 # account-types 工作區交接
 
-## 2026-12-01 協調者交接（2q 帳戶種類：PR #255 CI 全綠，待開發者看截圖後合併）
+## 2026-12-01 協調者交接（2q 已合併；下一個工作是帳戶頁銀行 logo）
 
 ### 現況
 
-- 分支 `feature/account-types`，起點 `d35fc13`。[PR #255](https://github.com/polluxyz/ledger-app/pull/255) 已開；head `df3c97b`（含 main `9d3ea2f` 的 update-branch）CI 3 項全過（run `46544054443`）。本交接 commit 推上後會重跑 CI，合併前確認最新 head 全綠。
-- 沒有執行中的 worker、沒有未讀訊息。最後綁定的 Run 是 `run_e63e285e90f4`（task `task_5627ebd006ec` 已完成，worker 已釋放）。
-- [spec 2q](../specs/phase-2q-account-types.md)、[plan](../../tasks/account-types-plan.md)、[todo](../../tasks/account-types-todo.md) 開發者 11-30 核可（含 schema、API 改動、機構欄位與銀行帳號末碼）。
-- 編號：main 分配決策 443～462、W331～W340、前綴 `SC-AT`。spec 用到決策 443～461、W331～W335、SC-AT1～AT18。下一個可用：決策 462、W336、SC-AT19。
-- 測試資料庫：`ledger_account_types_test`（見 `docs/operations/test-environment.md`）。
+- 2q [PR #255](https://github.com/polluxyz/ledger-app/pull/255) 已 squash merge 為 `544cf3f`；最終 head `5da4c7d` CI 3 項全過（run `46559455450`）。main 工作區已拉到 `544cf3f`。
+- [spec 2q](../specs/phase-2q-account-types.md) 狀態「已完成」；[plan](../../tasks/archive/account-types-plan.md)、[todo](../../tasks/archive/account-types-todo.md) 已歸檔。T9 部署 dev 尚未做。
+- 收尾 PR 分支 `docs/account-types-close-out`。本工作區沒有執行中的 worker；最後綁定的 Run 是 `run_64a814f4e10d`（logo advisor 第 2 輪，dispatch 都已釋放）。
+- 已通知 main：`POST /accounts` 必填 `type`，並申請 logo 功能編號（`msg_55e11fa76721`，main 終端機還沒讀）。
+- 編號：main 分配決策 443～462、W331～W340、前綴 `SC-AT`。2q 用到決策 443～461、W331～W335、SC-AT1～AT18。剩決策 462、W336～W340；logo 需另外申請。
+- 測試資料庫 `ledger_account_types_test` 已刪除；保留登記列，下次跑 e2e 時 `migrate deploy` 會重建。
 
 ### 下一步
 
-1. T1～T4 已完成（後端 commit `a560537` 與 T4 修正；證據記在 todo）。
-2. T5a 已完成（Codex 交 A、B 兩案截圖）；開發者 12-01 選 A＋修正（spec W333）。
-3. T5b＋T6 已完成（Codex commit `64a7819`）；T7 協調者驗收完成：重跑全綠、4 張截圖看過、PR 已開、CI 全綠（證據在 todo T5～T7）。
-4. **待開發者**：看 `docs/artifacts/account-types/final/{light,dark}-{1280,390}.png`（本機、不進版控），同意後才 squash merge。
-5. 合併後做 T8：todo T7 補 PR 與 CI run 編號；plan、todo 移到 `tasks/archive/`；spec 與 `docs/README.md` 改「已完成」；`docs/handoff.md` 索引列更新；清測試資料庫 `ledger_account_types_test`；通知 main「API 契約已變更（`POST /accounts` 必填 `type`）」。歸檔可照 3l 的做法另開收尾 PR。
-6. T9 部署 dev：需開發者另外明確同意清空 `ledger_dev`，並先通知 main；再依部署手冊從 main 工作區部署。
+1. T9 部署 dev：需開發者另外明確同意清空 `ledger_dev`，並先通知 main；再依部署手冊從 main 工作區部署。
+2. 帳戶頁銀行 logo（開發者選「做法 2」）：等 main 回覆編號後，從 main 開新分支，在 `docs/specs/` 寫新 spec（修訂 2q 決策 456），再寫 plan、todo 送審。
+3. logo advisor 兩輪都在 run `run_64a814f4e10d`（dispatch `ctx_17aa92155487`、`ctx_ad402d527a31`、`ctx_8fcbb6cc3af2`、`ctx_af90d6018750`）。結論見下方「開發者決定紀錄」12-01 logo 各條。
 
 ### 未驗證與已知問題
 
-- 手機 390px 帳戶名稱與信用卡日期會在詞中換行（「繳／款日」）。手機版面暫定，記在 plan「未處理」，不擋合併。
+- 手機 390px 帳戶名稱與信用卡日期會在詞中換行（「繳／款日」）。手機版面暫定，記在 plan「未處理」。
 - 部署後的實際畫面尚未驗證（T9 後確認新註冊只有「現金（現金、機構空白）」與臨時帳戶）。
 
 ### 開發者決定紀錄
@@ -35,6 +33,11 @@
 - 11-30：銀行帳戶可選填帳號末 5～6 碼（`bankAccountLastDigits`），只存、只在帳戶頁與表單顯示，不送 AI、不進 log；Web 不設 `maxLength`，超長提示不截斷（決策 460、461）。
 - 12-01：帳戶頁選方案 A（種類卡片），卡內各組 8px 無陰影間隔、有機構的組加中性色左線、未填機構的帳戶不加線（advisor run `run_ac42efec9010` 3 輪一致）。
 - 11-30：dev 資料全是測試資料，部署時可以清空 `ledger_dev`；清空前再問一次並先通知 main。
+- 12-01：看 PR 截圖後要求移除機構組左側縮排（commit `dc33564`，spec W333 已改）；帳戶頁照此版合併。
+- 12-01 logo：選「做法 2」，內建常見銀行與電子錢包 logo 加名稱對照，對不到退回首字頭像；不在執行時向外部抓圖。
+- 12-01 logo：logo 放在機構組標題的名稱左側。Codex advisor 建議放右側以保留 W333 左緣對齊，開發者選左側。
+- 12-01 logo：新增、編輯表單第一版不做 logo 預覽。
+- 12-01 logo：repo 公開，logo 檔不進 git。由 worker 從官網下載到本機被 git 忽略的資料夾，並記下每個檔的來源網址。沒有圖時顯示文字頭像，CI 不需要圖檔。
 
 ### 已清理
 
@@ -45,3 +48,4 @@
 - 11-30：T3 backend worker `ctx_1b0544d1b5e9`（run `run_9456ac414a8b`）已釋放，逐字稿已保存。
 - 12-01：T5a worker `ctx_07be3c632425`（run `run_81aa94e0d55c`）、W333 advisor Codex `ctx_3403bbc00434`／`ctx_72fbf5e5727e`／`ctx_153da2c35dfd`、Gemini `ctx_23d3ca23211c`／`ctx_f62013f7a81e`／`ctx_2c2bd095aa15`（run `run_ac42efec9010`）已釋放（同一終端機的 follow-up，最後一段釋放後終端機已關閉）。
 - 12-01：T5b＋T6 worker `ctx_27460fb71e77`（run `run_e63e285e90f4`）已釋放，逐字稿已保存。
+- 12-01：W333 修正 worker `ctx_257cc6c1999a`（run `run_ad182489d926`）、logo advisor 4 個 dispatch（run `run_64a814f4e10d`）都已 exited、released。測試資料庫 `ledger_account_types_test` 已刪除。

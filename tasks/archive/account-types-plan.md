@@ -1,6 +1,6 @@
 # 2q 帳戶種類、機構、銀行帳號末碼與信用卡結帳日、繳款日：計畫
 
-依據 [spec 2q](../docs/specs/phase-2q-account-types.md)（開發者 2026-11-30 核可）。工作區 `account-types`，分支 `feature/account-types`，一個 PR。
+依據 [spec 2q](../../docs/specs/phase-2q-account-types.md)（開發者 2026-11-30 核可）。工作區 `account-types`，分支 `feature/account-types`，一個 PR。
 
 ## 分工
 
