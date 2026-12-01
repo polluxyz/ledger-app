@@ -3,7 +3,7 @@ import { FormError } from '../../components/FormError';
 import { Icon } from '../../components/Icon';
 import { formatMoney } from '../../lib/format';
 import { LineArt } from '../../components/LineArt';
-import { accountTypeLabels, formatCardDay } from './account-type-labels';
+import { accountTypeLabels } from './account-type-labels';
 import styles from './AccountList.module.css';
 
 interface AccountListProps {
@@ -102,17 +102,6 @@ function AccountRow({
   onRemove,
 }: Pick<AccountListProps, 'onEdit' | 'onRemove'> & { account: Account }) {
   const name = account.isTemporary ? '臨時帳戶' : account.name;
-  const dates = [
-    account.creditCard?.statementDay != null
-      ? `結帳日 ${formatCardDay(account.creditCard.statementDay)}`
-      : null,
-    account.creditCard?.paymentDueDay != null
-      ? `繳款日 ${formatCardDay(account.creditCard.paymentDueDay)}`
-      : null,
-  ]
-    .filter(Boolean)
-    .join(' · ');
-
   return (
     <li className={`${styles.item} ${account.isTemporary ? styles.temporaryItem : ''}`}>
       <div className={styles.details}>
@@ -120,7 +109,6 @@ function AccountRow({
         {account.type === 'BANK' && account.bankAccountLastDigits && (
           <span className={styles.meta}>末碼 {account.bankAccountLastDigits}</span>
         )}
-        {account.type === 'CREDIT_CARD' && dates && <span className={styles.meta}>{dates}</span>}
       </div>
       <span
         className={`${styles.balance} ${account.balance < 0 ? styles.negative : ''}`}

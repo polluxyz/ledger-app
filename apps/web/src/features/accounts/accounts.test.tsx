@@ -290,27 +290,13 @@ describe('Accounts page', () => {
     });
   });
 
-  it('shows only entered card dates, with month end and no orphan separator', async () => {
+  it('hides card dates on the accounts page even when both are set', async () => {
     routeFetch({
-      accounts: [
-        { ...card, name: '單日卡', creditCard: { statementDay: 31, paymentDueDay: null } },
-        {
-          ...card,
-          id: 'card-2',
-          name: '雙日卡',
-          creditCard: { statementDay: 2, paymentDueDay: 15 },
-        },
-        { ...card, id: 'card-3', name: '空白卡' },
-      ],
+      accounts: [{ ...card, creditCard: { statementDay: 2, paymentDueDay: 15 } }],
     });
     render(<App />);
-    expect(await screen.findByText('結帳日 月底', { exact: true })).toBeInTheDocument();
-    expect(screen.getByText('結帳日 2 日 · 繳款日 15 日')).toBeInTheDocument();
-    expect(
-      within(screen.getByRole('button', { name: '編輯空白卡' }).closest('li')!).queryByText(
-        /結帳日|繳款日|·/,
-      ),
-    ).not.toBeInTheDocument();
+    const editButton = await screen.findByRole('button', { name: `編輯${card.name}` });
+    expect(within(editButton.closest('li')!).queryByText(/結帳日|繳款日/)).not.toBeInTheDocument();
   });
 
   it('lists accounts with their balances, negatives marked', async () => {

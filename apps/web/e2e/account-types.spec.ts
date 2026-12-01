@@ -23,7 +23,8 @@ test('SC-AT10 帳戶種類必選，信用卡日期儲存後改銀行清空', asy
   await form.getByLabel('繳款日').selectOption('15');
   await form.getByRole('button', { name: '新增', exact: true }).click();
   await expect(form).toHaveCount(0);
-  await expect(page.getByText('結帳日 月底 · 繳款日 15 日')).toBeVisible();
+  await expect(page.getByRole('region', { name: '信用卡' }).getByText('測試信用卡')).toBeVisible();
+  await expect(page.getByText(/結帳日|繳款日/)).toHaveCount(0);
   let account = (await listAccounts(request, userA.token)).find(
     (value) => value.name === '測試信用卡',
   );

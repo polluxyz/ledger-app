@@ -41,5 +41,6 @@
 - [x] **T8 收尾**：開發者看截圖後 squash merge；plan、todo 移到 `tasks/archive/`；spec 與 `docs/README.md` 改「已完成」；交接檔更新；清 worker、測試資料庫；通知 main API 契約已變更。
   - 驗收：合併 commit、清理清單。
   - 證據（12-01）：PR #255 squash merge 為 `544cf3f`；main 工作區已 `git pull --ff-only` 到 `544cf3f`。`ledger_account_types_test` 已刪除（`pg_database` 查詢為 0）。本工作區所有 dispatch 都是 succeeded、exited、released。已用 `orca orchestration send` 通知 main：`POST /accounts` 必填 `type`，並申請 logo 功能編號（`msg_55e11fa76721`）。歸檔與狀態更新在收尾 PR。
-- [ ] **T9 部署 dev**：取得開發者明確授權、先通知 main 後，清空 `ledger_dev`，依部署手冊從 main 工作區部署。
+- [x] **T9 部署 dev**：取得開發者明確授權、先通知 main 後，清空 `ledger_dev`，依部署手冊從 main 工作區部署。
   - 驗收：授權紀錄；部署後新註冊帳號只有「現金（現金、機構空白）」與臨時帳戶。
+  - 證據（12-01）：開發者回覆「yes，清空 ledger_dev」。清空前以 `pg_dump` 備份到本機（不進版控）。main 工作區 `f7cb7db` 執行 `migrate reset` 後共 32 個 migration、資料表 0 列、Account 有 8 個 CHECK 約束與 5 個新欄位。依開發者要求註冊測試帳號，`GET /accounts` 只回「現金」（`CASH`、機構 null）與臨時帳戶（種類 null）。已通知 main（`msg_9d9277ac2f16`）。
