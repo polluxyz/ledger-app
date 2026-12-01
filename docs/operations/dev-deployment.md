@@ -14,3 +14,5 @@ The developer runs dev in the main workspace (`D:\Projects\ledger-app`, confirme
   4. In `apps/api` run `pnpm build`. Ask the developer to restart API and Vite.
 - Before creating synthetic test data isolate the DB per [測試環境](test-environment.md). If the developer’s port 3000 is idle, temporarily use `PORT=3200 node dist/main` and stop it afterward. Log in once per account to respect the rate limit.
 - For Chinese queries on an approved DB, write SQL to a UTF-8 file and run `psql` with `PGCLIENTENCODING=UTF8` and `-f` to avoid shell encoding errors.
+
+2r：Vite 改用 `pnpm --filter @ledger/web dev:family` 啟動。logo 檔放在主工作區被 git 忽略的 `apps/web/src/features/accounts/institution-logos/local/`，`git pull` 不會動到。

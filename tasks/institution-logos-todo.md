@@ -5,8 +5,9 @@
 - [x] **T0 文件與忽略規則（協調者）**：spec 依「合併前預覽」修改；plan、todo；`docs/README.md` 狀態；`.gitignore` 加 `apps/web/src/features/accounts/institution-logos/local/`；`docs/handoff/account-types.md`、`docs/handoff.md` 索引列。
   - 驗收：本次檔案 `prettier --check` 通過；`git check-ignore` 確認 `local/x.svg` 被忽略。
   - 證據（12-01）：本次檔案 `prettier --check` 通過；`git check-ignore -v` 確認 `local/x.svg`、`local/SOURCES.md` 由 `.gitignore:162` 忽略。
-- [ ] **T1 文件加註與 shared 對照表（worker A）**：spec §5 的 2q 加註與 `docs/operations/dev-deployment.md`；`packages/shared/src/constants/institution-brands.ts`（`INSTITUTION_BRANDS`、`InstitutionBrandCode`、`matchInstitutionBrand`）；§4.2 的 31 個代號與別名；`index.ts` 匯出；受測檔只用 `import type`。
+- [x] **T1 文件加註與 shared 對照表（worker A）**：spec §5 的 2q 加註與 `docs/operations/dev-deployment.md`；`packages/shared/src/constants/institution-brands.ts`（`INSTITUTION_BRANDS`、`InstitutionBrandCode`、`matchInstitutionBrand`）；§4.2 的 31 個代號與別名；`index.ts` 匯出；受測檔只用 `import type`。
   - 驗收：協調者逐列對照 spec §4.2；SC-IL1、SC-IL2 測試通過；`pnpm --filter @ledger/shared build` 成功；shared 全部測試數。
+  - 證據（12-01）：31 個代號；SC-IL1、SC-IL2 新增 40 個測試，shared 共 201 個全通過；shared build、lint、typecheck 通過；2q 的 3 處加註已存在，保留原文；部署文件補上 dev:family 與 logo 存放說明。
 - [ ] **T2 下載 logo（worker B）**：依 §4.2 的 31 個代號，從機構官網或官方品牌頁下載到本工作區 `local/`，逐檔寫 `SOURCES.md`；不執行 git 寫入、不上傳。
   - 驗收：SC-IL7（下載數量、缺少的代號、來源網域逐列核對、SVG 檢查結果）；`git status` 沒有新的未追蹤檔。
 - [ ] **T3 Web 實作與驗證（worker A 接續）**：`institution-logo-assets.ts`（空對照）與 `.family.ts`；`vite.config.ts` 在 `family` mode 換模組；`package.json` 加 `dev:family`；`InstitutionBadge`；`AccountList.tsx` 機構組標題（W341、W342）；元件測試（SC-IL3、SC-IL4）；帳戶頁 e2e 加文字頭像斷言；本機驗 SC-IL5、SC-IL6；全套驗證（SC-IL9）；淺深 × 1280／390 共 4 張沒有 logo 的截圖放 `docs/artifacts/institution-logos/`（不進版控，SC-IL8）。
