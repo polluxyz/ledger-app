@@ -1,26 +1,26 @@
 # account-types 工作區交接
 
-## 2026-12-01 協調者交接（2q 已合併；下一個工作是帳戶頁銀行 logo）
+## 2026-12-01 協調者交接（2q 已合併並部署 dev；下一個工作是帳戶頁銀行 logo）
 
 ### 現況
 
-- 2q [PR #255](https://github.com/polluxyz/ledger-app/pull/255) 已 squash merge 為 `544cf3f`；最終 head `5da4c7d` CI 3 項全過（run `46559455450`）。main 工作區已拉到 `544cf3f`。
-- [spec 2q](../specs/phase-2q-account-types.md) 狀態「已完成」；[plan](../../tasks/archive/account-types-plan.md)、[todo](../../tasks/archive/account-types-todo.md) 已歸檔。T9 部署 dev 尚未做。
-- 收尾 PR 分支 `docs/account-types-close-out`。本工作區沒有執行中的 worker；最後綁定的 Run 是 `run_64a814f4e10d`（logo advisor 第 2 輪，dispatch 都已釋放）。
+- 2q [PR #255](https://github.com/polluxyz/ledger-app/pull/255) 已 squash merge 為 `544cf3f`；最終 head `5da4c7d` CI 3 項全過（run `46559455450`）。收尾 PR #256 合併為 `f7cb7db`。
+- [spec 2q](../specs/phase-2q-account-types.md) 狀態「已完成」；[plan](../../tasks/archive/account-types-plan.md)、[todo](../../tasks/archive/account-types-todo.md) 已歸檔。T9 部署 dev 已完成（`ledger_dev` 已清空重建，證據見 todo T9）。
+- 開發者在 dev 看過帳戶頁後，要求信用卡列不顯示結帳日、繳款日。修正分支 `fix/account-list-hide-card-dates`：spec `c4db10a`，Codex `ctx_8ebe632eae72`（run `run_a2ae3ba73c0c`）程式 `a5c291e`。
+- 本工作區沒有執行中的 worker。
 - 已通知 main：`POST /accounts` 必填 `type`，並申請 logo 功能編號（`msg_55e11fa76721`，main 終端機還沒讀）。
 - 編號：main 分配決策 443～462、W331～W340、前綴 `SC-AT`。2q 用到決策 443～461、W331～W335、SC-AT1～AT18。剩決策 462、W336～W340；logo 需另外申請。
-- 測試資料庫 `ledger_account_types_test` 已刪除；保留登記列，下次跑 e2e 時 `migrate deploy` 會重建。
+- 測試資料庫 `ledger_account_types_test` 由這次修正的 e2e 重建；PR 合併後刪除，保留登記列。
 
 ### 下一步
 
-1. T9 部署 dev：需開發者另外明確同意清空 `ledger_dev`，並先通知 main；再依部署手冊從 main 工作區部署。
-2. 帳戶頁銀行 logo（開發者選「做法 2」）：等 main 回覆編號後，從 main 開新分支，在 `docs/specs/` 寫新 spec（修訂 2q 決策 456），再寫 plan、todo 送審。
-3. logo advisor 兩輪都在 run `run_64a814f4e10d`（dispatch `ctx_17aa92155487`、`ctx_ad402d527a31`、`ctx_8fcbb6cc3af2`、`ctx_af90d6018750`）。結論見下方「開發者決定紀錄」12-01 logo 各條。
+1. 帳戶頁銀行 logo（開發者選「做法 2」）：等 main 回覆編號後，從 main 開新分支，在 `docs/specs/` 寫新 spec（修訂 2q 決策 456），再寫 plan、todo 送審。
+2. logo advisor 兩輪都在 run `run_64a814f4e10d`（dispatch `ctx_17aa92155487`、`ctx_ad402d527a31`、`ctx_8fcbb6cc3af2`、`ctx_af90d6018750`）。結論見下方「開發者決定紀錄」12-01 logo 各條。
 
 ### 未驗證與已知問題
 
-- 手機 390px 帳戶名稱與信用卡日期會在詞中換行（「繳／款日」）。手機版面暫定，記在 plan「未處理」。
-- 部署後的實際畫面尚未驗證（T9 後確認新註冊只有「現金（現金、機構空白）」與臨時帳戶）。
+- 手機 390px 帳戶名稱會在詞中換行（例如「儲蓄／帳戶」）。信用卡日期已不顯示。手機版面暫定，記在 plan「未處理」。
+- 部署後已用 API 確認新註冊只有「現金」與臨時帳戶；開發者已在 dev 看過帳戶頁。
 
 ### 開發者決定紀錄
 
@@ -37,6 +37,7 @@
 - 12-01 logo：選「做法 2」，內建常見銀行與電子錢包 logo 加名稱對照，對不到退回首字頭像；不在執行時向外部抓圖。
 - 12-01 logo：logo 放在機構組標題的名稱左側。Codex advisor 建議放右側以保留 W333 左緣對齊，開發者選左側。
 - 12-01 logo：新增、編輯表單第一版不做 logo 預覽。
+- 12-01：在 dev 看過帳戶頁後，信用卡列不顯示結帳日、繳款日；表單欄位與儲存不變（spec 決策 447、W333、SC-AT11）。
 - 12-01 logo：repo 公開，logo 檔不進 git。由 worker 從官網下載到本機被 git 忽略的資料夾，並記下每個檔的來源網址。沒有圖時顯示文字頭像，CI 不需要圖檔。
 
 ### 已清理
@@ -49,3 +50,4 @@
 - 12-01：T5a worker `ctx_07be3c632425`（run `run_81aa94e0d55c`）、W333 advisor Codex `ctx_3403bbc00434`／`ctx_72fbf5e5727e`／`ctx_153da2c35dfd`、Gemini `ctx_23d3ca23211c`／`ctx_f62013f7a81e`／`ctx_2c2bd095aa15`（run `run_ac42efec9010`）已釋放（同一終端機的 follow-up，最後一段釋放後終端機已關閉）。
 - 12-01：T5b＋T6 worker `ctx_27460fb71e77`（run `run_e63e285e90f4`）已釋放，逐字稿已保存。
 - 12-01：W333 修正 worker `ctx_257cc6c1999a`（run `run_ad182489d926`）、logo advisor 4 個 dispatch（run `run_64a814f4e10d`）都已 exited、released。測試資料庫 `ledger_account_types_test` 已刪除。
+- 12-01：隱藏卡片日期 worker `ctx_8ebe632eae72`（run `run_a2ae3ba73c0c`）已釋放，逐字稿已保存。
