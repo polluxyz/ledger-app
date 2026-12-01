@@ -8,10 +8,15 @@
 - [x] **T1 文件加註與 shared 對照表（worker A）**：spec §5 的 2q 加註與 `docs/operations/dev-deployment.md`；`packages/shared/src/constants/institution-brands.ts`（`INSTITUTION_BRANDS`、`InstitutionBrandCode`、`matchInstitutionBrand`）；§4.2 的 31 個代號與別名；`index.ts` 匯出；受測檔只用 `import type`。
   - 驗收：協調者逐列對照 spec §4.2；SC-IL1、SC-IL2 測試通過；`pnpm --filter @ledger/shared build` 成功；shared 全部測試數。
   - 證據（12-01）：31 個代號；SC-IL1、SC-IL2 新增 40 個測試，shared 共 201 個全通過；shared build、lint、typecheck 通過；2q 的 3 處加註已存在，保留原文；部署文件補上 dev:family 與 logo 存放說明。
-- [ ] **T2 下載 logo（worker B）**：依 §4.2 的 31 個代號，從機構官網或官方品牌頁下載到本工作區 `local/`，逐檔寫 `SOURCES.md`；不執行 git 寫入、不上傳。
+- [x] **T2 下載 logo（worker B）**：依 §4.2 的 31 個代號，從機構官網或官方品牌頁下載到本工作區 `local/`，逐檔寫 `SOURCES.md`；不執行 git 寫入、不上傳。
   - 驗收：SC-IL7（下載數量、缺少的代號、來源網域逐列核對、SVG 檢查結果）；`git status` 沒有新的未追蹤檔。
-- [ ] **T3 Web 實作與驗證（worker A 接續）**：`institution-logo-assets.ts`（空對照）與 `.family.ts`；`vite.config.ts` 在 `family` mode 換模組；`package.json` 加 `dev:family`；`InstitutionBadge`；`AccountList.tsx` 機構組標題（W341、W342）；元件測試（SC-IL3、SC-IL4）；帳戶頁 e2e 加文字頭像斷言；本機驗 SC-IL5、SC-IL6；全套驗證（SC-IL9）；淺深 × 1280／390 共 4 張沒有 logo 的截圖放 `docs/artifacts/institution-logos/`（不進版控，SC-IL8）。
+  - 證據（協調者，2026-12-01）：3 輪後 26/31（14 SVG、12 PNG，PNG 寬度最小 114px）。缺少 esun、bot、chb、ubot、rakutencard，`SOURCES.md` 逐一記錄試過的網址與結果。第 1 輪 jkopay 白色版改用官方紅色版；tcb、tbb 本機只加 `viewBox`；第 2 輪 `fullpay.svg` 實為全支付，第 3 輪原樣改名 `pxpay.svg`，fullpay 改用 pluspay.com.tw 官方品牌頁 PNG。協調者重跑 SVG 檢查：無 `<script`、`<foreignObject`、`javascript:`、事件屬性、外部 `href`、`url(`、`<image`。`git status --short --ignored` 顯示 `local/` 只出現為 `!!`。
+- [x] **T3 Web 實作與驗證（worker A 接續）**：`institution-logo-assets.ts`（空對照）與 `.family.ts`；`vite.config.ts` 在 `family` mode 換模組；`package.json` 加 `dev:family`；`InstitutionBadge`；`AccountList.tsx` 機構組標題（W341、W342）；元件測試（SC-IL3、SC-IL4）；帳戶頁 e2e 加文字頭像斷言；本機驗 SC-IL5、SC-IL6；全套驗證（SC-IL9）；淺深 × 1280／390 共 4 張沒有 logo 的截圖放 `docs/artifacts/institution-logos/`（不進版控，SC-IL8）。
   - 驗收：首頁、表單、記帳下拉選單的既有測試斷言未改；SC-IL5 兩種建置的雜湊比對結果；假圖檔已刪；各指令通過數；兩個 env 檔實際連線的資料庫名稱；4 張截圖路徑。
+  - 證據（12-01，實作 commit `b11a3f8`）：lint、typecheck、format:check、Target 檔案 Prettier、Web build 通過；單元測試 shared 201、API 1280、Web 1357 全通過（新增斷言後帳戶與徽章元件 25/25）；API e2e 863/863，Web e2e 147/147；截圖時暫加電子錢包測試資料，移除暫時資料程式後重跑帳戶頁 e2e 1/1 通過。兩個 env 連線資料庫均為 `ledger_account_types_test`。
+  - SC-IL5：5101 bytes 的 `zz-sc-il5-probe.svg`，SHA-256 `DC0DAF8D476B30760268DFDD5C46D18503737E36C906B5063B667FCD9D848269`；一般建置找不到，family 建置找到同雜湊的 `zz-sc-il5-probe-Bp5JsZrU.svg`。最終一般 `dist/` 逐一比對 26 個真 logo 的 SHA-256 與 JS 內嵌 Base64，命中 0；兩個驗證用建置目錄及假圖檔已刪除。
+  - SC-IL6：`git check-ignore -v` 對 `local/x.svg`、`local/x.png`、`local/SOURCES.md` 均命中 `.gitignore:162`；`git ls-files -- apps/web/src/features/accounts/institution-logos` 只有 5 個程式檔，`.worktreeinclude` 不含 `local/`。
+  - SC-IL8：`docs/artifacts/institution-logos/` 內 `light-1280.png`、`dark-1280.png`、`light-390.png`、`dark-390.png`；逐張檢視確認 5 類所需帳戶完整呈現，沒有真 logo。
 - [ ] **T4 協調者驗收與 PR**：讀完整 `git status`、`git diff`；自己重跑 typecheck、lint、format:check、單元、API e2e、Web e2e；自己再驗 SC-IL5、SC-IL6、SC-IL7；逐張看截圖；用 pr skill 開 PR；CI 全綠。
   - 驗收：PR 連結、重跑的 commit 與測試數、CI run 編號；`git ls-files` 沒有機構 logo 檔。
 - [ ] **T5 開發者預覽與合併**：停掉主工作區 Vite；在本工作區執行 `pnpm --filter @ledger/web dev:family`；看完停掉並重開主工作區 Vite；滿意後 squash merge。
