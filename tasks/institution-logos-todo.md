@@ -22,7 +22,11 @@
   - 本機重跑（協調者，`73cd369`）：lint、typecheck、format:check 通過；shared 201/201、API 1280/1280、Web 1357/1357；API e2e 863/863、Web e2e 147/147；兩個 env 均為 `ledger_account_types_test`。SC-IL5：7682 bytes 假圖檔一般建置 0 命中、family 建置 1 命中；最終一般 `dist/` 對 26 個真 logo 的雜湊與 base64 皆 0 命中；假圖檔已刪。SC-IL6：3 個路徑均命中 `.gitignore:162`，`.worktreeinclude` 無 `local/`，`git ls-files` 無 logo 圖檔。4 張截圖逐張看過：只有文字頭像，徽章左緣與帳戶名稱左緣對齊。
 - [ ] **T5 開發者預覽與合併**：停掉主工作區 Vite；在本工作區執行 `pnpm --filter @ledger/web dev:family`；看完停掉並重開主工作區 Vite；滿意後 squash merge。
   - 驗收：開發者的預覽回饋；合併 commit。
-  - 第 1 次預覽（12-01）：不通過。台新白色 logo 看不見；橫式文字 logo 在 24px 看不清。開發者要圖形標誌（台新紅 S、國泰綠樹）。做法待確認，見交接檔「下一步」。
+  - 第 1 次預覽（12-01）：不通過。台新白色 logo 看不見；橫式文字 logo 在 24px 看不清。開發者要圖形標誌（台新紅 S、國泰綠樹）。spec 已修訂（決策 471、472、W343），改做 T3b、T2b 後第 2 次預覽。
+- [ ] **T3b Web 方形圖示樣式（Codex worker）**：`institution-logo-assets.family.ts` 收 `<代號>.tile.*`，對照值改成「網址＋是否為方形圖示」，兩種都有時取透明圖形；預設模組仍是空對照；`InstitutionBadge` 依決策 470、472 套兩種樣式；CSS 加圓角裁切、透明圖 2px 內距、方形圖示滿版與極淡內描邊（W343）；元件測試補 SC-IL3 的兩種樣式。
+  - 驗收：完整 diff；SC-IL3 新案例；lint、typecheck、format:check、單元測試、Web build、Web e2e 通過；SC-IL5 重驗（`.tile` 假圖檔一般建置 0 命中、family 建置 1 命中）。
+- [ ] **T2b 重抓圖形 logo（同一個 Codex worker，T3b 之後）**：清空 `local/`；依決策 468 的來源順序與決策 471 的取得順序重抓 31 家；台新用 Wikipedia 紅色 S；逐檔寫 `SOURCES.md`（含本機加工、換色的色碼來源）；不執行 git 寫入。
+  - 驗收：SC-IL7（合格數、缺少的代號、每代號最多 1 個檔、SVG 檢查、協調者淺深色實際 24px 逐張看過）。
 - [ ] **T6 搬移 logo（協調者）**：通知 main；主工作區 `git pull --ff-only`；確認規則生效後把 `local/` 整個搬到主工作區。
   - 驗收：主工作區 `git check-ignore` 通過、`git status` 沒有新的未追蹤檔；本工作區不再有 `local/`。
 - [ ] **T7 收尾**：plan、todo 移到 `tasks/archive/`；spec 與 `docs/README.md` 改「已完成」；交接檔更新；清 worker、測試資料庫 `ledger_account_types_test`；收尾 PR。
