@@ -1,6 +1,6 @@
 # account-types 工作區交接
 
-## 2026-12-01 協調者交接（2q 已合併並部署 dev；2r spec 已核可，plan、todo 待審）
+## 2026-12-01 協調者交接（2q 已合併並部署 dev；2r 實作中）
 
 ### 現況
 
@@ -15,7 +15,7 @@
 
 ### 下一步
 
-1. 開發者 12-01 核可 [2r spec](../specs/phase-2r-institution-logos.md)（分支 `feature/institution-logos`）。[plan](../../tasks/institution-logos-plan.md)、[todo](../../tasks/institution-logos-todo.md) 待審閱；核可後從 T0 開始。logo 下載排在 PR 合併後（plan T5）。
+1. 開發者 12-01 核可 spec 與 plan，要求盡量派 worker 實作、協調者驗收、合併前先預覽 logo。進度看 [todo](../../tasks/institution-logos-todo.md)。
 2. logo advisor 兩輪都在 run `run_64a814f4e10d`（dispatch `ctx_17aa92155487`、`ctx_ad402d527a31`、`ctx_8fcbb6cc3af2`、`ctx_af90d6018750`）。結論見下方「開發者決定紀錄」12-01 logo 各條。
 
 ### 未驗證與已知問題
