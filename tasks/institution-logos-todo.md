@@ -19,6 +19,7 @@
   - SC-IL8：`docs/artifacts/institution-logos/` 內 `light-1280.png`、`dark-1280.png`、`light-390.png`、`dark-390.png`；逐張檢視確認 5 類所需帳戶完整呈現，沒有真 logo。
 - [ ] **T4 協調者驗收與 PR**：讀完整 `git status`、`git diff`；自己重跑 typecheck、lint、format:check、單元、API e2e、Web e2e；自己再驗 SC-IL5、SC-IL6、SC-IL7；逐張看截圖；用 pr skill 開 PR；CI 全綠。
   - 驗收：PR 連結、重跑的 commit 與測試數、CI run 編號；`git ls-files` 沒有機構 logo 檔。
+  - 本機重跑（協調者，`73cd369`）：lint、typecheck、format:check 通過；shared 201/201、API 1280/1280、Web 1357/1357；API e2e 863/863、Web e2e 147/147；兩個 env 均為 `ledger_account_types_test`。SC-IL5：7682 bytes 假圖檔一般建置 0 命中、family 建置 1 命中；最終一般 `dist/` 對 26 個真 logo 的雜湊與 base64 皆 0 命中；假圖檔已刪。SC-IL6：3 個路徑均命中 `.gitignore:162`，`.worktreeinclude` 無 `local/`，`git ls-files` 無 logo 圖檔。4 張截圖逐張看過：只有文字頭像，徽章左緣與帳戶名稱左緣對齊。
 - [ ] **T5 開發者預覽與合併**：停掉主工作區 Vite；在本工作區執行 `pnpm --filter @ledger/web dev:family`；看完停掉並重開主工作區 Vite；滿意後 squash merge。
   - 驗收：開發者的預覽回饋；合併 commit。
 - [ ] **T6 搬移 logo（協調者）**：通知 main；主工作區 `git pull --ff-only`；確認規則生效後把 `local/` 整個搬到主工作區。
