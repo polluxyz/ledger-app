@@ -22,6 +22,7 @@
   - 本機重跑（協調者，`73cd369`）：lint、typecheck、format:check 通過；shared 201/201、API 1280/1280、Web 1357/1357；API e2e 863/863、Web e2e 147/147；兩個 env 均為 `ledger_account_types_test`。SC-IL5：7682 bytes 假圖檔一般建置 0 命中、family 建置 1 命中；最終一般 `dist/` 對 26 個真 logo 的雜湊與 base64 皆 0 命中；假圖檔已刪。SC-IL6：3 個路徑均命中 `.gitignore:162`，`.worktreeinclude` 無 `local/`，`git ls-files` 無 logo 圖檔。4 張截圖逐張看過：只有文字頭像，徽章左緣與帳戶名稱左緣對齊。
 - [ ] **T5 開發者預覽與合併**：停掉主工作區 Vite；在本工作區執行 `pnpm --filter @ledger/web dev:family`；看完停掉並重開主工作區 Vite；滿意後 squash merge。
   - 驗收：開發者的預覽回饋；合併 commit。
+  - 第 1 次預覽（12-01）：不通過。台新白色 logo 看不見；橫式文字 logo 在 24px 看不清。開發者要圖形標誌（台新紅 S、國泰綠樹）。做法待確認，見交接檔「下一步」。
 - [ ] **T6 搬移 logo（協調者）**：通知 main；主工作區 `git pull --ff-only`；確認規則生效後把 `local/` 整個搬到主工作區。
   - 驗收：主工作區 `git check-ignore` 通過、`git status` 沒有新的未追蹤檔；本工作區不再有 `local/`。
 - [ ] **T7 收尾**：plan、todo 移到 `tasks/archive/`；spec 與 `docs/README.md` 改「已完成」；交接檔更新；清 worker、測試資料庫 `ledger_account_types_test`；收尾 PR。
