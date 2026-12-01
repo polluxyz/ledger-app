@@ -58,6 +58,7 @@
 - 2026-11-30：T3 發現 Prisma 7 pg adapter 的 CHECK 違反是 `DriverAdapterError`（PostgreSQL 23514）而不是 P2004，service 兩者都轉 409 `VALIDATION_FAILED`。T4 發現預期外的寫入錯誤回 500 但不記 log，改成只記錯誤名稱與 Prisma 代碼，避免末碼進 log。
 - 2026-12-01：T5b（實作 W331～W335）與 T6（全套驗證與截圖）合併成一次 Codex dispatch。截圖要等實作完成，分開派只多一次交接。驗收標準不變，協調者在 T7 自己重跑全部指令。
 - 2026-12-01：e2e 舊呼叫補 `type` 時，AI 相關測試裡名為「信用卡」的帳戶用 `CASH`。AI 目錄不送種類（決策 459 只投影機構），所以不影響這些測試的意圖。
+- 2026-12-01：開發者看 PR 截圖後要求移除機構組左側縮排。Codex `ctx_257cc6c1999a`（run `run_ad182489d926`）commit `dc33564` 只改 `AccountList.module.css` 3 行；spec W333 同步改寫。開發者確認帳戶頁照此版合併。
 
 ## 未處理
 

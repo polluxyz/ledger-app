@@ -35,6 +35,8 @@
 - [ ] **T7 協調者驗收與 PR**：讀完整 `git status`、`git diff`；自己重跑 typecheck、lint、單元、隔離測試、API e2e、Web e2e；逐張看截圖；用 pr skill 開 PR；CI 全綠。
   - 驗收：PR 連結、重跑的 commit 與測試數、CI run 編號。
   - 重跑（12-01，commit `64a7819`）：`pnpm typecheck`、`lint`、`format:check` 通過；shared 161、API 單元 76 suites／1280、Web 單元 142 檔／1352；API e2e 69 suites／863；Web e2e 147（目標 `ledger_account_types_test`，兩套依序執行）。4 張截圖逐張看過，符合 W333 選定版面；手機詞中換行記在 plan「未處理」。
+  - PR 與 CI：[#255](https://github.com/polluxyz/ledger-app/pull/255)；head `4c9c8f3` CI 3 項全過（run `46550640804`、`46550640807`）。
+  - 開發者回饋修正（12-01，commit `dc33564`）：移除機構組左側縮排。Codex 回報 lint、typecheck、format:check 通過；shared 161、API 單元 1280、Web 單元 1352；`account-types.spec.ts` 1/1。協調者看過 diff 與 4 張新截圖，左緣對齊；開發者確認照此版合併。
 - [ ] **T8 收尾**：開發者看截圖後 squash merge；plan、todo 移到 `tasks/archive/`；spec 與 `docs/README.md` 改「已完成」；交接檔更新；清 worker、測試資料庫；通知 main API 契約已變更。
   - 驗收：合併 commit、清理清單。
 - [ ] **T9 部署 dev**：取得開發者明確授權、先通知 main 後，清空 `ledger_dev`，依部署手冊從 main 工作區部署。
