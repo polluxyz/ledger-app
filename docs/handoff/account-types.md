@@ -1,5 +1,32 @@
 # account-types 工作區交接
 
+## 2026-12-02 進行中：AI 帳戶候選＋銀行／信用卡機構必填（spec 未寫）
+
+- 分支 `docs/ai-account-candidates`（從 `3fe603d` 開），目前只有本交接修改。Claude Code 舊 session 逐字稿：`6c6daa28-0530-40e6-b0c0-6edbb16ec9b5`。
+- 下一步：（1）收齊機構必填的 advisor 回覆，分歧交流後向開發者提 Q1～Q5；（2）向 main 申請編號（目前全域下一個是決策 493、W356）；（3）寫一份 spec（暫名 `docs/specs/phase-2t-ai-account-candidates.md`，格式照 2s），加 `tasks/` 的 plan、todo，一起交開發者審；（4）核可後 API／shared 派 Codex `backend`，Web 派 Codex。
+
+### 需求 A：AI 條件不足時讓使用者從候選選帳戶
+
+- 開發者原話：「聽到刷卡但不確定適用哪張，就把所有符合的信用卡跳出來讓使用者選；聽到國泰信用卡，如果有兩張就跳出選擇。」
+- 開發者 12-02 拍板 3 項：（1）先不把帳戶種類送給 AI，真實模型實測不過再問；（2）沒填機構的帳戶不符合機構條件，靠設定機構解決，不用名稱猜；（3）同意改 API：`TransactionDraft` 加 `accountCandidateIds`、`toAccountCandidateIds`。
+- advisor run `run_b871f6e0b19d`（Codex `ctx_42afe5e443e8`→`ctx_07710c8946bf`、Gemini `ctx_067796fc988b`→`ctx_7ce820313b50`，都已 exited、released）交流後定案的設計：
+  - 模型對明確點名的帳戶仍回代號；只給條件時回 `"?"` 加條件欄位：種類列舉（可 null）與機構字串（可 null）。
+  - 後端從本人非臨時帳戶依 `Account.type`、`institutionId` 篩選。機構字串只跟 shared 目錄的標準名稱或別名完全比對，不取搜尋排名第一。只給條件時忽略模型附帶的代號；代號＋條件時代號必須符合條件，否則留空。條件不明或矛盾得 0 個候選，不放寬、不退回預設帳戶。
+  - 提示規則：使用者只說付款方式（刷卡、付現）時一律回 `"?"`＋種類條件，即使某帳戶名稱含該字。真實模型驗收必含反例「台新信用卡＋國泰 Cube，說刷卡 → 兩張都是候選」；失敗就再問開發者是否送種類（會修訂 2q 決策 459、2s 決策 486）。
+  - 契約：兩個欄位必填，沒有候選或已選定時是 `[]`；有候選時對應 ID 為 null；非轉帳的 `toAccountCandidateIds` 為 `[]`；候選只含本次合法清單的真實 ID；補 OpenAPI 回應 DTO；Web 同版上線，手機日後照同一契約。
+  - 邊界：篩完只剩 1 個就自動選定（仍要按 ✓）；0 個顯示「帳戶未提供」；預設帳戶在候選中不優先，預設只用於完全沒提帳戶；轉入端沒提不給預設；轉帳兩端獨立篩選、不互相排除，選單把另一端已選的帳戶停用但不刪，選一端不自動填另一端；「全部確認」照舊略過未選定的草稿。
+  - Web：草稿列在 `button.draft` 外加「選擇帳戶」（轉帳是「轉出帳戶」「轉入帳戶」）按鈕，開 `Dialog` 只列候選帳戶名稱；選定只改 session 狀態（例如 `ai-session.tsx` 的 `updateDraftAccount(key, field, accountId)`），不寫資料庫；忙碌、編輯中、封鎖時停用；ID 經 `useAccounts()` 對名稱，對不到就隱藏；完整表單照舊可用。
+  - 要改：`ai-catalog.ts`（查詢加 `type` 但不送模型）、`ai-wire-format.ts`、`anthropic-output-schema.ts`（避免 `anyOf` 與空 `enum`）、`ai-draft-validation.ts`、`fake-llm.provider.ts` 與各自測試；API e2e `ai-parse`、`ai-parse-isolation`、`ai-haiku-isolation`；shared `types/ai.ts`、`ai.test.ts`；Web `AiDraftList`、`AiDraftSection`、`ai-session`、CSS 與 `AiEntry*.test`、`TransactionForm.test`、`TransactionsPage.ai.test`、`e2e/ai-icon-entry.spec.ts`。
+  - 要加註：4a 決策 242、245、253 與 W210～W212；2q 決策 459、SC-AT16；2s 決策 486、SC-IP8。決策 460、461 不變。
+
+### 需求 B：建立信用卡或銀行帳戶時機構必填
+
+- 開發者 12-02 原話：「如果要創建信用卡或銀行，機構是必填的。」電子錢包／票證沒提，維持選填。
+- dev 現況（12-02 唯讀查 `ledger_dev`）：BANK 5 個中 1 個沒有機構；CREDIT_CARD 3 個全有；STORED_VALUE 3 個中 1 個沒有。
+- advisor 題目：chat-scratch `advisor-institution-required.md`（Q1 必填範圍 A／B／C、Q2 改種類不相容、Q3 清單外機構、Q4 錯誤碼與 OpenAPI、Q5 Web 呈現）。Task `task_d3c955a8777f`（Codex `ctx_8ea1790fd8e3`，已回報）、`task_a885e5067e32`（Gemini `ctx_9912e0619aad`，待回報）。
+- Codex 建議：Q1 選 A（看更新後狀態，舊的缺值帳戶下次編輯要補選；C 的 CHECK 約束等那 1 筆處理後再加）；Q2 原機構相容就保留，不相容且新種類必填就 400，要求同次帶新機構；Q3 首選擴充目錄（照 2s 決策 482 核對官方來源），次選接受限制，不建議通用「其他」；Q4 新錯誤碼 `INSTITUTION_REQUIRED`（400），DTO 仍只驗格式；Q5 標籤標「必填」、`aria-required`，選定才能儲存。要開發者拍板：A／B、是否加 C 與那 1 筆怎麼處理、清單外怎麼辦、新錯誤碼與 API 文件。
+- 用完釋放這兩個 dispatch：`orca orchestration worker-release --dispatch <id> --json`。
+
 ## 2026-12-02 協調者交接（2q、2r、2s 均已完成）
 
 - Codex 接手 Claude Code：舊 session `4b992745-fdc7-4afe-8dd1-b7576b2243dc`；新 session `b3da2659-2cfc-4852-bad4-fd0189a518e6`。開發者確認目前沒有要修改的地方。
