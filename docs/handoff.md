@@ -8,7 +8,7 @@ On takeover read your workspace handoff. Update it and its index row. Merge both
 | [ai-4a](handoff/ai-4a.md)                 | Haiku 已結案。語音待現場驗收。                |
 | [review-specs](handoff/review-specs.md)   | R5 規格已核可，審查區保留未提交計畫。         |
 | [web-unslop](handoff/web-unslop.md)       | 2p 已合併（#252）。手機版面待網頁定案後大改。 |
-| [account-types](handoff/account-types.md) | 2t spec、plan、todo 待開發者審。              |
+| [account-types](handoff/account-types.md) | 2t 已核可，實作中。                           |
 
 ## 共用資源與操作限制
 

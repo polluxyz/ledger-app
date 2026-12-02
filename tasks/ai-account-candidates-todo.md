@@ -2,9 +2,9 @@
 
 依據 [spec 2t](../docs/specs/phase-2t-ai-account-candidates.md) 與 [plan](ai-account-candidates-plan.md)。每項完成後勾選並填驗收證據。
 
-- [ ] **T0 文件（協調者）**：依開發者對 spec §9 的回覆改決策 506、507 與 SC-AC1、SC-AC6；spec 標成已核可並補 §10；`docs/README.md` 狀態；`docs/handoff/account-types.md`、`docs/handoff.md` 索引列；確認兩個 env 檔連 `ledger_account_types_test`；從 `main` 開 `feature/ai-account-candidates`。
+- [x] **T0 文件（協調者）**：依開發者對 spec §9 的回覆改決策 506、507 與 SC-AC1、SC-AC6；spec 標成已核可並補 §10；`docs/README.md` 狀態；`docs/handoff/account-types.md`、`docs/handoff.md` 索引列；確認兩個 env 檔連 `ledger_account_types_test`；從 `main` 開 `feature/ai-account-candidates`。
   - 驗收：本次檔案 `prettier --check` 通過；env 檔實際連線的資料庫名稱（只查名稱）。
-  - 證據：
+  - 證據：本次 5 個文件 `prettier --check` 通過；`apps/api/.env`、`.env.test` 實際連線 `SELECT current_database()` 都是 `ledger_account_types_test`（資料庫 12-03 重建，只查名稱）。§9 第 2 項定案不列；第 1 項延到 T6。分支 `feature/ai-account-candidates`。
 - [ ] **T1 shared（worker A）**：`institutions.ts` 加 `other`、`OTHER_INSTITUTION_ID`、`INSTITUTION_REQUIRED_TYPES`、`isInstitutionRequired`、`matchesInstitutionText`，`searchInstitutions` 讓 `other` 排最後；`types/ai.ts` 加兩個候選欄位；`error-codes.ts` 加 `INSTITUTION_REQUIRED`；受測檔只用 `import type`；shared build。
   - 驗收：SC-AC1 通過；`pnpm --filter @ledger/shared build` 成功；shared 全部測試數；協調者讀完整 diff。
   - 證據：

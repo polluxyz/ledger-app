@@ -1,6 +1,6 @@
 # 2t AI 帳戶候選＋機構必填：計畫
 
-依據 [spec 2t](../docs/specs/phase-2t-ai-account-candidates.md)（待審）。工作區 `account-types`。spec、plan、todo 在分支 `docs/ai-account-candidates` 送審；核可後從 `main` 開 `feature/ai-account-candidates` 實作，一個實作 PR。Web 與 API 同一個 PR、同一次部署（決策 509、510）。
+依據 [spec 2t](../docs/specs/phase-2t-ai-account-candidates.md)（開發者 2026-12-03 核可）。開發者同日核可本計畫。工作區 `account-types`。spec、plan、todo 在分支 `docs/ai-account-candidates` 送審；核可後從 `main` 開 `feature/ai-account-candidates` 實作，一個實作 PR。Web 與 API 同一個 PR、同一次部署（決策 509、510）。
 
 ## 分工
 
@@ -66,4 +66,4 @@
 
 ## 實作紀錄
 
-（範圍內問題與處理寫在這裡。）
+- 12-03 T0：`feature/ai-account-candidates` 從 `docs/ai-account-candidates`（`c21a10d`）開，不是直接從 `main`。`main` 仍在 `3fe603d`，只差送審的 3 個文件 commit；spec 與程式一起提交，`docs/ai-account-candidates` 不另開 PR。

@@ -1,11 +1,11 @@
 # account-types 工作區交接
 
-## 2026-12-02 進行中：2t AI 帳戶候選＋銀行／信用卡機構必填（待審）
+## 2026-12-03 進行中：2t AI 帳戶候選＋銀行／信用卡機構必填（實作中）
 
-- 分支 `docs/ai-account-candidates`（從 `3fe603d` 開）。[spec 2t](../specs/phase-2t-ai-account-candidates.md)、[plan](../../tasks/ai-account-candidates-plan.md)、[todo](../../tasks/ai-account-candidates-todo.md) 已寫好，交開發者審。Claude Code 舊 session 逐字稿：`6c6daa28-0530-40e6-b0c0-6edbb16ec9b5`、`ac7f5a70-e993-47b3-a130-ccae0dd72ed3`。
+- 實作分支 `feature/ai-account-candidates`（從送審分支 `docs/ai-account-candidates` 的 `c21a10d` 開）。[spec 2t](../specs/phase-2t-ai-account-candidates.md)、[plan](../../tasks/ai-account-candidates-plan.md)、[todo](../../tasks/ai-account-candidates-todo.md) 開發者 12-03 核可。Claude Code 舊 session 逐字稿：`6c6daa28-0530-40e6-b0c0-6edbb16ec9b5`、`ac7f5a70-e993-47b3-a130-ccae0dd72ed3`。
 - 編號：main 12-02 分配決策 493～512、W356～W365、`SC-AC`（`msg_b14474a76791`）；spec 用到決策 493～510、W356～W362、SC-AC1～AC14。
-- 待開發者回答 spec §9：（1）「備用帳戶」補哪家機構；（2）電子錢包／票證是否列出「其他」（spec 先寫不列）。
-- 核可後照 todo T0 起執行：API／shared 派 Codex `backend`（worker A）；T3 真實模型驗收通過後，Web 派 Codex（worker B）。
+- spec §9：（2）電子錢包／票證不列「其他」已定案；（1）「備用帳戶」補哪家機構，T6 部署前問開發者。
+- 照 todo 執行：API／shared 派 Codex `backend`（worker A）；T3 真實模型驗收通過後，Web 派 Codex（worker B）。
 - 下方是寫 spec 前的設計紀錄，已全部寫進 spec。
 
 ### 需求 A：AI 條件不足時讓使用者從候選選帳戶

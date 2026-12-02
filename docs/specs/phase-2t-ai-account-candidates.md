@@ -1,6 +1,6 @@
 # Spec：2t — AI 帳戶候選＋銀行／信用卡機構必填
 
-> 狀態：**待審**。計畫見 [`tasks/ai-account-candidates-plan.md`](../../tasks/ai-account-candidates-plan.md)。
+> 狀態：**已核可**（開發者 2026-12-03），實作中。計畫見 [`tasks/ai-account-candidates-plan.md`](../../tasks/ai-account-candidates-plan.md)。
 > 依據：
 >
 > - 需求 A，開發者 2026-12-02：「聽到刷卡但不確定適用哪張，就把所有符合的信用卡跳出來讓使用者選；聽到國泰信用卡，如果有兩張就跳出選擇。」
@@ -60,7 +60,7 @@
 | 504 | **必填由 service 依更新後狀態判斷**：DTO 只驗格式與目錄（照 2s）。`create` 依請求判斷；`update` 在既有的 `SELECT … FOR UPDATE` 鎖列之後，依「更新後的種類＋更新後的機構」判斷。缺機構回 400 `INSTITUTION_REQUIRED`（新錯誤碼）。明確帶了不相容的機構仍回 `INSTITUTION_NOT_ALLOWED`（先判斷）                                                                                                                                                          | 開發者 12-02（4）；兩位 advisor 一致       |
 | 505 | **PATCH 改種類**：（1）改成銀行或信用卡、沒帶 `institutionId`：原機構與新種類相容就保留（含停用但相同的代號，2s 決策 479）；不相容或原本沒有 → 400 `INSTITUTION_REQUIRED`，整筆不寫入，要求同一次帶新機構。（2）改成現金、電子錢包／票證：照 2s 決策 478 自動清空不相容的機構。（3）銀行、信用卡帶 `institutionId: null` → 400 `INSTITUTION_REQUIRED`。修訂 2s 決策 478                                                                               | 開發者 12-02（4）                          |
 | 506 | **資料庫約束**：新 migration 加 CHECK `Account_institution_required`：`type` 是 `BANK` 或 `CREDIT_CARD` 時 `institutionId` 不可為 null。migration 只加約束，不改資料；有違規列時 migration 失敗、不套用。dev 目前唯一違規是 BANK「備用帳戶」（0 筆交易）：部署前由協調者經 dev API 幫它補機構（補哪家由開發者決定，§9），部署前再查違規列為 0。直接用 Prisma 或 API 建銀行、信用卡帳戶的測試要補機構                                                  | 開發者 12-02（1）                          |
-| 507 | **目錄加「其他」**：shared 目錄最後加一筆 `{ id: 'other', code: null, name: '其他' }`，允許種類：銀行、信用卡（電子錢包／票證是否列出見 §9，本 spec 先寫不列）。選單裡永遠排最後，不論搜尋排名；輸入「其他」搜得到。不顯示代碼。修訂 2s 決策 473、474                                                                                                                                                                                                 | 開發者 12-02（2）                          |
+| 507 | **目錄加「其他」**：shared 目錄最後加一筆 `{ id: 'other', code: null, name: '其他' }`，允許種類：銀行、信用卡；電子錢包／票證不列（§9 第 2 項）。選單裡永遠排最後，不論搜尋排名；輸入「其他」搜得到。不顯示代碼。修訂 2s 決策 473、474                                                                                                                                                                                                                | 開發者 12-02（2）                          |
 | 508 | **「其他」的呈現**：API 回應照常帶 `institutionId: "other"`、`institutionName: "其他"`，編輯表單顯示「其他」。帳戶頁不把不同的「其他」帳戶併成一組，排法和未填機構的帳戶相同，不顯示徽章。AI 清單投影不帶「其他」（帳戶只有 `{code, name}`），篩選時機構條件不會對到它；帳戶仍可靠名稱與種類被辨識                                                                                                                                                    | 開發者 12-02（2）                          |
 | 509 | **OpenAPI 與上線**：`institutionId` 的 `description` 寫明「銀行、信用卡必填」，不用 `oneOf`。錯誤碼 `INSTITUTION_REQUIRED` 加進 shared 與 Web 錯誤訊息表（「請選擇機構。」）。Web 與 API 同一個 PR、同一次部署；手機日後照同規則                                                                                                                                                                                                                      | 開發者 12-02（4）                          |
 | 510 | **一個 PR 交付 A 與 B**：B 讓 A 的機構篩選有完整資料，兩者共用 `institutions.ts` 與帳戶測試資料，分開交付要改兩次同樣的檔案。migration 只加約束，風險集中在部署前的違規檢查                                                                                                                                                                                                                                                                           | 協調者                                     |
@@ -180,12 +180,12 @@
 
 ## 7. 成功條件
 
-- **SC-AC1**（決策 495、507）：shared 單元測試：`matchesInstitutionText` 對 `cathay` 帳戶：「國泰」「國泰世華」「 國泰世華銀行 」（前後空白）回 true，「國泰人壽」「國」回 false（不做部分比對）；`richart` 對銀行 `taishin` 帳戶 true、信用卡 `taishin` false；「樂天」對 `rakutenbank`（銀行）與 `rakutencard`（信用卡）都 true；`other` 對「其他」回 false；停用項目照常比對（假目錄）。`searchInstitutions` 銀行、信用卡的空字串結果最後一筆是 `other`，輸入「其」時 `other` 仍排在其他符合項目之後；電子錢包／票證不含 `other`（依 §9 結論調整）。`isInstitutionRequired` 只對 `BANK`、`CREDIT_CARD` 回 true。
+- **SC-AC1**（決策 495、507）：shared 單元測試：`matchesInstitutionText` 對 `cathay` 帳戶：「國泰」「國泰世華」「 國泰世華銀行 」（前後空白）回 true，「國泰人壽」「國」回 false（不做部分比對）；`richart` 對銀行 `taishin` 帳戶 true、信用卡 `taishin` false；「樂天」對 `rakutenbank`（銀行）與 `rakutencard`（信用卡）都 true；`other` 對「其他」回 false；停用項目照常比對（假目錄）。`searchInstitutions` 銀行、信用卡的空字串結果最後一筆是 `other`，輸入「其」時 `other` 仍排在其他符合項目之後；電子錢包／票證不含 `other`。`isInstitutionRequired` 只對 `BANK`、`CREDIT_CARD` 回 true。
 - **SC-AC2**（決策 496、498、499）：API 單元測試逐列驗決策 496 的 5 種情況，轉出、轉入各一組；另驗：篩出 1 個直接選定且候選 `[]`；篩出 0 個留空；現金＋台新得 0 個；種類條件不是 4 種之一得 0 個；預設帳戶在候選中不在第一位時順序不變、也不自動選定；轉入端 `null` 不給預設；兩端可篩出同一帳戶。
 - **SC-AC3**（決策 495、497、502、508）：API 單元測試：候選不含臨時帳戶、他人帳戶、沒有機構的帳戶（機構條件時）、`other` 帳戶（機構條件時）；只有種類條件時 `other` 帳戶照常列入；候選 ID 不重複；支出、收入的 `toAccountCandidateIds` 恆為 `[]`；模型多帶的欄位不出現在回應。
 - **SC-AC4**（決策 494、508）：`ai-catalog.spec.ts`：投影不含種類；`other` 帳戶只有 `{code, name}`；prompt 含決策 500 的付款方式規則。`anthropic-output-schema.spec.ts`：兩個種類欄位是 4 種加 null 的列舉、沒有 `type`；整份 schema 沒有 `anyOf` 與空 `enum`。
 - **SC-AC5**（決策 497）：API e2e（`ai-parse`、`ai-parse-isolation`、`ai-haiku-isolation`）：假模型回「`"?"`＋信用卡」時，回應的 `accountCandidateIds` 正好是本人兩張信用卡，不含共用帳本其他成員的信用卡；每筆草稿都有兩個新欄位；OpenAPI 文件含回應 DTO 的兩個欄位。既有斷言照舊。
-- **SC-AC6**（決策 503、504、505、509）：API e2e：`POST /accounts` 銀行、信用卡不帶機構或帶 null 回 400 `INSTITUTION_REQUIRED`，沒有新增帳戶；電子錢包不帶機構回 201；銀行帶 `other` 回 201，回應 `institutionName: "其他"`；電子錢包帶 `other` 回 400 `INSTITUTION_NOT_ALLOWED`（依 §9 結論調整）；信用卡帶 `post` 仍回 `INSTITUTION_NOT_ALLOWED`。PATCH 逐列：電子錢包（無機構）改銀行回 400、讀回不變；同次帶 `taishin` 成功；銀行（`post`）改信用卡回 400；銀行（`taishin`）改信用卡保留；銀行改電子錢包清空；銀行帶 null 回 400；只改名稱成功。
+- **SC-AC6**（決策 503、504、505、509）：API e2e：`POST /accounts` 銀行、信用卡不帶機構或帶 null 回 400 `INSTITUTION_REQUIRED`，沒有新增帳戶；電子錢包不帶機構回 201；銀行帶 `other` 回 201，回應 `institutionName: "其他"`；電子錢包帶 `other` 回 400 `INSTITUTION_NOT_ALLOWED`；信用卡帶 `post` 仍回 `INSTITUTION_NOT_ALLOWED`。PATCH 逐列：電子錢包（無機構）改銀行回 400、讀回不變；同次帶 `taishin` 成功；銀行（`post`）改信用卡回 400；銀行（`taishin`）改信用卡保留；銀行改電子錢包清空；銀行帶 null 回 400；只改名稱成功。
 - **SC-AC7**（決策 506）：本機驗 migration：暫時資料庫套到前一個 migration，放入 1 個沒有機構的銀行帳戶，套新 migration 失敗且約束不存在；補上機構後再套成功。直接用 SQL 寫入「銀行沒有機構」「信用卡沒有機構」被 CHECK 拒絕；「電子錢包沒有機構」「臨時帳戶」通過。驗完刪除暫時資料庫，證據寫進 PR，不加進 CI。
 - **SC-AC8**（決策 500）：真實模型驗收（協調者，合併前）：用 dev 的模型設定，在暫時埠以暫時資料庫啟動分支 API，以測試帳號只呼叫 parse，不寫交易，驗完刪除暫時資料庫。帳戶：台新信用卡（`taishin`）、國泰 Cube（`cathay`，信用卡）、國泰活存（`cathay`，銀行）、現金。句子與預期：「刷卡 120 午餐」→ 兩張信用卡是候選；「國泰信用卡 300 晚餐」→ 直接選定國泰 Cube；「用國泰付 300」→ 國泰 Cube、國泰活存是候選；「Cube 刷 200」→ 選定國泰 Cube；「付現 50 早餐」→ 選定現金；「從國泰轉 1000 到台新」→ 轉出候選是兩個國泰帳戶，轉入選定台新信用卡。每句跑 3 次，記錄每次結果。反例（第 1 句）任何一次不符就停下來問開發者。結果寫進 plan，不含金鑰。
 - **SC-AC9**（W356～W359、決策 501）：Web 元件測試：有候選時出現「選擇帳戶」，對話框只列候選名稱；點選後草稿顯示該帳戶、✓ 可按，沒有發出任何 API 寫入；轉帳兩端按鈕分開，另一端已選的帳戶停用；對不到名稱的候選不列；忙碌、編輯中、封鎖時按鈕停用；「全部確認」略過未選定的草稿。
@@ -207,11 +207,12 @@
 
 ## 9. 待決
 
-1. **「備用帳戶」補哪家機構**：dev 唯一違規的銀行帳戶，0 筆交易。部署前要補上（決策 506）。可選清單裡任一家銀行或「其他」。
-2. **「其他」是否也列在電子錢包／票證**：本 spec 先寫不列。理由：電子錢包／票證機構選填，清單外直接留空即可，不必有兩種「沒有對應機構」的寫法。若要列出，改決策 507 與 SC-AC1、SC-AC6。
+1. **「備用帳戶」補哪家機構**：dev 唯一違規的銀行帳戶，0 筆交易。T6 部署前問開發者並補上（決策 506）。可選清單裡任一家銀行或「其他」。
+2. **「其他」是否也列在電子錢包／票證**：已定案，不列（開發者 12-03 核可 spec 原寫法）。理由：電子錢包／票證機構選填，清單外直接留空即可，不必有兩種「沒有對應機構」的寫法。
 
 ## 10. 核可紀錄
 
 - 開發者 2026-12-02 提出需求 A、B（原話見開頭）。
 - 需求 A：開發者 12-02 拍板 3 項：（1）先不把帳戶種類送給 AI，真實模型實測不過再問；（2）沒填機構的帳戶不符合機構條件，靠設定機構解決，不用名稱猜；（3）同意改 API。advisor run `run_b871f6e0b19d`（Codex、Gemini）交流後定案決策 494～501 的設計。
 - 需求 B：advisor（Codex `task_d3c955a8777f`、Gemini `task_a885e5067e32`）各自建議；CHECK 時機、清單外機構、必填呈現 3 點分歧交流後仍不一致，交開發者。開發者 12-02 拍板 4 項：（1）這次就加 CHECK，「備用帳戶」部署前補機構；（2）目錄加「其他」；（3）標籤不加標記、`required`＋placeholder「請選擇」、未選停用儲存；（4）同意 API 變更與新錯誤碼。
+- 開發者 2026-12-03 核可 spec、plan、todo。§9 第 2 項照原寫法定案（電子錢包／票證不列「其他」）；第 1 項在 T6 部署前問。
