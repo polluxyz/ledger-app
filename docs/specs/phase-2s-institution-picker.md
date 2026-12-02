@@ -1,13 +1,13 @@
 # Spec：2s — 機構改成選單，可用代碼搜尋
 
-> 狀態：**已核可**（開發者 2026-12-02）。
+> 狀態：**已完成**（開發者 2026-12-02 核可及預覽通過；PR #261 合併為 `a972596`，同日已部署 dev）。計畫見 [`tasks/archive/institution-picker-plan.md`](../../tasks/archive/institution-picker-plan.md)。
 > 依據：
 >
 > - 開發者 2026-12-02 看完 2r 後提出：建立帳戶挑選機構時，要像銀行轉帳一樣，輸入銀行代碼（例如 812）就找到對應的銀行；機構欄改成給選項，不讓使用者自行輸入。
 > - 兩位 advisor（Codex、Gemini）各自建議，協調者整理成 6 個問題。開發者 12-02 逐項回覆（§10）。
 >
 > 前置：2q（[`phase-2q-account-types.md`](phase-2q-account-types.md)）與 2r（[`phase-2r-institution-logos.md`](phase-2r-institution-logos.md)）已合併。本 spec **改 schema 與 API**（開發者 12-02 同意），不加相依套件，不改 CI。
-> 編號：決策 473～488、W346～W352、SC-IP1～SC-IP13（main 2026-12-02 分配決策 473～492、W346～W355、前綴 `SC-IP`）。
+> 編號：決策 473～489、W346～W352、SC-IP1～SC-IP13（main 2026-12-02 分配決策 473～492、W346～W355、前綴 `SC-IP`）。
 
 ## 1. 目標
 
@@ -35,7 +35,7 @@
 | 2q W334：機構欄自由輸入，可點選本人用過的值                   | 取代：改成可搜尋的選單（W346～W350），移除「用過的值」按鈕（W352）                  |
 | 2r 決策 463、465、466：對照表只用來挑 logo，依別名完全比對    | 修訂：對照表擴充成機構目錄（決策 487）；logo 直接依代號挑，不再比對文字（決策 485） |
 | 2r 決策 467：第一波 31 個機構                                 | 擴充成約 55 筆（§4.2）；2r 的 31 個代號全部沿用，本機 logo 檔名不用改               |
-| 2r 決策 468～472：logo 不進 git、建置隔離、圖形標誌、徽章樣式 | 不變                                                                                |
+| 2r 決策 468～472：logo 不進 git、建置隔離、圖形標誌、徽章樣式 | 不變；僅本機指定的 6 個圖檔依決策 489 例外處理                                      |
 | 2r SC-IL4：「台新」與「台新銀行」仍是兩組                     | 取代：同一個代號只有一組（決策 484）                                                |
 
 ## 3. 決策
@@ -58,6 +58,7 @@
 | 486 | **AI 記帳**：`loadAiCatalog` 改查 `institutionId`，`buildAiCatalog` 投影成 `{code, name, institution}` 時，`institution` 放清單的標準名稱，不放內部代號。prompt 的機構歧義規則不變                                                                                                                                                                                                                                                                                        | Gemini advisor；修訂 2q 決策 459 的投影來源                  |
 | 487 | **shared 機構目錄**：`packages/shared/src/constants/institution-brands.ts` 改名為 `institutions.ts`，內容從 2r 的對照表擴充成機構目錄（§4.1）。目錄同時供 API 驗證、Web 選單、帳戶頁、logo 使用，日後手機 app 也能共用。搜尋與排序屬於呈現，放 shared 是為了 Web 與手機一致；機構是否允許、是否停用的判斷由 API 用同一份目錄執行，不信任用戶端。2r 的 `matchInstitutionBrand` 移除                                                                                        | 兩位 advisor 一致                                            |
 | 488 | **Combobox 自己寫**：不加相依套件。用 WAI-ARIA 的 combobox 模式（輸入框 `role="combobox"`、清單 `role="listbox"`、選項 `role="option"`、`aria-activedescendant` 標目前項目）。清單開著時按 Esc 只關清單，不關外層對話框；清單關著時 Esc 照舊關對話框（`Dialog.tsx` 有 Esc 監聽，原生 `<dialog>` 也有 cancel 事件，兩者都要處理）                                                                                                                                          | Gemini advisor                                               |
+| 489 | **本機 logo 補齊**：開發者預覽後要求補齊 55 個機構，並指定彰化銀行、輸出入銀行、三信銀行、中國信託、LINE Pay Money、簡單付的圖案。這 6 個圖檔可例外使用指定的含字樣圖形、舊標誌或白底方形圖示。其餘圖檔照 2r 決策 468～472；不變更徽章樣式、圖檔來源紀錄、建置隔離與文字頭像回退。所有圖檔只保留在主工作區本機。                                                                                                                                                          | 開發者 12-02 指定圖案並確認不再修改                          |
 
 ## 4. 結構影響
 
@@ -307,3 +308,4 @@ export function searchInstitutions(query: string, type: AccountType): Institutio
 - 兩位 advisor（Codex、Gemini）各自建議。一致：存代號、回應附名稱、清單放 shared、不用 Prisma enum、停用代號不刪不重用、AI 送標準名稱。Codex 補充：PATCH 要鎖帳戶列、不相容時清空或回 400、卡片組織不收、純網銀只限銀行、樂天卡 960 不能誤當 008。Gemini 補充：自建 Combobox 與 Esc 處理、390px 裁切、搜尋排序、中華郵政與純網銀不發信用卡。欄位命名兩位不同（Codex `institutionId`、Gemini `institutionCode`），協調者選 `institutionId`（決策 475）。
 - 開發者 2026-12-02 回覆 6 項：（1）本國銀行全收（追問後選定，含輸出入銀行、農業金庫、花旗）；（2）同意清單外留空；（3）可以改存代號、刪舊欄位，API 附標準名稱；（4）同意顯示格式、搜尋方式與依種類過濾；（5）同意轉換規則，「並且把非現存機構的名稱給刪除」；（6）同意合併中的銀行用停用機制、一卡通與 icash 拆成票證與錢包。
 - 開發者 2026-12-02 核可本 spec，並確認「選單的部分應該是搜尋代號跟名稱都可以選擇」。協調者回覆：決策 480 已涵蓋，代碼、名稱、別名都能搜尋，結果都能直接選；沒有代碼的機構只能用名稱或別名搜尋；960、975 這類監理代號不顯示也搜不到。
+- 開發者 2026-12-02 預覽選單後回覆「還不錯」，同意合併，並要求補齊機構 logo。後續指定 6 個圖案，確認目前沒有要修改的地方（決策 489）；驗收結果記在歸檔計畫。

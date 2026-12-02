@@ -1,6 +1,6 @@
 # 2s 機構選單：計畫
 
-依據 [spec 2s](../docs/specs/phase-2s-institution-picker.md)（開發者 2026-12-02 核可）。工作區 `account-types`，分支 `feature/institution-picker`，一個 PR。Web 與 API 同一個 PR、同一次部署（決策 476）。開發者 2026-12-02 核可本計畫。
+依據 [spec 2s](../../docs/specs/phase-2s-institution-picker.md)（開發者 2026-12-02 核可）。工作區 `account-types`，分支 `feature/institution-picker`，一個實作 PR。Web 與 API 同一個 PR、同一次部署（決策 476）。開發者 2026-12-02 核可本計畫；同日完成並歸檔。
 
 ## 分工
 
@@ -19,7 +19,7 @@
 6. T4 worker A：`InstitutionCombobox`、`AccountDialog`、`AccountList`、`InstitutionBadge`、fixture；元件測試與 e2e（SC-IP9～SC-IP11）；全套驗證（SC-IP13）；8 張截圖（SC-IP12）。依賴 T3 驗收（Web 要用 API 的新欄位跑 e2e）。
 7. T5 協調者驗收與 PR：讀完整 diff；自己重跑全套；自己再驗 SC-IP7；逐張看截圖；用 pr skill 開 PR；CI 全綠。依賴 T4。
 8. T6 開發者預覽與合併：先通知 main。協調者停掉主工作區的 dev API 與 Vite，以 `ledger_dev` 為範本建立暫時資料庫 `ledger_account_types_preview`（`CREATE DATABASE … TEMPLATE`，完整複製一份）。在複本唯讀查出所有非空的舊機構值，列出「轉成哪個代號」「會被清空」給開發者看。之後對複本套 migration，在本工作區以 3000、5173 啟動 API（`DATABASE_URL` 指向複本）與 Vite。開發者用自己的測試帳號預覽。看完停掉，重開主工作區的 API 與 Vite。滿意後 squash merge。依賴 T5。
-9. T7 部署 dev：先通知 main。依 [部署手冊](../docs/operations/dev-deployment.md) 在主工作區 `git pull --ff-only`；先用 `pg_dump` 備份 `ledger_dev`；`prisma generate`、`prisma migrate deploy`；重啟 API 與 Vite（`dev:family`）。以 API 抽查轉換結果與 T6 列給開發者的清單一致。刪除 `ledger_account_types_preview`。依賴 T6。
+9. T7 部署 dev：先通知 main。依 [部署手冊](../../docs/operations/dev-deployment.md) 在主工作區 `git pull --ff-only`；先用 `pg_dump` 備份 `ledger_dev`；`prisma generate`、`prisma migrate deploy`；重啟 API 與 Vite（`dev:family`）。以 API 抽查轉換結果與 T6 列給開發者的清單一致。刪除 `ledger_account_types_preview`。依賴 T6。
 10. T8 收尾：plan、todo 移到 `tasks/archive/`；spec 與 `docs/README.md` 改「已完成」；交接檔更新；清 worker、測試資料庫；收尾 PR。依賴 T7。
 
 ## 風險與對策
@@ -79,6 +79,11 @@ T1 由 Codex worker B（`ctx_958cc2249883`）於 2026-12-02 完成，原始檔�
 
 - 2026-12-02：開發者核可 spec 時確認代碼與名稱都能搜尋並選擇；決策 480 已涵蓋，記在 spec §10。
 - 2026-12-02：PR #261 第一次 CI（run `46807312219`）只有 SC-IP12 失敗，1280 深色那一輪 `window.scrollY` 為 7，預期 0。worker A 解析 trace 確認不是選單造成：側欄展開動畫還沒停時就讀了基準值，之後 Playwright 點擊前自動捲動。修正只改測試（`efbeb16`）：每輪先捲回頂端，先做不點擊的試按，等穩定再取基準。原本斷言不放寬，開選單後與按方向鍵後各加一次同樣檢查。
+- 2026-12-02：開發者預覽通過。PR [#261](https://github.com/polluxyz/ledger-app/pull/261) 最終 head `9b2e0a6` 的 CI run `46815454124` 與 CodeQL run `46815454101` 通過，合併為 `a972596`。主工作區已完成 dev 部署，備份、資料轉換核對見 [todo](institution-picker-todo.md) T6、T7。
+- 2026-12-02：開發者要求補齊 30 個缺少的 logo（決策 489）。worker `ctx_cfe76e63164a` 新增 24 個合格圖案，協調者逐張驗收 24px 淺色、深色徽章。原 25 個圖檔雜湊不變。之後依開發者回饋置中 8 個 SVG（`ctx_65a66358991e`）：實測偏移均為 0px，另 26 張透明圖的量測不變。
+- 2026-12-02：開發者指定最後 6 個圖案（`ctx_89cc83ee0189`）：彰化銀行、輸出入銀行、三信銀行、中國信託、LINE Pay Money、簡單付。只對這 6 張放寬圖形標誌、白底方形圖示規則。4 張透明圖形偏移在 0.13px 以內，2 張方形圖示目視滿版，原 49 張圖檔雜湊不變。中國信託細字在 24px 不全清楚，紅球仍可辨認。每張來源與例外記在被忽略的 `SOURCES.md`。開發者確認不再修改。
+- 2026-12-02：接手協調者（Codex）比對 55 個目錄代號與 55 個圖檔，無缺漏與重複。將 56 個檔（含 `SOURCES.md`）複製到主工作區 `local/`，逐檔 SHA-256 相同、全部被 git 忽略。主工作區 Vite family 模組包含 55/55 個圖檔，逐檔 HTTP 200。刪除本工作區的 `local/` 副本，保留內嵌 165 張預覽圖的本機 HTML 對照表。沒有改程式碼、樣式或資料模型。
+- 2026-12-02：收尾分支從 `a972596` 建立，只有文件差異。主工作區合併後 CI run `46818578633`、CodeQL run `46818578602` 通過。接手重跑 shared build、lint、typecheck、format:check，皆成功。`pnpm test` 的 shared 223/223、API 1301/1301 通過；Web 3 個案例在預設並行數下逾時，依既定做法以 `--maxWorkers=4` 重跑全套，1374/1374 通過。兩套 e2e 沿用相同程式碼的 PR #261 與主工作區 CI 證據。
 
 ## 未處理
 
@@ -86,3 +91,4 @@ T1 由 Codex worker B（`ctx_958cc2249883`）於 2026-12-02 完成，原始檔�
 
 - 永豐銀行也發行儲值卡（金管會附表 7），2s 票證只收悠遊卡、一卡通、icash。要收要另開需求。
 - 手機 390px 帳戶名稱在詞中換行（2r 已記錄）；手機版面暫定。
+- T7 轉換結果改以資料庫比對，沒有取得 dev API 回應的機構名稱。接手時使用既有測試憑證登入回 401，未重設帳號或密碼；唯讀確認 migration 已完成、舊欄位不存在、所有非空代號都在目錄內。API 回應的機構名稱已由 SC-IP4、SC-IP6 與完整 API e2e 驗證。沒有待修的產品問題。
