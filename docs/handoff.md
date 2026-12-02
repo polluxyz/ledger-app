@@ -2,18 +2,18 @@
 
 On takeover read your workspace handoff. Update it and its index row. Merge both with the final PR for that work.
 
-| 工作區                                    | 現況與下一步                                   |
-| ----------------------------------------- | ---------------------------------------------- |
-| [main](handoff/main.md)                   | 11-29 補查保留 6 區。下次 12-06。              |
-| [ai-4a](handoff/ai-4a.md)                 | Haiku 已結案。語音待現場驗收。                 |
-| [review-specs](handoff/review-specs.md)   | R5 規格已核可，審查區保留未提交計畫。          |
-| [web-unslop](handoff/web-unslop.md)       | 2p 已合併（#252）。手機版面待網頁定案後大改。  |
-| [account-types](handoff/account-types.md) | AI 帳戶候選＋機構必填：設計已拍板，待寫 spec。 |
+| 工作區                                    | 現況與下一步                                  |
+| ----------------------------------------- | --------------------------------------------- |
+| [main](handoff/main.md)                   | 11-29 補查保留 6 區。下次 12-06。             |
+| [ai-4a](handoff/ai-4a.md)                 | Haiku 已結案。語音待現場驗收。                |
+| [review-specs](handoff/review-specs.md)   | R5 規格已核可，審查區保留未提交計畫。         |
+| [web-unslop](handoff/web-unslop.md)       | 2p 已合併（#252）。手機版面待網頁定案後大改。 |
+| [account-types](handoff/account-types.md) | 2t spec、plan、todo 待開發者審。              |
 
 ## 共用資源與操作限制
 
-- main 分配新編號。下一個決策號 493、W 號 W356。
-- account-types 保留決策 443～462、W331～W340 與驗收前綴 `SC-AT`；2r logo 保留決策 463～472、W341～W345 與 `SC-IL`；2s 機構選單保留決策 473～492、W346～W355 與 `SC-IP`。
+- main 分配新編號。下一個決策號 513、W 號 W366。
+- account-types 保留決策 443～462、W331～W340 與驗收前綴 `SC-AT`；2r logo 保留決策 463～472、W341～W345 與 `SC-IL`；2s 機構選單保留決策 473～492、W346～W355 與 `SC-IP`；2t AI 帳戶候選保留決策 493～512、W356～W365 與 `SC-AC`。
 - web-unslop 保留決策 407～442、W307～W330。R5 保留 385～394、W300～W306 與 `SC-BK`。
 - The workspace merging later resolves shared-file conflicts.
 - Before inviting external testers, complete the privacy policy and AI informed consent, and confirm the use case with the model provider. See [新分類規格 §8](specs/phase-4a-ai-new-category.md)。
