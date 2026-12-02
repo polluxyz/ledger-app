@@ -1,4 +1,5 @@
 import type { Cents } from '../money';
+import type { InstitutionId } from '../constants/institutions';
 
 /**
  * 帳戶種類（2q 決策 443）：固定 4 種，**不設「其他」**——每個帳戶一定是付款或收款的管道。
@@ -8,9 +9,6 @@ import type { Cents } from '../money';
  */
 export const ACCOUNT_TYPES = ['CASH', 'BANK', 'CREDIT_CARD', 'STORED_VALUE'] as const;
 export type AccountType = (typeof ACCOUNT_TYPES)[number];
-
-/** 機構名稱去前後空白後的最大字數（2q 決策 456）。 */
-export const ACCOUNT_INSTITUTION_MAX_LENGTH = 50;
 
 /**
  * 銀行帳號末碼的格式（2q 決策 460）：半形數字 5～6 碼，去前後空白後比對。
@@ -73,10 +71,12 @@ export interface Account {
   /** 帳戶種類（2q 決策 444）。只有臨時帳戶是 null。 */
   type: AccountType | null;
   /**
-   * 機構簡稱，例如「台新」（2q 決策 456）。帳戶頁依它在種類段內分組。
-   * 現金與臨時帳戶一定是 null；其餘 null＝沒填。依完整值比對，不合併別名。
+   * 機構目錄的內部代號，例如 `taishin`（2s 決策 475、484）。帳戶頁依代號分組。
+   * 現金與臨時帳戶一定是 null；其餘 null＝未選。停用的代號仍保留。
    */
-  institution: string | null;
+  institutionId: InstitutionId | null;
+  /** 後端從目錄查出的標準名稱，例如「台新銀行」；未選機構時為 null。 */
+  institutionName: string | null;
   /**
    * 銀行帳號末 5～6 碼（2q 決策 460），只用來讓使用者對照是哪個戶頭。
    * 只有 `BANK` 可以有值，其餘一定是 null。只在帳戶頁與表單顯示，不送 AI。
@@ -96,10 +96,10 @@ export interface CreateAccountRequest {
   /** 必填（2q 決策 444）。 */
   type: AccountType;
   /**
-   * 省略或 null＝沒填。去前後空白後 1～50 字；空字串回 400。
-   * 現金帶非 null 回 400 `INSTITUTION_NOT_ALLOWED`（2q 決策 457）。
+   * 省略或 null＝未選；必須是機構目錄內的代號，不接受自由文字。
+   * 種類不允許或機構已停用時回 400（2s 決策 477、479）。
    */
-  institution?: string | null;
+  institutionId?: InstitutionId | null;
   /**
    * 省略或 null＝沒填。去前後空白後必須符合 `BANK_ACCOUNT_LAST_DIGITS_PATTERN`；空字串、數字型別回 400。
    * 非銀行帶非 null 回 400 `BANK_ACCOUNT_LAST_DIGITS_NOT_ALLOWED`（2q 決策 461）。
@@ -117,8 +117,8 @@ export interface CreateAccountRequest {
  *
  * 改名不影響歷史交易，因為交易存的是 id，不是名稱快照。
  *
- * 跨欄位規則依「更新後的種類」判斷（2q spec §4.3）：改離信用卡時日期在同一次更新清空；
- * 改成現金時機構在同一次更新清空；改離銀行時末碼在同一次更新清空；違反規則時整筆不寫入。
+ * 跨欄位規則依「更新後的種類」判斷（2q spec §4.3、2s 決策 478）：改離信用卡時日期清空；
+ * 改離銀行時末碼清空；原機構不相容且未指定新機構時，在同一次更新清空。違反規則時整筆不寫入。
  *
  * `initialBalance` 刻意不在這裡：它是「開始使用本系統那一刻」的歷史事實，不是設定值。
  * 開放事後修改，等於讓一個數字無聲地改變所有歷史餘額。填錯的補救方式是刪掉帳戶重建
@@ -128,8 +128,11 @@ export interface UpdateAccountRequest {
   name?: string;
   /** 省略＝不改；不接受 null。 */
   type?: AccountType;
-  /** 省略＝不改；null＝清除。 */
-  institution?: string | null;
+  /**
+   * 省略＝保留相容的原機構；null＝清除。明確指定不相容的代號回 400。
+   * 停用的代號僅在與原機構相同時接受（2s 決策 479）。
+   */
+  institutionId?: InstitutionId | null;
   /** 省略＝不改（改離銀行時仍清空）；null＝清除。 */
   bankAccountLastDigits?: string | null;
   /**

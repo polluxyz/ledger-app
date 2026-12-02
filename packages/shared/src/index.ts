@@ -31,4 +31,4 @@ export * from './types/ai';
 export * from './types/statistics';
 export * from './types/home-layout';
 export * from './home-layout';
-export * from './constants/institution-brands';
+export * from './constants/institutions';
