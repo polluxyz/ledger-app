@@ -1,6 +1,6 @@
 # 2r 帳戶頁機構 logo：計畫
 
-依據 [spec 2r](../docs/specs/phase-2r-institution-logos.md)（開發者 2026-12-01 核可）。工作區 `account-types`，分支 `feature/institution-logos`，一個 PR。開發者 12-01 核可本計畫，並要求：盡量由 worker 實作、協調者負責驗收；合併前先預覽有 logo 的畫面。
+依據 [spec 2r](../../docs/specs/phase-2r-institution-logos.md)（開發者 2026-12-01 核可）。工作區 `account-types`，分支 `feature/institution-logos`，一個 PR。開發者 12-01 核可本計畫，並要求：盡量由 worker 實作、協調者負責驗收；合併前先預覽有 logo 的畫面。
 
 ## 分工
 

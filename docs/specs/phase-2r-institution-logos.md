@@ -1,6 +1,6 @@
 # Spec：2r — 帳戶頁機構 logo
 
-> 狀態：**已核可**（開發者 2026-12-01）；同日預覽後修訂決策 468、470，新增決策 471、472 與 W343（§10）。計畫見 [`tasks/institution-logos-plan.md`](../../tasks/institution-logos-plan.md)。
+> 狀態：**已完成**（開發者 2026-12-01 核可；12-02 第 2 次預覽通過，PR #259 合併為 `eaf34d5`）；12-01 第 1 次預覽後修訂決策 468、470，新增決策 471、472 與 W343（§10）。計畫見 [`tasks/archive/institution-logos-plan.md`](../../tasks/archive/institution-logos-plan.md)。
 > 依據：
 >
 > - 開發者 2026-12-01 看 2q 帳戶頁後想在機構旁放銀行 logo，選「做法 2」：內建常見機構的名稱對照，對到就顯示 logo，對不到退回文字頭像（§10）。
