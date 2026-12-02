@@ -62,4 +62,24 @@ describe('CreateAccountDto name', () => {
     expect(dto.bankAccountLastDigits).toBe('012345');
     expect(await validate(dto, options)).toHaveLength(0);
   });
+
+  it.each(['taishin', null, undefined])('accepts institutionId %s', async (institutionId) => {
+    expect(await errors({ name: '銀行', type: 'BANK', institutionId })).toHaveLength(0);
+  });
+
+  it.each(['missing', ' taishin ', 812, '', ['taishin']])(
+    'rejects invalid institutionId %p',
+    async (institutionId) => {
+      expect(await errors({ name: '銀行', type: 'BANK', institutionId })).not.toHaveLength(0);
+    },
+  );
+
+  it('rejects the removed institution field with whitelist validation', async () => {
+    expect(
+      await validate(createDto({ name: '銀行', type: 'BANK', institution: '台新' }), {
+        whitelist: true,
+        forbidNonWhitelisted: true,
+      }),
+    ).not.toHaveLength(0);
+  });
 });

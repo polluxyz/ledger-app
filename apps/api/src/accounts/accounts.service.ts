@@ -6,6 +6,9 @@ import {
   AccountType,
   CreateAccountRequest,
   UpdateAccountRequest,
+  INSTITUTION_IDS,
+  getInstitution,
+  isInstitutionAllowed,
 } from '@ledger/shared';
 import { AppException } from '../common/exceptions/app.exception';
 import { Prisma } from '../generated/prisma/client';
@@ -209,6 +212,7 @@ export class AccountsService {
    */
   async create(userId: string, input: CreateAccountRequest): Promise<Account> {
     this.validateDetails(input.type, input);
+    this.validateInstitutionChange(input.institutionId, null);
     try {
       const account = await this.prisma.account.create({
         data: {
@@ -216,7 +220,7 @@ export class AccountsService {
           name: input.name,
           initialBalance: input.initialBalance ?? 0,
           type: input.type,
-          institution: input.institution ?? null,
+          institutionId: input.institutionId ?? null,
           bankAccountLastDigits: input.bankAccountLastDigits ?? null,
           statementDay: input.creditCard?.statementDay ?? null,
           paymentDueDay: input.creditCard?.paymentDueDay ?? null,
@@ -240,41 +244,50 @@ export class AccountsService {
    * 該欄位，且全域開了 `forbidNonWhitelisted`），到不了這裡。
    */
   async update(userId: string, accountId: string, input: UpdateAccountRequest): Promise<Account> {
-    const owned = await this.getOwned(userId, accountId);
-    this.assertNotTemporary(owned);
-    const type = input.type ?? owned.type;
-    this.validateDetails(type, input);
-
     try {
-      const account = await this.prisma.account.update({
-        where: { id: accountId, userId },
-        data: {
-          ...(input.name !== undefined ? { name: input.name } : {}),
-          ...(input.type !== undefined ? { type: input.type } : {}),
-          ...(input.type === 'CASH'
-            ? { institution: null }
-            : input.institution !== undefined
-              ? { institution: input.institution }
-              : {}),
-          ...(input.type !== undefined && type !== 'BANK'
-            ? { bankAccountLastDigits: null }
-            : input.bankAccountLastDigits !== undefined
-              ? { bankAccountLastDigits: input.bankAccountLastDigits }
-              : {}),
-          ...(input.creditCard === null || (input.type !== undefined && type !== 'CREDIT_CARD')
-            ? { statementDay: null, paymentDueDay: null }
-            : {
-                ...(input.creditCard?.statementDay !== undefined
-                  ? { statementDay: input.creditCard.statementDay }
-                  : {}),
-                ...(input.creditCard?.paymentDueDay !== undefined
-                  ? { paymentDueDay: input.creditCard.paymentDueDay }
-                  : {}),
-              }),
-        },
+      return await this.prisma.$transaction(async (tx) => {
+        // 先鎖帳戶列再判斷相容性，避免兩個 PATCH 用舊種類或舊機構各自寫入。
+        await tx.$queryRaw`
+          SELECT id FROM "Account" WHERE id = ${accountId} AND "userId" = ${userId} FOR UPDATE
+        `;
+        const owned = await this.getOwned(userId, accountId, tx);
+        this.assertNotTemporary(owned);
+        const type = input.type ?? owned.type;
+        this.validateDetails(type, input);
+        this.validateInstitutionChange(input.institutionId, owned.institutionId);
+        const institutionId =
+          input.institutionId !== undefined
+            ? input.institutionId
+            : owned.institutionId !== null && !isInstitutionAllowed(owned.institutionId, type)
+              ? null
+              : owned.institutionId;
+
+        const account = await tx.account.update({
+          where: { id: accountId, userId },
+          data: {
+            ...(input.name !== undefined ? { name: input.name } : {}),
+            ...(input.type !== undefined ? { type: input.type } : {}),
+            ...(institutionId !== owned.institutionId ? { institutionId } : {}),
+            ...(input.type !== undefined && type !== 'BANK'
+              ? { bankAccountLastDigits: null }
+              : input.bankAccountLastDigits !== undefined
+                ? { bankAccountLastDigits: input.bankAccountLastDigits }
+                : {}),
+            ...(input.creditCard === null || (input.type !== undefined && type !== 'CREDIT_CARD')
+              ? { statementDay: null, paymentDueDay: null }
+              : {
+                  ...(input.creditCard?.statementDay !== undefined
+                    ? { statementDay: input.creditCard.statementDay }
+                    : {}),
+                  ...(input.creditCard?.paymentDueDay !== undefined
+                    ? { paymentDueDay: input.creditCard.paymentDueDay }
+                    : {}),
+                }),
+          },
+        });
+        const { balances, used } = await this.calculateBalances([account], tx);
+        return this.toAccount(account, balances.get(account.id) ?? 0, used.has(account.id));
       });
-      const { balances, used } = await this.calculateBalances([account]);
-      return this.toAccount(account, balances.get(account.id) ?? 0, used.has(account.id));
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         throw this.nameTaken();
@@ -356,7 +369,7 @@ export class AccountsService {
         'Credit card details are not allowed.',
       );
     }
-    if (type === 'CASH' && input.institution != null) {
+    if (input.institutionId != null && !isInstitutionAllowed(input.institutionId, type)) {
       throw new AppException(
         HttpStatus.BAD_REQUEST,
         ErrorCode.INSTITUTION_NOT_ALLOWED,
@@ -368,6 +381,17 @@ export class AccountsService {
         HttpStatus.BAD_REQUEST,
         ErrorCode.BANK_ACCOUNT_LAST_DIGITS_NOT_ALLOWED,
         'Bank account last digits are not allowed.',
+      );
+    }
+  }
+
+  /** 停用機構僅能保留，不能新建或換成另一個停用代號。 */
+  private validateInstitutionChange(next: string | null | undefined, current: string | null): void {
+    if (next != null && next !== current && getInstitution(next)?.retired) {
+      throw new AppException(
+        HttpStatus.BAD_REQUEST,
+        ErrorCode.INSTITUTION_RETIRED,
+        'Institution has been retired.',
       );
     }
   }
@@ -415,6 +439,7 @@ export class AccountsService {
     balance: number,
     hasTransactions: boolean,
   ): Account {
+    const institutionId = INSTITUTION_IDS.find((id) => id === account.institutionId) ?? null;
     return {
       id: account.id,
       name: account.name,
@@ -423,7 +448,9 @@ export class AccountsService {
       isTemporary: account.isTemporary,
       hasTransactions,
       type: account.type,
-      institution: account.institution,
+      institutionId,
+      institutionName:
+        institutionId === null ? null : (getInstitution(institutionId)?.name ?? null),
       bankAccountLastDigits: account.bankAccountLastDigits,
       creditCard:
         account.type === 'CREDIT_CARD'
