@@ -1,6 +1,6 @@
 # 2s 機構選單：計畫
 
-依據 [spec 2s](../docs/specs/phase-2s-institution-picker.md)（開發者 2026-12-02 核可）。工作區 `account-types`，分支 `feature/institution-picker`，一個 PR。Web 與 API 同一個 PR、同一次部署（決策 476）。
+依據 [spec 2s](../docs/specs/phase-2s-institution-picker.md)（開發者 2026-12-02 核可）。工作區 `account-types`，分支 `feature/institution-picker`，一個 PR。Web 與 API 同一個 PR、同一次部署（決策 476）。開發者 2026-12-02 核可本計畫。
 
 ## 分工
 

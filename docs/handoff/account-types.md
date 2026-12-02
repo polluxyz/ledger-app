@@ -14,13 +14,13 @@
 - 編號：2q 用到決策 443～461、W331～W335、SC-AT1～AT18，剩決策 462、W336～W340。2r 用到決策 463～472、W341～W343、SC-IL1～IL9，剩 W344～W345。
 - dev 測試資料（12-01，開發者要求）：經 API 寫進 `ledger_dev`，不進 repo。test@a.com 有銀行、信用卡、電子錢包各數個帳戶，個人帳本 103 筆（09-03～12-01，含 4 筆借貸）；與 test2 共用「家庭」帳本 25 筆含分帳。腳本在本機 `%TEMP%/ledger-seed/`；dev 清空後要重跑。
 
-### 2s 機構選單（spec 已核可，plan 待核可）
+### 2s 機構選單（spec、plan 已核可，實作中）
 
 - 需求：建立帳戶挑選機構時，要像銀行轉帳一樣，輸入銀行代碼（例如 812）就找到對應銀行；機構欄只能從清單選。
 - [spec 2s](../specs/phase-2s-institution-picker.md) 在分支 `feature/institution-picker`。改 schema 與 API（開發者 12-02 同意）：存 `institutionId`、回應附 `institutionName`、舊文字欄位轉換後刪除。
 - 編號：main 12-02 分配決策 473～492、W346～W355、`SC-IP`（`msg_795a8ba1eba4`）；spec 用到決策 473～488、W346～W352、SC-IP1～IP13。
 - 開發者 12-02 核可 spec，並確認代碼與名稱都能搜尋、選擇（決策 480 已涵蓋）。
-- [plan](../../tasks/institution-picker-plan.md)、[todo](../../tasks/institution-picker-todo.md) 待開發者核可。核可後派 Codex worker A（T2～T4）與 worker B（T1 官方來源核對）。
+- [plan](../../tasks/institution-picker-plan.md)、[todo](../../tasks/institution-picker-todo.md) 開發者 12-02 核可。派 Codex worker A（T2～T4）與 worker B（T1 官方來源核對）。
 - 預覽用 `ledger_dev` 的複本 `ledger_account_types_preview`，合併後才從主工作區正式部署；兩者都先通知 main。
 
 ### 未驗證與已知問題
