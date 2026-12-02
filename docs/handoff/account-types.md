@@ -3,7 +3,7 @@
 ## 2026-12-02 進行中：AI 帳戶候選＋銀行／信用卡機構必填（spec 未寫）
 
 - 分支 `docs/ai-account-candidates`（從 `3fe603d` 開），目前只有本交接修改。Claude Code 舊 session 逐字稿：`6c6daa28-0530-40e6-b0c0-6edbb16ec9b5`。
-- 下一步：（1）收齊機構必填的 advisor 回覆，分歧交流後向開發者提 Q1～Q5；（2）向 main 申請編號（目前全域下一個是決策 493、W356）；（3）寫一份 spec（暫名 `docs/specs/phase-2t-ai-account-candidates.md`，格式照 2s），加 `tasks/` 的 plan、todo，一起交開發者審；（4）核可後 API／shared 派 Codex `backend`，Web 派 Codex。
+- 需求 A、B 的設計都已由開發者拍板，沒有執行中的 advisor。下一步：（1）問開發者「備用帳戶」要補哪家機構（可在 spec 審查時一起問）；（2）向 main 申請編號（目前全域下一個是決策 493、W356）；（3）寫一份 spec（暫名 `docs/specs/phase-2t-ai-account-candidates.md`，格式照 2s），加 `tasks/` 的 plan、todo，一起交開發者審；（4）核可後 API／shared 派 Codex `backend`，Web 派 Codex。
 
 ### 需求 A：AI 條件不足時讓使用者從候選選帳戶
 
@@ -23,9 +23,17 @@
 
 - 開發者 12-02 原話：「如果要創建信用卡或銀行，機構是必填的。」電子錢包／票證沒提，維持選填。
 - dev 現況（12-02 唯讀查 `ledger_dev`）：BANK 5 個中 1 個沒有機構；CREDIT_CARD 3 個全有；STORED_VALUE 3 個中 1 個沒有。
-- advisor 題目：chat-scratch `advisor-institution-required.md`（Q1 必填範圍 A／B／C、Q2 改種類不相容、Q3 清單外機構、Q4 錯誤碼與 OpenAPI、Q5 Web 呈現）。Task `task_d3c955a8777f`（Codex `ctx_8ea1790fd8e3`，已回報）、`task_a885e5067e32`（Gemini `ctx_9912e0619aad`，待回報）。
+- advisor 題目：chat-scratch `advisor-institution-required.md`（Q1 必填範圍 A／B／C、Q2 改種類不相容、Q3 清單外機構、Q4 錯誤碼與 OpenAPI、Q5 Web 呈現）。Task `task_d3c955a8777f`（Codex `ctx_8ea1790fd8e3`，已回報）、`task_a885e5067e32`（Gemini `ctx_9912e0619aad`，已回報）。
 - Codex 建議：Q1 選 A（看更新後狀態，舊的缺值帳戶下次編輯要補選；C 的 CHECK 約束等那 1 筆處理後再加）；Q2 原機構相容就保留，不相容且新種類必填就 400，要求同次帶新機構；Q3 首選擴充目錄（照 2s 決策 482 核對官方來源），次選接受限制，不建議通用「其他」；Q4 新錯誤碼 `INSTITUTION_REQUIRED`（400），DTO 仍只驗格式；Q5 標籤標「必填」、`aria-required`，選定才能儲存。要開發者拍板：A／B、是否加 C 與那 1 筆怎麼處理、清單外怎麼辦、新錯誤碼與 API 文件。
-- 用完釋放這兩個 dispatch：`orca orchestration worker-release --dispatch <id> --json`。
+- Gemini 建議：Q1 選 C（這次就加 CHECK，先處理那 1 筆；7 支直接用 Prisma 建帳戶的測試要補機構）；Q2、Q4 與 Codex 一致（Q4 不用 `oneOf`，在 `description` 寫條件必填）；Q3 接受限制，需要時加單一哨兵值 `other`（排最後、帳戶頁不併組、不送 AI），不收約 300 家農漁會；指出 2q 決策 449「先買後付 → 信用卡」的業者也不在目錄；Q5 標籤不加標記，輸入框 `required`＋placeholder「請選擇」，未選停用儲存，`error-messages.ts` 加「請選擇機構。」。
+- 分歧 3 點（CHECK 時機、清單外機構、必填呈現）已送交流：Codex follow-up `ctx_796e04fd7877`、Gemini follow-up `ctx_b5f8c06c248c`，題目在 chat-scratch `exchange2-to-*.md`。
+- 第 2 輪兩位互換立場（Codex 改成 C、`other`、不加標記；Gemini 改成先 A、接受限制、加星號），沒有新證據，保留分歧交開發者。advisor 全部已釋放（`ctx_796e04fd7877`、`ctx_b5f8c06c248c` 回報 released，終端機已關）。
+- **開發者 12-02 拍板 4 項**：
+  1. 資料庫 CHECK 約束這次一起加（`BANK`／`CREDIT_CARD` 的 `institutionId` 不可為 null）。dev 唯一違規的是 BANK「備用帳戶」（0 筆交易）：部署前由協調者在 dev 幫它補機構，**補哪家要先問開發者**；部署前確認違規 0 筆。7 支直接用 Prisma 建帳戶的測試要補機構。
+  2. 清單外機構：目錄加一個「其他」項目（代號例如 `other`）。排在最後；帳戶頁不把不同「其他」帳戶併成同一組；不送 AI 當機構（AI 篩選時機構條件不會對到它，帳戶仍可靠名稱與種類被辨識）；銀行、信用卡可選（照顧 2q 決策 449 的先買後付）；電子錢包／票證是否列出待 spec 定。修訂 2s 決策 473、474。
+  3. Web 必填呈現：標籤不加標記；輸入框 `required`、`aria-required`、placeholder「請選擇」；銀行、信用卡未選時停用新增／儲存；`error-messages.ts` 加 `INSTITUTION_REQUIRED: '請選擇機構。'`。
+  4. 同意 API 變更：改成銀行／信用卡且原機構不相容時，同次沒帶新機構回 400（修訂 2s 決策 478；改成現金、電子錢包仍自動清空）；新錯誤碼 `INSTITUTION_REQUIRED`（400，service 在 create、update 依更新後狀態判斷）；OpenAPI 在 `description` 寫條件必填，不用 `oneOf`；Web 與 API 同版上線，手機日後照同規則。
+- 兩位一致、照此寫 spec：DTO 只驗格式與目錄；必填由 service 在 `SELECT … FOR UPDATE` 鎖列後依更新後狀態判斷；原機構與新種類相容就保留（含停用但相同的代號，決策 479）。
 
 ## 2026-12-02 協調者交接（2q、2r、2s 均已完成）
 
