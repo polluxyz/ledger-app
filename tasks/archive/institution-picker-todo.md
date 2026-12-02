@@ -1,6 +1,6 @@
 # 2s 機構選單：todo
 
-依據 [spec 2s](../docs/specs/phase-2s-institution-picker.md) 與 [plan](institution-picker-plan.md)。每項完成後勾選並填驗收證據。
+依據 [spec 2s](../../docs/specs/phase-2s-institution-picker.md) 與 [plan](institution-picker-plan.md)。每項完成後勾選並填驗收證據。
 
 - [x] **T0 文件（協調者）**：spec 標成已核可並補 §10；plan、todo；`docs/README.md` 狀態；`docs/handoff/account-types.md`、`docs/handoff.md` 索引列。確認兩個 env 檔連 `ledger_account_types_test`。
   - 驗收：本次檔案 `prettier --check` 通過；env 檔實際連線的資料庫名稱。
@@ -20,12 +20,12 @@
 - [x] **T5 協調者驗收與 PR**：讀完整 `git status`、`git diff`；自己重跑 typecheck、lint、format:check、單元、build、API e2e、Web e2e；自己再驗 SC-IP7；逐張看截圖；用 pr skill 開 PR；CI 全綠。
   - 驗收：PR 連結、重跑的 commit 與測試數、CI run 編號；`git ls-files` 沒有 logo 圖檔與截圖。
   - 證據：協調者在 `f38bfc6` 重跑，9 個指令結束碼都是 0：lint、typecheck、format:check、build；shared 223/223、API 單元 1301/1301（76 套件）、Web 單元 1374/1374（144 檔，`--maxWorkers=4`）、API e2e 875/875（69 套件）、Web e2e 149/149。協調者自己在 `ledger_account_types_mig2` 重驗 SC-IP7：21 個帳戶逐列轉換符合 spec（含 `812`→NULL、`愛金卡股份有限公司`→NULL），其他欄位不變，`institution` 欄已刪除，驗完刪除資料庫（`pg_database` 0 列）。spec §5 對 2q、2r 的註記齊全。`git ls-files` 沒有 png、jpg、svg、webp、gif、ico，`docs/artifacts/` 沒有追蹤的檔案。[PR #261](https://github.com/polluxyz/ledger-app/pull/261)：第一次 CI（run `46807312219`）SC-IP12 因量測時機失敗，worker A 只修測試（`efbeb16`，見 plan「實作紀錄」）；`efbeb16` 的 CI run `46812415998` 全部通過，CodeQL run `46812416004` 通過。
-- [ ] **T6 開發者預覽與合併**：通知 main；停主工作區 API 與 Vite；建立 `ledger_dev` 的複本 `ledger_account_types_preview`；在複本列出舊機構值的轉換結果給開發者看；對複本套 migration；本工作區以 3000、5173 啟動 API 與 Vite；開發者預覽；停掉並重開主工作區；滿意後 squash merge。
+- [x] **T6 開發者預覽與合併**：通知 main；停主工作區 API 與 Vite；建立 `ledger_dev` 的複本 `ledger_account_types_preview`；在複本列出舊機構值的轉換結果給開發者看；對複本套 migration；本工作區以 3000、5173 啟動 API 與 Vite；開發者預覽；停掉並重開主工作區；滿意後 squash merge。
   - 驗收：轉換清單與開發者的同意；預覽 API 實際連線的資料庫名稱；開發者的預覽回饋；合併 commit。
-  - 證據：
-- [ ] **T7 部署 dev（協調者，主工作區）**：通知 main；`git pull --ff-only`；`pg_dump` 備份 `ledger_dev`；`prisma generate`、`prisma migrate deploy`；重啟 API 與 Vite（`dev:family`）；抽查轉換結果；刪除 `ledger_account_types_preview`。
+  - 證據（12-02，前協調者交接紀錄）：開發者同意舊機構值轉換清單，API 實際連 `ledger_account_types_preview`；複本 migration 成功，預覽網頁 HTTP 200。開發者回覆「還不錯」，同意合併；另要求補 logo。主工作區通知 `msg_1fabf6105492`、`msg_c056a9236e9d`。PR #261 最終 head `9b2e0a6` 的 CI run `46815454124`、CodeQL run `46815454101` 全過，squash merge 為 `a972596`。
+- [x] **T7 部署 dev（協調者，主工作區）**：通知 main；`git pull --ff-only`；`pg_dump` 備份 `ledger_dev`；`prisma generate`、`prisma migrate deploy`；重啟 API 與 Vite（`dev:family`）；抽查轉換結果；刪除 `ledger_account_types_preview`。
   - 驗收：備份檔位置；`migrate deploy` 輸出；API 抽查結果與 T6 清單一致；複本已刪除（`pg_database` 查詢 0 列）；主工作區 `git status` 空白。
-  - 證據：
-- [ ] **T8 收尾**：plan、todo 移到 `tasks/archive/`；spec 與 `docs/README.md` 改「已完成」；交接檔更新；清 worker、測試資料庫 `ledger_account_types_test`；收尾 PR。
+  - 證據（12-02，前協調者回報 main `msg_d8f15e236d95`）：主工作區在 `a972596`；備份 `C:\Users\Administrator\ledger-backups\ledger_dev-before-2s-20261202-133901.dump`（接手時確認檔案存在，123018 bytes）；`20261203090000_institution_picker` 成功套用。依帳戶種類與機構代號比對 dev 與預覽複本一致（複本另有 5 個預覽新增帳戶），API、Vite 已重啟，實際 API 連 `ledger_dev`，預覽複本已刪除。偏差：前協調者未登入 API 核對機構名稱；接手時測試登入回 401，未重設憑證。唯讀核對 `ledger_dev` 的 migration 成功紀錄 1 筆、舊欄位 0、非空機構代號 8 筆且不明代號 0；Web HTTP 200，主工作區 git 無修改。API 回應名稱由 SC-IP4、SC-IP6 與全套 API e2e 驗證。
+- [x] **T8 收尾**：plan、todo 移到 `tasks/archive/`；spec 與 `docs/README.md` 改「已完成」；交接檔更新；清 worker、測試資料庫 `ledger_account_types_test`；收尾 PR。
   - 驗收：收尾 PR 連結；清理清單。
-  - 證據：
+  - 證據（12-02，接手協調者）：55 個機構的 logo 皆已補齊；56/56 個本機檔案複製至主工作區並比對 SHA-256，全部被 git 忽略；family 模組 55/55 個圖檔，逐檔 HTTP 200。本工作區的 `local/` 副本已移除；對照表仍可用。Run `run_c69cfa88f964` 的 8 項 Task 全部完成、8 個 Dispatch 已退出（6 個資源已釋放，2 個交由後續 Dispatch 釋放）；無待收訊息。確認兩份 env 指向 `ledger_account_types_test`，且資料庫無連線後刪除；查詢測試及預覽資料庫皆為 0 列。文件歸檔、spec 與交接索引已更新；收尾 PR 見 [收尾分支](https://github.com/polluxyz/ledger-app/pulls?q=is%3Apr+head%3Adocs%2Fclose-institution-picker)。
