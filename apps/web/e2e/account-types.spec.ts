@@ -83,6 +83,13 @@ test('SC-AT10 帳戶種類必選，信用卡日期儲存後改銀行清空', asy
   await page.reload();
   await expect(page.getByText('台新 街利存（街口）')).toBeVisible();
 
+  await expect(
+    page
+      .getByRole('region', { name: '銀行' })
+      .getByRole('heading', { name: '台新' })
+      .locator('[aria-hidden="true"]'),
+  ).toHaveText('台');
+
   const screenshotDir = process.env.ACCOUNT_TYPES_SCREENSHOT_DIR;
   if (screenshotDir) await mkdir(resolve(screenshotDir), { recursive: true });
   for (const width of [1280, 390]) {

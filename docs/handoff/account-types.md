@@ -1,21 +1,38 @@
 # account-types 工作區交接
 
-## 2026-12-01 協調者交接（2q 已合併並部署 dev；下一個工作是帳戶頁銀行 logo）
+## 2026-12-01 協調者交接（2q 已合併並部署 dev；2r PR #259 spec 已依預覽修訂，待重做 logo）
 
 ### 現況
 
 - 2q [PR #255](https://github.com/polluxyz/ledger-app/pull/255) 已 squash merge 為 `544cf3f`；最終 head `5da4c7d` CI 3 項全過（run `46559455450`）。收尾 PR #256 合併為 `f7cb7db`。
 - [spec 2q](../specs/phase-2q-account-types.md) 狀態「已完成」；[plan](../../tasks/archive/account-types-plan.md)、[todo](../../tasks/archive/account-types-todo.md) 已歸檔。T9 部署 dev 已完成（`ledger_dev` 已清空重建，證據見 todo T9）。
-- 開發者在 dev 看過帳戶頁後，要求帳戶頁不顯示信用卡結帳日、繳款日（PR #257，`956c0de`）與銀行末碼（分支 `fix/account-list-hide-bank-digits`：spec `41653e0`，Codex `ctx_d5149e923fb5`（run `run_ddae128eb261`）程式 `f186745`）。兩者都只在表單看得到。
+- 開發者在 dev 看過帳戶頁後，要求帳戶頁不顯示信用卡結帳日、繳款日（PR #257，`956c0de`）與銀行末碼（PR #258，`df422ec`）。兩者都只在表單看得到。
 - 本工作區沒有執行中的 worker。
-- 已通知 main：`POST /accounts` 必填 `type`，並申請 logo 功能編號（`msg_55e11fa76721`，main 終端機還沒讀）。
-- 編號：main 分配決策 443～462、W331～W340、前綴 `SC-AT`。2q 用到決策 443～461、W331～W335、SC-AT1～AT18。剩決策 462、W336～W340；logo 需另外申請。
-- 測試資料庫 `ledger_account_types_test`：PR #257 合併後已刪除；末碼修正的 e2e 又重建，PR 合併後再刪除，保留登記列。
+- main 現在的位址是 `orca_session_id:5472af3a-e8b1-4b4a-b175-d7d0a3ebcd61`。main 以 `msg_90936c85deaf` 分配 logo 編號：決策 463～472、W341～W345、前綴 `SC-IL`（已登記在 `docs/handoff.md`）。
+- 編號：2q 用到決策 443～461、W331～W335、SC-AT1～AT18，剩決策 462、W336～W340。2r spec 用到決策 463～472、W341～W343、SC-IL1～IL9，剩 W344～W345。
+- 測試資料庫 `ledger_account_types_test`：PR #258 合併後刪除；2r 的 e2e 已重建，T7 再刪。
+- dev 測試資料（12-01，開發者要求）：經 API 寫進 `ledger_dev`，不進 repo。test@a.com 有銀行、信用卡、電子錢包各數個帳戶，個人帳本 103 筆（09-03～12-01，含 4 筆借貸）；與 test2 共用「家庭」帳本 25 筆含分帳。腳本在本機 `%TEMP%/ledger-seed/`；dev 清空後要重跑。
+
+### 2r 現況（12-01 晚）
+
+- 分支 `feature/institution-logos`，[PR #259](https://github.com/polluxyz/ledger-app/pull/259) 未合併。程式 commit `e47811b`（shared）、`b11a3f8`（Web）；`88e938d` CI 3 項全過（run `46642759443`）。
+- T1～T4 完成，證據在 [todo](../../tasks/institution-logos-todo.md)；偏離記在 [plan](../../tasks/institution-logos-plan.md)「實作紀錄」。
+- T5 預覽已做：開發者在本工作區用 `dev:family` 看帳戶頁，判定「超怪」，不能合併。
+- 本工作區 `apps/web/src/features/accounts/institution-logos/local/`（被 git 忽略）有 26 個圖檔與 `SOURCES.md`，缺 esun、bot、chb、ubot、rakutencard。換 session 不會遺失，但不在 PR 裡。
+- 主工作區 Vite 已重開（`pnpm --filter @ledger/web dev`，PowerShell 另開最小化視窗）；dev API 3000 沒動。
+- Orca run `run_5325b15904d0` 的 worker 全部 exited、terminal 已 released；沒有待回覆訊息。
+
+### 預覽問題（開發者 12-01 回饋）
+
+- 台新的 `taishin.png` 是白色文字 logo，淺底上看不見；國泰、第一、兆豐、新光、星展等橫式 logo 縮到 24px 看不清。
+- 開發者要的是**圖形標誌**（台新紅色 S、國泰綠樹）。已依此修訂 spec：決策 468、470、§4.3、§4.5、SC-IL3、SC-IL7，新增決策 471、472、W343（spec §10 有完整紀錄，advisor run `run_5b6f03ac2198` 已釋放）。
 
 ### 下一步
 
-1. 帳戶頁銀行 logo（開發者選「做法 2」）：等 main 回覆編號後，從 main 開新分支，在 `docs/specs/` 寫新 spec（修訂 2q 決策 456），再寫 plan、todo 送審。
-2. logo advisor 兩輪都在 run `run_64a814f4e10d`（dispatch `ctx_17aa92155487`、`ctx_ad402d527a31`、`ctx_8fcbb6cc3af2`、`ctx_af90d6018750`）。結論見下方「開發者決定紀錄」12-01 logo 各條。
+1. 派 1 個 Codex worker（`default`），依序做 todo 的 T3b（Web 方形圖示樣式）與 T2b（清空 `local/` 依新規則重抓）。
+2. 協調者重做 T4：讀完整 diff、重跑全套、重驗 SC-IL5～IL7；用 Read 逐張看圖，並在淺色、深色以實際 24px 檢查。
+3. 第 2 次預覽：停主工作區 Vite（`taskkill /T /F` 該 pnpm 程序樹）→ 本工作區 `pnpm --filter @ledger/web dev:family --port 5173 --strictPort` → 開發者看 → 停掉並重開主工作區 Vite。API 的 `CORS_ORIGIN` 只允許 5173。
+4. 通過後照 todo T5～T7：squash merge、`local/` 搬到主工作區、歸檔、刪測試資料庫 `ledger_account_types_test`。
 
 ### 未驗證與已知問題
 
@@ -40,6 +57,8 @@
 - 12-01：在 dev 看過帳戶頁後，信用卡列不顯示結帳日、繳款日；表單欄位與儲存不變（spec 決策 447、W333、SC-AT11）。
 - 12-01：同意帳戶頁銀行列也不顯示末碼；表單欄位、驗證與儲存不變（spec 決策 460、W335、SC-AT18）。
 - 12-01 logo：repo 公開，logo 檔不進 git。由 worker 從官網下載到本機被 git 忽略的資料夾，並記下每個檔的來源網址。沒有圖時顯示文字頭像，CI 不需要圖檔。
+- 12-01 logo 預覽：橫式文字 logo 與白色 logo 放在 24px 徽章「超怪」；要的是圖形標誌（台新紅色 S、國泰綠樹）。
+- 12-01 logo 修訂：只用圖形標誌；來源可加 Wikipedia 與官方 App 圖示，圖可裁切；只有橫式 SVG 時可改 `viewBox`；台新用 Wikipedia 紅色 S；方形圖示看對照圖選滿版（B）。第一輪不做點陣去背（advisor 結論，已向開發者提出）。
 
 ### 已清理
 
@@ -53,3 +72,6 @@
 - 12-01：W333 修正 worker `ctx_257cc6c1999a`（run `run_ad182489d926`）、logo advisor 4 個 dispatch（run `run_64a814f4e10d`）都已 exited、released。測試資料庫 `ledger_account_types_test` 已刪除。
 - 12-01：隱藏卡片日期 worker `ctx_8ebe632eae72`（run `run_a2ae3ba73c0c`）已釋放，逐字稿已保存。
 - 12-01：隱藏末碼 worker `ctx_d5149e923fb5`（run `run_ddae128eb261`）已釋放，逐字稿已保存。
+- 12-01：測試資料 worker `ctx_c4d714cfe4e8`、`ctx_40a7020fc5a2`（run `run_03776c8469c8`）已釋放。分支 `fix/account-list-hide-bank-digits` 已刪除。
+- 12-01：logo 顏色 advisor run `run_5b6f03ac2198` 的 4 個 dispatch 都已 exited、released。
+- 12-01：2r worker（run `run_5325b15904d0`）A `ctx_cc43be4e4d4f`（T3 未動手，已 stop）、B `ctx_0aa306b754b2`／`ctx_ba1e87632e57`／`ctx_be50698b15fe`（T2 三輪）、C `ctx_2479d213515e`（T3）、`ctx_9b2d8cb2f042` 都已 exited、terminal released，逐字稿已保存。
