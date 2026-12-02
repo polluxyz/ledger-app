@@ -16,7 +16,7 @@ export interface Institution {
   readonly retired?: true;
 }
 
-// 順序依 2s spec §4.2；待官方發卡名單核對的銀行暫不列入信用卡種類。
+// 順序依 2s spec §4.2；信用卡種類依金管會發卡機構名單（2026-12-02 核對）。
 export const INSTITUTIONS = [
   // 銀行與中華郵政
   {
@@ -130,7 +130,7 @@ export const INSTITUTIONS = [
     id: 'bok',
     code: '016',
     name: '高雄銀行',
-    types: ['BANK'],
+    types: ['BANK', 'CREDIT_CARD'],
     aliases: ['高雄銀', '高雄銀行股份有限公司'],
   },
   {
@@ -266,7 +266,7 @@ export const INSTITUTIONS = [
     id: 'hwatai',
     code: '102',
     name: '華泰銀行',
-    types: ['BANK'],
+    types: ['BANK', 'CREDIT_CARD'],
     aliases: ['華泰', '華泰商業銀行', '華泰商業銀行股份有限公司'],
   },
   {
@@ -301,7 +301,7 @@ export const INSTITUTIONS = [
     id: 'cotabank',
     code: '147',
     name: '三信銀行',
-    types: ['BANK'],
+    types: ['BANK', 'CREDIT_CARD'],
     aliases: ['三信', '三信商業銀行', '三信商業銀行股份有限公司'],
   },
   {
@@ -496,21 +496,21 @@ export const INSTITUTIONS = [
     code: '390',
     name: '悠遊付',
     types: ['STORED_VALUE'],
-    aliases: ['悠遊付', 'easy wallet', '悠遊卡股份有限公司'],
+    aliases: ['悠遊付', 'easy wallet'],
   },
   {
     id: 'ipassmoney',
     code: '391',
     name: 'iPASS MONEY',
     types: ['STORED_VALUE'],
-    aliases: ['一卡通 money', 'ipass money', '一卡通票證股份有限公司'],
+    aliases: ['一卡通 money', 'ipass money'],
   },
   {
     id: 'icashpay',
     code: '392',
     name: 'icash Pay',
     types: ['STORED_VALUE'],
-    aliases: ['icash pay', '愛金卡股份有限公司'],
+    aliases: ['icash pay'],
   },
   {
     id: 'gamapay',

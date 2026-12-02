@@ -65,6 +65,22 @@ describe('INSTITUTIONS（SC-IP2）', () => {
     assert.ok(catalog.every((entry) => !entry.retired));
   });
 
+  it('官方發卡名單含高雄、華泰、三信銀行，共 32 個信用卡選項', () => {
+    for (const id of ['bok', 'hwatai', 'cotabank']) {
+      assert.equal(isInstitutionAllowed(id, 'CREDIT_CARD'), true, id);
+    }
+    assert.equal(searchIds('', 'CREDIT_CARD').length, 32);
+  });
+
+  it('票證與錢包共用的公司全名不作為任何機構的別名', () => {
+    for (const entry of catalog) {
+      for (const name of ['悠遊卡股份有限公司', '一卡通票證股份有限公司', '愛金卡股份有限公司']) {
+        assert.ok(!entry.aliases.includes(name), entry.id);
+        assert.ok(!entry.bankOnlyAliases?.includes(name), entry.id);
+      }
+    }
+  });
+
   for (const type of types) {
     it(`種類 ${type} 的名稱與別名沒有歧義，且別名已處理`, () => {
       const owners = new Map<string, string>();
