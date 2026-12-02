@@ -14,12 +14,12 @@
 - [x] **T3 API 與 migration（worker A）**：migration（§4.3 四個步驟，對照表從 shared 目錄產生）；`schema.prisma`；DTO（`@IsIn(INSTITUTION_IDS)`、Swagger `enum`）；`accounts.service.ts`（create 驗證、update 以 `$transaction` 加 `SELECT … FOR UPDATE`、`toAccount` 回名稱）；`ai-catalog.ts`；錯誤碼 `INSTITUTION_RETIRED`；改寫既有 API 單元與 e2e 的機構案例；spec §5 對 2q、2r 的加註。
   - 驗收：SC-IP4、SC-IP5（含並行 20 次）、SC-IP6、SC-IP8 通過；SC-IP7 在暫時資料庫逐列驗證，並比對帳戶數、交易數、餘額，驗完刪除暫時資料庫；`prisma generate` 後 API typecheck 通過；migrate 前印出的實際連線資料庫名稱。
   - 證據：`ea078a8`。migration 照 §4.3 四步驟；協調者用 node 比對 SQL 快照與 shared 目錄：474 列完全一致、無歧義。worker 回報 API 單元 1301/1301、e2e 875/875；SC-IP4 19/19、SC-IP5 16/16（含並行 20 次）、SC-IP6 4/4、SC-IP8 3/3。SC-IP7 在 `ledger_account_types_mig` 驗 15/15 列，帳戶 15→15、交易 4→4、餘額相同，驗完刪除（`pg_database` 0 列）。migrate 前印出的資料庫：`ledger_account_types_mig`、`ledger_account_types_test`。
-- [ ] **T4 Web（worker A）**：`InstitutionCombobox`（W346～W350、決策 488）；`AccountDialog` 改用選單並刪除「用過的值」按鈕（W352）；`AccountList` 依 `institutionId` 分組（W351）；`InstitutionBadge` 改吃代號與名稱（決策 485）；fixture 與既有測試改新欄位；元件測試與 e2e（SC-IP9～SC-IP11）；全套驗證（SC-IP13）；淺深色 × 1280／390，選單展開輸入 `81` 與帳戶頁分組共 8 張截圖放 `docs/artifacts/institution-picker/`（不進版控，SC-IP12）。
+- [x] **T4 Web（worker A）**：`InstitutionCombobox`（W346～W350、決策 488）；`AccountDialog` 改用選單並刪除「用過的值」按鈕（W352）；`AccountList` 依 `institutionId` 分組（W351）；`InstitutionBadge` 改吃代號與名稱（決策 485）；fixture 與既有測試改新欄位；元件測試與 e2e（SC-IP9～SC-IP11）；全套驗證（SC-IP13）；淺深色 × 1280／390，選單展開輸入 `81` 與帳戶頁分組共 8 張截圖放 `docs/artifacts/institution-picker/`（不進版控，SC-IP12）。
   - 驗收：完整 diff；首頁帳戶列、記帳下拉選單的既有斷言未改；Web 單元測試以 `--maxWorkers=4` 執行的數字；各指令通過數；兩個 env 檔實際連線的資料庫名稱；8 張截圖路徑。
-  - 證據：
+  - 證據：`f38bfc6`。協調者讀完整 diff：`HomeAccountList`、`TransactionForm`、`DebtHistoryView`、`AccountsPage` 測試只把 fixture 的 `institution` 換成 `institutionId`、`institutionName`，既有斷言未改，另加 SC-IP10 測試。worker 回報 Web 單元 1374/1374（`--maxWorkers=4`）、Web e2e 149/149、API 單元 1301/1301、API e2e 875/875、shared 223/223；SC-IP9 14/14、SC-IP10 5/5、SC-IP11 1/1。兩個 env 檔連 `ledger_account_types_test`。8 張截圖在 `docs/artifacts/institution-picker/{light,dark}-{1280,390}-{picker,groups}.png`，協調者逐張看過。
 - [ ] **T5 協調者驗收與 PR**：讀完整 `git status`、`git diff`；自己重跑 typecheck、lint、format:check、單元、build、API e2e、Web e2e；自己再驗 SC-IP7；逐張看截圖；用 pr skill 開 PR；CI 全綠。
   - 驗收：PR 連結、重跑的 commit 與測試數、CI run 編號；`git ls-files` 沒有 logo 圖檔與截圖。
-  - 證據：
+  - 證據：協調者在 `f38bfc6` 重跑，9 個指令結束碼都是 0：lint、typecheck、format:check、build；shared 223/223、API 單元 1301/1301（76 套件）、Web 單元 1374/1374（144 檔，`--maxWorkers=4`）、API e2e 875/875（69 套件）、Web e2e 149/149。協調者自己在 `ledger_account_types_mig2` 重驗 SC-IP7：21 個帳戶逐列轉換符合 spec（含 `812`→NULL、`愛金卡股份有限公司`→NULL），其他欄位不變，`institution` 欄已刪除，驗完刪除資料庫（`pg_database` 0 列）。spec §5 對 2q、2r 的註記齊全。`git ls-files` 沒有 png、jpg、svg、webp、gif、ico，`docs/artifacts/` 沒有追蹤的檔案。
 - [ ] **T6 開發者預覽與合併**：通知 main；停主工作區 API 與 Vite；建立 `ledger_dev` 的複本 `ledger_account_types_preview`；在複本列出舊機構值的轉換結果給開發者看；對複本套 migration；本工作區以 3000、5173 啟動 API 與 Vite；開發者預覽；停掉並重開主工作區；滿意後 squash merge。
   - 驗收：轉換清單與開發者的同意；預覽 API 實際連線的資料庫名稱；開發者的預覽回饋；合併 commit。
   - 證據：
