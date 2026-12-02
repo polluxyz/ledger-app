@@ -2,18 +2,18 @@
 
 依據 [spec 2s](../docs/specs/phase-2s-institution-picker.md) 與 [plan](institution-picker-plan.md)。每項完成後勾選並填驗收證據。
 
-- [ ] **T0 文件（協調者）**：spec 標成已核可並補 §10；plan、todo；`docs/README.md` 狀態；`docs/handoff/account-types.md`、`docs/handoff.md` 索引列。確認兩個 env 檔連 `ledger_account_types_test`。
+- [x] **T0 文件（協調者）**：spec 標成已核可並補 §10；plan、todo；`docs/README.md` 狀態；`docs/handoff/account-types.md`、`docs/handoff.md` 索引列。確認兩個 env 檔連 `ledger_account_types_test`。
   - 驗收：本次檔案 `prettier --check` 通過；env 檔實際連線的資料庫名稱。
-  - 證據：
-- [ ] **T1 官方來源核對（worker B）**：依決策 482 下載官方原始檔，逐筆核對 spec §4.2 的代碼、名稱、允許種類；「核」欄依信用卡發卡機構名單下結論；特別核對華泰銀行 102；回報來源網址、下載日期與差異清單。不改 repo 檔案、不執行 git 寫入。
+  - 證據：本次檔案 `prettier --check` 通過；`apps/api/.env`、`.env.test` 的資料庫名稱都是 `ledger_account_types_test`（只查名稱）。commit `5433c9c`、`e120263`。
+- [x] **T1 官方來源核對（worker B）**：依決策 482 下載官方原始檔，逐筆核對 spec §4.2 的代碼、名稱、允許種類；「核」欄依信用卡發卡機構名單下結論；特別核對華泰銀行 102；回報來源網址、下載日期與差異清單。不改 repo 檔案、不執行 git 寫入。
   - 驗收：SC-IP1。每個來源都是官方網域；每一筆都有結論；差異逐條列出並附原始檔中的對應文字。協調者把結果寫進 plan「官方來源核對」；增刪機構或改名稱、代碼先問開發者並改 spec。
-  - 證據：
-- [ ] **T2 shared 目錄（worker A）**：新增 `packages/shared/src/constants/institutions.ts`（§4.1 介面、§4.2 目錄、搜尋與驗證函式可注入目錄）；`types/account.ts` 改 `institutionId`、`institutionName`，刪 `ACCOUNT_INSTITUTION_MAX_LENGTH`；`index.ts` 匯出；刪 `institution-brands.ts` 與其測試並把測試內容併入新檔；受測檔只用 `import type`；shared build。T1 收斂後套用差異。
+  - 證據：worker B（`ctx_958cc2249883`）回報 55 筆代碼與名稱都對得上官方來源，無漏收；華泰、京城、新光仍營業。卡欄：bok、hwatai、cotabank ✓；agribank、obank、kingstown、taipeistar、bop ✗。協調者解壓發卡機構名單附件 5 抽查（30 家銀行＋樂天、美國運通）。結論寫進 plan「官方來源核對」（`42d3041`），沒有增刪機構或改名稱、代碼。
+- [x] **T2 shared 目錄（worker A）**：新增 `packages/shared/src/constants/institutions.ts`（§4.1 介面、§4.2 目錄、搜尋與驗證函式可注入目錄）；`types/account.ts` 改 `institutionId`、`institutionName`，刪 `ACCOUNT_INSTITUTION_MAX_LENGTH`；`index.ts` 匯出；刪 `institution-brands.ts` 與其測試並把測試內容併入新檔；受測檔只用 `import type`；shared build。T1 收斂後套用差異。
   - 驗收：協調者逐列對照 spec §4.2 與 plan「官方來源核對」；SC-IP2、SC-IP3 測試通過；`pnpm --filter @ledger/shared build` 成功；shared 全部測試數。
-  - 證據：
-- [ ] **T3 API 與 migration（worker A）**：migration（§4.3 四個步驟，對照表從 shared 目錄產生）；`schema.prisma`；DTO（`@IsIn(INSTITUTION_IDS)`、Swagger `enum`）；`accounts.service.ts`（create 驗證、update 以 `$transaction` 加 `SELECT … FOR UPDATE`、`toAccount` 回名稱）；`ai-catalog.ts`；錯誤碼 `INSTITUTION_RETIRED`；改寫既有 API 單元與 e2e 的機構案例；spec §5 對 2q、2r 的加註。
+  - 證據：`09a4499`、T1 修正 `f0db0e2`。協調者讀完整 diff：介面、排序、正規化照 spec；bok、hwatai、cotabank 允許信用卡，agribank、obank、kingstown、taipeistar、bop 只限銀行；3 個票證公司全名不在任何別名。可選數：銀行 40、信用卡 32、電子錢包／票證 13。worker 回報 shared 223/223、build、lint、prettier 通過。
+- [x] **T3 API 與 migration（worker A）**：migration（§4.3 四個步驟，對照表從 shared 目錄產生）；`schema.prisma`；DTO（`@IsIn(INSTITUTION_IDS)`、Swagger `enum`）；`accounts.service.ts`（create 驗證、update 以 `$transaction` 加 `SELECT … FOR UPDATE`、`toAccount` 回名稱）；`ai-catalog.ts`；錯誤碼 `INSTITUTION_RETIRED`；改寫既有 API 單元與 e2e 的機構案例；spec §5 對 2q、2r 的加註。
   - 驗收：SC-IP4、SC-IP5（含並行 20 次）、SC-IP6、SC-IP8 通過；SC-IP7 在暫時資料庫逐列驗證，並比對帳戶數、交易數、餘額，驗完刪除暫時資料庫；`prisma generate` 後 API typecheck 通過；migrate 前印出的實際連線資料庫名稱。
-  - 證據：
+  - 證據：`ea078a8`。migration 照 §4.3 四步驟；協調者用 node 比對 SQL 快照與 shared 目錄：474 列完全一致、無歧義。worker 回報 API 單元 1301/1301、e2e 875/875；SC-IP4 19/19、SC-IP5 16/16（含並行 20 次）、SC-IP6 4/4、SC-IP8 3/3。SC-IP7 在 `ledger_account_types_mig` 驗 15/15 列，帳戶 15→15、交易 4→4、餘額相同，驗完刪除（`pg_database` 0 列）。migrate 前印出的資料庫：`ledger_account_types_mig`、`ledger_account_types_test`。
 - [ ] **T4 Web（worker A）**：`InstitutionCombobox`（W346～W350、決策 488）；`AccountDialog` 改用選單並刪除「用過的值」按鈕（W352）；`AccountList` 依 `institutionId` 分組（W351）；`InstitutionBadge` 改吃代號與名稱（決策 485）；fixture 與既有測試改新欄位；元件測試與 e2e（SC-IP9～SC-IP11）；全套驗證（SC-IP13）；淺深色 × 1280／390，選單展開輸入 `81` 與帳戶頁分組共 8 張截圖放 `docs/artifacts/institution-picker/`（不進版控，SC-IP12）。
   - 驗收：完整 diff；首頁帳戶列、記帳下拉選單的既有斷言未改；Web 單元測試以 `--maxWorkers=4` 執行的數字；各指令通過數；兩個 env 檔實際連線的資料庫名稱；8 張截圖路徑。
   - 證據：
