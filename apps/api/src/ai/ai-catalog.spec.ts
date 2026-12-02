@@ -18,7 +18,7 @@ describe('AI catalog', () => {
       buildAiCatalog(
         ledgers,
         categories,
-        [{ institution: null, id: 'uuid-account', name: '現金' }],
+        [{ institutionId: null, id: 'uuid-account', name: '現金' }],
         ledgers[0]!.id,
         '2040-01-01',
       );
@@ -57,29 +57,31 @@ describe('AI catalog', () => {
     expect(prisma.account.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { userId: 'me', isTemporary: false },
-        select: { id: true, name: true, institution: true },
+        select: { id: true, name: true, institutionId: true },
       }),
     );
   });
 
-  it('projects institution only when present and excludes bank digits and other account details', () => {
+  it('projects the standard institution name, not the internal id or other details (SC-IP8)', () => {
     const accounts = [
       {
         id: 'bank-id',
         name: 'Bank',
-        institution: 'Issuer',
+        institutionId: 'taishin',
         bankAccountLastDigits: '012345',
         type: 'BANK',
         balance: 1000,
       },
-      { id: 'cash-id', name: 'Cash', institution: null },
+      { id: 'cash-id', name: 'Cash', institutionId: null },
     ];
     const catalog = buildAiCatalog([], [], accounts, 'ledger', '2040-01-01');
     expect(catalog.system).toContain(
-      '"accounts":[{"code":"A1","name":"Bank","institution":"Issuer"},{"code":"A2","name":"Cash"}]',
+      '"accounts":[{"code":"A1","name":"Bank","institution":"台新銀行"},{"code":"A2","name":"Cash"}]',
     );
     expect(catalog.system).not.toContain('012345');
     expect(catalog.system).not.toContain('bank-id');
+    expect(catalog.system).not.toContain('taishin');
+    expect(catalog.system).not.toContain('institutionId');
     expect(catalog.system).toContain('對得到多個帳戶時回 "?"');
   });
 });

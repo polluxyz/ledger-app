@@ -14,7 +14,7 @@ vi.mock('./institution-logo-assets', () => ({
 // 驗證已知代號、未知代號與圖片載入失敗。
 describe('InstitutionBadge', () => {
   it('shows decorative logo and falls back on error', () => {
-    render(<InstitutionBadge institution="台新" type="BANK" />);
+    render(<InstitutionBadge institutionId="taishin" institutionName="台新銀行" />);
     const img = screen.getByAltText('');
     expect(img).toHaveAttribute('src', '/fake.svg');
     expect(img.parentElement).toHaveClass(styles.transparent!);
@@ -23,18 +23,17 @@ describe('InstitutionBadge', () => {
     expect(img).not.toBeInTheDocument();
   });
   it('shows square icon full-bleed', () => {
-    render(<InstitutionBadge institution="中信" type="BANK" />);
+    render(<InstitutionBadge institutionId="ctbc" institutionName="中國信託" />);
     const img = screen.getByAltText('');
     expect(img.parentElement).toHaveClass(styles.tile!);
     expect(img.parentElement).not.toHaveClass(styles.transparent!);
   });
-  it.each(['國泰', '未知銀行', 'richart'])('shows text for %s', (institution) => {
-    render(
-      <InstitutionBadge
-        institution={institution}
-        type={institution === 'richart' ? 'CREDIT_CARD' : 'BANK'}
-      />,
-    );
-    expect(screen.getByText(institution[0]!.toUpperCase())).toBeInTheDocument();
+  it.each([
+    ['cathay', '國泰世華'],
+    ['scsb', '上海商銀'],
+    ['linepaymoney', 'LINE Pay Money'],
+  ] as const)('shows text for %s', (institutionId, institutionName) => {
+    render(<InstitutionBadge institutionId={institutionId} institutionName={institutionName} />);
+    expect(screen.getByText(institutionName[0]!.toUpperCase())).toBeInTheDocument();
   });
 });

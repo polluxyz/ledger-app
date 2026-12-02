@@ -1,4 +1,5 @@
 import { PrismaService } from '../prisma/prisma.service';
+import { getInstitution } from '@ledger/shared';
 
 /** 每次請求建立獨立對照表；只有安全投影的名稱與短代號能進入模型。 */
 export interface CatalogLedger {
@@ -14,7 +15,7 @@ export interface CatalogCategory {
 export interface CatalogAccount {
   id: string;
   name: string;
-  institution: string | null;
+  institutionId: string | null;
 }
 export interface AiCatalog {
   ledgers: Map<string, CatalogLedger>;
@@ -43,11 +44,10 @@ export function buildAiCatalog(
       type: row.type,
       ledger: ledgerCodes.get(row.ledgerId),
     })),
-    accounts: [...accountMap].map(([code, row]) => ({
-      code,
-      name: row.name,
-      ...(row.institution !== null ? { institution: row.institution } : {}),
-    })),
+    accounts: [...accountMap].map(([code, row]) => {
+      const institution = row.institutionId === null ? null : getInstitution(row.institutionId);
+      return { code, name: row.name, ...(institution ? { institution: institution.name } : {}) };
+    }),
     currentLedger: ledgerCodes.get(currentLedgerId),
     today,
   };
@@ -88,7 +88,7 @@ export async function loadAiCatalog(
     }),
     prisma.account.findMany({
       where: { userId, isTemporary: false },
-      select: { id: true, name: true, institution: true },
+      select: { id: true, name: true, institutionId: true },
       orderBy: { id: 'asc' },
     }),
   ]);

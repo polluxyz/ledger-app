@@ -14,10 +14,14 @@
 - 編號：2q 用到決策 443～461、W331～W335、SC-AT1～AT18，剩決策 462、W336～W340。2r 用到決策 463～472、W341～W343、SC-IL1～IL9，剩 W344～W345。
 - dev 測試資料（12-01，開發者要求）：經 API 寫進 `ledger_dev`，不進 repo。test@a.com 有銀行、信用卡、電子錢包各數個帳戶，個人帳本 103 筆（09-03～12-01，含 4 筆借貸）；與 test2 共用「家庭」帳本 25 筆含分帳。腳本在本機 `%TEMP%/ledger-seed/`；dev 清空後要重跑。
 
-### 下一個需求（開發者 12-02 提出，尚未開 spec）
+### 2s 機構選單（spec、plan 已核可，實作中）
 
-- 建立帳戶挑選機構時，要像銀行轉帳一樣：輸入銀行代碼（例如 812）就找到對應銀行。機構欄改成給選項，不讓使用者自行輸入。
-- 照 CLAUDE.md §5：先確認現況與前提，再請 2 位 advisor 提建議，開發者確認後寫 spec。可能牽動 API 與資料（機構從自由文字改成代號），屬 §14 要先問的範圍。
+- 需求：建立帳戶挑選機構時，要像銀行轉帳一樣，輸入銀行代碼（例如 812）就找到對應銀行；機構欄只能從清單選。
+- [spec 2s](../specs/phase-2s-institution-picker.md) 在分支 `feature/institution-picker`。改 schema 與 API（開發者 12-02 同意）：存 `institutionId`、回應附 `institutionName`、舊文字欄位轉換後刪除。
+- 編號：main 12-02 分配決策 473～492、W346～W355、`SC-IP`（`msg_795a8ba1eba4`）；spec 用到決策 473～488、W346～W352、SC-IP1～IP13。
+- 開發者 12-02 核可 spec，並確認代碼與名稱都能搜尋、選擇（決策 480 已涵蓋）。
+- [plan](../../tasks/institution-picker-plan.md)、[todo](../../tasks/institution-picker-todo.md) 開發者 12-02 核可。派 Codex worker A（T2～T4）與 worker B（T1 官方來源核對）。
+- 預覽用 `ledger_dev` 的複本 `ledger_account_types_preview`，合併後才從主工作區正式部署；兩者都先通知 main。
 
 ### 未驗證與已知問題
 
@@ -46,7 +50,8 @@
 - 12-01 logo 預覽：橫式文字 logo 與白色 logo 放在 24px 徽章「超怪」；要的是圖形標誌（台新紅色 S、國泰綠樹）。
 - 12-01 logo 修訂：只用圖形標誌；來源可加 Wikipedia 與官方 App 圖示，圖可裁切；只有橫式 SVG 時可改 `viewBox`；台新用 Wikipedia 紅色 S；方形圖示看對照圖選滿版（B）。第一輪不做點陣去背（advisor 結論，已向開發者提出）。
 - 12-02 logo 第 2 次預覽：「還不錯」「這樣沒問題」，通過；同意不做點陣去背，缺少的 6 個機構顯示文字頭像。
-- 12-02：建立帳戶挑選機構要像銀行轉帳，輸入銀行代碼就找到對應銀行；機構欄改成選項，不讓使用者自行輸入（尚未開 spec）。
+- 12-02：建立帳戶挑選機構要像銀行轉帳，輸入銀行代碼就找到對應銀行；機構欄改成選項，不讓使用者自行輸入。
+- 12-02 2s 6 項：本國銀行全收（加郵局、2 家專營信用卡、電子支付與票證）；清單外留空；改存代號、刪舊欄位；「812 台新銀行」格式、代碼名稱別名都能搜尋、依種類過濾；對得上的舊值轉代號、對不上的清空；合併中的銀行用停用機制，一卡通與 icash 拆成票證與錢包。
 
 ### 已清理
 
@@ -64,3 +69,4 @@
 - 12-01：logo 顏色 advisor run `run_5b6f03ac2198` 的 4 個 dispatch 都已 exited、released。
 - 12-01：2r worker（run `run_5325b15904d0`）A `ctx_cc43be4e4d4f`（T3 未動手，已 stop）、B `ctx_0aa306b754b2`／`ctx_ba1e87632e57`／`ctx_be50698b15fe`（T2 三輪）、C `ctx_2479d213515e`（T3）、`ctx_9b2d8cb2f042` 都已 exited、terminal released，逐字稿已保存。
 - 12-02：2r T3b＋T2b Codex worker `ctx_311fb0abd2a2`（run `run_a8259cc2e6c0`）回報 `already_released`，逐字稿已保存。測試資料庫 `ledger_account_types_test` 已刪除。分支 `feature/institution-logos` 遠端隨合併刪除，本機分支已刪。
+- 12-02：2s 規格徵詢 run `run_cd90eb5decdd` 的 `ctx_c224452f1686`、`ctx_077812e2d721` 都已 exited、released。

@@ -1,12 +1,12 @@
 import { ApiProperty } from '@nestjs/swagger';
 import {
   ACCOUNT_TYPES,
-  ACCOUNT_INSTITUTION_MAX_LENGTH,
+  INSTITUTION_IDS,
   BANK_ACCOUNT_LAST_DIGITS_PATTERN,
   CREDIT_CARD_DAY_MIN,
   CREDIT_CARD_DAY_MAX,
 } from '@ledger/shared';
-import type { Account, AccountType, CreditCardDetails } from '@ledger/shared';
+import type { Account, AccountType, CreditCardDetails, InstitutionId } from '@ledger/shared';
 
 /** 回傳的信用卡日期一律包含兩個欄位。 */
 class CreditCardResponseDto implements CreditCardDetails {
@@ -39,10 +39,11 @@ export class AccountResponseDto implements Account {
   @ApiProperty({
     type: String,
     nullable: true,
-    minLength: 1,
-    maxLength: ACCOUNT_INSTITUTION_MAX_LENGTH,
+    enum: INSTITUTION_IDS,
   })
-  institution!: string | null;
+  institutionId!: InstitutionId | null;
+  @ApiProperty({ type: String, nullable: true })
+  institutionName!: string | null;
   @ApiProperty({ type: String, nullable: true, pattern: BANK_ACCOUNT_LAST_DIGITS_PATTERN.source })
   bankAccountLastDigits!: string | null;
   @ApiProperty({ type: CreditCardResponseDto, nullable: true })

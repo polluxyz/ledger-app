@@ -1,20 +1,22 @@
 import { useState, type FormEvent } from 'react';
 import {
   ACCOUNT_TYPES,
-  ACCOUNT_INSTITUTION_MAX_LENGTH,
+  isInstitutionAllowed,
   BANK_ACCOUNT_LAST_DIGITS_PATTERN,
   CREDIT_CARD_DAY_MAX,
   parseMoneyInput,
   type Account,
   type AccountType,
   type CreditCardDetails,
+  type InstitutionId,
 } from '@ledger/shared';
 import { Button } from '../../components/Button';
 import { Dialog, type DialogVariant } from '../../components/Dialog';
 import { FormError } from '../../components/FormError';
 import { TextField } from '../../components/TextField';
 import { Select } from '../../components/Select';
-import { useAccounts, useCreateAccount, useUpdateAccount } from './use-accounts';
+import { useCreateAccount, useUpdateAccount } from './use-accounts';
+import { InstitutionCombobox } from './InstitutionCombobox';
 import { accountTypeLabels, formatCardDay } from './account-type-labels';
 import styles from './AccountDialog.module.css';
 
@@ -87,38 +89,30 @@ function AccountDialogForm({
   const [name, setName] = useState(isNew ? '' : target.name);
   const [initialBalance, setInitialBalance] = useState('0');
   const [type, setType] = useState<AccountType | ''>(isNew ? '' : (target.type ?? ''));
-  const [institution, setInstitution] = useState(isNew ? '' : (target.institution ?? ''));
+  const [institutionId, setInstitutionId] = useState<InstitutionId | null>(
+    isNew ? null : target.institutionId,
+  );
   const [digits, setDigits] = useState(isNew ? '' : (target.bankAccountLastDigits ?? ''));
   const [creditCard, setCreditCard] = useState<CreditCardDetails>(
     isNew || !target.creditCard ? { statementDay: null, paymentDueDay: null } : target.creditCard,
   );
-  const accounts = useAccounts();
-  const institutions = [
-    ...new Set(
-      (accounts.data ?? []).flatMap((account) =>
-        account.institution ? [account.institution] : [],
-      ),
-    ),
-  ];
   const hasInstitution = type !== '' && type !== 'CASH';
   const digitsInvalid =
     type === 'BANK' &&
     digits.trim() !== '' &&
     !BANK_ACCOUNT_LAST_DIGITS_PATTERN.test(digits.trim());
-  const institutionInvalid =
-    hasInstitution && [...institution.trim()].length > ACCOUNT_INSTITUTION_MAX_LENGTH;
 
   const createAccount = useCreateAccount();
   const updateAccount = useUpdateAccount();
   const mutation = isNew ? createAccount : updateAccount;
   const initialBalanceCents = parseMoneyInput(initialBalance, { allowNegative: true });
-  const invalid =
-    !type || digitsInvalid || institutionInvalid || (isNew && initialBalanceCents === null);
+  const invalid = !type || digitsInvalid || (isNew && initialBalanceCents === null);
 
   function changeType(value: string) {
     const next = ACCOUNT_TYPES.find((candidate) => candidate === value) ?? '';
     setType(next);
-    if (next === 'CASH' || next === '') setInstitution('');
+    if (institutionId !== null && !isInstitutionAllowed(institutionId, next || null))
+      setInstitutionId(null);
     if (next !== 'BANK') setDigits('');
     if (next !== 'CREDIT_CARD') setCreditCard({ statementDay: null, paymentDueDay: null });
   }
@@ -130,7 +124,7 @@ function AccountDialogForm({
     const details = {
       name,
       type,
-      institution: hasInstitution ? institution.trim() || null : null,
+      institutionId: hasInstitution ? institutionId : null,
       bankAccountLastDigits: type === 'BANK' ? digits.trim() || null : null,
     };
     if (isNew) {
@@ -184,29 +178,12 @@ function AccountDialogForm({
           ))}
         </Select>
         {hasInstitution && (
-          <>
-            <TextField
-              label="機構"
-              value={institution}
-              aria-invalid={institutionInvalid}
-              hint={institutionInvalid ? '機構最多 50 字。' : undefined}
-              onChange={(event) => setInstitution(event.target.value)}
-            />
-            {institutions.length > 0 && (
-              <div className={styles.suggestions} role="group" aria-label="既有機構">
-                {institutions.map((value) => (
-                  <button
-                    className={styles.suggestion}
-                    type="button"
-                    key={value}
-                    onClick={() => setInstitution(value)}
-                  >
-                    {value}
-                  </button>
-                ))}
-              </div>
-            )}
-          </>
+          <InstitutionCombobox
+            key={type}
+            type={type}
+            value={institutionId}
+            onChange={setInstitutionId}
+          />
         )}
         {type === 'BANK' && (
           <TextField

@@ -1,4 +1,4 @@
-import { ACCOUNT_TYPES, type Account } from '@ledger/shared';
+import { ACCOUNT_TYPES, type Account, type InstitutionId } from '@ledger/shared';
 import { FormError } from '../../components/FormError';
 import { Icon } from '../../components/Icon';
 import { formatMoney } from '../../lib/format';
@@ -16,23 +16,28 @@ interface AccountListProps {
 }
 
 interface AccountGroup {
-  institution: string | null;
+  institutionId: InstitutionId | null;
+  institutionName: string | null;
   accounts: Account[];
 }
 
 /** 依建立時間放入各組；未填機構的帳戶各自保持原順序。 */
 function groupAccounts(accounts: Account[]): AccountGroup[] {
   const groups: AccountGroup[] = [];
-  const byInstitution = new Map<string, AccountGroup>();
+  const byInstitution = new Map<InstitutionId, AccountGroup>();
   for (const account of [...accounts].sort((a, b) => a.createdAt.localeCompare(b.createdAt))) {
-    const institution = account.institution;
-    const existing = institution === null ? undefined : byInstitution.get(institution);
+    const institutionId = account.institutionId;
+    const existing = institutionId === null ? undefined : byInstitution.get(institutionId);
     if (existing) {
       existing.accounts.push(account);
     } else {
-      const group = { institution, accounts: [account] };
+      const group = {
+        institutionId,
+        institutionName: account.institutionName,
+        accounts: [account],
+      };
       groups.push(group);
-      if (institution !== null) byInstitution.set(institution, group);
+      if (institutionId !== null) byInstitution.set(institutionId, group);
     }
   }
   return groups;
@@ -77,12 +82,15 @@ export function AccountList({ accounts, isLoading, error, onEdit, onRemove }: Ac
               {groups.map((group) => (
                 <div
                   key={group.accounts[0]!.id}
-                  className={group.institution !== null ? styles.institution : undefined}
+                  className={group.institutionId !== null ? styles.institution : undefined}
                 >
-                  {group.institution !== null && (
+                  {group.institutionId !== null && group.institutionName !== null && (
                     <h4 className={styles.institutionHeading}>
-                      <InstitutionBadge institution={group.institution} type={type} />
-                      <span>{group.institution}</span>
+                      <InstitutionBadge
+                        institutionId={group.institutionId}
+                        institutionName={group.institutionName}
+                      />
+                      <span>{group.institutionName}</span>
                     </h4>
                   )}
                   <ul className={styles.list}>{group.accounts.map(renderAccount)}</ul>

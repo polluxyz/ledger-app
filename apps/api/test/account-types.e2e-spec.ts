@@ -1,11 +1,12 @@
 import { INestApplication } from '@nestjs/common';
-import { Account, AccountType, CreateAccountRequest } from '@ledger/shared';
+import { Account, AccountType, CreateAccountRequest, isInstitutionAllowed } from '@ledger/shared';
 import request from 'supertest';
 import { PrismaService } from '../src/prisma/prisma.service';
+import { holdLock, waitForBlockedQueries } from './concurrency-utils';
 import { createE2EApp, httpServer, listAccounts, registerAndLogin, resetDb } from './e2e-utils';
 
 /**
- * 2q 帳戶種類、機構、銀行帳號末碼與信用卡日期的 e2e（spec 2q §7 的 SC-AT1～AT7、AT13、AT14、AT17）。
+ * 帳戶種類、銀行末碼與信用卡日期（2q SC-AT1～AT7、AT17）；機構目錄（2s SC-IP4、IP5）的 e2e。
  *
  * 策略：
  * - 每條 API 規則都透過真正的 HTTP 請求驗證，失敗的請求一律再讀回資料，證明「整筆不寫入」。
@@ -54,7 +55,8 @@ describe('Account types (e2e)', () => {
   const typeFields = (account: Account) => ({
     name: account.name,
     type: account.type,
-    institution: account.institution,
+    institutionId: account.institutionId,
+    institutionName: account.institutionName,
     bankAccountLastDigits: account.bankAccountLastDigits,
     creditCard: account.creditCard,
   });
@@ -65,8 +67,8 @@ describe('Account types (e2e)', () => {
   }
 
   /**
-   * SC-AT1、AT3、AT4、AT13、AT17 的 POST 規則：種類必填、信用卡日期只給信用卡、
-   * 機構不給現金、末碼只給銀行，失敗時資料庫沒有新帳戶。
+   * SC-AT1、AT3、AT4、AT17、SC-IP4：種類必填、信用卡日期只給信用卡、
+   * 機構代號必須存在且與種類相容、末碼只給銀行，失敗時資料庫沒有新帳戶。
    */
   describe('POST /accounts', () => {
     it.each([
@@ -91,7 +93,8 @@ describe('Account types (e2e)', () => {
         const account = await createAccount(alice.token, { name: `帳戶 ${type}`, type });
 
         expect(account.type).toBe(type);
-        expect(account.institution).toBeNull();
+        expect(account.institutionId).toBeNull();
+        expect(account.institutionName).toBeNull();
         expect(account.bankAccountLastDigits).toBeNull();
         // 不帶 creditCard 的信用卡回兩個 null 的物件；其他種類回 null（SC-AT3、AT4）。
         expect(account.creditCard).toEqual(
@@ -161,62 +164,75 @@ describe('Account types (e2e)', () => {
       expect(await countAccounts(alice.userId)).toBe(2);
     });
 
-    it('trims the institution before storing it (SC-AT13)', async () => {
+    it('accepts taishin and returns its standard name (SC-IP4)', async () => {
       const alice = await registerAndLogin(app, 'alice@example.com', 'Alice');
-
       const account = await createAccount(alice.token, {
         name: '台新 Richart',
         type: 'BANK',
-        institution: '  台新  ',
+        institutionId: 'taishin',
       });
-
-      expect(account.institution).toBe('台新');
-      expect((await readAccount(alice.token, account.id)).institution).toBe('台新');
+      expect(account).toMatchObject({ institutionId: 'taishin', institutionName: '台新銀行' });
+      expect(account).not.toHaveProperty('institution');
+      expect(await readAccount(alice.token, account.id)).toMatchObject({
+        institutionId: 'taishin',
+        institutionName: '台新銀行',
+      });
     });
 
-    it.each<AccountType>(['BANK', 'CREDIT_CARD', 'STORED_VALUE'])(
-      'accepts an institution on a %s account and null on omission (SC-AT13)',
-      async (type) => {
+    it.each([
+      ['BANK', 'cathay', '國泰世華'],
+      ['CREDIT_CARD', 'amex', '美國運通'],
+      ['STORED_VALUE', 'easycard', '悠遊卡'],
+    ] as const)(
+      'accepts %s institution and null (SC-IP4)',
+      async (type, institutionId, institutionName) => {
         const alice = await registerAndLogin(app, 'alice@example.com', 'Alice');
-
         const withInstitution = await createAccount(alice.token, {
           name: `有機構 ${type}`,
           type,
-          institution: '國泰世華',
+          institutionId,
         });
         const withNull = await createAccount(alice.token, {
           name: `null 機構 ${type}`,
           type,
-          institution: null,
+          institutionId: null,
         });
-
-        expect(withInstitution.institution).toBe('國泰世華');
-        expect(withNull.institution).toBeNull();
+        expect(withInstitution).toMatchObject({ institutionId, institutionName });
+        expect(withNull).toMatchObject({ institutionId: null, institutionName: null });
       },
     );
 
     it.each([
-      ['an empty string', ''],
-      ['only spaces', '   '],
+      ['unknown id', 'missing'],
+      ['empty string', ''],
+      ['surrounding spaces', ' taishin '],
       ['51 characters', '台'.repeat(51)],
-      ['a number', 123],
-    ])('rejects an institution that is %s (SC-AT13)', async (_label, institution) => {
+      ['number', 812],
+    ])('rejects an institution id that is %s (SC-IP4)', async (_label, institutionId) => {
       const alice = await registerAndLogin(app, 'alice@example.com', 'Alice');
-
-      const res = await post(alice.token, { name: '某銀行', type: 'BANK', institution });
-
+      const res = await post(alice.token, { name: '某銀行', type: 'BANK', institutionId });
       expect(res.status).toBe(400);
       expect(errorCode(res.body)).toBe('VALIDATION_FAILED');
       expect(await countAccounts(alice.userId)).toBe(2);
     });
 
-    it('rejects an institution on a cash account (SC-AT13)', async () => {
+    it.each([
+      ['CASH', 'taishin'],
+      ['STORED_VALUE', 'taishin'],
+      ['CREDIT_CARD', 'post'],
+    ])('rejects incompatible %s + %s (SC-IP4)', async (type, institutionId) => {
       const alice = await registerAndLogin(app, 'alice@example.com', 'Alice');
-
-      const res = await post(alice.token, { name: '錢包', type: 'CASH', institution: '台新' });
-
+      const res = await post(alice.token, { name: '某帳戶', type, institutionId });
       expect(res.status).toBe(400);
       expect(errorCode(res.body)).toBe('INSTITUTION_NOT_ALLOWED');
+      expect(await countAccounts(alice.userId)).toBe(2);
+    });
+
+    it('rejects the old institution field (SC-IP4)', async () => {
+      const alice = await registerAndLogin(app, 'alice@example.com', 'Alice');
+      const res = await post(alice.token, { name: '舊版銀行', type: 'BANK', institution: '台新' });
+      expect(res.status).toBe(400);
+      expect(errorCode(res.body)).toBe('VALIDATION_FAILED');
       expect(await countAccounts(alice.userId)).toBe(2);
     });
 
@@ -433,26 +449,26 @@ describe('Account types (e2e)', () => {
       expect(readBack.creditCard).toEqual({ statementDay: null, paymentDueDay: null });
     });
 
-    it('keeps the institution when it is omitted and the type stays (SC-AT14)', async () => {
+    it('keeps the institution when it is omitted and the type stays (SC-IP5)', async () => {
       const alice = await registerAndLogin(app, 'alice@example.com', 'Alice');
       const bank = await createAccount(alice.token, {
         name: '台新 Richart',
         type: 'BANK',
-        institution: '台新',
+        institutionId: 'taishin',
       });
 
       const res = await patch(alice.token, bank.id, { name: '台新 Richart 主帳戶' });
 
       expect(res.status).toBe(200);
-      expect((await readAccount(alice.token, bank.id)).institution).toBe('台新');
+      expect((await readAccount(alice.token, bank.id)).institutionId).toBe('taishin');
     });
 
-    it('clears the institution when a bank account becomes cash (SC-AT14)', async () => {
+    it('clears the institution when a bank account becomes cash (SC-IP5)', async () => {
       const alice = await registerAndLogin(app, 'alice@example.com', 'Alice');
       const bank = await createAccount(alice.token, {
         name: '台新 Richart',
         type: 'BANK',
-        institution: '台新',
+        institutionId: 'taishin',
       });
 
       const res = await patch(alice.token, bank.id, { type: 'CASH' });
@@ -460,15 +476,16 @@ describe('Account types (e2e)', () => {
       expect(res.status).toBe(200);
       const readBack = await readAccount(alice.token, bank.id);
       expect(readBack.type).toBe('CASH');
-      expect(readBack.institution).toBeNull();
+      expect(readBack.institutionId).toBeNull();
+      expect(readBack.institutionName).toBeNull();
     });
 
-    it('keeps the institution when a bank account becomes a credit card (SC-AT14)', async () => {
+    it('keeps the institution when a bank account becomes a credit card (SC-IP5)', async () => {
       const alice = await registerAndLogin(app, 'alice@example.com', 'Alice');
       const bank = await createAccount(alice.token, {
         name: '台新 Richart',
         type: 'BANK',
-        institution: '台新',
+        institutionId: 'taishin',
       });
 
       const res = await patch(alice.token, bank.id, { type: 'CREDIT_CARD' });
@@ -476,56 +493,57 @@ describe('Account types (e2e)', () => {
       expect(res.status).toBe(200);
       const readBack = await readAccount(alice.token, bank.id);
       expect(readBack.type).toBe('CREDIT_CARD');
-      expect(readBack.institution).toBe('台新');
+      expect(readBack.institutionId).toBe('taishin');
+      expect(readBack.institutionName).toBe('台新銀行');
     });
 
-    it('clears the institution with null (SC-AT14)', async () => {
+    it('clears the institution with null (SC-IP5)', async () => {
       const alice = await registerAndLogin(app, 'alice@example.com', 'Alice');
       const wallet = await createAccount(alice.token, {
         name: '悠遊卡',
         type: 'STORED_VALUE',
-        institution: '悠遊卡公司',
+        institutionId: 'easycard',
       });
 
-      const res = await patch(alice.token, wallet.id, { institution: null });
+      const res = await patch(alice.token, wallet.id, { institutionId: null });
 
       expect(res.status).toBe(200);
-      expect((await readAccount(alice.token, wallet.id)).institution).toBeNull();
+      expect((await readAccount(alice.token, wallet.id)).institutionId).toBeNull();
     });
 
-    it('stores a trimmed institution on an account that is not cash (SC-AT14)', async () => {
+    it('stores a selected institution on an account that is not cash (SC-IP5)', async () => {
       const alice = await registerAndLogin(app, 'alice@example.com', 'Alice');
       const card = await createAccount(alice.token, { name: '國泰卡', type: 'CREDIT_CARD' });
 
-      const res = await patch(alice.token, card.id, { institution: '  國泰世華  ' });
+      const res = await patch(alice.token, card.id, { institutionId: 'cathay' });
 
       expect(res.status).toBe(200);
-      expect((await readAccount(alice.token, card.id)).institution).toBe('國泰世華');
+      expect((await readAccount(alice.token, card.id)).institutionId).toBe('cathay');
     });
 
-    it('rejects an institution on a cash account and writes nothing (SC-AT14)', async () => {
+    it('rejects an institution on a cash account and writes nothing (SC-IP5)', async () => {
       const alice = await registerAndLogin(app, 'alice@example.com', 'Alice');
       const cash = await createAccount(alice.token, { name: '錢包', type: 'CASH' });
 
-      const res = await patch(alice.token, cash.id, { name: '改名', institution: '台新' });
+      const res = await patch(alice.token, cash.id, { name: '改名', institutionId: 'taishin' });
 
       expect(res.status).toBe(400);
       expect(errorCode(res.body)).toBe('INSTITUTION_NOT_ALLOWED');
       expect(typeFields(await readAccount(alice.token, cash.id))).toEqual(typeFields(cash));
     });
 
-    it('rejects a change to cash plus an institution and writes nothing (SC-AT14)', async () => {
+    it('rejects a change to cash plus an institution and writes nothing (SC-IP5)', async () => {
       const alice = await registerAndLogin(app, 'alice@example.com', 'Alice');
       const bank = await createAccount(alice.token, {
         name: '台新 Richart',
         type: 'BANK',
-        institution: '台新',
+        institutionId: 'taishin',
       });
 
       const res = await patch(alice.token, bank.id, {
         name: '改名',
         type: 'CASH',
-        institution: '國泰世華',
+        institutionId: 'cathay',
       });
 
       expect(res.status).toBe(400);
@@ -536,21 +554,105 @@ describe('Account types (e2e)', () => {
     it.each([
       ['an empty string', ''],
       ['only spaces', '   '],
-      ['51 characters', '台'.repeat(51)],
-    ])('rejects an institution that is %s and writes nothing (SC-AT14)', async (_label, value) => {
+      ['unknown id', 'missing'],
+      ['number', 812],
+    ])('rejects an institution that is %s and writes nothing (SC-IP5)', async (_label, value) => {
       const alice = await registerAndLogin(app, 'alice@example.com', 'Alice');
       const bank = await createAccount(alice.token, {
         name: '台新 Richart',
         type: 'BANK',
-        institution: '台新',
+        institutionId: 'taishin',
       });
 
-      const res = await patch(alice.token, bank.id, { name: '改名', institution: value });
+      const res = await patch(alice.token, bank.id, { name: '改名', institutionId: value });
 
       expect(res.status).toBe(400);
       expect(errorCode(res.body)).toBe('VALIDATION_FAILED');
       expect(typeFields(await readAccount(alice.token, bank.id))).toEqual(typeFields(bank));
     });
+
+    it.each([
+      ['post', 'CREDIT_CARD'],
+      ['linebank', 'STORED_VALUE'],
+    ] as const)(
+      'clears incompatible %s when switching to %s (SC-IP5)',
+      async (institutionId, type) => {
+        const alice = await registerAndLogin(app, 'alice@example.com', 'Alice');
+        const bank = await createAccount(alice.token, {
+          name: '銀行',
+          type: 'BANK',
+          institutionId,
+        });
+        expect((await patch(alice.token, bank.id, { type })).status).toBe(200);
+        expect(await readAccount(alice.token, bank.id)).toMatchObject({
+          type,
+          institutionId: null,
+          institutionName: null,
+        });
+      },
+    );
+
+    it('rejects switching to credit card with post and writes nothing (SC-IP5)', async () => {
+      const alice = await registerAndLogin(app, 'alice@example.com', 'Alice');
+      const bank = await createAccount(alice.token, {
+        name: '銀行',
+        type: 'BANK',
+        institutionId: 'taishin',
+      });
+      const res = await patch(alice.token, bank.id, { type: 'CREDIT_CARD', institutionId: 'post' });
+      expect(res.status).toBe(400);
+      expect(errorCode(res.body)).toBe('INSTITUTION_NOT_ALLOWED');
+      expect(typeFields(await readAccount(alice.token, bank.id))).toEqual(typeFields(bank));
+    });
+
+    it('rejects the old institution field in PATCH (SC-IP5)', async () => {
+      const alice = await registerAndLogin(app, 'alice@example.com', 'Alice');
+      const bank = await createAccount(alice.token, { name: '銀行', type: 'BANK' });
+      const res = await patch(alice.token, bank.id, { institution: '台新' });
+      expect(res.status).toBe(400);
+      expect(errorCode(res.body)).toBe('VALIDATION_FAILED');
+      expect(typeFields(await readAccount(alice.token, bank.id))).toEqual(typeFields(bank));
+    });
+
+    it('concurrent type and institution PATCH remain compatible for 20 rounds (SC-IP5)', async () => {
+      const alice = await registerAndLogin(app, 'alice@example.com', 'Alice');
+      const bank = await createAccount(alice.token, {
+        name: '銀行',
+        type: 'BANK',
+        institutionId: 'taishin',
+      });
+      for (let round = 0; round < 20; round++) {
+        expect(
+          (await patch(alice.token, bank.id, { type: 'BANK', institutionId: 'taishin' })).status,
+        ).toBe(200);
+        const lock = await holdLock(
+          prisma,
+          (tx) => tx.$queryRaw`
+          SELECT id FROM "Account" WHERE id = ${bank.id} FOR UPDATE
+        `,
+        );
+        const responses = Promise.all([
+          patch(alice.token, bank.id, { type: 'CREDIT_CARD' }).then(),
+          patch(alice.token, bank.id, { institutionId: 'post' }).then(),
+        ]);
+        try {
+          await waitForBlockedQueries(prisma, 2);
+        } finally {
+          await lock.release();
+        }
+        const [typeResult, institutionResult] = await responses;
+        expect(typeResult.status).toBe(200);
+        expect([200, 400]).toContain(institutionResult.status);
+        if (institutionResult.status === 400)
+          expect(errorCode(institutionResult.body)).toBe('INSTITUTION_NOT_ALLOWED');
+        const result = await readAccount(alice.token, bank.id);
+        expect(result.type).toBe('CREDIT_CARD');
+        expect(
+          result.institutionId === null || isInstitutionAllowed(result.institutionId, result.type),
+        ).toBe(true);
+        expect(result.institutionId).toBe(institutionResult.status === 200 ? null : 'taishin');
+      }
+    }, 90000);
 
     it('keeps the last digits when they are omitted and the type stays (SC-AT17)', async () => {
       const alice = await registerAndLogin(app, 'alice@example.com', 'Alice');
@@ -678,7 +780,7 @@ describe('Account types (e2e)', () => {
   describe('locked and foreign accounts', () => {
     it.each([
       ['type', { type: 'CASH' }],
-      ['institution', { institution: '台新' }],
+      ['institutionId', { institutionId: 'taishin' }],
       ['creditCard', { creditCard: { statementDay: 5 } }],
       ['bankAccountLastDigits', { bankAccountLastDigits: '012345' }],
     ])('refuses to patch %s on the temporary account (SC-AT6)', async (_label, body) => {
@@ -692,7 +794,8 @@ describe('Account types (e2e)', () => {
       const readBack = await readAccount(alice.token, temporary.id);
       expect(readBack).toMatchObject({
         type: null,
-        institution: null,
+        institutionId: null,
+        institutionName: null,
         bankAccountLastDigits: null,
         creditCard: null,
       });
@@ -704,7 +807,7 @@ describe('Account types (e2e)', () => {
       const bobCard = await createAccount(bob.token, {
         name: 'Bob 的卡',
         type: 'CREDIT_CARD',
-        institution: '台新',
+        institutionId: 'taishin',
         creditCard: { statementDay: 5, paymentDueDay: 20 },
       });
       const bobBank = await createAccount(bob.token, {
@@ -715,7 +818,7 @@ describe('Account types (e2e)', () => {
 
       const cardRes = await patch(alice.token, bobCard.id, {
         type: 'BANK',
-        institution: null,
+        institutionId: null,
         creditCard: null,
       });
       const bankRes = await patch(alice.token, bobBank.id, { bankAccountLastDigits: null });
@@ -739,14 +842,16 @@ describe('Account types (e2e)', () => {
         name: '現金',
         isTemporary: false,
         type: 'CASH',
-        institution: null,
+        institutionId: null,
+        institutionName: null,
         bankAccountLastDigits: null,
         creditCard: null,
       });
       expect(accounts[1]).toMatchObject({
         isTemporary: true,
         type: null,
-        institution: null,
+        institutionId: null,
+        institutionName: null,
         bankAccountLastDigits: null,
         creditCard: null,
       });
@@ -754,7 +859,7 @@ describe('Account types (e2e)', () => {
   });
 
   /**
-   * SC-AT2、AT4、AT13、AT17：8 個 CHECK 約束是最後防線，API 之外的寫入也擋得住。
+   * SC-AT2、AT4、AT17、SC-IP4：8 個 CHECK 約束是最後防線，API 之外的寫入也擋得住。
    * 種類值寫成 SQL 字面值（讓 PostgreSQL 轉成 enum），只有 id 與文字欄位用參數。
    */
   describe('database CHECK constraints', () => {
@@ -816,30 +921,32 @@ describe('Account types (e2e)', () => {
       );
     });
 
-    it('rejects an institution on a cash account (SC-AT13)', async () => {
+    it('rejects an institution on a cash account (SC-IP4)', async () => {
       const { cash } = await setup();
       await expectCheckViolation(
-        prisma.$executeRaw`UPDATE "Account" SET "institution" = ${'台新'} WHERE "id" = ${cash.id}`,
-        'Account_institution_allowed_type',
+        prisma.$executeRaw`UPDATE "Account" SET "institutionId" = ${'taishin'} WHERE "id" = ${cash.id}`,
+        'Account_institution_id_allowed_type',
       );
     });
 
-    it('rejects an institution on the temporary account (SC-AT13)', async () => {
+    it('rejects an institution on the temporary account (SC-IP4)', async () => {
       const { temporary } = await setup();
       await expectCheckViolation(
-        prisma.$executeRaw`UPDATE "Account" SET "institution" = ${'台新'} WHERE "id" = ${temporary.id}`,
-        'Account_institution_allowed_type',
+        prisma.$executeRaw`UPDATE "Account" SET "institutionId" = ${'taishin'} WHERE "id" = ${temporary.id}`,
+        'Account_institution_id_allowed_type',
       );
     });
 
     it.each([
-      ['surrounding spaces', ' 台新 '],
+      ['surrounding spaces', ' taishin '],
+      ['uppercase', 'TAISHIN'],
+      ['embedded space', 'tai shin'],
       ['an empty string', ''],
-    ])('rejects an institution with %s (SC-AT13)', async (_label, value) => {
+    ])('rejects an institution with %s (SC-IP4)', async (_label, value) => {
       const { created } = await setup('BANK');
       await expectCheckViolation(
-        prisma.$executeRaw`UPDATE "Account" SET "institution" = ${value} WHERE "id" = ${created!.id}`,
-        'Account_institution_format',
+        prisma.$executeRaw`UPDATE "Account" SET "institutionId" = ${value} WHERE "id" = ${created!.id}`,
+        'Account_institution_id_format',
       );
     });
 

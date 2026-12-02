@@ -1,23 +1,23 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
+  IsIn,
   IsInt,
   IsObject,
   IsOptional,
   IsString,
   Matches,
   Max,
-  MaxLength,
   Min,
-  MinLength,
   ValidateNested,
 } from 'class-validator';
 import {
-  ACCOUNT_INSTITUTION_MAX_LENGTH,
+  INSTITUTION_IDS,
   BANK_ACCOUNT_LAST_DIGITS_PATTERN,
   CREDIT_CARD_DAY_MIN,
   CREDIT_CARD_DAY_MAX,
 } from '@ledger/shared';
+import type { InstitutionId } from '@ledger/shared';
 import { TrimName } from '../../common/decorators/trim-name.decorator';
 
 /** 信用卡日期的獨立驗證。 */
@@ -52,15 +52,11 @@ export class AccountDetailsDto {
   @ApiPropertyOptional({
     type: String,
     nullable: true,
-    minLength: 1,
-    maxLength: ACCOUNT_INSTITUTION_MAX_LENGTH,
+    enum: INSTITUTION_IDS,
   })
-  @TrimName()
   @IsOptional()
-  @IsString()
-  @MinLength(1)
-  @MaxLength(ACCOUNT_INSTITUTION_MAX_LENGTH)
-  institution?: string | null;
+  @IsIn(INSTITUTION_IDS)
+  institutionId?: InstitutionId | null;
 
   @ApiPropertyOptional({
     type: String,

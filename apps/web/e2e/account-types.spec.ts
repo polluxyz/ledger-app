@@ -45,20 +45,20 @@ test('SC-AT10 帳戶種類必選，信用卡日期儲存後改銀行清空', asy
   await createAccount(request, userA.token, {
     type: 'BANK',
     name: '台新 Richart 主帳戶',
-    institution: '台新',
+    institutionId: 'taishin',
     bankAccountLastDigits: '012345',
     initialBalance: 5_438_210,
   });
   await createAccount(request, userA.token, {
     type: 'BANK',
     name: '台新 街利存（街口）',
-    institution: '台新',
+    institutionId: 'taishin',
     initialBalance: 173_500,
   });
   await createAccount(request, userA.token, {
     type: 'BANK',
     name: '國泰世華 儲蓄帳戶',
-    institution: '國泰世華',
+    institutionId: 'cathay',
     initialBalance: 9_210_000,
   });
   await createAccount(request, userA.token, {
@@ -69,7 +69,7 @@ test('SC-AT10 帳戶種類必選，信用卡日期儲存後改銀行清空', asy
   await createAccount(request, userA.token, {
     type: 'CREDIT_CARD',
     name: '台新信用卡',
-    institution: '台新',
+    institutionId: 'taishin',
     creditCard: { statementDay: 31, paymentDueDay: 15 },
     initialBalance: -1_234_500,
   });
@@ -86,7 +86,7 @@ test('SC-AT10 帳戶種類必選，信用卡日期儲存後改銀行清空', asy
   await expect(
     page
       .getByRole('region', { name: '銀行' })
-      .getByRole('heading', { name: '台新' })
+      .getByRole('heading', { name: '台新銀行' })
       .locator('[aria-hidden="true"]'),
   ).toHaveText('台');
 
@@ -111,18 +111,17 @@ test('SC-AT10 帳戶種類必選，信用卡日期儲存後改銀行清空', asy
     }
   }
 
-  const longInstitution = '機構名稱'.repeat(12) + '測試';
   const longName = '長帳戶名稱'.repeat(10);
   await createAccount(request, userA.token, {
     type: 'BANK',
     name: longName,
-    institution: longInstitution,
+    institutionId: 'standardchartered',
     initialBalance: 1_234_567_800,
   });
   await page.reload();
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 900 });
-    await expect(page.getByRole('heading', { name: longInstitution })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '渣打銀行' })).toBeVisible();
     await expect(page.getByText(longName, { exact: true })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
       width,

@@ -230,8 +230,8 @@ model Account {
   isTemporary           Boolean      @default(false)
   /// 帳戶種類（2q 決策 444）：只有臨時帳戶是 null，由 CHECK 約束 Account_type_matches_temporary 強制。
   type                  AccountType?
-  /// 機構簡稱，去空白後 1～50 字；現金與臨時帳戶必為 null（決策 456）。
-  institution           String?
+  /// 機構目錄代號；現金與臨時帳戶必為 null（2s 決策 475、477），種類相容性由 service 驗證。
+  institutionId         String?
   /// 銀行帳號末 5～6 碼，存字串保留前導 0；只有銀行可以有值，不送 AI、不進 log（決策 460、461）。
   bankAccountLastDigits String?
   /// 每月結帳日 1～31，31＝月底；只有信用卡可以有值，只存、只顯示（決策 446、447）。

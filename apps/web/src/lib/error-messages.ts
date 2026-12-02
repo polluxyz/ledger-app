@@ -64,7 +64,8 @@ export const ERROR_MESSAGES: Partial<Record<ErrorCode, string>> = {
   // ── 帳戶與交易 ────────────────────────────────────────────────────────────
   ACCOUNT_NAME_TAKEN: '這個名稱已經有帳戶在用了，換一個名稱。',
   CREDIT_CARD_DETAILS_NOT_ALLOWED: '只有信用卡可以填結帳日與繳款日。',
-  INSTITUTION_NOT_ALLOWED: '現金帳戶不能填機構。',
+  INSTITUTION_NOT_ALLOWED: '這個帳戶種類不適用所選機構。',
+  INSTITUTION_RETIRED: '這個機構已停用，請另選機構。',
   BANK_ACCOUNT_LAST_DIGITS_NOT_ALLOWED: '只有銀行帳戶可以填帳號末碼。',
   ACCOUNT_IN_USE: '這個帳戶已經有交易在用，不能刪除。',
   ACCOUNT_REQUIRED: '請選一個帳戶。',
