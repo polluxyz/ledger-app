@@ -128,18 +128,40 @@ test('SC-IP12 機構分組與選單不裁切、可捲到最後一項', async ({
           animations: 'disabled',
         });
 
+      // 每輪從固定的頁面位置開始，不將上一輪或重新載入的捲動還原算進選單行為。
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+        window.scrollTo(0, 0);
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        );
+      });
+      expect(await page.evaluate(() => window.scrollY)).toBe(0);
+
       await page.getByRole('button', { name: '新增帳戶' }).click();
       const form = page.getByRole('dialog', { name: '新增帳戶' });
       await form.getByLabel('名稱').fill('新銀行帳戶');
       await form.getByLabel('種類').selectOption('BANK');
       const combo = form.getByRole('combobox', { name: '機構' });
       const list = form.getByRole('listbox');
+      // 側欄開啟期間仍有寬度／位置動畫。先讓 Playwright 等候穩定並完成自動捲動，
+      // 但不要真的點擊欄位，避免把準備操作的捲動誤算成開啟選單造成的捲動（2s CI）。
+      await combo.click({ trial: true });
+      await expect(combo).toBeInViewport({ ratio: 1 });
+      await page.evaluate(
+        () =>
+          new Promise<void>((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+          ),
+      );
+      await expect(list).toHaveCount(0);
       const initialScroll = await page.evaluate(() => window.scrollY);
       const nextField = form.getByLabel('帳號末碼');
       const nextFieldBefore = (await nextField.boundingBox())!.y;
       await combo.click();
       await expect(list.getByRole('option')).toHaveCount(40);
       await expect(list).toBeVisible();
+      expect(await page.evaluate(() => window.scrollY)).toBe(initialScroll);
       expect(await list.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(
         true,
       );
@@ -148,6 +170,7 @@ test('SC-IP12 機構分組與選單不裁切、可捲到最後一項', async ({
       await expect(last).toHaveAttribute('aria-selected', 'true');
       await expect(last).toBeInViewport();
       expect(await list.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+      expect(await page.evaluate(() => window.scrollY)).toBe(initialScroll);
       await combo.fill('81');
       await expect(list.getByRole('option')).toHaveText([
         '810 星展銀行',
