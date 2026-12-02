@@ -37,4 +37,4 @@
   - 證據（12-02）：以 `orca orchestration send` 通知 main（`msg_7b46ea33b454`）；主工作區 `git pull --ff-only` 到 `eaf34d5`，`git check-ignore -v` 命中 `.gitignore:162`。複製 26 個檔後逐檔比對 SHA-256 一致，才刪除本工作區的 `local/`。主工作區 `git status --short` 空白，`local/` 只出現為 `!!`。主工作區 Vite 改用 `pnpm --filter @ledger/web dev:family` 重開，5173 可取得 `taishin.svg`。
 - [x] **T7 收尾**：plan、todo 移到 `tasks/archive/`；spec 與 `docs/README.md` 改「已完成」；交接檔更新；清 worker、測試資料庫 `ledger_account_types_test`；收尾 PR。
   - 驗收：收尾 PR 連結；清理清單。
-  - 證據（12-02）：plan、todo 已移到 `tasks/archive/`；spec、`docs/README.md` 改「已完成」；交接檔已更新。Codex worker `ctx_311fb0abd2a2`（run `run_a8259cc2e6c0`）回報 `already_released`。測試資料庫 `ledger_account_types_test` 已刪除（`pg_database` 查詢 0 列）。分支 `feature/institution-logos` 隨合併刪除。收尾 PR 見交接檔。
+  - 證據（12-02）：plan、todo 已移到 `tasks/archive/`；spec、`docs/README.md` 改「已完成」；交接檔已更新。Codex worker `ctx_311fb0abd2a2`（run `run_a8259cc2e6c0`）回報 `already_released`。測試資料庫 `ledger_account_types_test` 已刪除（`pg_database` 查詢 0 列）。分支 `feature/institution-logos` 隨合併刪除。收尾 PR [#260](https://github.com/polluxyz/ledger-app/pull/260)。
