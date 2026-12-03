@@ -157,7 +157,10 @@ describe('AccountsService', () => {
 
   it('maps required institution CHECK constraint to 400', async () => {
     const error = new Error('private SQL', {
-      cause: { originalCode: '23514', constraint: 'Account_institution_required' },
+      cause: {
+        originalCode: '23514',
+        originalMessage: 'violates check constraint "Account_institution_required"',
+      },
     });
     error.name = 'DriverAdapterError';
     prisma.account.create.mockRejectedValue(error);
