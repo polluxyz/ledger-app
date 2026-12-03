@@ -72,6 +72,9 @@ describe('AI catalog', () => {
     );
     expect(catalog.system).toContain('"accounts":[{"code":"A1","name":"Card"}]');
     expect(catalog.system).toContain('只說付款方式（刷卡、付現）時一律回 "?"');
+    // SC-AC8 第 6 句：轉帳兩端只提機構時，要回 "?" 讓後端篩選，不能把轉帳當成銀行帳戶。
+    expect(catalog.system).toContain('轉帳不代表銀行帳戶');
+    expect(catalog.system).toContain('即使只有一個帳戶符合，也要回 "?"');
   });
 
   it('projects the standard institution name, not the internal id or other details (SC-IP8)', () => {
