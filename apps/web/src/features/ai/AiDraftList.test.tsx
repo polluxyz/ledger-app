@@ -39,11 +39,16 @@ function draft(overrides: Partial<TransactionDraft> = {}): TransactionDraft {
     newCategoryName: null,
     accountId: 'acc-cash',
     toAccountId: null,
+    accountCandidateIds: [],
+    toAccountCandidateIds: [],
     ...overrides,
   };
 }
 
-function renderList(items: AiDraftItem[]) {
+function renderList(
+  items: AiDraftItem[],
+  overrides: Partial<React.ComponentProps<typeof AiDraftList>> = {},
+) {
   requestApi.mockImplementation((path: string) => {
     if (path === '/accounts') return Promise.resolve(accounts);
     if (path === '/ledgers?includeArchived=true') return Promise.resolve([ledger, otherLedger]);
@@ -59,7 +64,9 @@ function renderList(items: AiDraftItem[]) {
         onConfirm={vi.fn()}
         onDiscard={vi.fn()}
         onSelect={vi.fn()}
+        onUpdateDraftAccount={vi.fn()}
         onConfirmAll={vi.fn()}
+        {...overrides}
       />
     </QueryClientProvider>,
   );
@@ -148,6 +155,7 @@ describe('AI draft list', () => {
           onConfirm={onConfirm}
           onDiscard={onDiscard}
           onSelect={onSelect}
+          onUpdateDraftAccount={vi.fn()}
           onConfirmAll={onConfirmAll}
         />
       </QueryClientProvider>,
@@ -176,4 +184,69 @@ describe('AI draft list', () => {
     expect(chip).toHaveTextContent('＋日用品');
     expect(screen.getByRole('button', { name: '確認草稿：衛生紙' })).toBeEnabled();
   });
+
+  it('SC-AC9 lists only named candidates in account order and allows selecting either transfer end', async () => {
+    const user = userEvent.setup();
+    const onUpdateDraftAccount = vi.fn();
+    renderList(
+      [
+        {
+          key: 'transfer',
+          draft: draft({
+            type: 'TRANSFER',
+            categoryId: null,
+            accountId: 'acc-cash',
+            toAccountId: 'acc-bank',
+            accountCandidateIds: ['acc-bank', 'acc-cash', 'missing'],
+            toAccountCandidateIds: ['acc-bank', 'acc-cash', 'missing'],
+          }),
+        },
+      ],
+      { onUpdateDraftAccount },
+    );
+    await user.click(await screen.findByRole('button', { name: '轉入帳戶' }));
+    const dialog = screen.getByRole('dialog', { name: '轉入帳戶' });
+    const options = within(dialog)
+      .getAllByRole('button')
+      .filter((button) => button.textContent);
+    expect(options.map((button) => button.textContent)).toEqual(['現金', '銀行']);
+    expect(within(dialog).getByRole('button', { name: '現金' })).toBeDisabled();
+    await user.click(within(dialog).getByRole('button', { name: '銀行' }));
+    expect(onUpdateDraftAccount).toHaveBeenCalledWith('transfer', 'toAccountId', 'acc-bank');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '轉出帳戶' }));
+    const outgoing = screen.getByRole('dialog', { name: '轉出帳戶' });
+    expect(within(outgoing).getByRole('button', { name: '銀行' })).toBeDisabled();
+    expect(within(outgoing).getByRole('button', { name: '現金' })).toBeEnabled();
+  });
+
+  it('SC-AC9 hides candidate buttons when all names are unavailable', async () => {
+    renderList([
+      { key: 'gone', draft: draft({ accountId: null, accountCandidateIds: ['gone'] }) },
+      { key: 'known', draft: draft() },
+    ]);
+    await screen.findByText('現金');
+    expect(screen.queryByRole('button', { name: '選擇帳戶' })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { busyKeys: new Set(['candidate']) },
+    { editingKey: 'candidate' },
+    { blockedReasons: new Map([['candidate', '只能檢視']]) },
+    { isConfirmingAll: true },
+  ])(
+    'SC-AC9 disables candidate selection when busy, editing, blocked or confirming all (%j)',
+    async (overrides) => {
+      renderList(
+        [
+          {
+            key: 'candidate',
+            draft: draft({ accountId: null, accountCandidateIds: ['acc-cash', 'acc-bank'] }),
+          },
+        ],
+        overrides,
+      );
+      expect(await screen.findByRole('button', { name: '選擇帳戶' })).toBeDisabled();
+    },
+  );
 });

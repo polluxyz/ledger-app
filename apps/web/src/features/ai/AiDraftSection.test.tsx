@@ -39,7 +39,11 @@ vi.mock('../../lib/api-client', async () => {
   return {
     ...actual,
     apiRequest: vi.fn((path: string) => {
-      if (path === '/accounts') return Promise.resolve([]);
+      if (path === '/accounts')
+        return Promise.resolve([
+          { id: 'account-a', name: '現金' },
+          { id: 'account-b', name: '信用卡' },
+        ]);
       if (path === '/ledgers?includeArchived=true') return Promise.resolve(mocks.ledgers);
       return Promise.resolve([]);
     }),
@@ -79,6 +83,8 @@ function draft(ledgerId: string): TransactionDraft {
     newCategoryName: '日常',
     accountId: 'account-a',
     toAccountId: null,
+    accountCandidateIds: [],
+    toAccountCandidateIds: [],
   };
 }
 
@@ -191,5 +197,43 @@ describe('AI draft section', () => {
       expect.stringContaining('/categories'),
       expect.anything(),
     );
+  });
+
+  it('SC-AC9 selection changes only the draft and confirm all skips unselected candidates', async () => {
+    const user = userEvent.setup();
+    renderSection([writableLedger]);
+    setDrafts(
+      {
+        ...draft(writableLedger.id),
+        title: '先選',
+        accountId: null,
+        accountCandidateIds: ['account-a', 'account-b'],
+      },
+      {
+        ...draft(writableLedger.id),
+        title: '未選',
+        accountId: null,
+        accountCandidateIds: ['account-a', 'account-b'],
+      },
+    );
+    await user.click(screen.getByRole('button', { name: '解析草稿' }));
+    const confirm = await screen.findByRole('button', { name: '確認草稿：先選' });
+    expect(confirm).toBeDisabled();
+    expect(screen.queryByRole('button', { name: '全部確認' })).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getAllByRole('button', { name: '選擇帳戶' })).toHaveLength(2),
+    );
+    await user.click(screen.getAllByRole('button', { name: '選擇帳戶' })[0]!);
+    await user.click(screen.getByRole('button', { name: '信用卡' }));
+    expect(mocks.mutateAsync).not.toHaveBeenCalled();
+    expect(screen.getByText('信用卡')).toBeInTheDocument();
+    expect(confirm).toBeEnabled();
+    expect(screen.getAllByRole('button', { name: '選擇帳戶' })).toHaveLength(2);
+    await user.click(screen.getByRole('button', { name: '全部確認' }));
+    await waitFor(() => expect(mocks.mutateAsync).toHaveBeenCalledTimes(1));
+    expect(mocks.mutateAsync.mock.calls[0]?.[0]).toMatchObject({
+      input: { accountId: 'account-b', title: '先選' },
+    });
+    expect(screen.getByRole('button', { name: '確認草稿：未選' })).toBeDisabled();
   });
 });

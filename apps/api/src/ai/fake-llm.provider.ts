@@ -44,6 +44,10 @@ export class FakeLlmProvider implements LLMProvider {
       newCategory: null,
       account: null,
       toAccount: null,
+      accountType: null,
+      accountInstitution: null,
+      toAccountType: null,
+      toAccountInstitution: null,
       ...overrides,
     });
     let drafts: AiWireDraft[] = [];
@@ -51,6 +55,17 @@ export class FakeLlmProvider implements LLMProvider {
     switch (request.user) {
       case '請截斷測試輸出':
         truncated = true;
+        break;
+      case '刷卡 120 午餐':
+        drafts = [
+          draft({
+            amountYuan: '120',
+            title: '午餐',
+            newCategory: '餐飲',
+            account: '?',
+            accountType: 'CREDIT_CARD',
+          }),
+        ];
         break;
       case '早餐 60 現金、午餐 120 刷卡':
         drafts = [

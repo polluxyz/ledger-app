@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import {
   ACCOUNT_TYPES,
   isInstitutionAllowed,
+  isInstitutionRequired,
   BANK_ACCOUNT_LAST_DIGITS_PATTERN,
   CREDIT_CARD_DAY_MAX,
   parseMoneyInput,
@@ -106,7 +107,11 @@ function AccountDialogForm({
   const updateAccount = useUpdateAccount();
   const mutation = isNew ? createAccount : updateAccount;
   const initialBalanceCents = parseMoneyInput(initialBalance, { allowNegative: true });
-  const invalid = !type || digitsInvalid || (isNew && initialBalanceCents === null);
+  const invalid =
+    !type ||
+    digitsInvalid ||
+    (isInstitutionRequired(type) && institutionId === null) ||
+    (isNew && initialBalanceCents === null);
 
   function changeType(value: string) {
     const next = ACCOUNT_TYPES.find((candidate) => candidate === value) ?? '';

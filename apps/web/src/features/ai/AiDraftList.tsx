@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { useQueries } from '@tanstack/react-query';
 import {
   isDraftComplete,
@@ -6,6 +6,7 @@ import {
   type CategoryType,
   type TransactionDraft,
 } from '@ledger/shared';
+import { Dialog } from '../../components/Dialog';
 import { Button } from '../../components/Button';
 import { formatMoney, TRANSACTION_TYPE_LABELS } from '../../lib/format';
 import { apiRequest } from '../../lib/api-client';
@@ -21,6 +22,8 @@ export interface AiDraftItem {
   error?: string;
 }
 
+type AccountField = 'accountId' | 'toAccountId';
+
 interface AiDraftListProps {
   items: AiDraftItem[];
   currentLedgerId: string;
@@ -32,6 +35,7 @@ interface AiDraftListProps {
   onDiscard: (key: string) => void;
   onSelect: (item: AiDraftItem) => void;
   onConfirmAll: () => void;
+  onUpdateDraftAccount: (key: string, field: AccountField, accountId: string) => void;
 }
 
 /** 草稿列只呈現後端提供的欄位；可直接寫入的條件統一交給 shared 判斷。 */
@@ -46,8 +50,10 @@ export function AiDraftList({
   onDiscard,
   onSelect,
   onConfirmAll,
+  onUpdateDraftAccount,
 }: AiDraftListProps) {
   const accounts = useAccounts();
+  const [selection, setSelection] = useState<{ key: string; field: AccountField } | null>(null);
   const ledgers = useLedgers(true);
   const categoryLookups = useMemo(
     () =>
@@ -81,6 +87,16 @@ export function AiDraftList({
   const completeItems = items.filter(
     ({ key, draft }) => isDraftComplete(draft) && !blockedReasons.has(key),
   );
+
+  const selectedItem = items.find((item) => item.key === selection?.key);
+  const candidateAccounts = (draft: TransactionDraft, field: AccountField) => {
+    const ids = field === 'accountId' ? draft.accountCandidateIds : draft.toAccountCandidateIds;
+    return (accounts.data ?? []).filter((account) => ids.includes(account.id));
+  };
+  const selectionDisabled = (key: string) =>
+    busyKeys.has(key) || isConfirmingAll || editingKey === key || blockedReasons.has(key);
+  const selectionTitle = (draft: TransactionDraft, field: AccountField) =>
+    draft.type !== 'TRANSFER' ? '選擇帳戶' : field === 'accountId' ? '轉出帳戶' : '轉入帳戶';
 
   return (
     <section className={styles.section} aria-labelledby="ai-draft-list-title">
@@ -211,6 +227,25 @@ export function AiDraftList({
                   ×
                 </button>
               </div>
+              <div className={styles.candidates}>
+                {(['accountId', 'toAccountId'] as const)
+                  .filter(
+                    (field) =>
+                      (field === 'accountId' || draft.type === 'TRANSFER') &&
+                      candidateAccounts(draft, field).length > 0,
+                  )
+                  .map((field) => (
+                    <Button
+                      key={field}
+                      type="button"
+                      variant="secondary"
+                      disabled={selectionDisabled(key)}
+                      onClick={() => setSelection({ key, field })}
+                    >
+                      {selectionTitle(draft, field)}
+                    </Button>
+                  ))}
+              </div>
               {item.error && (
                 <p className={styles.error} role="alert">
                   {item.error}
@@ -223,6 +258,38 @@ export function AiDraftList({
           );
         })}
       </ul>
+      {selection && selectedItem && (
+        <Dialog
+          open
+          title={selectionTitle(selectedItem.draft, selection.field)}
+          onClose={() => setSelection(null)}
+        >
+          <div className={styles.options}>
+            {candidateAccounts(selectedItem.draft, selection.field).map((account) => (
+              <Button
+                key={account.id}
+                type="button"
+                variant="secondary"
+                block
+                disabled={
+                  selectionDisabled(selectedItem.key) ||
+                  (selectedItem.draft.type === 'TRANSFER' &&
+                    account.id ===
+                      (selection.field === 'accountId'
+                        ? selectedItem.draft.toAccountId
+                        : selectedItem.draft.accountId))
+                }
+                onClick={() => {
+                  onUpdateDraftAccount(selectedItem.key, selection.field, account.id);
+                  setSelection(null);
+                }}
+              >
+                {account.name}
+              </Button>
+            ))}
+          </div>
+        </Dialog>
+      )}
     </section>
   );
 }

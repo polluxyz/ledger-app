@@ -98,6 +98,7 @@ test('SC-IP12 機構分組與選單不裁切、可捲到最後一項', async ({
   await createAccount(request, userA.token, {
     name: '備用帳戶',
     type: 'BANK',
+    institutionId: 'other',
     initialBalance: 100_000,
   });
   await createAccount(request, userA.token, {
@@ -159,7 +160,7 @@ test('SC-IP12 機構分組與選單不裁切、可捲到最後一項', async ({
       const nextField = form.getByLabel('帳號末碼');
       const nextFieldBefore = (await nextField.boundingBox())!.y;
       await combo.click();
-      await expect(list.getByRole('option')).toHaveCount(40);
+      await expect(list.getByRole('option')).toHaveCount(41);
       await expect(list).toBeVisible();
       expect(await page.evaluate(() => window.scrollY)).toBe(initialScroll);
       expect(await list.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(
@@ -167,6 +168,7 @@ test('SC-IP12 機構分組與選單不裁切、可捲到最後一項', async ({
       );
       await combo.press('ArrowUp');
       const last = list.getByRole('option').last();
+      await expect(last).toHaveText('其他');
       await expect(last).toHaveAttribute('aria-selected', 'true');
       await expect(last).toBeInViewport();
       expect(await list.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
@@ -197,4 +199,42 @@ test('SC-IP12 機構分組與選單不裁切、可捲到最後一項', async ({
       await expect(form).toHaveCount(0);
     }
   }
+});
+
+/** SC-AC11：以真實表單驗銀行機構必填，並保存 SC-AC12 的機構欄畫面。 */
+test('SC-AC11 銀行機構必填及選其他後新增', async ({ signedInPage: page, request, userA }) => {
+  test.setTimeout(90_000);
+  const screenshotDir = process.env.AI_ACCOUNT_CANDIDATES_SCREENSHOT_DIR;
+  if (screenshotDir) await mkdir(resolve(screenshotDir), { recursive: true });
+  await page.goto('/accounts');
+  for (const theme of screenshotDir ? ['light', 'dark'] : ['light']) {
+    for (const width of screenshotDir ? [1280, 390] : [1280]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.evaluate((value) => localStorage.setItem('ledger.theme', value), theme);
+      await page.reload();
+      await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+      await page.getByRole('button', { name: '新增帳戶' }).click();
+      const form = page.getByRole('dialog', { name: '新增帳戶' });
+      await form.getByLabel('名稱').fill('測試銀行');
+      await form.getByLabel('種類').selectOption('BANK');
+      await expect(form.getByRole('combobox', { name: '機構' })).toHaveAttribute(
+        'aria-required',
+        'true',
+      );
+      await expect(form.getByRole('button', { name: '新增', exact: true })).toBeDisabled();
+      if (screenshotDir)
+        await page.screenshot({
+          path: resolve(screenshotDir, `${theme}-${width}-bank.png`),
+          animations: 'disabled',
+        });
+    }
+  }
+  const form = page.getByRole('dialog', { name: '新增帳戶' });
+  await form.getByRole('combobox', { name: '機構' }).fill('其他');
+  await form.getByRole('option', { name: '其他' }).click();
+  await form.getByRole('button', { name: '新增', exact: true }).click();
+  await expect(form).toHaveCount(0);
+  expect(
+    (await listAccounts(request, userA.token)).find((account) => account.name === '測試銀行'),
+  ).toMatchObject({ type: 'BANK', institutionId: 'other', institutionName: '其他' });
 });

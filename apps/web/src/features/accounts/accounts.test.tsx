@@ -40,8 +40,8 @@ describe('Accounts page', () => {
     balance: -1200000,
     isTemporary: false,
     type: 'CREDIT_CARD',
-    institutionId: null,
-    institutionName: null,
+    institutionId: 'other',
+    institutionName: '其他',
     bankAccountLastDigits: null,
     creditCard: { statementDay: null, paymentDueDay: null },
     createdAt: '2026-10-02T00:00:00.000Z',
@@ -129,6 +129,59 @@ describe('Accounts page', () => {
     createdAt: '2026-10-03T00:00:00.000Z',
   };
 
+  it.each(['BANK', 'CREDIT_CARD'] as const)(
+    'SC-AC10 requires an institution for %s',
+    async (type) => {
+      routeFetch();
+      const user = userEvent.setup();
+      render(<App />);
+      await user.click(await screen.findByRole('button', { name: '新增帳戶' }));
+      await user.type(dialog().getByLabelText('名稱'), '測試帳戶');
+      await user.selectOptions(dialog().getByLabelText('種類'), type);
+      const institution = dialog().getByRole('combobox', { name: '機構' });
+      expect(institution).toBeRequired();
+      expect(institution).toHaveAttribute('aria-required', 'true');
+      expect(institution).toHaveAttribute('placeholder', '請選擇');
+      expect(dialog().getByRole('button', { name: '新增' })).toBeDisabled();
+      await user.click(institution);
+      expect(within(dialog().getByRole('listbox')).getAllByRole('option').at(-1)).toHaveTextContent(
+        '其他',
+      );
+      await user.click(dialog().getByRole('option', { name: '其他' }));
+      expect(dialog().getByRole('button', { name: '新增' })).toBeEnabled();
+    },
+  );
+
+  it('SC-AC10 leaves stored value institution optional and excludes other', async () => {
+    routeFetch();
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: '新增帳戶' }));
+    await user.type(dialog().getByLabelText('名稱'), '票證');
+    await user.selectOptions(dialog().getByLabelText('種類'), 'STORED_VALUE');
+    const institution = dialog().getByRole('combobox', { name: '機構' });
+    expect(institution).not.toBeRequired();
+    expect(dialog().getByRole('button', { name: '新增' })).toBeEnabled();
+    await user.click(institution);
+    expect(dialog().queryByRole('option', { name: '其他' })).not.toBeInTheDocument();
+  });
+
+  it('SC-AC10 lists other bank accounts individually without institution badges', async () => {
+    routeFetch({
+      accounts: [
+        { ...bank, institutionId: 'other', institutionName: '其他', name: '銀行甲' },
+        { ...bank, id: 'bank-b', institutionId: 'other', institutionName: '其他', name: '銀行乙' },
+      ],
+    });
+    render(<App />);
+    const banks = await screen.findByRole('region', { name: '銀行' });
+    expect(within(banks).queryByRole('heading', { level: 4 })).not.toBeInTheDocument();
+    expect(within(banks).queryByText('其他')).not.toBeInTheDocument();
+    expect(within(banks).getAllByRole('list')).toHaveLength(2);
+    expect(within(banks).getByText('銀行甲')).toBeInTheDocument();
+    expect(within(banks).getByText('銀行乙')).toBeInTheDocument();
+  });
+
   it('SC-IP10 combines the same id, shows API names, and falls back for missing logos', async () => {
     routeFetch({
       accounts: [
@@ -142,7 +195,7 @@ describe('Accounts page', () => {
           institutionName: '中華郵政',
           createdAt: '2026-10-05T00:00:00.000Z',
         },
-        { ...bank, id: 'bank-c', name: '未分組', institutionId: null, institutionName: null },
+        { ...bank, id: 'bank-c', name: '未分組', institutionId: 'other', institutionName: '其他' },
         cash,
         { ...cash, id: 'temp', type: null, isTemporary: true },
       ],
@@ -211,27 +264,37 @@ describe('Accounts page', () => {
   it.each([
     ['post', '700 中華郵政', ''],
     ['taishin', '812 台新銀行', '812 台新銀行'],
-  ] as const)('SC-IP9 filters credit card options and switches %s', async (id, value, expected) => {
-    routeFetch();
-    const user = userEvent.setup();
-    render(<App />);
-    await user.click(await screen.findByRole('button', { name: '新增帳戶' }));
-    await user.type(dialog().getByLabelText('名稱'), '新帳戶');
-    await user.selectOptions(dialog().getByLabelText('種類'), 'BANK');
-    await user.type(
-      dialog().getByRole('combobox', { name: '機構' }),
-      id === 'post' ? '700' : '812',
-    );
-    await user.click(dialog().getByRole('option', { name: value }));
-    await user.selectOptions(dialog().getByLabelText('種類'), 'CREDIT_CARD');
-    const input = dialog().getByRole('combobox', { name: '機構' });
-    expect(input).toHaveValue(expected);
-    await user.click(input);
-    expect(dialog().queryByRole('option', { name: '700 中華郵政' })).not.toBeInTheDocument();
-    expect(dialog().getByRole('option', { name: '美國運通' })).toBeInTheDocument();
-    await user.click(dialog().getByRole('button', { name: '新增' }));
-    expect(writeBody('POST')).toMatchObject({ institutionId: expected ? id : null });
-  });
+  ] as const)(
+    'SC-IP9 filters credit card options and requires a compatible institution when switching %s',
+    async (id, value, expected) => {
+      routeFetch();
+      const user = userEvent.setup();
+      render(<App />);
+      await user.click(await screen.findByRole('button', { name: '新增帳戶' }));
+      await user.type(dialog().getByLabelText('名稱'), '新帳戶');
+      await user.selectOptions(dialog().getByLabelText('種類'), 'BANK');
+      await user.type(
+        dialog().getByRole('combobox', { name: '機構' }),
+        id === 'post' ? '700' : '812',
+      );
+      await user.click(dialog().getByRole('option', { name: value }));
+      await user.selectOptions(dialog().getByLabelText('種類'), 'CREDIT_CARD');
+      const input = dialog().getByRole('combobox', { name: '機構' });
+      expect(input).toHaveValue(expected);
+      await user.click(input);
+      expect(dialog().queryByRole('option', { name: '700 中華郵政' })).not.toBeInTheDocument();
+      expect(dialog().getByRole('option', { name: '美國運通' })).toBeInTheDocument();
+      const submit = dialog().getByRole('button', { name: '新增' });
+      if (id === 'post') {
+        expect(submit).toBeDisabled();
+        await user.click(submit);
+        expect(writeBody('POST')).toBeUndefined();
+      } else {
+        await user.click(submit);
+        expect(writeBody('POST')).toMatchObject({ institutionId: id });
+      }
+    },
+  );
 
   it('SC-IP9 closes the options on the first Escape and the panel on the second', async () => {
     routeFetch();
@@ -272,12 +335,14 @@ describe('Accounts page', () => {
     await user.selectOptions(dialog().getByLabelText('結帳日'), '31');
     expect(dialog().getByLabelText('結帳日')).toHaveDisplayValue('月底');
     await user.selectOptions(dialog().getByLabelText('繳款日'), '15');
+    await user.type(dialog().getByRole('combobox', { name: '機構' }), '812');
+    await user.click(dialog().getByRole('option', { name: '812 台新銀行' }));
     await user.click(dialog().getByRole('button', { name: '新增' }));
     expect(writeBody('POST')).toEqual({
       name: '新卡',
       type: 'CREDIT_CARD',
       initialBalance: 0,
-      institutionId: null,
+      institutionId: 'taishin',
       bankAccountLastDigits: null,
       creditCard: { statementDay: 31, paymentDueDay: 15 },
     });
@@ -313,7 +378,7 @@ describe('Accounts page', () => {
     });
   });
 
-  it('SC-IP9 SC-IP10 preserves first-created group order and clears institution with null', async () => {
+  it('SC-IP9 SC-IP10 preserves first-created group order and blocks clearing a bank institution', async () => {
     routeFetch({
       accounts: [
         { ...bank, id: 'bank-c', name: '台新 C', createdAt: '2026-10-05T00:00:00.000Z' },
@@ -332,8 +397,8 @@ describe('Accounts page', () => {
           ...bank,
           id: 'none',
           name: '未分組',
-          institutionId: null,
-          institutionName: null,
+          institutionId: 'other',
+          institutionName: '其他',
           bankAccountLastDigits: null,
           createdAt: '2026-10-06T00:00:00.000Z',
         },
@@ -368,8 +433,9 @@ describe('Accounts page', () => {
     await user.click(dialog().getByRole('option', { name: '013 國泰世華' }));
     expect(dialog().getByLabelText('機構')).toHaveValue('013 國泰世華');
     await user.click(dialog().getByRole('button', { name: '清除機構' }));
+    expect(dialog().getByRole('button', { name: '儲存' })).toBeDisabled();
     await user.click(dialog().getByRole('button', { name: '儲存' }));
-    expect(writeBody('PATCH')).toMatchObject({ institutionId: null });
+    expect(writeBody('PATCH')).toBeUndefined();
   });
 
   it('SC-AT18 preserves a pasted overlong value, blocks submission, and sends null on clear', async () => {
@@ -508,6 +574,8 @@ describe('Accounts page', () => {
     await user.click(await screen.findByRole('button', { name: '新增帳戶' }));
     await user.type(dialog().getByLabelText('名稱'), '國泰世華');
     await user.selectOptions(dialog().getByLabelText('種類'), 'BANK');
+    await user.type(dialog().getByRole('combobox', { name: '機構' }), '其他');
+    await user.click(dialog().getByRole('option', { name: '其他' }));
     await user.click(dialog().getByRole('button', { name: '新增' }));
 
     // 成功就關閉；列表由 react-query 自動重取。
@@ -531,6 +599,8 @@ describe('Accounts page', () => {
     await user.click(await screen.findByRole('button', { name: '新增帳戶' }));
     await user.type(dialog().getByLabelText('名稱'), '信用卡');
     await user.selectOptions(dialog().getByLabelText('種類'), 'CREDIT_CARD');
+    await user.type(dialog().getByRole('combobox', { name: '機構' }), '其他');
+    await user.click(dialog().getByRole('option', { name: '其他' }));
     const openingBalance = dialog().getByLabelText('初始餘額');
     await user.clear(openingBalance);
     await user.paste('-1,234.56');
@@ -686,6 +756,8 @@ describe('Accounts page', () => {
     await user.click(toggle);
     await user.type(dialog().getByLabelText('名稱'), '國泰世華');
     await user.selectOptions(dialog().getByLabelText('種類'), 'BANK');
+    await user.type(dialog().getByRole('combobox', { name: '機構' }), '其他');
+    await user.click(dialog().getByRole('option', { name: '其他' }));
     await user.click(dialog().getByRole('button', { name: '新增' }));
 
     await vi.waitFor(() => {

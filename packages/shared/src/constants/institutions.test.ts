@@ -8,6 +8,8 @@ import {
   getInstitution,
   isInstitutionAllowed,
   searchInstitutions,
+  matchesInstitutionText,
+  isInstitutionRequired,
 } from './institutions.ts';
 import type { Institution, InstitutionId } from './institutions.ts';
 import type { AccountType } from '../types/account';
@@ -32,7 +34,7 @@ describe('INSTITUTIONS（SC-IP2）', () => {
   });
 
   it('代碼為 3 碼且不重複，專營信用卡與票證沒有代碼', () => {
-    const noCode = ['amex', 'rakutencard', 'easycard', 'ipass', 'icash'];
+    const noCode = ['amex', 'rakutencard', 'easycard', 'ipass', 'icash', 'other'];
     assert.deepEqual(
       catalog.filter(({ code }) => code === null).map(({ id }) => id),
       noCode,
@@ -65,11 +67,11 @@ describe('INSTITUTIONS（SC-IP2）', () => {
     assert.ok(catalog.every((entry) => !entry.retired));
   });
 
-  it('官方發卡名單含高雄、華泰、三信銀行，共 32 個信用卡選項', () => {
+  it('官方發卡名單含高雄、華泰、三信銀行，共 32 個發卡機構及其他', () => {
     for (const id of ['bok', 'hwatai', 'cotabank']) {
       assert.equal(isInstitutionAllowed(id, 'CREDIT_CARD'), true, id);
     }
-    assert.equal(searchIds('', 'CREDIT_CARD').length, 32);
+    assert.equal(searchIds('', 'CREDIT_CARD').length, 33);
   });
 
   it('票證與錢包共用的公司全名不作為任何機構的別名', () => {
@@ -334,5 +336,39 @@ describe('formatInstitutionLabel（SC-IP3）', () => {
       assert.ok(entry);
       assert.equal(formatInstitutionLabel(entry), label);
     }
+  });
+});
+
+/** SC-AC1：機構完全比對與必填規則。 */
+describe('SC-AC1', () => {
+  it('完全比對標準名稱與別名，含停用機構', () => {
+    for (const text of ['國泰', '國泰世華', ' 國泰世華銀行 '])
+      assert.equal(matchesInstitutionText('cathay', text, 'BANK'), true);
+    for (const text of ['國泰人壽', '國'])
+      assert.equal(matchesInstitutionText('cathay', text, 'BANK'), false);
+    assert.equal(matchesInstitutionText('taishin', 'richart', 'BANK'), true);
+    assert.equal(matchesInstitutionText('taishin', 'richart', 'CREDIT_CARD'), false);
+    assert.equal(matchesInstitutionText('rakutenbank', '樂天', 'BANK'), true);
+    assert.equal(matchesInstitutionText('rakutencard', '樂天', 'CREDIT_CARD'), true);
+    assert.equal(matchesInstitutionText('other', '其他', 'BANK'), false);
+    const retired = catalog.map((entry) => ({ ...entry, retired: true as const }));
+    assert.equal(matchesInstitutionText('cathay', '國泰', 'BANK', retired), true);
+  });
+  it('其他排最後，僅銀行與信用卡必填', () => {
+    for (const type of ['BANK', 'CREDIT_CARD'] as const) {
+      assert.equal(searchIds('', type).at(-1), 'other');
+      assert.equal(
+        searchIds('其', type, [
+          { id: 'other', code: null, name: '其他', types: [type], aliases: [] },
+          { id: 'bank', code: null, name: '某其他銀行', types: [type], aliases: [] },
+        ]).at(-1),
+        'other',
+      );
+      assert.equal(isInstitutionRequired(type), true);
+    }
+    assert.ok(!searchIds('', 'STORED_VALUE').includes('other'));
+    assert.equal(isInstitutionRequired('STORED_VALUE'), false);
+    assert.equal(isInstitutionRequired('CASH'), false);
+    assert.equal(isInstitutionRequired(null), false);
   });
 });

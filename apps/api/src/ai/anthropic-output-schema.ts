@@ -28,6 +28,8 @@ export function createAnthropicOutputSchema(
     'drafts.items.category': categoryEnum,
     'drafts.items.account': accountEnum,
     'drafts.items.toAccount': accountEnum,
+    'drafts.items.accountType': ['CASH', 'BANK', 'CREDIT_CARD', 'STORED_VALUE', null],
+    'drafts.items.toAccountType': ['CASH', 'BANK', 'CREDIT_CARD', 'STORED_VALUE', null],
   };
 
   function transform(node: Record<string, unknown>, path: string): Record<string, unknown> {
@@ -52,7 +54,7 @@ export function createAnthropicOutputSchema(
       }
     }
     if (Object.hasOwn(enums, path)) {
-      // 列舉已限制值與型別。Vertex 不接受這 4 欄重複宣告型別（決策 398）。
+      // 列舉已限制值與型別。Vertex 不接受這些欄位重複宣告型別（決策 398）。
       delete result['type'];
       result['enum'] = [...enums[path]!];
     }

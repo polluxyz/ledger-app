@@ -386,6 +386,8 @@ describe('AI entry voice input', () => {
           newCategoryName: null,
           accountId: 'account-1',
           toAccountId: null,
+          accountCandidateIds: [],
+          toAccountCandidateIds: [],
         },
       ],
     } satisfies ParseTransactionResponse);
@@ -528,6 +530,8 @@ describe('AI entry voice input', () => {
           newCategoryName: null,
           accountId: 'account-1',
           toAccountId: null,
+          accountCandidateIds: [],
+          toAccountCandidateIds: [],
         },
       ],
     } satisfies ParseTransactionResponse);

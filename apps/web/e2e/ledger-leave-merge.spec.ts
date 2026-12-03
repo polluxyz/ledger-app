@@ -101,6 +101,7 @@ async function createTripScenario(request: APIRequestContext, page: Page): Promi
   const creditCard = await createAccount(request, owner.token, {
     type: 'CREDIT_CARD',
     name: '信用卡',
+    institutionId: 'other',
     initialBalance: 0,
   });
 

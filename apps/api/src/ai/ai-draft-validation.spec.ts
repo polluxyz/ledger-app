@@ -1,5 +1,5 @@
 import { buildAiCatalog } from './ai-catalog';
-import { isRealDate, validateAiDrafts } from './ai-draft-validation';
+import { isRealDate, validateAiDrafts, resolveAccountSlot } from './ai-draft-validation';
 
 /** 每條不可信欄位獨立測試，使用固定代號核對投影，避免測試跟著模型邏輯走。 */
 describe('AI draft validation', () => {
@@ -14,8 +14,8 @@ describe('AI draft validation', () => {
       { id: 'tripFood', name: '餐飲', ledgerId: 'trip', type: 'EXPENSE' },
     ],
     [
-      { id: 'cash', name: '現金', institutionId: null },
-      { id: 'bank', name: '銀行', institutionId: null },
+      { id: 'cash', name: '現金', type: 'CASH', institutionId: null },
+      { id: 'bank', name: '銀行', type: 'BANK', institutionId: 'other' },
     ],
     'daily',
     '2040-03-01',
@@ -51,6 +51,8 @@ describe('AI draft validation', () => {
       newCategoryName: null,
       accountId: 'cash',
       toAccountId: null,
+      accountCandidateIds: [],
+      toAccountCandidateIds: [],
     });
   });
   it.each([
@@ -229,5 +231,73 @@ describe('AI draft validation', () => {
       validate({ drafts: [null, 1, { ...base, type: 'LEND' }, ...Array<unknown>(8).fill(base)] }),
     ).toHaveLength(7);
     expect(validate({ drafts: Array<unknown>(11).fill(base) })).toHaveLength(10);
+  });
+});
+
+/** SC-AC2、SC-AC3：依條件篩選，不猜機構。 */
+describe('SC-AC2 and SC-AC3 account resolution', () => {
+  const catalog = buildAiCatalog(
+    [],
+    [],
+    [
+      { id: 'cash', name: '現金', type: 'CASH', institutionId: null },
+      { id: 'card', name: '國泰卡', type: 'CREDIT_CARD', institutionId: 'cathay' },
+      { id: 'other', name: '其他卡', type: 'CREDIT_CARD', institutionId: 'other' },
+      { id: 'other', name: '其他卡', type: 'CREDIT_CARD', institutionId: 'other' },
+      { id: 'wallet', name: '國泰錢包', type: 'STORED_VALUE', institutionId: null },
+    ],
+    'ledger',
+    '2040-01-01',
+  );
+  it.each([
+    ['A2', null, null, 'card', []],
+    ['A2', 'CREDIT_CARD', '國泰', 'card', []],
+    ['A2', 'BANK', null, null, []],
+    ['?', 'CREDIT_CARD', null, null, ['card', 'other']],
+    ['A999', 'CREDIT_CARD', null, null, ['card', 'other']],
+    [null, 'CREDIT_CARD', null, null, ['card', 'other']],
+    ['?', null, null, null, []],
+    ['A999', null, null, null, []],
+    ['?', 'CASH', '台新', null, []],
+    ['?', 'INVALID', null, null, []],
+    ['?', null, '國泰', 'card', []],
+  ])('matches slot %p %p %p', (code, type, institution, id, candidates) => {
+    expect(resolveAccountSlot(code, type, institution, catalog, 'other')).toEqual({
+      id,
+      candidates,
+    });
+    expect(resolveAccountSlot(code, type, institution, catalog, null)).toEqual({ id, candidates });
+  });
+  it('defaults only on null without conditions', () => {
+    expect(resolveAccountSlot(null, null, null, catalog, 'other')).toEqual({
+      id: 'other',
+      candidates: [],
+    });
+    expect(resolveAccountSlot(null, null, null, catalog, null)).toEqual({
+      id: null,
+      candidates: [],
+    });
+  });
+  it('resolves transfer sides independently and clears non-transfer candidates', () => {
+    for (const type of ['TRANSFER', 'EXPENSE', 'INCOME']) {
+      const result = validateAiDrafts(
+        {
+          drafts: [
+            {
+              type,
+              account: '?',
+              accountType: 'CREDIT_CARD',
+              toAccount: '?',
+              toAccountType: 'CREDIT_CARD',
+            },
+          ],
+        },
+        catalog,
+        new Map(),
+        '2040-01-01',
+      ).drafts[0]!;
+      expect(result.accountCandidateIds).toEqual(['card', 'other']);
+      expect(result.toAccountCandidateIds).toEqual(type === 'TRANSFER' ? ['card', 'other'] : []);
+    }
   });
 });

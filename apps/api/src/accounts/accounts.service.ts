@@ -9,6 +9,7 @@ import {
   INSTITUTION_IDS,
   getInstitution,
   isInstitutionAllowed,
+  isInstitutionRequired,
 } from '@ledger/shared';
 import { AppException } from '../common/exceptions/app.exception';
 import { Prisma } from '../generated/prisma/client';
@@ -213,6 +214,7 @@ export class AccountsService {
   async create(userId: string, input: CreateAccountRequest): Promise<Account> {
     this.validateDetails(input.type, input);
     this.validateInstitutionChange(input.institutionId, null);
+    this.validateInstitutionRequired(input.type, input.institutionId);
     try {
       const account = await this.prisma.account.create({
         data: {
@@ -262,6 +264,7 @@ export class AccountsService {
               ? null
               : owned.institutionId;
 
+        this.validateInstitutionRequired(type, institutionId);
         const account = await tx.account.update({
           where: { id: accountId, userId },
           data: {
@@ -396,6 +399,22 @@ export class AccountsService {
     }
   }
 
+  /** 依更新後的種類與機構判斷必填。 */
+  private validateInstitutionRequired(
+    type: AccountType | null,
+    institutionId: string | null | undefined,
+  ): void {
+    if (isInstitutionRequired(type) && institutionId == null) throw this.institutionRequired();
+  }
+
+  private institutionRequired(): AppException {
+    return new AppException(
+      HttpStatus.BAD_REQUEST,
+      ErrorCode.INSTITUTION_REQUIRED,
+      'Institution is required.',
+    );
+  }
+
   /** 交錯更新仍由資料庫約束保護，不回傳 SQL 或輸入值。 */
   private rethrowConstraint(error: unknown): never {
     // Prisma 7 的 pg adapter 直接拋出 PostgreSQL 23514，而非一律封裝成 P2004。
@@ -411,6 +430,21 @@ export class AccountsService {
       postgresCheck ||
       (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2004')
     ) {
+      if (
+        error instanceof Error &&
+        (error.message.includes('Account_institution_required') ||
+          (typeof cause === 'object' &&
+            cause !== null &&
+            'constraint' in cause &&
+            cause.constraint === 'Account_institution_required') ||
+          (typeof cause === 'object' &&
+            cause !== null &&
+            'originalMessage' in cause &&
+            typeof cause.originalMessage === 'string' &&
+            cause.originalMessage.includes('Account_institution_required')))
+      ) {
+        throw this.institutionRequired();
+      }
       throw new AppException(
         HttpStatus.CONFLICT,
         ErrorCode.VALIDATION_FAILED,

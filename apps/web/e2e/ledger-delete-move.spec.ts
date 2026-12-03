@@ -56,6 +56,7 @@ test.describe('3l 刪除搬移、複製與標註', () => {
     const creditCard = await createAccount(request, userA.token, {
       type: 'CREDIT_CARD',
       name: '信用卡',
+      institutionId: 'other',
       initialBalance: 0,
     });
     const travelAccount = await createAccount(request, userA.token, {

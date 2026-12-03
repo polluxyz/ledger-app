@@ -177,6 +177,7 @@ async function seedPerformanceData(
         userId,
         name: 'Statistics Perf Savings',
         type: 'BANK' as const,
+        institutionId: 'other',
         initialBalance: 3_000_000,
       },
       ...extraMembers.flatMap((member, index) => [

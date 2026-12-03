@@ -53,6 +53,7 @@ export class AccountDetailsDto {
     type: String,
     nullable: true,
     enum: INSTITUTION_IDS,
+    description: '銀行、信用卡必填',
   })
   @IsOptional()
   @IsIn(INSTITUTION_IDS)

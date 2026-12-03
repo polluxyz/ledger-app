@@ -3,10 +3,11 @@ import {
   CATEGORY_NAME_MAX_LENGTH,
   MAX_AMOUNT_CENTS,
   parseMoneyInput,
+  matchesInstitutionText,
   type ParseTransactionResponse,
   type TransactionDraft,
 } from '@ledger/shared';
-import type { AiCatalog } from './ai-catalog';
+import type { AiCatalog, CatalogAccount } from './ai-catalog';
 
 /** 純函式建立可信任的草稿；模型多出的欄位不會穿過此投影邊界。 */
 function record(value: unknown): value is Record<string, unknown> {
@@ -22,6 +23,43 @@ export function isRealDate(value: unknown): value is string {
   const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
   const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
   return year >= 1 && month >= 1 && month <= 12 && day >= 1 && day <= days[month - 1]!;
+}
+
+/** 依決策 496 處理單一帳戶欄位，兩端互不影響。 */
+export function resolveAccountSlot(
+  code: unknown,
+  type: unknown,
+  institution: unknown,
+  catalog: AiCatalog,
+  defaultId: string | null,
+): { id: string | null; candidates: string[] } {
+  const empty = { id: null, candidates: [] };
+  const hasType = type != null;
+  const hasInstitution = institution != null;
+  if (
+    hasType &&
+    (typeof type !== 'string' || !['CASH', 'BANK', 'CREDIT_CARD', 'STORED_VALUE'].includes(type))
+  )
+    return empty;
+  if (
+    hasInstitution &&
+    (typeof institution !== 'string' || !institution.trim() || Array.from(institution).length > 50)
+  )
+    return empty;
+  const matches = (row: CatalogAccount) =>
+    (!hasType || row.type === type) &&
+    (!hasInstitution ||
+      (typeof institution === 'string' &&
+        matchesInstitutionText(row.institutionId, institution, row.type)));
+  const selected = typeof code === 'string' ? catalog.accounts.get(code) : undefined;
+  if (selected) return matches(selected) ? { id: selected.id, candidates: [] } : empty;
+  if (!hasType && !hasInstitution) return { id: code === null ? defaultId : null, candidates: [] };
+  const candidates = [
+    ...new Set([...catalog.accounts.values()].filter(matches).map((row) => row.id)),
+  ];
+  return candidates.length === 1
+    ? { id: candidates[0]!, candidates: [] }
+    : { id: null, candidates };
 }
 
 export function validateAiDrafts(
@@ -42,8 +80,6 @@ export function validateAiDrafts(
       typeof item.ledger === 'string' ? catalog.ledgers.get(item.ledger) : undefined;
     const ledgerId = requestedLedger?.id ?? catalog.currentLedgerId;
     const unresolvedLedger = typeof item.ledger === 'string' && requestedLedger === undefined;
-    const account =
-      typeof item.account === 'string' ? catalog.accounts.get(item.account)?.id : null;
     const defaultAccount = defaults.get(ledgerId) ?? null;
     // 預設帳戶也必須仍在本次清單中，不能藉預設值繞過非臨時帳戶邊界。
     const validDefault = [...catalog.accounts.values()].some((row) => row.id === defaultAccount)
@@ -79,6 +115,23 @@ export function validateAiDrafts(
         }
       }
     }
+    const account = resolveAccountSlot(
+      item.account,
+      item.accountType,
+      item.accountInstitution,
+      catalog,
+      validDefault,
+    );
+    const toAccount =
+      item.type === 'TRANSFER'
+        ? resolveAccountSlot(
+            item.toAccount,
+            item.toAccountType,
+            item.toAccountInstitution,
+            catalog,
+            null,
+          )
+        : { id: null, candidates: [] };
     drafts.push({
       ledgerId,
       type: item.type,
@@ -87,11 +140,10 @@ export function validateAiDrafts(
       title: title.length > 0 && Array.from(title).length <= 100 ? title : null,
       categoryId,
       newCategoryName,
-      accountId: item.account === null ? validDefault : (account ?? null),
-      toAccountId:
-        item.type === 'TRANSFER' && typeof item.toAccount === 'string'
-          ? (catalog.accounts.get(item.toAccount)?.id ?? null)
-          : null,
+      accountId: account.id,
+      accountCandidateIds: account.candidates,
+      toAccountId: toAccount.id,
+      toAccountCandidateIds: toAccount.candidates,
     });
   }
   return { drafts };

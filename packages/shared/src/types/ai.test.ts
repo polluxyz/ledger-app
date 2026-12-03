@@ -18,6 +18,8 @@ const completeExpense: TransactionDraft = {
   title: '早餐',
   categoryId: 'category-1',
   newCategoryName: null,
+  accountCandidateIds: [],
+  toAccountCandidateIds: [],
   accountId: 'account-cash',
   toAccountId: null,
 };
@@ -30,6 +32,8 @@ const completeTransfer: TransactionDraft = {
   title: null,
   categoryId: null,
   newCategoryName: null,
+  accountCandidateIds: [],
+  toAccountCandidateIds: [],
   accountId: 'account-saving',
   toAccountId: 'account-cash',
 };

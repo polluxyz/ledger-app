@@ -145,6 +145,30 @@ describe('AccountsService', () => {
     });
   });
 
+  it('SC-AC6 rejects missing institution before writing', async () => {
+    for (const type of ['BANK', 'CREDIT_CARD'] as const) {
+      await expect(service.create(userId, { name: 'bank', type })).rejects.toMatchObject({
+        status: 400,
+        errorCode: 'INSTITUTION_REQUIRED',
+      });
+    }
+    expect(prisma.account.create).not.toHaveBeenCalled();
+  });
+
+  it('maps required institution CHECK constraint to 400', async () => {
+    const error = new Error('private SQL', {
+      cause: {
+        originalCode: '23514',
+        originalMessage: 'violates check constraint "Account_institution_required"',
+      },
+    });
+    error.name = 'DriverAdapterError';
+    prisma.account.create.mockRejectedValue(error);
+    await expect(
+      service.create(userId, { name: 'bank', type: 'BANK', institutionId: 'other' }),
+    ).rejects.toMatchObject({ status: 400, errorCode: 'INSTITUTION_REQUIRED' });
+  });
+
   it('maps a database CHECK constraint violation without exposing its message', async () => {
     prisma.account.create.mockRejectedValue(
       new Prisma.PrismaClientKnownRequestError('private SQL', {
@@ -152,7 +176,9 @@ describe('AccountsService', () => {
         clientVersion: 'test',
       }),
     );
-    await expect(service.create(userId, { name: 'bank', type: 'BANK' })).rejects.toMatchObject({
+    await expect(
+      service.create(userId, { name: 'bank', type: 'BANK', institutionId: 'other' }),
+    ).rejects.toMatchObject({
       status: 409,
       errorCode: 'VALIDATION_FAILED',
     });
@@ -164,7 +190,9 @@ describe('AccountsService', () => {
     });
     error.name = 'DriverAdapterError';
     prisma.account.create.mockRejectedValue(error);
-    await expect(service.create(userId, { name: 'bank', type: 'BANK' })).rejects.toMatchObject({
+    await expect(
+      service.create(userId, { name: 'bank', type: 'BANK', institutionId: 'other' }),
+    ).rejects.toMatchObject({
       status: 409,
       errorCode: 'VALIDATION_FAILED',
       message: 'Account details are inconsistent.',
@@ -177,7 +205,12 @@ describe('AccountsService', () => {
     prisma.account.create.mockRejectedValue(new Error('bankAccountLastDigits: "012345"'));
 
     await expect(
-      service.create(userId, { name: 'bank', type: 'BANK', bankAccountLastDigits: '012345' }),
+      service.create(userId, {
+        name: 'bank',
+        type: 'BANK',
+        institutionId: 'other',
+        bankAccountLastDigits: '012345',
+      }),
     ).rejects.toMatchObject({ status: 500, errorCode: 'INTERNAL_ERROR' });
     expect(logError).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(logError.mock.calls)).not.toContain('012345');

@@ -232,6 +232,7 @@ async function seedDailyLedger(
   const savings = await createAccount(request, user.token, {
     type: 'BANK',
     name: '儲蓄',
+    institutionId: 'other',
     initialBalance: 0,
   });
   await createTransaction(request, user.token, ledger.id, {
