@@ -1,4 +1,4 @@
-﻿import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty } from '@nestjs/swagger';
 import type { TransactionDraft, ParseTransactionResponse } from '@ledger/shared';
 
 /** AI 交易草稿回應。 */
