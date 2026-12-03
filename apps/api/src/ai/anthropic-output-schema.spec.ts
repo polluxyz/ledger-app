@@ -65,6 +65,15 @@ describe('createAnthropicOutputSchema', () => {
     }
   });
 
+  it('SC-AC4 uses fixed account type enums without anyOf or empty enums', () => {
+    const schema = createAnthropicOutputSchema(AI_WIRE_JSON_SCHEMA, codes);
+    for (const key of ['accountType', 'toAccountType'])
+      expect(draftProperties(schema)[key]).toEqual({
+        enum: ['CASH', 'BANK', 'CREDIT_CARD', 'STORED_VALUE', null],
+      });
+    expect(JSON.stringify(schema)).not.toMatch(/anyOf|"enum":\[\]/);
+  });
+
   it('SC-P42.4 depends only on list lengths, never names', () => {
     expect(createAnthropicOutputSchema(AI_WIRE_JSON_SCHEMA, codes)).toEqual(
       createAnthropicOutputSchema(AI_WIRE_JSON_SCHEMA, {

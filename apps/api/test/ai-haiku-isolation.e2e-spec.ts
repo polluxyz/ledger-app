@@ -130,6 +130,40 @@ describe('AI Vertex Anthropic (Haiku) provider isolation (e2e)', () => {
       .send({ text: '今天天氣很好', ledgerId, today });
   }
 
+  it('SC-AC5 resolves conditions returned by Haiku', async () => {
+    const cards = await Promise.all(
+      ['card 1', 'card 2'].map((name) =>
+        prisma.account.create({
+          data: { userId: bob.userId, name, type: 'CREDIT_CARD', institutionId: 'other' },
+        }),
+      ),
+    );
+    const alice = await person(app, 'alice@example.com', 'Alice');
+    await prisma.account.create({
+      data: {
+        userId: alice.userId,
+        name: 'foreign card',
+        type: 'CREDIT_CARD',
+        institutionId: 'other',
+      },
+    });
+    fetchSpy.mockResolvedValue(
+      message(
+        JSON.stringify({
+          drafts: [
+            { type: 'EXPENSE', account: '?', accountType: 'CREDIT_CARD', accountInstitution: null },
+          ],
+        }),
+        'end_turn',
+      ),
+    );
+    const response = await parse().expect(200);
+    const draft = (response.body as ParseTransactionResponse).drafts[0]!;
+    expect(draft.accountId).toBeNull();
+    expect([...draft.accountCandidateIds].sort()).toEqual(cards.map((row) => row.id).sort());
+    expect(draft.toAccountCandidateIds).toEqual([]);
+  });
+
   /** 攔下 Nest `Logger`（實例與靜態）與 `console` 的所有輸出。 */
   function captureLogs() {
     const logged: unknown[][] = [];
@@ -327,6 +361,8 @@ describe('AI Vertex Anthropic (Haiku) provider isolation (e2e)', () => {
       newCategoryName: null,
       accountId: null,
       toAccountId: null,
+      accountCandidateIds: [],
+      toAccountCandidateIds: [],
       ...overrides,
     });
     const body = res.body as ParseTransactionResponse;

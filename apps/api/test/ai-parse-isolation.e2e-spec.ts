@@ -147,6 +147,34 @@ describe('AI parse transaction — isolation (e2e)', () => {
     return (res.body as Category[])[0]!.id;
   }
 
+  it('SC-AC5 excludes shared ledger members from account candidates', async () => {
+    const s = await scene();
+    const cards = await Promise.all(
+      ['card 1', 'card 2'].map((name) =>
+        prisma.account.create({
+          data: { userId: s.bob.userId, name, type: 'CREDIT_CARD', institutionId: 'other' },
+        }),
+      ),
+    );
+    await prisma.account.create({
+      data: {
+        userId: s.carol.userId,
+        name: 'foreign card',
+        type: 'CREDIT_CARD',
+        institutionId: 'other',
+      },
+    });
+    complete.mockResolvedValue({
+      truncated: false,
+      content: { drafts: [{ type: 'EXPENSE', account: '?', accountType: 'CREDIT_CARD' }] },
+    });
+    const response = await parse(s.bob, s.tripId).expect(200);
+    const draft = (response.body as ParseTransactionResponse).drafts[0]!;
+    expect(draft.accountId).toBeNull();
+    expect([...draft.accountCandidateIds].sort()).toEqual(cards.map((row) => row.id).sort());
+    expect(draft.toAccountCandidateIds).toEqual([]);
+  });
+
   describe('SC-P9: the current ledger must be writable, and nothing reaches the model otherwise', () => {
     it('allows my own ledger and a shared ledger where I am EDITOR (positive control)', async () => {
       const s = await scene();
@@ -271,6 +299,8 @@ describe('AI parse transaction — isolation (e2e)', () => {
         newCategoryName: null,
         accountId: null,
         toAccountId: null,
+        accountCandidateIds: [],
+        toAccountCandidateIds: [],
         ...overrides,
       });
       expect((res.body as ParseTransactionResponse).drafts).toEqual([

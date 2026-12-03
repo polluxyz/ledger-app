@@ -18,7 +18,7 @@ describe('AI catalog', () => {
       buildAiCatalog(
         ledgers,
         categories,
-        [{ institutionId: null, id: 'uuid-account', name: '現金' }],
+        [{ type: 'CASH', institutionId: null, id: 'uuid-account', name: '現金' }],
         ledgers[0]!.id,
         '2040-01-01',
       );
@@ -57,9 +57,21 @@ describe('AI catalog', () => {
     expect(prisma.account.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { userId: 'me', isTemporary: false },
-        select: { id: true, name: true, institutionId: true },
+        select: { id: true, name: true, institutionId: true, type: true },
       }),
     );
+  });
+
+  it('SC-AC4 omits other and type from account projection', () => {
+    const catalog = buildAiCatalog(
+      [],
+      [],
+      [{ id: 'other-card', name: 'Card', institutionId: 'other', type: 'CREDIT_CARD' }],
+      'ledger',
+      '2040-01-01',
+    );
+    expect(catalog.system).toContain('"accounts":[{"code":"A1","name":"Card"}]');
+    expect(catalog.system).toContain('只說付款方式（刷卡、付現）時一律回 "?"');
   });
 
   it('projects the standard institution name, not the internal id or other details (SC-IP8)', () => {
@@ -69,10 +81,10 @@ describe('AI catalog', () => {
         name: 'Bank',
         institutionId: 'taishin',
         bankAccountLastDigits: '012345',
-        type: 'BANK',
+        type: 'BANK' as const,
         balance: 1000,
       },
-      { id: 'cash-id', name: 'Cash', institutionId: null },
+      { id: 'cash-id', name: 'Cash', type: 'CASH' as const, institutionId: null },
     ];
     const catalog = buildAiCatalog([], [], accounts, 'ledger', '2040-01-01');
     expect(catalog.system).toContain(
@@ -82,6 +94,6 @@ describe('AI catalog', () => {
     expect(catalog.system).not.toContain('bank-id');
     expect(catalog.system).not.toContain('taishin');
     expect(catalog.system).not.toContain('institutionId');
-    expect(catalog.system).toContain('對得到多個帳戶時回 "?"');
+    expect(catalog.system).toContain('只說付款方式（刷卡、付現）時一律回 "?"');
   });
 });

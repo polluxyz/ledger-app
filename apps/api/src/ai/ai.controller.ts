@@ -4,6 +4,7 @@ import type { JwtPayload, ParseTransactionResponse } from '@ledger/shared';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { AiService } from './ai.service';
 import { AiUserThrottleGuard } from './ai-user-throttle.guard';
+import { ParseTransactionResponseDto } from './dto/parse-transaction-response.dto';
 import { ParseTransactionDto } from './dto/parse-transaction.dto';
 
 /** HTTP 邊界只接收 DTO，帳本授權與草稿解析由 service 統一處理。 */
@@ -17,6 +18,7 @@ export class AiController {
   @HttpCode(200)
   @UseGuards(AiUserThrottleGuard)
   @ApiOkResponse({
+    type: ParseTransactionResponseDto,
     description: 'Transaction drafts only; usage is recorded, transactions are not written.',
   })
   @ApiResponse({

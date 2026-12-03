@@ -81,6 +81,11 @@ describe('FakeLlmProvider', () => {
       ],
     });
   });
+  it('SC-AC5 returns conditions for the credit card candidate script', async () => {
+    expect((await send('刷卡 120 午餐')).content).toMatchObject({
+      drafts: [{ account: '?', accountType: 'CREDIT_CARD' }],
+    });
+  });
   it('returns empty for unknown and out of scope sentences', async () => {
     for (const text of [
       '今天天氣很好',
