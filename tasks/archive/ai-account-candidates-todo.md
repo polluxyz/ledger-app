@@ -1,6 +1,6 @@
 # 2t AI 帳戶候選＋機構必填：todo
 
-依據 [spec 2t](../docs/specs/phase-2t-ai-account-candidates.md) 與 [plan](ai-account-candidates-plan.md)。每項完成後勾選並填驗收證據。
+依據 [spec 2t](../../docs/specs/phase-2t-ai-account-candidates.md) 與 [plan](ai-account-candidates-plan.md)。每項完成後勾選並填驗收證據。
 
 - [x] **T0 文件（協調者）**：依開發者對 spec §9 的回覆改決策 506、507 與 SC-AC1、SC-AC6；spec 標成已核可並補 §10；`docs/README.md` 狀態；`docs/handoff/account-types.md`、`docs/handoff.md` 索引列；確認兩個 env 檔連 `ledger_account_types_test`；從 `main` 開 `feature/ai-account-candidates`。
   - 驗收：本次檔案 `prettier --check` 通過；env 檔實際連線的資料庫名稱（只查名稱）。
@@ -17,15 +17,15 @@
 - [x] **T4 Web（worker B）**：`ai-session.tsx` 的 `updateDraftAccount`；`AiDraftList` 候選按鈕與對話框（W356～W360）；`AiDraftSection` 接線；`AccountDialog`、`InstitutionCombobox` 必填呈現與「其他」（W361、W362）；`AccountList` 的 `other` 不分組；`error-messages.ts`；草稿 fixture 補兩個新欄位；元件測試與 e2e（SC-AC9～SC-AC11）；全套驗證（SC-AC14）；淺深色 × 1280／390 的草稿候選、選擇對話框、銀行機構欄未選狀態截圖放 `docs/artifacts/ai-account-candidates/`（不進版控，SC-AC12）。
   - 驗收：完整 diff；既有草稿、帳戶頁斷言未改；Web 單元測試以 `--maxWorkers=4` 執行的數字；各指令通過數；截圖路徑，協調者逐張看過。
   - 證據：commit `f427452`、`f4c1a31`。協調者讀完整 diff（24 檔，只動 `apps/web/**`）：實作對照 W356～W362；既有斷言只改核准的 4 處（`accounts.test.tsx` 舊 233、280、372 行，`institution-picker.spec.ts` 舊 162 行，見 plan 實作紀錄 12-03 T4），分組順序斷言保留；其餘只補兩個候選欄位、機構 fixture 或選機構步驟。協調者在 `f4c1a31` 重跑：lint、typecheck、format:check、build 通過；shared 225；API 單元 76 檔 1319；Web 單元 144 檔 1386（`--maxWorkers=4`）；API e2e 69 檔 879；Web e2e 151；全數通過、0 失敗（兩個 env 檔實際連線 `ledger_account_types_test`）。12 張截圖逐張看過（`docs/artifacts/ai-account-candidates/{light,dark}-{1280,390}-{candidate,dialog,bank}.png`），候選按鈕、對話框、銀行機構欄「請選擇」與「新增」停用都正確；`git ls-files docs/artifacts` 0 列。390 寬的對話框遮罩右側留約 15px 未覆蓋，原有帳戶面板相同，屬既有 Dialog 行為，手機版面暫定，不在本次處理。
-- [ ] **T5 協調者驗收與 PR**：讀完整 `git status`、`git diff`；自己重跑 typecheck、lint、format:check、單元、build、API e2e、Web e2e；自己再驗 SC-AC7；逐張看截圖；用 pr skill 開 PR；CI 全綠。
+- [x] **T5 協調者驗收與 PR**：讀完整 `git status`、`git diff`；自己重跑 typecheck、lint、format:check、單元、build、API e2e、Web e2e；自己再驗 SC-AC7；逐張看截圖；用 pr skill 開 PR；CI 全綠。
   - 驗收：PR 連結、重跑的 commit 與測試數、CI run 編號；`git ls-files` 沒有截圖。
   - 證據：PR [#263](https://github.com/polluxyz/ledger-app/pull/263)。協調者在 `6c78ba1`（含轉帳 prompt）重跑：lint、typecheck、format:check、build 通過；shared 225；API 單元 76 檔 1319；API e2e 69 檔 879；Web 單元 144 檔 1386（`--maxWorkers=4`）；Web e2e 151；全數通過（兩個 env 檔實際連線 `ledger_account_types_test`）。SC-AC7 協調者自己在 `ledger_account_types_ac7` 驗：套到第 33 個 migration 後放入沒有機構的銀行帳戶，`migrate deploy` 以 P3018／23514 失敗、約束 0 個；補機構、`migrate resolve --rolled-back` 後再部署成功、約束 1 個；SQL 直接寫入銀行、信用卡沒有機構被拒，電子錢包沒有機構、臨時帳戶通過；資料庫已刪除。截圖已在 T4 逐張看過，`git ls-files docs/artifacts` 0 列。CI run `47014876988`（Lint, typecheck, test, build，17m7s）、`47014876712`（CodeQL）在 `6c78ba1` 全綠。
-- [ ] **T6 開發者預覽與合併**：通知 main；「備用帳戶」經 dev 網頁或 API 補上開發者指定的機構；唯讀查違規列為 0（SC-AC13）；停主工作區 API 與 Vite；建立 `ledger_account_types_preview` 並套 migration；本工作區以 3000、5173 啟動；開發者預覽；停掉並重開主工作區；滿意後 squash merge。
+- [x] **T6 開發者預覽與合併**：通知 main；「備用帳戶」經 dev 網頁或 API 補上開發者指定的機構；唯讀查違規列為 0（SC-AC13）；停主工作區 API 與 Vite；建立 `ledger_account_types_preview` 並套 migration；本工作區以 3000、5173 啟動；開發者預覽；停掉並重開主工作區；滿意後 squash merge。
   - 驗收：違規列查詢結果；預覽 API 實際連線的資料庫名稱；開發者的預覽回饋；合併 commit。
-  - 證據：
-- [ ] **T7 部署 dev（協調者，主工作區）**：通知 main；`git pull --ff-only`；`pg_dump` 備份 `ledger_dev`；再查違規列為 0；`prisma generate`、`prisma migrate deploy`；重啟 API 與 Vite（`dev:family`）；刪除預覽複本。
+  - 證據：開發者 12-03 在 dev 網頁把「備用帳戶」改成國泰世華（§9 第 1 項）；唯讀查 `ledger_dev` 沒有機構的銀行、信用卡 0 筆。預覽前主工作區 API 與 Vite 已停，`ledger_dev` 其他連線 0 個；`ledger_account_types_preview` 套到第 34 個 migration，`pg_stat_activity` 確認分支 API 連到複本，網頁 HTTP 200。預覽服務開滿背景工作 2 小時上限結束；開發者選擇不預覽，SC-AC12 的預覽操作沒有執行（截圖已在 T4 逐張看過）。最終 head `f1a21d3` 的 CI run `47017337703`、CodeQL run `47017337728` 全綠、merge state CLEAN，以 `--match-head-commit f1a21d3` squash merge 為 `df684d1`。
+- [x] **T7 部署 dev（協調者，主工作區）**：通知 main；`git pull --ff-only`；`pg_dump` 備份 `ledger_dev`；再查違規列為 0；`prisma generate`、`prisma migrate deploy`；重啟 API 與 Vite（`dev:family`）；刪除預覽複本。
   - 驗收：備份檔位置；`migrate deploy` 輸出；`ledger_dev` 有 `Account_institution_required` 約束；複本已刪除（`pg_database` 0 列）；主工作區 `git status` 空白。
-  - 證據：
-- [ ] **T8 收尾**：plan、todo 移到 `tasks/archive/`；spec 與 `docs/README.md` 改「已完成」；交接檔更新；清 worker、測試資料庫 `ledger_account_types_test`；收尾 PR。
+  - 證據：通知 main `msg_f4920871bc13`。主工作區 `git pull --ff-only` 到 `df684d1`；備份 `D:Projectsledger-app-backupsledger_dev_before_2t_20261203_1710.dump`（123173 bytes）；部署前再查違規 0 筆、`current_database` 為 `ledger_dev`。shared build、`prisma generate` 成功；`migrate deploy` 套用 `20261204090000_institution_required`；`ledger_dev` 有 `Account_institution_required` 約束。API `pnpm build` exit 0；API（3000）與 Vite `dev:family`（5173）以獨立程序重開，網頁 200、未帶憑證登入 401。預覽複本刪除後 `pg_database` 0 列；主工作區 `git status` 空白。
+- [x] **T8 收尾**：plan、todo 移到 `tasks/archive/`；spec 與 `docs/README.md` 改「已完成」；交接檔更新；清 worker、測試資料庫 `ledger_account_types_test`；收尾 PR。
   - 驗收：收尾 PR 連結；清理清單。
-  - 證據：
+  - 證據：Run `run_5aae942c51e6` 6 項 Task 完成；6 個 Dispatch（`ctx_1beaa4373124`、`ctx_4bebf6218b05`、`ctx_0f799653cc07`、`ctx_64e4be555ca8`、`ctx_1c3c2ddc4efa`、`ctx_887c71bcac0e`）都已退出，有終端機的都已釋放；無待收訊息。測試資料庫 `ledger_account_types_test` 刪除前連線 0 個，刪除後 `ledger_account_types_%` 查詢 0 列。為預覽複製到本工作區的 56 個 logo 已移除。文件歸檔，spec、`docs/README.md`、交接檔已更新；收尾 PR 見 [收尾分支](https://github.com/polluxyz/ledger-app/pulls?q=is%3Apr+head%3Adocs%2F2t-closeout)。

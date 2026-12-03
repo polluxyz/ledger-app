@@ -1,6 +1,6 @@
 # 2t AI 帳戶候選＋機構必填：計畫
 
-依據 [spec 2t](../docs/specs/phase-2t-ai-account-candidates.md)（開發者 2026-12-03 核可）。開發者同日核可本計畫。工作區 `account-types`。spec、plan、todo 在分支 `docs/ai-account-candidates` 送審；核可後從 `main` 開 `feature/ai-account-candidates` 實作，一個實作 PR。Web 與 API 同一個 PR、同一次部署（決策 509、510）。
+依據 [spec 2t](../../docs/specs/phase-2t-ai-account-candidates.md)（開發者 2026-12-03 核可）。開發者同日核可本計畫。工作區 `account-types`。spec、plan、todo 在分支 `docs/ai-account-candidates` 送審；核可後從 `main` 開 `feature/ai-account-candidates` 實作，一個實作 PR。Web 與 API 同一個 PR、同一次部署（決策 509、510）。2026-12-03 完成並歸檔。
 
 ## 分工
 
@@ -106,3 +106,13 @@
 - 12-03 T2：worker A 發現 `account-types.e2e-spec.ts` 有斷言直接驗「銀行、信用卡可不帶機構」與「`post` 銀行改信用卡成功並清空」，和決策 503～505 衝突，只補測試資料無法通過。協調者准許只修訂被決策 503～505 取代的斷言，電子錢包等其他斷言不動；worker 逐條列出改動，協調者讀 diff 對照。todo T2 的「既有斷言未改」改以此清單驗收。
 - 12-03 T4：worker B 回報 4 處 Web 斷言和決策 503～507 衝突：`accounts.test.tsx:233`（郵局切信用卡後不再送出 null，改成「新增」停用）、`:280`（信用卡改選台新後送出）、`:372`（清除銀行機構後「儲存」停用，分組順序斷言保留），以及 `institution-picker.spec.ts:162`（選單 40 筆改 41 筆，最後一列是「其他」）。未分組銀行的 fixture 改成 `other`（決策 508）。協調者核准，條件是無關的斷言不改，worker 逐條列出舊斷言、新斷言、決策號。
 - 12-03 SC-AC8 第 6 句：開發者選選項 2，協調者改 `apps/api/src/ai/ai-catalog.ts` 的轉帳規則，`ai-catalog.spec.ts` 加 2 個斷言。spec 決策 500 補轉帳規則，SC-AC8 加反向轉帳與明確點名轉帳兩句，與程式同一個 commit。真實模型 24/24 符合，見「12-03 轉帳規則重驗」。
+- 12-03 T6：開發者在 dev 網頁把「備用帳戶」改成國泰世華；唯讀查 `ledger_dev` 違規 0 筆（SC-AC13）。協調者建好預覽複本 `ledger_account_types_preview` 並套好 migration，分支 API 實際連到複本。預覽服務開滿背景工作 2 小時上限自動結束，開發者選擇不預覽。PR [#263](https://github.com/polluxyz/ledger-app/pull/263) 最終 head `f1a21d3` 的 CI run `47017337703`、CodeQL run `47017337728` 通過，squash merge 為 `df684d1`。
+- 12-03 T7：主工作區快轉到 `df684d1`，備份後部署 migration，重開 dev API 與 Vite。dev 服務改用獨立程序啟動，不受背景工作時間上限影響。細節見 [todo](ai-account-candidates-todo.md) T7。
+- 12-03 T8：6 個 Dispatch 都已退出、終端機已釋放，信箱無待收訊息。預覽複本、測試資料庫 `ledger_account_types_test` 已刪除；為預覽複製的 logo 已從本工作區移除。
+
+## 未處理
+
+（實作中發現範圍外的可修處，記在這裡，不擴大本次改動。）
+
+- 390px 寬時對話框遮罩右側約 15px 沒覆蓋，原有帳戶面板相同，屬既有 Dialog 行為；手機版面暫定。
+- SC-AC12 的開發者預覽沒有執行（開發者 12-03 選擇不預覽）。如果在 dev 實際使用發現問題，另開修正。
