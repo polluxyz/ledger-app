@@ -19,7 +19,7 @@
   - 證據：commit `f427452`、`f4c1a31`。協調者讀完整 diff（24 檔，只動 `apps/web/**`）：實作對照 W356～W362；既有斷言只改核准的 4 處（`accounts.test.tsx` 舊 233、280、372 行，`institution-picker.spec.ts` 舊 162 行，見 plan 實作紀錄 12-03 T4），分組順序斷言保留；其餘只補兩個候選欄位、機構 fixture 或選機構步驟。協調者在 `f4c1a31` 重跑：lint、typecheck、format:check、build 通過；shared 225；API 單元 76 檔 1319；Web 單元 144 檔 1386（`--maxWorkers=4`）；API e2e 69 檔 879；Web e2e 151；全數通過、0 失敗（兩個 env 檔實際連線 `ledger_account_types_test`）。12 張截圖逐張看過（`docs/artifacts/ai-account-candidates/{light,dark}-{1280,390}-{candidate,dialog,bank}.png`），候選按鈕、對話框、銀行機構欄「請選擇」與「新增」停用都正確；`git ls-files docs/artifacts` 0 列。390 寬的對話框遮罩右側留約 15px 未覆蓋，原有帳戶面板相同，屬既有 Dialog 行為，手機版面暫定，不在本次處理。
 - [ ] **T5 協調者驗收與 PR**：讀完整 `git status`、`git diff`；自己重跑 typecheck、lint、format:check、單元、build、API e2e、Web e2e；自己再驗 SC-AC7；逐張看截圖；用 pr skill 開 PR；CI 全綠。
   - 驗收：PR 連結、重跑的 commit 與測試數、CI run 編號；`git ls-files` 沒有截圖。
-  - 證據：
+  - 證據：PR [#263](https://github.com/polluxyz/ledger-app/pull/263)。協調者在 `6c78ba1`（含轉帳 prompt）重跑：lint、typecheck、format:check、build 通過；shared 225；API 單元 76 檔 1319；API e2e 69 檔 879；Web 單元 144 檔 1386（`--maxWorkers=4`）；Web e2e 151；全數通過（兩個 env 檔實際連線 `ledger_account_types_test`）。SC-AC7 協調者自己在 `ledger_account_types_ac7` 驗：套到第 33 個 migration 後放入沒有機構的銀行帳戶，`migrate deploy` 以 P3018／23514 失敗、約束 0 個；補機構、`migrate resolve --rolled-back` 後再部署成功、約束 1 個；SQL 直接寫入銀行、信用卡沒有機構被拒，電子錢包沒有機構、臨時帳戶通過；資料庫已刪除。截圖已在 T4 逐張看過，`git ls-files docs/artifacts` 0 列。CI run `47014876988`（Lint, typecheck, test, build，17m7s）、`47014876712`（CodeQL）在 `6c78ba1` 全綠。
 - [ ] **T6 開發者預覽與合併**：通知 main；「備用帳戶」經 dev 網頁或 API 補上開發者指定的機構；唯讀查違規列為 0（SC-AC13）；停主工作區 API 與 Vite；建立 `ledger_account_types_preview` 並套 migration；本工作區以 3000、5173 啟動；開發者預覽；停掉並重開主工作區；滿意後 squash merge。
   - 驗收：違規列查詢結果；預覽 API 實際連線的資料庫名稱；開發者的預覽回饋；合併 commit。
   - 證據：
