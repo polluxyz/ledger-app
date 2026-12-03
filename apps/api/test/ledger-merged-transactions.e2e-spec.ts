@@ -211,7 +211,7 @@ describe('Ledger merged transactions (e2e)', () => {
         data: { ledgerId: s.targetId, name: '合併專用分類', type: 'EXPENSE' },
       });
       const bank = await prisma.account.create({
-        data: { type: 'BANK', userId: s.me.userId, name: '銀行' },
+        data: { type: 'BANK', institutionId: 'other', userId: s.me.userId, name: '銀行' },
       });
       const response = await request(server())
         .patch(`${s.root}/${s.advance.id}`)
@@ -336,7 +336,7 @@ describe('Ledger merged transactions (e2e)', () => {
   it('allows standalone debt-type merges, accountless shares and transfers to be edited', async () => {
     const s = await scene();
     const bank = await prisma.account.create({
-      data: { type: 'BANK', userId: s.me.userId, name: '銀行' },
+      data: { type: 'BANK', institutionId: 'other', userId: s.me.userId, name: '銀行' },
     });
     for (const type of ['LEND', 'BORROW', 'COLLECT'] as const) {
       const row = await prisma.transaction.create({

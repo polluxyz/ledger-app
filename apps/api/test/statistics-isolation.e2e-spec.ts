@@ -188,7 +188,7 @@ describe('Statistics — isolation (e2e)', () => {
       const eveAccount = await request(server())
         .post('/api/accounts')
         .set(auth(s.eve.token))
-        .send({ type: 'BANK', name: '存款', initialBalance: 777700 })
+        .send({ type: 'BANK', institutionId: 'other', name: '存款', initialBalance: 777700 })
         .expect(201);
       await expense(s.eve, s.eve.ledgerId, 3300, (eveAccount.body as { id: string }).id);
       await expense(s.owner, s.ledgerId, 12000);

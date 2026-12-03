@@ -72,7 +72,12 @@ describe('Ledger leave and merge (e2e)', () => {
     const card = await request(server())
       .post('/api/accounts')
       .set(auth(me.token))
-      .send({ type: 'CREDIT_CARD', name: '信用卡', initialBalance: -940000 })
+      .send({
+        type: 'CREDIT_CARD',
+        institutionId: 'other',
+        name: '信用卡',
+        initialBalance: -940000,
+      })
       .expect(201);
     const cardId = (card.body as { id: string }).id;
     const hostel = await category(ming, ledgerId);

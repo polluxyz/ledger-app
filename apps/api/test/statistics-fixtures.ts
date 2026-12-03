@@ -63,7 +63,7 @@ export async function createStatisticsExamples(
   });
   await prisma.account.update({ where: { id: me.cashId }, data: { initialBalance: 1000000 } });
   const savings = await prisma.account.create({
-    data: { type: 'BANK', userId: me.userId, name: '儲蓄' },
+    data: { type: 'BANK', institutionId: 'other', userId: me.userId, name: '儲蓄' },
   });
   const category = async (ledgerId: string, name: string, type: 'EXPENSE' | 'INCOME') =>
     (

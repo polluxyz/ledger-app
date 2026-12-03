@@ -90,11 +90,17 @@ describe('Account types (e2e)', () => {
       async (type) => {
         const alice = await registerAndLogin(app, 'alice@example.com', 'Alice');
 
-        const account = await createAccount(alice.token, { name: `帳戶 ${type}`, type });
+        const account = await createAccount(alice.token, {
+          name: `帳戶 ${type}`,
+          type,
+          ...(['BANK', 'CREDIT_CARD'].includes(type) ? { institutionId: 'other' } : {}),
+        });
 
         expect(account.type).toBe(type);
-        expect(account.institutionId).toBeNull();
-        expect(account.institutionName).toBeNull();
+        expect(account.institutionId).toBe(['BANK', 'CREDIT_CARD'].includes(type) ? 'other' : null);
+        expect(account.institutionName).toBe(
+          ['BANK', 'CREDIT_CARD'].includes(type) ? '其他' : null,
+        );
         expect(account.bankAccountLastDigits).toBeNull();
         // 不帶 creditCard 的信用卡回兩個 null 的物件；其他種類回 null（SC-AT3、AT4）。
         expect(account.creditCard).toEqual(
@@ -110,6 +116,7 @@ describe('Account types (e2e)', () => {
       const account = await createAccount(alice.token, {
         name: '台新卡',
         type: 'CREDIT_CARD',
+        institutionId: 'other',
         creditCard: { statementDay: 31, paymentDueDay: 15 },
       });
 
@@ -126,6 +133,7 @@ describe('Account types (e2e)', () => {
       const account = await createAccount(alice.token, {
         name: '台新卡',
         type: 'CREDIT_CARD',
+        institutionId: 'other',
         creditCard: { statementDay: null },
       });
 
@@ -164,6 +172,35 @@ describe('Account types (e2e)', () => {
       expect(await countAccounts(alice.userId)).toBe(2);
     });
 
+    it('SC-AC6 accepts other for bank and rejects it for wallet', async () => {
+      const alice = await registerAndLogin(app, 'alice@example.com', 'Alice');
+      const bank = await createAccount(alice.token, {
+        name: '其他銀行',
+        type: 'BANK',
+        institutionId: 'other',
+      });
+      expect(bank.institutionName).toBe('其他');
+      const invalid = await post(alice.token, {
+        name: '其他錢包',
+        type: 'STORED_VALUE',
+        institutionId: 'other',
+      });
+      expect(invalid.status).toBe(400);
+      expect(errorCode(invalid.body)).toBe('INSTITUTION_NOT_ALLOWED');
+      const wallet = await createAccount(alice.token, { name: '無機構錢包', type: 'STORED_VALUE' });
+      const rejected = await patch(alice.token, wallet.id, { type: 'BANK' });
+      expect(rejected.status).toBe(400);
+      expect(errorCode(rejected.body)).toBe('INSTITUTION_REQUIRED');
+      expect(typeFields(await readAccount(alice.token, wallet.id))).toEqual(typeFields(wallet));
+      expect(
+        (await patch(alice.token, wallet.id, { type: 'BANK', institutionId: 'taishin' })).status,
+      ).toBe(200);
+      const clear = await patch(alice.token, bank.id, { institutionId: null });
+      expect(clear.status).toBe(400);
+      expect(errorCode(clear.body)).toBe('INSTITUTION_REQUIRED');
+      expect(typeFields(await readAccount(alice.token, bank.id))).toEqual(typeFields(bank));
+    });
+
     it('accepts taishin and returns its standard name (SC-IP4)', async () => {
       const alice = await registerAndLogin(app, 'alice@example.com', 'Alice');
       const account = await createAccount(alice.token, {
@@ -192,13 +229,22 @@ describe('Account types (e2e)', () => {
           type,
           institutionId,
         });
-        const withNull = await createAccount(alice.token, {
-          name: `null 機構 ${type}`,
-          type,
-          institutionId: null,
-        });
         expect(withInstitution).toMatchObject({ institutionId, institutionName });
-        expect(withNull).toMatchObject({ institutionId: null, institutionName: null });
+        if (type === 'STORED_VALUE') {
+          const withNull = await createAccount(alice.token, {
+            name: 'null 機構',
+            type,
+            institutionId: null,
+          });
+          expect(withNull).toMatchObject({ institutionId: null, institutionName: null });
+        } else {
+          for (const institution of [{}, { institutionId: null }]) {
+            const res = await post(alice.token, { name: '缺機構', type, ...institution });
+            expect(res.status).toBe(400);
+            expect(errorCode(res.body)).toBe('INSTITUTION_REQUIRED');
+          }
+          expect(await countAccounts(alice.userId)).toBe(3);
+        }
       },
     );
 
@@ -246,6 +292,7 @@ describe('Account types (e2e)', () => {
       const account = await createAccount(alice.token, {
         name: '台新 Richart',
         type: 'BANK',
+        institutionId: 'other',
         bankAccountLastDigits: input,
       });
 
@@ -259,6 +306,7 @@ describe('Account types (e2e)', () => {
       const account = await createAccount(alice.token, {
         name: '台新 Richart',
         type: 'BANK',
+        institutionId: 'other',
         bankAccountLastDigits: null,
       });
 
@@ -320,7 +368,11 @@ describe('Account types (e2e)', () => {
   describe('PATCH /accounts/:id', () => {
     it('rejects type null (SC-AT5)', async () => {
       const alice = await registerAndLogin(app, 'alice@example.com', 'Alice');
-      const bank = await createAccount(alice.token, { name: '台新', type: 'BANK' });
+      const bank = await createAccount(alice.token, {
+        name: '台新',
+        type: 'BANK',
+        institutionId: 'other',
+      });
 
       const res = await patch(alice.token, bank.id, { name: '改名', type: null });
 
@@ -334,6 +386,7 @@ describe('Account types (e2e)', () => {
       const card = await createAccount(alice.token, {
         name: '台新卡',
         type: 'CREDIT_CARD',
+        institutionId: 'other',
         creditCard: { statementDay: 5, paymentDueDay: 20 },
       });
 
@@ -348,6 +401,7 @@ describe('Account types (e2e)', () => {
       const card = await createAccount(alice.token, {
         name: '台新卡',
         type: 'CREDIT_CARD',
+        institutionId: 'other',
         creditCard: { statementDay: 5, paymentDueDay: 20 },
       });
 
@@ -366,6 +420,7 @@ describe('Account types (e2e)', () => {
       const card = await createAccount(alice.token, {
         name: '台新卡',
         type: 'CREDIT_CARD',
+        institutionId: 'other',
         creditCard: { statementDay: 5, paymentDueDay: 20 },
       });
 
@@ -386,6 +441,7 @@ describe('Account types (e2e)', () => {
       const card = await createAccount(alice.token, {
         name: '台新卡',
         type: 'CREDIT_CARD',
+        institutionId: 'other',
         creditCard: { statementDay: 5, paymentDueDay: 20 },
       });
 
@@ -399,7 +455,11 @@ describe('Account types (e2e)', () => {
 
     it('rejects a creditCard object on an account that is not a credit card (SC-AT5)', async () => {
       const alice = await registerAndLogin(app, 'alice@example.com', 'Alice');
-      const bank = await createAccount(alice.token, { name: '台新', type: 'BANK' });
+      const bank = await createAccount(alice.token, {
+        name: '台新',
+        type: 'BANK',
+        institutionId: 'other',
+      });
 
       const res = await patch(alice.token, bank.id, { name: '改名', creditCard: {} });
 
@@ -413,6 +473,7 @@ describe('Account types (e2e)', () => {
       const card = await createAccount(alice.token, {
         name: '台新卡',
         type: 'CREDIT_CARD',
+        institutionId: 'other',
         creditCard: { statementDay: 5, paymentDueDay: 20 },
       });
 
@@ -429,7 +490,11 @@ describe('Account types (e2e)', () => {
 
     it('accepts creditCard null on an account that is not a credit card (SC-AT5)', async () => {
       const alice = await registerAndLogin(app, 'alice@example.com', 'Alice');
-      const bank = await createAccount(alice.token, { name: '台新', type: 'BANK' });
+      const bank = await createAccount(alice.token, {
+        name: '台新',
+        type: 'BANK',
+        institutionId: 'other',
+      });
 
       const res = await patch(alice.token, bank.id, { creditCard: null });
 
@@ -439,7 +504,11 @@ describe('Account types (e2e)', () => {
 
     it('turns an account into a credit card with empty days (SC-AT5)', async () => {
       const alice = await registerAndLogin(app, 'alice@example.com', 'Alice');
-      const bank = await createAccount(alice.token, { name: '台新', type: 'BANK' });
+      const bank = await createAccount(alice.token, {
+        name: '台新',
+        type: 'BANK',
+        institutionId: 'other',
+      });
 
       const res = await patch(alice.token, bank.id, { type: 'CREDIT_CARD' });
 
@@ -513,7 +582,11 @@ describe('Account types (e2e)', () => {
 
     it('stores a selected institution on an account that is not cash (SC-IP5)', async () => {
       const alice = await registerAndLogin(app, 'alice@example.com', 'Alice');
-      const card = await createAccount(alice.token, { name: '國泰卡', type: 'CREDIT_CARD' });
+      const card = await createAccount(alice.token, {
+        name: '國泰卡',
+        type: 'CREDIT_CARD',
+        institutionId: 'other',
+      });
 
       const res = await patch(alice.token, card.id, { institutionId: 'cathay' });
 
@@ -583,7 +656,14 @@ describe('Account types (e2e)', () => {
           type: 'BANK',
           institutionId,
         });
-        expect((await patch(alice.token, bank.id, { type })).status).toBe(200);
+        const res = await patch(alice.token, bank.id, { type });
+        if (type === 'CREDIT_CARD') {
+          expect(res.status).toBe(400);
+          expect(errorCode(res.body)).toBe('INSTITUTION_REQUIRED');
+          expect(typeFields(await readAccount(alice.token, bank.id))).toEqual(typeFields(bank));
+          return;
+        }
+        expect(res.status).toBe(200);
         expect(await readAccount(alice.token, bank.id)).toMatchObject({
           type,
           institutionId: null,
@@ -607,7 +687,11 @@ describe('Account types (e2e)', () => {
 
     it('rejects the old institution field in PATCH (SC-IP5)', async () => {
       const alice = await registerAndLogin(app, 'alice@example.com', 'Alice');
-      const bank = await createAccount(alice.token, { name: '銀行', type: 'BANK' });
+      const bank = await createAccount(alice.token, {
+        name: '銀行',
+        type: 'BANK',
+        institutionId: 'other',
+      });
       const res = await patch(alice.token, bank.id, { institution: '台新' });
       expect(res.status).toBe(400);
       expect(errorCode(res.body)).toBe('VALIDATION_FAILED');
@@ -641,16 +725,15 @@ describe('Account types (e2e)', () => {
           await lock.release();
         }
         const [typeResult, institutionResult] = await responses;
-        expect(typeResult.status).toBe(200);
-        expect([200, 400]).toContain(institutionResult.status);
+        expect([typeResult.status, institutionResult.status].sort()).toEqual([200, 400]);
         if (institutionResult.status === 400)
           expect(errorCode(institutionResult.body)).toBe('INSTITUTION_NOT_ALLOWED');
+        else expect(errorCode(typeResult.body)).toBe('INSTITUTION_REQUIRED');
         const result = await readAccount(alice.token, bank.id);
-        expect(result.type).toBe('CREDIT_CARD');
-        expect(
-          result.institutionId === null || isInstitutionAllowed(result.institutionId, result.type),
-        ).toBe(true);
-        expect(result.institutionId).toBe(institutionResult.status === 200 ? null : 'taishin');
+        expect(result.type).toBe(typeResult.status === 200 ? 'CREDIT_CARD' : 'BANK');
+        expect(result.institutionId).not.toBeNull();
+        expect(isInstitutionAllowed(result.institutionId!, result.type)).toBe(true);
+        expect(result.institutionId).toBe(institutionResult.status === 200 ? 'post' : 'taishin');
       }
     }, 90000);
 
@@ -659,6 +742,7 @@ describe('Account types (e2e)', () => {
       const bank = await createAccount(alice.token, {
         name: '台新 Richart',
         type: 'BANK',
+        institutionId: 'other',
         bankAccountLastDigits: '012345',
       });
 
@@ -673,6 +757,7 @@ describe('Account types (e2e)', () => {
       const bank = await createAccount(alice.token, {
         name: '台新 Richart',
         type: 'BANK',
+        institutionId: 'other',
         bankAccountLastDigits: '012345',
       });
 
@@ -689,6 +774,7 @@ describe('Account types (e2e)', () => {
       const bank = await createAccount(alice.token, {
         name: '台新 Richart',
         type: 'BANK',
+        institutionId: 'other',
         bankAccountLastDigits: '012345',
       });
 
@@ -700,7 +786,11 @@ describe('Account types (e2e)', () => {
 
     it('stores trimmed last digits on a bank account (SC-AT17)', async () => {
       const alice = await registerAndLogin(app, 'alice@example.com', 'Alice');
-      const bank = await createAccount(alice.token, { name: '台新 Richart', type: 'BANK' });
+      const bank = await createAccount(alice.token, {
+        name: '台新 Richart',
+        type: 'BANK',
+        institutionId: 'other',
+      });
 
       const res = await patch(alice.token, bank.id, { bankAccountLastDigits: ' 54321 ' });
 
@@ -728,6 +818,7 @@ describe('Account types (e2e)', () => {
       const bank = await createAccount(alice.token, {
         name: '台新 Richart',
         type: 'BANK',
+        institutionId: 'other',
         bankAccountLastDigits: '012345',
       });
 
@@ -755,6 +846,7 @@ describe('Account types (e2e)', () => {
         const bank = await createAccount(alice.token, {
           name: '台新 Richart',
           type: 'BANK',
+          institutionId: 'other',
           bankAccountLastDigits: '012345',
         });
 
@@ -813,6 +905,7 @@ describe('Account types (e2e)', () => {
       const bobBank = await createAccount(bob.token, {
         name: 'Bob 的銀行',
         type: 'BANK',
+        institutionId: 'other',
         bankAccountLastDigits: '012345',
       });
 
@@ -869,7 +962,13 @@ describe('Account types (e2e)', () => {
       const accounts = await listAccounts(app, alice.token);
       const cash = accounts.find((item) => !item.isTemporary)!;
       const temporary = accounts.find((item) => item.isTemporary)!;
-      const created = type ? await createAccount(alice.token, { name: '新帳戶', type }) : null;
+      const created = type
+        ? await createAccount(alice.token, {
+            name: '新帳戶',
+            type,
+            ...(['BANK', 'CREDIT_CARD'].includes(type) ? { institutionId: 'other' } : {}),
+          })
+        : null;
       return { cash, temporary, created };
     }
 

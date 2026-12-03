@@ -106,7 +106,7 @@ describe('Every entry has an account — record defaults (e2e)', () => {
     const sharedId = await createSharedLedger(app, alice.token);
     const unusedId = await createSharedLedger(app, alice.token, 'Unused');
     const second = await prisma.account.create({
-      data: { type: 'BANK', userId: alice.userId, name: '銀行' },
+      data: { type: 'BANK', institutionId: 'other', userId: alice.userId, name: '銀行' },
     });
     await record(alice, sharedId, alice.cashId, new Date(date.getTime() - 1_000));
     await record(alice, alice.ledgerId, second.id, date);
@@ -132,7 +132,7 @@ describe('Every entry has an account — record defaults (e2e)', () => {
     const alice = await person(app, 'alice@example.com', 'Alice');
     const sharedId = await createSharedLedger(app, alice.token);
     const second = await prisma.account.create({
-      data: { type: 'BANK', userId: alice.userId, name: '銀行' },
+      data: { type: 'BANK', institutionId: 'other', userId: alice.userId, name: '銀行' },
     });
     const rows = Array.from({ length: 10_000 }, (_, index) => ({
       ledgerId: index % 2 === 0 ? alice.ledgerId : sharedId,

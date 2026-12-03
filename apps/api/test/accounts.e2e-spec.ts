@@ -71,7 +71,7 @@ describe('Accounts (e2e)', () => {
     const created = await request(server())
       .post('/api/accounts')
       .set(auth(alice.token))
-      .send({ type: 'BANK', name: '國泰世華', initialBalance: 5000 });
+      .send({ type: 'BANK', institutionId: 'other', name: '國泰世華', initialBalance: 5000 });
     expect(created.status).toBe(201);
     const account = created.body as Account;
     expect(account.balance).toBe(5000);
@@ -96,7 +96,7 @@ describe('Accounts (e2e)', () => {
     const created = await request(server())
       .post('/api/accounts')
       .set(auth(alice.token))
-      .send({ type: 'BANK', name: '國泰世華', initialBalance: 5000 });
+      .send({ type: 'BANK', institutionId: 'other', name: '國泰世華', initialBalance: 5000 });
     const account = created.body as Account;
 
     // 初始餘額是建立當下的歷史事實。DTO 沒有這個欄位，而全域 ValidationPipe 開了
@@ -115,10 +115,12 @@ describe('Accounts (e2e)', () => {
   it('accepts a negative initial balance (a credit card already in debt)', async () => {
     const alice = await registerAndLogin(app, 'alice@example.com', 'Alice');
 
-    const created = await request(server())
-      .post('/api/accounts')
-      .set(auth(alice.token))
-      .send({ type: 'CREDIT_CARD', name: '信用卡', initialBalance: -12000 });
+    const created = await request(server()).post('/api/accounts').set(auth(alice.token)).send({
+      type: 'CREDIT_CARD',
+      institutionId: 'other',
+      name: '信用卡',
+      initialBalance: -12000,
+    });
 
     expect(created.status).toBe(201);
     expect((created.body as Account).balance).toBe(-12000);
@@ -131,7 +133,12 @@ describe('Accounts (e2e)', () => {
     const created = await request(server())
       .post('/api/accounts')
       .set(auth(alice.token))
-      .send({ type: 'CREDIT_CARD', name: '信用卡', initialBalance: -2_000_000_000 })
+      .send({
+        type: 'CREDIT_CARD',
+        institutionId: 'other',
+        name: '信用卡',
+        initialBalance: -2_000_000_000,
+      })
       .expect(201);
     expect((created.body as Account).balance).toBe(-2_000_000_000);
 
@@ -156,7 +163,7 @@ describe('Accounts (e2e)', () => {
     const account = await request(server())
       .post('/api/accounts')
       .set(auth(alice.token))
-      .send({ type: 'BANK', name: '銀行', initialBalance: 2_000_000_000 })
+      .send({ type: 'BANK', institutionId: 'other', name: '銀行', initialBalance: 2_000_000_000 })
       .expect(201);
     const accountId = (account.body as Account).id;
     const categories = await request(server())
