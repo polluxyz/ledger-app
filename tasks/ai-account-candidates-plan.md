@@ -67,3 +67,4 @@
 ## 實作紀錄
 
 - 12-03 T0：`feature/ai-account-candidates` 從 `docs/ai-account-candidates`（`c21a10d`）開，不是直接從 `main`。`main` 仍在 `3fe603d`，只差送審的 3 個文件 commit；spec 與程式一起提交，`docs/ai-account-candidates` 不另開 PR。
+- 12-03 T2：worker A 發現 `account-types.e2e-spec.ts` 有斷言直接驗「銀行、信用卡可不帶機構」與「`post` 銀行改信用卡成功並清空」，和決策 503～505 衝突，只補測試資料無法通過。協調者准許只修訂被決策 503～505 取代的斷言，電子錢包等其他斷言不動；worker 逐條列出改動，協調者讀 diff 對照。todo T2 的「既有斷言未改」改以此清單驗收。
