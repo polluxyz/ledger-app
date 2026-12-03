@@ -1,11 +1,13 @@
 # account-types 工作區交接
 
-## 2026-12-03 進行中：2t AI 帳戶候選＋銀行／信用卡機構必填（實作中）
+## 2026-12-03 已完成：2t AI 帳戶候選＋銀行／信用卡機構必填
 
-- 實作分支 `feature/ai-account-candidates`（從送審分支 `docs/ai-account-candidates` 的 `c21a10d` 開）。[spec 2t](../specs/phase-2t-ai-account-candidates.md)、[plan](../../tasks/ai-account-candidates-plan.md)、[todo](../../tasks/ai-account-candidates-todo.md) 開發者 12-03 核可。Claude Code 舊 session 逐字稿：`6c6daa28-0530-40e6-b0c0-6edbb16ec9b5`、`ac7f5a70-e993-47b3-a130-ccae0dd72ed3`。
-- 編號：main 12-02 分配決策 493～512、W356～W365、`SC-AC`（`msg_b14474a76791`）；spec 用到決策 493～510、W356～W362、SC-AC1～AC14。
-- spec §9：（2）電子錢包／票證不列「其他」已定案；（1）「備用帳戶」補哪家機構，T6 部署前問開發者。
-- 照 todo 執行：API／shared 派 Codex `backend`（worker A）；T3 真實模型驗收通過後，Web 派 Codex（worker B）。
+- 實作 [PR #263](https://github.com/polluxyz/ledger-app/pull/263) squash merge 為 `df684d1`（最終 head `f1a21d3`，CI run `47017337703`、CodeQL `47017337728` 全綠）。[spec 2t](../specs/phase-2t-ai-account-candidates.md) 已完成；[plan](../../tasks/archive/ai-account-candidates-plan.md)、[todo](../../tasks/archive/ai-account-candidates-todo.md) 已歸檔。開發者選擇不預覽，SC-AC12 的預覽操作沒有執行。
+- 已部署 dev：備份 `D:Projectsledger-app-backupsledger_dev_before_2t_20261203_1710.dump`；migration `20261204090000_institution_required` 已套用，`ledger_dev` 有 `Account_institution_required` 約束；API（3000）與 Vite `dev:family`（5173）以獨立程序重開。通知 main `msg_f4920871bc13`。Claude Code 舊 session 逐字稿：`6c6daa28-0530-40e6-b0c0-6edbb16ec9b5`、`ac7f5a70-e993-47b3-a130-ccae0dd72ed3`。
+- 編號：main 12-02 分配決策 493～512、W356～W365、`SC-AC`（`msg_b14474a76791`）；spec 用到決策 493～510、W356～W362、SC-AC1～AC14，剩決策 511～512、W363～W365。
+- spec §9 都已定案：（1）「備用帳戶」補國泰世華，開發者 12-03 在 dev 網頁自己改好；（2）電子錢包／票證不列「其他」。
+- 未處理：390px 對話框遮罩右側約 15px 未覆蓋（既有 Dialog 行為，手機版面暫定）；開發者沒有預覽，dev 使用發現問題另開修正。
+- 本工作區沒有執行中的 worker，也沒有 `local/` logo 副本。
 - 下方是寫 spec 前的設計紀錄，已全部寫進 spec。
 
 ### 需求 A：AI 條件不足時讓使用者從候選選帳戶
@@ -115,3 +117,4 @@
 - 12-02：2r T3b＋T2b Codex worker `ctx_311fb0abd2a2`（run `run_a8259cc2e6c0`）回報 `already_released`，逐字稿已保存。測試資料庫 `ledger_account_types_test` 已刪除。分支 `feature/institution-logos` 遠端隨合併刪除，本機分支已刪。
 - 12-02：2s 規格徵詢 run `run_cd90eb5decdd` 的 `ctx_c224452f1686`、`ctx_077812e2d721` 都已 exited、released。
 - 12-02：2s 實作與 logo run `run_c69cfa88f964` 共 8 項 Task 完成、8 個 Dispatch 已退出。`ctx_958cc2249883`、`ctx_19d119ed839c`、`ctx_8316883af220`、`ctx_cfe76e63164a`、`ctx_65a66358991e`、`ctx_89cc83ee0189` 已釋放；`ctx_e94beff239e6`、`ctx_e612ee181344` 資源交接給後續 Dispatch，已隨後續釋放。接手後綁定 Run，無待收訊息。預覽複本及測試資料庫 `ledger_account_types_test` 已刪除，`pg_database` 查詢 0 列。
+- 12-03：2t run `run_5aae942c51e6` 6 項 Task 完成、6 個 Dispatch（`ctx_1beaa4373124`、`ctx_4bebf6218b05`、`ctx_0f799653cc07`、`ctx_64e4be555ca8`、`ctx_1c3c2ddc4efa`、`ctx_887c71bcac0e`）都已退出，有終端機的都已釋放；無待收訊息。預覽複本 `ledger_account_types_preview` 與測試資料庫 `ledger_account_types_test` 已刪除，`pg_database` 查詢 0 列。分支 `feature/ai-account-candidates` 已刪除。
