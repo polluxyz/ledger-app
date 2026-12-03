@@ -562,7 +562,34 @@ export const INSTITUTIONS = [
     types: ['STORED_VALUE'],
     aliases: ['icash', '愛金卡'],
   },
+  { id: 'other', code: null, name: '其他', types: ['BANK', 'CREDIT_CARD'], aliases: [] },
 ] as const satisfies readonly Institution[];
+
+export const OTHER_INSTITUTION_ID = 'other';
+export const INSTITUTION_REQUIRED_TYPES: readonly AccountType[] = ['BANK', 'CREDIT_CARD'];
+
+/** 銀行與信用卡機構必填（決策 503）。 */
+export function isInstitutionRequired(type: AccountType | null): boolean {
+  return type !== null && INSTITUTION_REQUIRED_TYPES.includes(type);
+}
+
+/** 依標準名稱與別名完全比對，停用機構仍可比對（決策 495）。 */
+export function matchesInstitutionText(
+  institutionId: string | null,
+  text: string,
+  accountType: AccountType | null,
+  catalog: readonly Institution[] = INSTITUTIONS,
+): boolean {
+  if (institutionId === null || institutionId === OTHER_INSTITUTION_ID) return false;
+  const institution = getInstitution(institutionId, catalog);
+  if (!institution) return false;
+  const normalized = normalizeInstitution(text);
+  return [
+    institution.name,
+    ...institution.aliases,
+    ...(accountType === 'BANK' ? (institution.bankOnlyAliases ?? []) : []),
+  ].some((label) => normalizeInstitution(label) === normalized);
+}
 
 export type InstitutionId = (typeof INSTITUTIONS)[number]['id'];
 export const INSTITUTION_IDS: readonly InstitutionId[] = INSTITUTIONS.map(({ id }) => id);
@@ -623,12 +650,16 @@ export function searchInstitutions(
     (institution) => institution.types.includes(type) && !institution.retired,
   );
   const normalized = normalizeInstitution(query);
-  if (normalized === '') return available;
+  if (normalized === '')
+    return available.sort(
+      (a, b) => Number(a.id === OTHER_INSTITUTION_ID) - Number(b.id === OTHER_INSTITUTION_ID),
+    );
 
   const ranked: { institution: Institution; rank: number }[] = [];
   for (const institution of available) {
     const rank = matchRank(institution, normalized, type);
-    if (rank !== null) ranked.push({ institution, rank });
+    if (rank !== null)
+      ranked.push({ institution, rank: institution.id === OTHER_INSTITUTION_ID ? Infinity : rank });
   }
   return ranked.sort((a, b) => a.rank - b.rank).map(({ institution }) => institution);
 }
