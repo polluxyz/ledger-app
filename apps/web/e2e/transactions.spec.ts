@@ -127,6 +127,7 @@ test('情境 9：轉帳讓兩個帳戶的餘額都變動', async ({ signedInPage
   await createAccount(request, userA.token, {
     type: 'BANK',
     name: '國泰世華',
+    institutionId: 'other',
     initialBalance: 500000,
   });
 

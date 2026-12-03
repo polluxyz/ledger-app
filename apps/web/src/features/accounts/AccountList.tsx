@@ -1,4 +1,9 @@
-import { ACCOUNT_TYPES, type Account, type InstitutionId } from '@ledger/shared';
+import {
+  ACCOUNT_TYPES,
+  OTHER_INSTITUTION_ID,
+  type Account,
+  type InstitutionId,
+} from '@ledger/shared';
 import { FormError } from '../../components/FormError';
 import { Icon } from '../../components/Icon';
 import { formatMoney } from '../../lib/format';
@@ -26,7 +31,8 @@ function groupAccounts(accounts: Account[]): AccountGroup[] {
   const groups: AccountGroup[] = [];
   const byInstitution = new Map<InstitutionId, AccountGroup>();
   for (const account of [...accounts].sort((a, b) => a.createdAt.localeCompare(b.createdAt))) {
-    const institutionId = account.institutionId;
+    const institutionId =
+      account.institutionId === OTHER_INSTITUTION_ID ? null : account.institutionId;
     const existing = institutionId === null ? undefined : byInstitution.get(institutionId);
     if (existing) {
       existing.accounts.push(account);

@@ -18,6 +18,8 @@ test('SC-AT10 帳戶種類必選，信用卡日期儲存後改銀行清空', asy
   await expect(form.getByRole('button', { name: '新增', exact: true })).toBeDisabled();
   await expect(form.getByLabel('結帳日')).toHaveCount(0);
   await form.getByLabel('種類').selectOption('CREDIT_CARD');
+  await form.getByRole('combobox', { name: '機構' }).fill('其他');
+  await form.getByRole('option', { name: '其他' }).click();
   await form.getByLabel('結帳日').selectOption('31');
   await expect(form.getByLabel('結帳日').locator('option:checked')).toHaveText('月底');
   await form.getByLabel('繳款日').selectOption('15');
@@ -64,6 +66,7 @@ test('SC-AT10 帳戶種類必選，信用卡日期儲存後改銀行清空', asy
   await createAccount(request, userA.token, {
     type: 'BANK',
     name: '備用帳戶',
+    institutionId: 'other',
     initialBalance: 1_000_000,
   });
   await createAccount(request, userA.token, {

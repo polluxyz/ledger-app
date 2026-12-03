@@ -2,6 +2,7 @@ import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 're
 import {
   formatInstitutionLabel,
   getInstitution,
+  isInstitutionRequired,
   INSTITUTION_IDS,
   searchInstitutions,
   type AccountType,
@@ -152,6 +153,9 @@ export function InstitutionCombobox({ type, value, onChange }: InstitutionCombob
           aria-expanded={open}
           aria-controls={open ? listId : undefined}
           aria-activedescendant={active ? optionId(active.id) : undefined}
+          required={isInstitutionRequired(type)}
+          aria-required={isInstitutionRequired(type) ? true : undefined}
+          placeholder={isInstitutionRequired(type) ? '請選擇' : undefined}
           autoComplete="off"
           value={text}
           onFocus={(event) => {
