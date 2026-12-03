@@ -62,6 +62,10 @@ export function AiDraftSection({
       isConfirmingAll={session.isConfirmingAll}
       onConfirm={(item) => void session.confirmDraft(item.key, activeDraftKey)}
       onDiscard={discardDraft}
+      onUpdateDraftAccount={(key, field, accountId) => {
+        if (key !== activeDraftKey && !blockedReasons.has(key))
+          session.updateDraftAccount(key, field, accountId);
+      }}
       onSelect={(item) => {
         if (!blockedReasons.has(item.key)) onSelect(item.key);
       }}

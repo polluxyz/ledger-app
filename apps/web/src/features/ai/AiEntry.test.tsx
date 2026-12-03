@@ -154,6 +154,8 @@ describe('AI entry', () => {
           newCategoryName: null,
           accountId: 'account-1',
           toAccountId: null,
+          accountCandidateIds: [],
+          toAccountCandidateIds: [],
         },
       ],
     } satisfies ParseTransactionResponse);
@@ -294,6 +296,8 @@ describe('AI entry', () => {
           newCategoryName: null,
           accountId: 'account-1',
           toAccountId: null,
+          accountCandidateIds: [],
+          toAccountCandidateIds: [],
         },
       ],
     } satisfies ParseTransactionResponse);

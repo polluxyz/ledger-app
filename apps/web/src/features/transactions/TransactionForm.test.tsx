@@ -740,6 +740,8 @@ describe('TransactionForm', () => {
       newCategoryName: '日用品',
       accountId: 'acc-1',
       toAccountId: null,
+      accountCandidateIds: [],
+      toAccountCandidateIds: [],
     };
     routeFetch(trackingLedger, { categories: [category, otherCategory] });
     const user = userEvent.setup();
@@ -774,6 +776,8 @@ describe('TransactionForm', () => {
       newCategoryName: '日用品',
       accountId: 'acc-1',
       toAccountId: null,
+      accountCandidateIds: [],
+      toAccountCandidateIds: [],
     };
     routeFetch(trackingLedger, { categories: [category, otherCategory] });
     const user = userEvent.setup();

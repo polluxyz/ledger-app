@@ -65,6 +65,7 @@ interface AiSessionValue extends AiSessionState {
   parse: (text: string, ledgerId: string) => Promise<boolean>;
   confirmDraft: (key: string, editingKey?: string | null) => Promise<boolean>;
   confirmAll: (editingKey: string | null, candidateKeys: readonly string[]) => Promise<void>;
+  updateDraftAccount: (key: string, field: 'accountId' | 'toAccountId', accountId: string) => void;
   discardDraft: (key: string) => void;
   markDraftSaving: (key: string, saving: boolean) => boolean;
   removeSavedDraft: (key: string) => void;
@@ -377,6 +378,32 @@ export function AiSessionProvider({ children }: { children: ReactNode }) {
     [updateState, writeDraft],
   );
 
+  // 候選選擇只更新草稿，保留候選清單供改選。
+  const updateDraftAccount = useCallback(
+    (key: string, field: 'accountId' | 'toAccountId', accountId: string) => {
+      const current = stateRef.current;
+      if (current.isConfirmingAll || current.busyKeys.has(key)) return;
+      updateState((state) => ({
+        ...state,
+        drafts: state.drafts.map((item) => {
+          if (item.key !== key) return item;
+          const candidates =
+            field === 'accountId'
+              ? item.draft.accountCandidateIds
+              : item.draft.toAccountCandidateIds;
+          const opposite = field === 'accountId' ? item.draft.toAccountId : item.draft.accountId;
+          if (
+            !candidates.includes(accountId) ||
+            (item.draft.type === 'TRANSFER' && opposite === accountId)
+          )
+            return item;
+          return { ...item, draft: { ...item.draft, [field]: accountId } };
+        }),
+      }));
+    },
+    [updateState],
+  );
+
   const discardDraft = useCallback(
     (key: string) => {
       const current = stateRef.current;
@@ -423,6 +450,7 @@ export function AiSessionProvider({ children }: { children: ReactNode }) {
       parse,
       confirmDraft,
       confirmAll,
+      updateDraftAccount,
       discardDraft,
       markDraftSaving,
       removeSavedDraft,
@@ -437,6 +465,7 @@ export function AiSessionProvider({ children }: { children: ReactNode }) {
       parse,
       confirmDraft,
       confirmAll,
+      updateDraftAccount,
       discardDraft,
       markDraftSaving,
       removeSavedDraft,
