@@ -11,9 +11,9 @@
 - [x] **T2 API 與 migration（worker A）**：需求 B 先做：migration `Account_institution_required`、`accounts.service.ts`（create、update 鎖列後判斷，`rethrowConstraint`）、DTO 說明、補所有建銀行、信用卡帳戶的測試資料。再做需求 A：`ai-wire-format.ts`、`anthropic-output-schema.ts`、`ai-catalog.ts`（查 `type`、投影不送 `other`、prompt）、`ai-draft-validation.ts`（決策 496 純函式）、`fake-llm.provider.ts`、回應 DTO 與 `@ApiOkResponse`。spec §5 加註。
   - 驗收：SC-AC2～SC-AC6 通過；SC-AC7 在暫時資料庫驗完並刪除；`prisma generate` 後 API typecheck 通過；API 單元與 e2e 測試數；測試資料的修改只加 `institutionId`；既有斷言只改被決策 503～505 取代的部分，逐條對照 worker 清單（協調者讀完整 diff，見 plan 實作紀錄 12-03 T2）；migrate 前印出的實際連線資料庫名稱。
   - 證據：commit `d7c17e6`、`a1a8d75`、`1091640`，加協調者 BOM 修正。協調者在 `1091640` 重跑：API 單元 76 檔 1319 通過；API e2e 69 檔 879 通過（兩個 env 檔實際連線 `ledger_account_types_test`）；API typecheck、lint、format:check 通過。SC-AC2～SC-AC6 在 `ai-draft-validation.spec.ts`、`ai-catalog.spec.ts`、`anthropic-output-schema.spec.ts`、三個 AI e2e、`account-types.e2e-spec.ts`。SC-AC7 由 worker 在暫時資料庫驗完；協調者查 `ledger_account_types_*` 暫時資料庫 0 列，T5 再自己驗。測試資料只加 `institutionId`；`account-types.e2e-spec.ts` 只改決策 503～505 取代的斷言，逐條對照 worker 清單。spec §5 加註 2q 3 處、2s 5 處、4a 6 處，與 §5 一致。全套 `pnpm typecheck` 只剩 Web 草稿 fixture 缺兩個新欄位，屬 T4。
-- [ ] **T3 真實模型驗收（協調者）**：用 dev 的模型設定，在暫時埠以暫時資料庫 `ledger_account_types_ai` 啟動分支 API；建 SC-AC8 的 4 個帳戶；6 句各跑 3 次，只呼叫 parse；結果寫進 plan「真實模型驗收」；刪除暫時資料庫。
+- [x] **T3 真實模型驗收（協調者）**：用 dev 的模型設定，在暫時埠以暫時資料庫 `ledger_account_types_ai` 啟動分支 API；建 SC-AC8 的 4 個帳戶；6 句各跑 3 次，只呼叫 parse；結果寫進 plan「真實模型驗收」；刪除暫時資料庫。
   - 驗收：SC-AC8。反例（「刷卡 120 午餐」）3 次都是兩張信用卡候選；其他句不符時記錄並判斷是 prompt 問題還是別名缺漏，要改目錄或 prompt 先問開發者。報告不含金鑰；`pg_database` 查暫時資料庫 0 列。
-  - 證據：
+  - 證據：plan「真實模型驗收」。18 次呼叫：反例 3/3 符合；第 2～5 句 12/12 符合；第 6 句（轉帳）1/3 符合，2 次轉出直接選國泰活存、轉入留空，判斷為模型沒照 prompt，是否調 prompt 待開發者決定。報告不含金鑰；`ledger_account_types_ai` 已刪除，`pg_database` 0 列。
 - [ ] **T4 Web（worker B）**：`ai-session.tsx` 的 `updateDraftAccount`；`AiDraftList` 候選按鈕與對話框（W356～W360）；`AiDraftSection` 接線；`AccountDialog`、`InstitutionCombobox` 必填呈現與「其他」（W361、W362）；`AccountList` 的 `other` 不分組；`error-messages.ts`；草稿 fixture 補兩個新欄位；元件測試與 e2e（SC-AC9～SC-AC11）；全套驗證（SC-AC14）；淺深色 × 1280／390 的草稿候選、選擇對話框、銀行機構欄未選狀態截圖放 `docs/artifacts/ai-account-candidates/`（不進版控，SC-AC12）。
   - 驗收：完整 diff；既有草稿、帳戶頁斷言未改；Web 單元測試以 `--maxWorkers=4` 執行的數字；各指令通過數；截圖路徑，協調者逐張看過。
   - 證據：
