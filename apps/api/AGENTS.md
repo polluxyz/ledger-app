@@ -1,6 +1,6 @@
 # apps/api — 後端規範
 
-Apply root `CLAUDE.md` for global security, boundaries and Git rules.
+Apply root `AGENTS.md` for global security, boundaries and Git rules.
 
 ## 結構
 
@@ -30,7 +30,7 @@ Use `*.module.ts`, `*.controller.ts`, `*.service.ts` and `*.dto.ts` per NestJS c
 
 ## Prisma
 
-Before changing `prisma/schema.prisma` obtain approval per root §14. Noninteractively generate migration SQL with `prisma migrate diff --from-schema <舊> --to-schema <新> --script` and put it in a new migration directory. Regenerate Client with `pnpm --filter @ledger/api exec prisma generate`. `pnpm install` also generates Client via postinstall. Read [測試環境](../../docs/operations/test-environment.md) before database commands.
+Before changing `prisma/schema.prisma` obtain approval per root §15. Noninteractively generate migration SQL with `prisma migrate diff --from-schema <舊> --to-schema <新> --script` and put it in a new migration directory. Regenerate Client with `pnpm --filter @ledger/api exec prisma generate`. `pnpm install` also generates Client via postinstall. Read [測試環境](../../docs/operations/test-environment.md) before database commands.
 
 ## 測試
 

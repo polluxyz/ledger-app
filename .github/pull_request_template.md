@@ -1,20 +1,19 @@
 <!--
 For the PR author:
-- Use an English Conventional Commits title (`<type>: <簡述>`) that stands alone as the squash commit on main.
-- Fill the three sections below. Remove the instructional comments. Follow .agents/skills/pr/SKILL.md.
-- For a chat draft the developer will paste, supply title and description in one copyable Markdown block. List the title separately from the body for GitHub’s two fields. Use four outer backticks if the body contains fences. Skip this packaging for gh pr create.
+- Use an English Conventional Commits title (`<type>: <summary>`). It becomes the squash commit title on `main` and must make sense on its own.
+- Fill the three sections below, then remove the instructional comments. Follow `.agents/skills/pr/SKILL.md`.
 -->
 
 ## 改動與原因
 
 <!--
-State problem, changed behavior and rationale. Link the relevant docs/specs/ or tasks/ section. Use a minimal diagram, file tree or diff if helpful. One concern per PR.
+Describe the original problem, new behavior, and reason. Link the relevant spec or plan. Use the smallest helpful diagram, file tree, pseudocode, or diff.
 -->
 
 ## 驗證證據
 
 <!--
-Give actual results and tested commit. Explain unrun checks, missing baselines and inapplicable items. Docs-only changes still need actual checks (e.g. pnpm format:check). An unchecked list is not evidence.
+Report actual results and the tested commit. An unchecked test plan is insufficient. Explain skipped checks, missing baselines, and inapplicable checks. For docs-only changes, report actual format, link, or structure checks.
 -->
 
 驗證 commit：
@@ -23,16 +22,11 @@ Give actual results and tested commit. Explain unrun checks, missing baselines a
 | -------- | -------------- | -------- | -------- |
 
 <!--
-As applicable, show failing/passing output, fixed-sample expected and actual results, before/after UI screenshots or CI job links. Redact sensitive data first. Link large raw outputs.
+As appropriate, include before/after results, fixed inputs with expected and actual outputs, UI screenshots, or CI job links. Redact secrets and link large outputs.
 -->
 
 ## 合併風險與回復
 
 <!--
-Describe reversibility, recovery and affected features/data. A code revert may leave data changed. Cover each field, writing 無 if unchanged:
-- Prisma schema／migration (migrate deploy at deployment, data restoration)
-- API (endpoints, DTOs, packages/shared types, OpenAPI contract)
-- Web／App 端影響
-- 環境變數 (.env.example, .worktreeinclude)
-- 相依套件
+Explain reversibility, rollback, and affected features or data. A code revert may not undo data changes. State changes to schema/migrations, APIs, environment variables, or dependencies. If none, say so.
 -->

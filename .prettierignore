@@ -5,3 +5,36 @@ coverage
 .expo
 pnpm-lock.yaml
 apps/api/src/generated
+# polluxyz-workflow 管理的檔案（規格 workflow-migration 決策 522）。
+# 內容雜湊記在 .agents/workflow.lock，Prettier 重排後工作流檢查會失敗。
+# 更新工作流後若新增受管理檔案，要同步加在這裡。
+/AGENTS.md
+.agents/workflow.lock
+.agents/skills/LICENSE.mattpocock.txt
+.agents/skills/implement-spec/SKILL.md
+.agents/skills/implement-spec/agents/openai.yaml
+.agents/skills/plan-map/SKILL.md
+.agents/skills/pr/SKILL.md
+.agents/skills/pr/agents/openai.yaml
+.agents/skills/retro/SKILL.md
+.agents/skills/retro/agents/openai.yaml
+.agents/skills/step-proposal/SKILL.md
+.agents/skills/systematic-debugging/LICENSE.txt
+.agents/skills/systematic-debugging/SKILL.md
+.agents/skills/systematic-debugging/condition-based-waiting.md
+.agents/skills/systematic-debugging/defense-in-depth.md
+.agents/skills/systematic-debugging/root-cause-tracing.md
+.agents/skills/workflow-setup/SKILL.md
+.claude/hooks/compact-status.mjs
+.claude/output-styles/plain-tech.md
+.claude/settings.local.json.example
+.claude/skills/implement-spec/SKILL.md
+.claude/skills/plan-map/SKILL.md
+.claude/skills/pr/SKILL.md
+.claude/skills/retro/SKILL.md
+.claude/skills/step-proposal/SKILL.md
+.claude/skills/systematic-debugging/SKILL.md
+.claude/skills/workflow-setup/SKILL.md
+.githooks/pre-push
+.github/pull_request_template.md
+docs/multi-agent.md

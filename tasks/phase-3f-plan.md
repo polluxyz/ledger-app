@@ -98,7 +98,7 @@ W137 的跨頁傳遞：借還頁送出「切到帳本 X、打開結清表單、�
 
 ## 5. 派工
 
-角色照 `docs/orca-multi-agent.md` §0：會碰錢、授權、migration 的給 `backend`，其餘給 `default`。開發者 2026-10-06 再次指示「多用 worker」，所以每塊能獨立驗收的都拆成一個 worker。
+角色照 `docs/multi-agent-roles.md`：會碰錢、授權、migration 的給 `backend`，其餘給 `default`。開發者 2026-10-06 再次指示「多用 worker」，所以每塊能獨立驗收的都拆成一個 worker。
 
 每個 worker 一個 worktree、一個分支，從契約 commit 開出。會碰 Prisma 的 worktree，`.env` 與 `.env.test` 都指向 `ledger_uf_<名稱>_test`。API e2e 各用各的資料庫，可以同時跑；Web 的 Playwright 只有 `uf-web-e2e` 跑。
 

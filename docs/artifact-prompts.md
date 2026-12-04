@@ -1,6 +1,6 @@
 # HTML artifact — prompt 範本
 
-規範見 `CLAUDE.md` §13 與 `docs/README.md` 的「HTML 產出」。產出一律落在 `docs/artifacts/`（已 gitignore）。
+規範見 `AGENTS.md` §14 與 `docs/README.md` 的「HTML 產出」。產出一律落在 `docs/artifacts/`（已 gitignore）。
 
 skill 已經知道頁面該有什麼區塊，prompt 只需要給三樣東西：**範圍與來源檔**、**你最想看清楚的 2～4 個問題**、**你還沒有定見的地方**。
 

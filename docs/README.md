@@ -13,7 +13,7 @@ On takeover first read [handoff.md](handoff.md) and your `handoff/<工作區>.md
 
 Read by operation: [部署手冊](operations/dev-deployment.md), [測試環境](operations/test-environment.md), [匯入規劃](operations/import-planning.md).
 
-規範文件另外放：根目錄的 `CLAUDE.md`（怎麼做）、[`orca-multi-agent.md`](orca-multi-agent.md)（多代理派工與交接）、`專案決策脈絡.md`（當初為何這樣決定）、`README.md`（怎麼跑起來）。分層規範在 `apps/api/CLAUDE.md` 與 `apps/web/CLAUDE.md`。
+規範文件另外放：根目錄的 `AGENTS.md`（怎麼做）、[`multi-agent.md`](multi-agent.md)（多代理派工與交接，由工作流管理）、[`multi-agent-roles.md`](multi-agent-roles.md)（角色表）、[`multi-agent-local.md`](multi-agent-local.md)（本專案的多代理規則）、[`decisions.md`](decisions.md)（當初為何這樣決定）、`README.md`（怎麼跑起來）。分層規範在 `apps/api/AGENTS.md` 與 `apps/web/AGENTS.md`。舊檔名與舊節號見[舊引用對照](#舊引用對照)。
 
 ---
 
@@ -105,7 +105,7 @@ Move completed files to [`tasks/archive/`](../tasks/archive/) and name them by p
 
 Generate HTML only when side-by-side comparison or spatial relationships are needed: planning maps (`plan-map`), proposals (`step-proposal`) and mechanism diagrams. See [sample prompts](artifact-prompts.md).
 
-Before generation read these rules and `CLAUDE.md` §13. Use only `docs/artifacts/`, exclude secrets and never proactively scan it.
+Before generation read these rules and `AGENTS.md` §14. Use only `docs/artifacts/`, exclude secrets and never proactively scan it.
 
 1. Inline CSS, JS and data. No external `fetch()` or CDNs. The developer opens `file://`.
 2. Use product design tokens from `apps/web/src/styles/global.css`.
@@ -118,7 +118,7 @@ Before generation read these rules and `CLAUDE.md` §13. Use only `docs/artifact
 
 ## 程式碼檢索（codebase-memory-mcp）
 
-Read when the index is stale or results disagree with files (`CLAUDE.md` §12). Reindex in Bash, never PowerShell:
+Read when the index is stale or results disagree with files (`AGENTS.md` §13). Reindex in Bash, never PowerShell:
 
 ```bash
 ~/.local/bin/codebase-memory-mcp.exe cli index_repository \
@@ -129,3 +129,22 @@ Read when the index is stale or results disagree with files (`CLAUDE.md` §12). 
 - `trace_path --function-name <NestJS Class>` returns no callers for constructor injection. Use `search_graph` and `in_degree` for class relationships.
 - Reindex after large changes before relying on the graph.
 - In a worktree the index may point to main. Check `index_status` before first use.
+
+## 舊引用對照
+
+2026-12-04 起規則檔改用 polluxyz-workflow 的版面（規格 [workflow-migration](specs/workflow-migration.md)）。已結案的規格、`tasks/archive/`、`docs/reports/` 與 `docs/decisions.md` 仍寫舊檔名與舊節號，用下表換算。舊檔的原文見 [`7d9bf45`](https://github.com/polluxyz/ledger-app/tree/7d9bf45)。
+
+| 舊引用                                                                                                        | 現在的位置                                                                               |
+| ------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| [`CLAUDE.md`](https://github.com/polluxyz/ledger-app/blob/7d9bf45/CLAUDE.md) §1～§7                           | `AGENTS.md` §1～§7（節號不變）                                                           |
+| `CLAUDE.md` §8～§14                                                                                           | `AGENTS.md` §9～§15（節號加 1；新 §8 是外部整合，本專案不適用）                          |
+| `apps/api/CLAUDE.md`、`apps/web/CLAUDE.md`                                                                    | `apps/api/AGENTS.md`、`apps/web/AGENTS.md`（節名不變）                                   |
+| `專案決策脈絡.md`                                                                                             | [`decisions.md`](decisions.md)（內容不變）                                               |
+| [`docs/orca-multi-agent.md`](https://github.com/polluxyz/ledger-app/blob/7d9bf45/docs/orca-multi-agent.md) §0 | [`multi-agent-roles.md`](multi-agent-roles.md)                                           |
+| `docs/orca-multi-agent.md` §1                                                                                 | [`multi-agent.md`](multi-agent.md) §1                                                    |
+| `docs/orca-multi-agent.md` §1.1                                                                               | `multi-agent.md` §2.1                                                                    |
+| `docs/orca-multi-agent.md` §2、§3、§5、§6、§7                                                                 | `multi-agent.md` 的同號節，本專案的補充在 [`multi-agent-local.md`](multi-agent-local.md) |
+| `docs/orca-multi-agent.md` §4.1                                                                               | `multi-agent-local.md` 的「Project resource measurements」與「Dated notes」              |
+| `docs/orca-multi-agent.md` §4.2                                                                               | `multi-agent.md` §4                                                                      |
+| `docs/orca-multi-agent.md` §7.1                                                                               | `multi-agent-local.md` 的「Machine environment」                                         |
+| `docs/orca-multi-agent.md` §7.2                                                                               | `multi-agent-local.md` 的「Cleanup」                                                     |

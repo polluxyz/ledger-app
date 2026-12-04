@@ -18,9 +18,9 @@
 
 | #   | 項目                                                                                                  | 決定                                                                                                                   | 回復                     |
 | --- | ----------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | ------------------------ |
-| L1  | `.claude/settings.local.json` 加 `syncClaudeAiSkills`、`disableClaudeAiConnectors`、`disableArtifact` | 做。HTML 只產在本機 `docs/artifacts/`（`CLAUDE.md` §13），用不到 claude.ai Artifact 與 Office／PDF skill               | 刪掉三個鍵，開新 session |
+| L1  | `.claude/settings.local.json` 加 `syncClaudeAiSkills`、`disableClaudeAiConnectors`、`disableArtifact` | 做。HTML 只產在本機 `docs/artifacts/`（`AGENTS.md` §14），用不到 claude.ai Artifact 與 Office／PDF skill               | 刪掉三個鍵，開新 session |
 | L2  | `.claude/settings.json`：`autoCompactWindow` 150000 ＋ SessionStart `compact` hook                    | 做，壓縮值維持 150K（開發者 10-22）。hook 改單引號（Prettier）；在 main 上列出所有 open PR，因為總控在 main 管平行分支 | 只刪 `autoCompactWindow` |
-| L3  | 一件事完成就換 session（`docs/orca-multi-agent.md` §6.3）                                             | 做。handoff 依工作區拆檔、併進最後一個 PR（見 §3）                                                                     | revert 該 PR             |
+| L3  | 一件事完成就換 session（`docs/multi-agent.md` §6.3）                                                  | 做。handoff 依工作區拆檔、併進最後一個 PR（見 §3）                                                                     | revert 該 PR             |
 | L4  | `CLAUDE.md` 瘦身：規則不刪，細節移到唯一權威文件                                                      | 做，排最後                                                                                                             | revert 該 PR             |
 | L5  | 觀察 7 天                                                                                             | 從 L2 在所有 Claude 協調者 worktree 生效起算                                                                           | —                        |
 
