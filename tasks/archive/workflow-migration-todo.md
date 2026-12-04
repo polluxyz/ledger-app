@@ -27,9 +27,9 @@
 - [x] W7 唯讀體檢（SC-WF18）
 - [x] W7 通讀領域句子（SC-WF19）
 - [x] W7 其餘成功條件逐條記錄證據（SC-WF3、4、7、8、13～17）
-- [ ] W8 開 PR，CI 通過，squash merge（SC-WF10）
-- [ ] W9 更新主工作區的 `main`，確認 hook 生效
-- [ ] W9 `docs/handoff.md` 登記決策號 528
-- [ ] W9 通知 6 個工作區：改名、節號對照、重開 session
-- [ ] W9 向 Pollux 主工作區回報 SC-3、SC-9
-- [ ] W9 計畫與任務清單移到 `tasks/archive/`
+- [x] W8 開 PR，CI 通過，squash merge（SC-WF10）
+- [x] W9 更新主工作區的 `main`，確認 hook 生效
+- [x] W9 `docs/handoff.md` 登記決策號 528
+- [x] W9 通知 6 個工作區：改名、節號對照、重開 session
+- [x] W9 向 Pollux 主工作區回報 SC-3、SC-9
+- [x] W9 計畫與任務清單移到 `tasks/archive/`

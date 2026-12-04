@@ -1,6 +1,6 @@
 # 計畫：把專案設定檔遷到 polluxyz-workflow
 
-規格：[workflow-migration](../docs/specs/workflow-migration.md)（已核可，決策 513～527，SC-WF1～SC-WF20）。工作流版本：規格寫 `2cf658c`，實際安裝 `bc4801b`（見 §6）。分支 `chore/workflow-migration`，1 個 PR。
+規格：[workflow-migration](../../docs/specs/workflow-migration.md)（已核可，決策 513～527，SC-WF1～SC-WF20）。工作流版本：規格寫 `2cf658c`，實際安裝 `bc4801b`（見 §6）。分支 `chore/workflow-migration`，1 個 PR。
 
 ## 1. 做法
 
@@ -65,3 +65,5 @@ W2 與 W3 都在暫存資料夾或新檔案上進行，不影響專案現有的�
 | 9    | `pnpm test` 整批執行時 Web 有逾時：3 次分別失敗 1、3、3 個，都是逾時。單獨跑那 3 個檔 38 個測試全過。改動沒有碰 Web 程式碼。 | 判定為機器負載造成。以 CI 的結果為準。                                                                                                                                                                                                                                                                             |
 | 10   | SC-WF11：Pi 回 429（GLM 餘額不足），開不起 session。                                                                         | 規格允許註明。Claude Code（含 subagent）、Codex、Antigravity 都讀到 §15 的 2 條專案規則。                                                                                                                                                                                                                          |
 | 11   | commit 前 `git push --dry-run origin HEAD:main` 沒被擋，因為 HEAD 等於 `origin/main`，Git 沒有東西要推，不會呼叫 hook。      | commit 後重測（SC-WF12）。                                                                                                                                                                                                                                                                                         |
+| 12   | 6 個工作區在合併時都沒有執行中的 session，Orca 訊息送不到。                                                                  | 改在 `docs/handoff.md` 的共用限制加 1 行通知，各 session 接手時會讀到。這比計畫「只改編號那 1 行」多 1 行。                                                                                                                                                                                                        |
+| 13   | PR #265 合併為 `216ef50`。CI 的 Web 單元測試全過，確認第 9 列是本機負載造成。                                                | —                                                                                                                                                                                                                                                                                                                  |

@@ -80,6 +80,7 @@ Do not implement later phases or create files for them early.
 | [`phase-2r-institution-logos.md`](specs/phase-2r-institution-logos.md)             | 2r 帳戶頁機構 logo（本機圖檔、文字頭像）                | 已完成             |
 | [`phase-2s-institution-picker.md`](specs/phase-2s-institution-picker.md)           | 2s 機構改成選單、可用代碼搜尋                           | 已完成（#261）     |
 | [`phase-2t-ai-account-candidates.md`](specs/phase-2t-ai-account-candidates.md)     | 2t AI 帳戶候選、銀行與信用卡機構必填                    | 已完成（#263）     |
+| [`workflow-migration.md`](specs/workflow-migration.md)                             | 規則檔遷到 polluxyz-workflow                            | 已完成（#265）     |
 | [`r1-idempotency.md`](specs/r1-idempotency.md)                                     | R1 防重複送出（Idempotency-Key）                        | 已完成（#223）     |
 | [`r6-token-revocation.md`](specs/r6-token-revocation.md)                           | R6 登出讓憑證失效（登入紀錄表）                         | 已完成（#227）     |
 | [`security-baseline.md`](specs/security-baseline.md)                               | 跨階段的安全基準                                        | 長期有效           |
