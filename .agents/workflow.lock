@@ -42,11 +42,11 @@
     ".claude/skills/workflow-setup/SKILL.md": "0431d07e32a2fcea4a2d557f2f0343f66e6ca36067fd9699bf7dc0d5d9454791",
     ".githooks/pre-push": "f3e62bf59a28156e989f7dc8ec6d68ba12ef60491bdd6cfe109c3db348ed154f",
     ".github/pull_request_template.md": "de3fe4dd75152540e9749ab02f99d4a6ff51680ba2223ca7811088c1d4982a55",
-    "docs/multi-agent.md": "7398d5675727051bfac9476df7e5f5fdccecd2a4534afeb18ef81d59251a2a5d"
+    "docs/multi-agent.md": "36854e76308f6c8b9dff75de840d52954e84c6ee08830ab651b229d55b1ed813"
   },
   "override": [
     ".claude/hooks/compact-status.mjs"
   ],
   "scope": "full",
-  "source_commit": "bc4801b5abe58db2d17e00bd38c67ceda2740526"
+  "source_commit": "7affd6c71e91e1e8583ae6da5bb64559e2d48814"
 }

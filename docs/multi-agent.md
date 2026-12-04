@@ -91,7 +91,7 @@ Use these constraints:
 - Format only Target files using project commands (see `AGENTS.md` §3). Repo-wide formatting can change another worker's files.
 - Before completion run the full checks required by `AGENTS.md` §3, subject to the DB test restriction. For frontend changes include lint, typecheck, and build.
 - For the full offline DB-skipping test run, follow `AGENTS.md` §12 (project text). Restore any temporarily changed test environment configuration even if tests fail.
-- When the spec calls for shared DB tests, check other worktrees for concurrent tests before and after. For pytest on Windows, use: `Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pytest.exe' OR Name='uv.exe'" | Where-Object { $_.CommandLine -match 'pytest' }`. Wait for existing runs. Discard overlapping results and rerun.
+- When the spec calls for shared DB tests, check other worktrees for concurrent tests before and after, using the project command (see `AGENTS.md` §12, project text). Wait for existing runs. Discard overlapping results and rerun.
 - Return provider errors verbatim via escalation or `worker_done --outcome failed`. Do not retry yourself or report only “failed”. Fully exhausted workers cannot report, so the coordinator must check (§4).
 
 Agent-specific addition:
@@ -128,6 +128,7 @@ Before each `worker-start`, run `orca account list --json` and choose the highes
 - For worker roles with a fallback order (`default` and `backend` in the default role table), use each tier until its quota is exhausted, regardless of how little quota remains. If the tier shares quota with the coordinator, also apply the shared-quota dispatch limit below. The coordinator still reviews backend diffs line by line and reruns DB tests.
 - Select each advisor per `docs/multi-agent-roles.md`. For `advisor`, follow its listed fallback conditions; other provider errors do not qualify as quota exhaustion. Shared session or weekly exhaustion rules out all models sharing that quota. Skip exhausted advisors and report who was absent. If neither is available, take the decision to the developer.
 - For worker roles with a fallback order (`default` and `backend` in the default role table), skip any tier that shares quota with the coordinator (uses the same agent account) when its session usage exceeds the shared-quota dispatch limit listed for that tier in `docs/multi-agent-roles.md`. A tier listed as `none` has no limit. If the file lists no limit for the tier, use 80%. The limit governs new dispatches only and does not apply to advisors.
+- If every tier is skipped or exhausted, do not dispatch that role, including a redispatch after exhaustion; wait for a quota reset or take the decision to the developer.
 
 ### While workers run
 
