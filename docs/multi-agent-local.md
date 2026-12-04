@@ -1,0 +1,66 @@
+# Local multi-agent notes
+
+This file is project-owned and is never overwritten by the workflow update. It holds ledger-app rules that add to `docs/multi-agent.md`. Where they differ, this file applies to ledger-app.
+
+## Project resource measurements
+
+- Context cost measurements: none recorded yet. Add measured figures here with their date.
+- Session-switch threshold: no project-specific value. Use `AGENTS.md` §5 (about 120,000 context tokens) and `docs/multi-agent.md` §6.3.
+- To read Codex usage without printing account details, run this on the planning host. Extract only usage and reset times. Never output the full response or account info. Mark missing or null windows 「未知」.
+
+```bash
+orca account list --json | node -e "let input = ''; process.stdin.on('data', chunk => input += chunk); process.stdin.on('end', () => { const codex = JSON.parse(input).result?.rateLimits?.codex; for (const [label, window, minutes] of [['5h', codex?.session, 300], ['weekly', codex?.weekly, 10080]]) { const percent = window?.windowMinutes === minutes && Number.isFinite(window.usedPercent) ? window.usedPercent : 'unknown'; console.log(label, percent); } });"
+```
+
+## Machine environment
+
+- Use `orca` from the environment first. If missing from PATH, check `%LOCALAPPDATA%/Programs/orca/resources/bin/orca.exe`. Read the actual path, branch and parent from the creation receipt.
+- The main checkout is the `ledger-app` workspace on `main`. Orca places other workspaces under its own workspace directory; take their paths from `orca worktree ps --json`.
+- Worktrees share `.git` storage but have separate working files. `pnpm install` triggers `postinstall: prisma generate`, which generates Prisma Client for that worktree. Branches may have different lockfiles and schemas, so never share `node_modules`.
+- `.worktreeinclude` copies `apps/api/.env`, `apps/api/.env.test`, `.claude/settings.local.json` and `docs/handoff/.env.test-accounts`.
+- For databases, ports and concurrency see [測試環境](operations/test-environment.md).
+- Orca hooks live outside the repo in `~/.claude/settings.json` and `~/.orca/`, skills in `~/.agents/skills/`. CI needs none of them. Skills: `orca-cli` (worktrees, terminals, embedded browser), `orchestration` (multi-agent coordination), `orca-per-workspace-env` (container/VM recipes, currently unused).
+
+## Dispatch and acceptance in this project
+
+- Orca’s current instructions (`orca skills get orchestration`, `orca skills get orca-cli`) take precedence over older command examples in `docs/multi-agent.md`. Dispatch all independent work first. When no local work remains, end the turn and await the Orca wakeup. Follow concrete terminal `check` instructions. Never substitute polling, `check --wait` or watcher scripts for the wakeup.
+- Before each dispatch, compare deliverable, branch, owner and status across project-scoped `orca worktree ps --json`, handoffs, PRs and existing Runs, Tasks and Dispatches. Resume a matching task or reuse a suitable workspace. Keep one writer per deliverable.
+- Verify workspace, parent, model and effort in the launch receipt, including cross-host placement. Reparenting changes placement only. Preserve active Dispatch ownership until an acknowledged handoff. If a move would interrupt work, record the owner and the safe point to move.
+- Assign migration SQL, access and isolation, locks, money and accounts to `backend`.
+- Codex owns Web design and implementation. Coordinators may review design and return Web fixes to Codex. Coordinators may write `packages/shared` type contracts, and write authorization or isolation tests first and verify that they fail.
+- In each Task spec, tell the worker to read the root `AGENTS.md` and the applicable app `AGENTS.md`. Codex and Pi started from the root do not load the app guide by themselves. Tell workers to format with `pnpm exec prettier --write <檔案>` on Target files only and never to run the root `pnpm format`.
+- Before dispatching Prisma work, prepare the worker checkout and its dedicated `ledger_<name>_test`. Connect separately with the effective settings from `apps/api/.env` and `apps/api/.env.test`. Both `SELECT current_database()` results must match the assigned database. Report only the database name and result. Serialize suites that share a database.
+- Reserve the fixed Web e2e ports for one suite per host and release the slot after exit. Contact main when two workstreams need Web e2e at the same time.
+- Read-only advisors may share the planning workspace. Pass its selector explicitly. Check workspace changes and Dispatch status during the consultation.
+- Acceptance: independently inspect the complete `git status` and `git diff`. Rerun `pnpm typecheck` and `pnpm test`. For schema, API and authorization output, review line by line and personally rerun the isolation tests and both e2e suites within the resource limits above.
+- Closeout: update `docs/README.md`, archive the plan and task list in `tasks/archive/`, then run the cleanup checks below.
+- If the developer wants a worker retained, use `--keep-open` or `worker-keep-open`.
+- On launch failure, at the retry limit, or for an unknown outcome, report the evidence and wait for explicit authorization. Preserve resources that may be active or taken over by the developer. Silence, timeout or unverified liveness cannot establish that a worker exited.
+
+## Cleanup
+
+At task closure the dispatching coordinator performs the checks below. Every Sunday **10:00 Asia/Taipei**, main repeats them across ledger-app to catch missed closures and correct misplaced workspaces, including those with an existing parent. Scope each operation by repo ID and execution host.
+
+1. On `worker_done`, verify acceptance evidence, tests, PR and outstanding questions. Record the traceable result before releasing the coordinator-owned worker or advisor session with `orca orchestration worker-release --dispatch <id> --json`. Verify the release in the receipt or worker list. Preserve pending decisions, user-owned sessions and uncertain releases. Recheck immediately before removing the workspace.
+2. Check branch-only commits, tracked changes, untracked and ignored files. Verify traceable preservation or merge evidence for branch-only commits. For financial records, imports and credentials report categories only, omitting filenames and contents.
+3. Check workers, chats, terminals, children, remote connections and activity. Inspect Orca-visible state, then the relevant hosts. Retain parents needed by active children or remote connections.
+4. Retain in-progress work, candidate drafts, unsaved work, connected resources and unknown state. Close only finished, verifiably saved, inactive work. For paused, confirmed saved and inactive work, you may remove just the workspace and retain the branch.
+5. Record each retained workspace’s reason, owner and next review event in the workstream handoff. Mark insufficient evidence 「原因待確認」. First confirm that the target host supports branch retention. Use an explicit workspace selector. Retain the workspace if removal could delete a wanted branch or its effect is unclear. Report closed and retained workspaces with reasons.
+
+If a release is unconfirmed, retain the related workspaces. Example for hosts that support branch retention:
+
+```bash
+orca worktree rm --worktree <明確的工作區選擇值> --json
+orca worktree ps --json
+```
+
+Verify that the removed instance is absent from the project-scoped list and that any required branch still exists. Report removals, moves and retained work separately.
+
+## Dated notes
+
+- 2026-10-19, confirmed 2026-12-04: 「Codex 用到報額度錯誤才換層」. Count Codex quota as exhausted only on an actual quota error. Unknown usage, high usage percentages, transient rate limits, timeouts and other errors do not permit a tier switch. The shared-quota dispatch limits in `docs/multi-agent-roles.md` are therefore `none` (decision 527).
+- 2026-10-24: Codex owns Web design and implementation. When Codex quota is exhausted, notify the developer and await the reset instead of falling back.
+- High-risk `backend` work is reserved for Codex. When Codex quota is exhausted, wait if the reset is within one hour. Otherwise explain to the developer before using the fallback listed in `docs/multi-agent-roles.md`.
+- 2026-12-03: the developer no longer uses GLM. The Pi GLM tier and the separate `planner` role are removed (spec `workflow-migration`, assumption 3). This supersedes the earlier four-tier fallback order.
+- Antigravity workers have reported green while type errors and test timeouts remained. Always rerun the checks under “Acceptance” above.
+- Codex accounts managed by Orca still set `project_doc_fallback_filenames = ["CLAUDE.md"]` (decision 520). It has no effect in this repo after the migration. Remove it only after every other workspace and project on the machine has left `CLAUDE.md`.

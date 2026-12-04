@@ -1,7 +1,7 @@
 ---
 name: implement-spec
-description: 'Deliver an approved ledger-app spec or subphase with Orca dependency-based dispatch, integration and acceptance.'
+description: "Use Orca to dispatch, integrate, and verify an approved spec or slice in dependency order until the full scope passes acceptance."
 disable-model-invocation: true
 ---
 
-Manual entry only. Follow the canonical [完成整份 Spec](../../../.agents/skills/implement-spec/SKILL.md).
+Follow the [authoritative implement-spec instructions](../../../.agents/skills/implement-spec/SKILL.md). This file is the manual invocation entry for Claude Code.

@@ -145,7 +145,7 @@ vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
 .vite/
 
-# HTML artifact（給人讀的衍生視圖，見 CLAUDE.md §14）——刻意不進版控，三個理由：
+# HTML artifact（給人讀的衍生視圖，見 AGENTS.md §14）——刻意不進版控，三個理由：
 # 1. 真相來源是 docs/specs 與 tasks 的 Markdown；HTML 只是隨時可重新生成的視圖，
 #    進版控等於製造第二份真相，正是 spec 一直在避免的事。
 # 2. 根目錄的 format:check 是 `prettier --check .`（無範圍限制，且是 CI 第一關），
@@ -160,3 +160,6 @@ apps/web/playwright-report/
 
 # 機構 logo 是他人商標，repo 公開，只放本機（spec 2r 決策 468）
 apps/web/src/features/accounts/institution-logos/local/
+
+# polluxyz-workflow
+.claude/settings.local.json

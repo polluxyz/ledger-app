@@ -1,6 +1,6 @@
 # apps/web — 前端規範
 
-Apply root `CLAUDE.md` for global security, boundaries and Git rules. All business logic, money calculations, authorization and consistency checks belong on the backend. Client required-field and format hints serve UX. The backend response determines validity.
+Apply root `AGENTS.md` for global security, boundaries and Git rules. All business logic, money calculations, authorization and consistency checks belong on the backend. Client required-field and format hints serve UX. The backend response determines validity.
 
 ## 結構
 
@@ -22,7 +22,7 @@ Keep `features/` platform independent for React Native. Give new domains a folde
 - Use CSS Modules (`X.module.css`) and CSS variables from `global.css`. Use design tokens for every color.
 - Colocate components, their `.module.css` and `.test.tsx`.
 - Route backend calls through `lib/api-client.ts`. Never `fetch` directly in a component.
-- Centralize token access in `lib/token-storage.ts`. **除了 token，任何機敏資訊都不進前端或 log。** Redact tokens in logs per root §8.
+- Centralize token access in `lib/token-storage.ts`. **除了 token，任何機敏資訊都不進前端或 log。** Redact tokens in logs per root §9.
 - Check login on every protected page with `app/ProtectedRoute.tsx`.
 
 ## 已知陷阱
@@ -39,4 +39,4 @@ See [project README](../../README.md#common-commands). Run Vitest with `pnpm --f
 
 ## 新增相依
 
-Explain new frontend dependencies before installation. Root §14 requires approval.
+Explain new frontend dependencies before installation. Root §15 requires approval.

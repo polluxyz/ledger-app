@@ -1,6 +1,6 @@
 ---
 name: pr
-description: 'Create or update a ledger-app PR with rationale, acceptance evidence, impact and rollback.'
+description: "Write or update a PR description with the reason for the change, verification evidence, impact, and rollback."
 ---
 
-Discovery entry. Follow the canonical [PR 驗收說明](../../../.agents/skills/pr/SKILL.md).
+Follow the [authoritative pr instructions](../../../.agents/skills/pr/SKILL.md). This file is the Claude Code discovery entry.

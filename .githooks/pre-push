@@ -1,0 +1,15 @@
+#!/bin/sh
+# 擋掉直接 push 到 main。
+# GitHub 免費方案不能替 private repo 設分支保護，改在本機用這個 hook 把關（見 AGENTS.md §11）。
+# 啟用方式（每個 clone 一次，worktree 共用設定）：git config core.hooksPath .githooks
+
+protected="refs/heads/main"
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  if [ "$remote_ref" = "$protected" ]; then
+    echo "拒絕：不可直接 push 到 main，請開 feature branch 並透過 PR 合併。" >&2
+    exit 1
+  fi
+done
+
+exit 0

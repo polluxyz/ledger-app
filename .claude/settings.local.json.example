@@ -1,0 +1,6 @@
+{
+  "syncClaudeAiSkills": false,
+  "disableClaudeAiConnectors": true,
+  "disableArtifact": true,
+  "outputStyle": "白話技術"
+}

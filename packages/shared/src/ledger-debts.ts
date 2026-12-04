@@ -6,7 +6,7 @@ import type { LedgerPointer } from './types/ledger-pointer';
  * 共享帳本的欠款併進借還的純函式（3f 決策 142、143、148）。後端用它們算 `/counterparties`
  * 與 `/ledger-groups`；放在 shared 是為了用 Node 內建 test runner 直接測，不是給前端算錢。
  *
- * 只能 `import type`（見根目錄 `CLAUDE.md` §3）。
+ * 只能 `import type`（見根目錄 `AGENTS.md` §3）。
  */
 
 /**
