@@ -30,7 +30,7 @@
     ".agents/skills/systematic-debugging/defense-in-depth.md": "a39a2a6727b928c3afc19452009cb75e01bb0af0f0503e0689cc089d24adce8c",
     ".agents/skills/systematic-debugging/root-cause-tracing.md": "b027aef5926d913459fe44e07761694ad2093ce4c0e9c8306126c4b511e66ccc",
     ".agents/skills/workflow-setup/SKILL.md": "0e119c6456ec32d5a3572acd70b126c80183de61d44ebb4f754a5a75aec3f9e0",
-    ".claude/hooks/compact-status.mjs": "02fe315ff487bfba6c5ba90aabd285c6d8b916324e85dece26fb29e4abfeb02d",
+    ".claude/hooks/compact-status.mjs": "bcc60a2bf2a11deb076a8d3cfadc1e821187c705cfd7fd81abef60eae7f399f4",
     ".claude/output-styles/plain-tech.md": "8f12de8224baa9a0b796326367552b93aad1d2535d82f4bff0f64dd49e2f7c7d",
     ".claude/settings.local.json.example": "6de8dbad673332c8c341d540a17cfb48e27ed4b3ff981597db7aea153d585914",
     ".claude/skills/implement-spec/SKILL.md": "72da99b221ef91f302b048bc92678f898ce3300806310bbf9b04f2ff0de1ac5e",
@@ -44,9 +44,7 @@
     ".github/pull_request_template.md": "de3fe4dd75152540e9749ab02f99d4a6ff51680ba2223ca7811088c1d4982a55",
     "docs/multi-agent.md": "36854e76308f6c8b9dff75de840d52954e84c6ee08830ab651b229d55b1ed813"
   },
-  "override": [
-    ".claude/hooks/compact-status.mjs"
-  ],
+  "override": [],
   "scope": "full",
-  "source_commit": "7affd6c71e91e1e8583ae6da5bb64559e2d48814"
+  "source_commit": "ad9af98b3405413bc7a819db43ae3a46747ed14b"
 }
