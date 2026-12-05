@@ -11,7 +11,7 @@ import {
   wideCategoriesDefaultLayout,
   watchHomeLayoutRequests,
 } from './home-layout-edit-helpers';
-import { newTransactionForm, openUserMenu, switchLedger } from './ui';
+import { newTransactionForm, openUserMenu, switchLedger, waitForLoadedHomeCards } from './ui';
 import {
   DEFAULT_HOME_LAYOUT_V1,
   parseHomeLayoutV1,
@@ -429,6 +429,7 @@ test('SC-Y16：上下分隔線以滑鼠和方向鍵一增一減且總高不變',
   await page.setViewportSize({ width: 2800, height: 1800 });
   await prepareWideCategoriesLayout(page, request, userA);
   await expect(page.getByText('還沒有任何交易，從右邊記下第一筆吧。')).toBeVisible();
+  await waitForLoadedHomeCards(page);
   const readingDimensions = await getHomeCardDimensions(page);
   await enterEditor(page);
   const editingDimensions = await getHomeCardDimensions(page);
