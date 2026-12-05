@@ -189,7 +189,7 @@ Each workspace uses `orca orchestration` to dispatch workers, consult advisors a
 
 - Run `pnpm install` in each new worktree. Reuse suitable worktrees. Read-only consultations may share an existing one.
 - Exception to the `.env` rule above: `.worktreeinclude` copies `apps/api/.env` and `apps/api/.env.test` per the [測試環境](docs/operations/test-environment.md) guide.
-- Follow that guide for shared e2e resources. Web e2e uses fixed ports 3100/5273, one run per host at a time; dev uses 3000/5173. Workers skip e2e unless their Task says otherwise. Before dropping test databases, list them and get confirmation.
+- Follow that guide for shared e2e resources and the concurrent-test check. Web e2e uses fixed ports 3100/5273/5274, one run per host at a time; dev uses 3000/5173. Workers skip e2e unless their Task says otherwise. Before dropping test databases, list them and get confirmation.
 - Deploy dev from the main workspace per the [部署手冊](docs/operations/dev-deployment.md). For Prisma migrations follow `apps/api/AGENTS.md`. Offline checks: `pnpm test`.
 - Workers execute assigned tasks without dispatching or creating workspaces, and follow their Task’s sections and spec. Check existing workspaces, sessions and tasks before every dispatch.
 - Project-critical logic for `backend`: migration SQL, access and isolation, locks, money and accounts.
