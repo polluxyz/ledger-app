@@ -27,6 +27,7 @@ import {
   openUserMenu,
   selectCategory,
   switchLedger,
+  waitForLoadedHomeCards,
 } from './ui';
 
 interface HomeSetup {
@@ -580,6 +581,7 @@ test.describe('2l 首頁 A+ 版面端對端', () => {
     const justFitsViewport = viewportForContent(959, 240, 0);
     const onePixelShortViewport = viewportForContent(958, 240, 0);
     await page.setViewportSize({ width: justFitsViewport, height: 900 });
+    await waitForLoadedHomeCards(page);
     const justFits = await waitForHomeCards(page, (snapshot) => {
       expect(Math.round(snapshot.layout.width)).toBe(959);
       expectDefaultHomeRows(snapshot.cards);
@@ -861,6 +863,7 @@ test.describe('2l 首頁 A+ 版面端對端', () => {
     const categoryCard = page.locator('[data-home-card-id="categories"]');
     const svg = trendCard.locator('svg[role="group"][aria-label^="每月資產"]');
     await expect(svg).toBeVisible();
+    await waitForLoadedHomeCards(page);
     const initialTrend = await getRect(trendCard);
     const initialSvg = await getRect(svg);
     expect(initialSvg.height).toBeGreaterThanOrEqual(180);
