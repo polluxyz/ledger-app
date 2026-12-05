@@ -101,6 +101,30 @@ export async function waitForLoadedHomeCards(page: Page): Promise<void> {
     await expect(page.locator(`[data-home-card-id="${cardId}"] strong`)).toBeVisible();
   }
   await expect(cards.filter({ hasText: /載入中/ })).toHaveCount(0);
+
+  // 內容變動後，MutationObserver 會排到下一個 frame 量測，再由 React 更新列高。
+  // 跨 3 個 frame 比對完整方框，避免把尚未重新量測的高度當成基準。
+  await expect(async () => {
+    const snapshots = await page.evaluate(async () => {
+      const readRects = () =>
+        Array.from(document.querySelectorAll('[data-home-card-id]'), (card) => {
+          const { x, y, width, height } = card.getBoundingClientRect();
+          return { id: card.getAttribute('data-home-card-id'), x, y, width, height };
+        });
+
+      const frames = [readRects()];
+      for (let frame = 0; frame < 3; frame += 1) {
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        frames.push(readRects());
+      }
+      return frames;
+    });
+    const [first, ...following] = snapshots;
+    expect(first).toHaveLength(8);
+    for (const snapshot of following) {
+      expect(snapshot).toEqual(first);
+    }
+  }).toPass({ timeout: 5_000 });
 }
 
 /** 共用首頁卡片順序與響應式排列驗收，直接檢查新版版面資料與實際方框。 */
