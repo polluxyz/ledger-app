@@ -41,6 +41,8 @@ const firstDraft = {
   newCategoryName: null,
   accountId: 'account-a',
   toAccountId: null,
+  accountCandidateIds: [] as string[],
+  toAccountCandidateIds: [] as string[],
 } as const;
 const secondDraft = { ...firstDraft, title: '午餐' } as const;
 const lateDraft = { ...firstDraft, ledgerId: 'ledger-b', title: '機票' } as const;

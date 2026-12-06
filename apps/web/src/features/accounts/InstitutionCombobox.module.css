@@ -1,0 +1,81 @@
+/* 選單與輸入框共用表單尺寸；浮動顯示，不推動下方欄位。 */
+.control {
+  position: relative;
+  min-width: 0;
+}
+
+.input {
+  padding-right: var(--control-height);
+}
+
+.clear {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: grid;
+  place-items: center;
+  width: var(--control-height);
+  height: var(--control-height);
+  padding: 0;
+  color: var(--color-text-muted);
+  background: none;
+  border: none;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.clear:not(:disabled):hover {
+  color: var(--color-text);
+}
+
+.clear:disabled {
+  visibility: hidden;
+}
+
+.list {
+  position: absolute;
+  top: calc(100% + var(--space-xs));
+  left: 0;
+  z-index: 2;
+  width: 100%;
+  box-sizing: border-box;
+  max-height: min(calc(8 * var(--control-height) + 2px), var(--available-height, 100vh));
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: var(--shadow-md);
+}
+
+/* 原生 popover 位於最上層；座標由輸入框決定，不受父層捲動容器裁切。 */
+.list[popover] {
+  position: fixed;
+  inset: auto;
+}
+
+.option,
+.empty {
+  display: flex;
+  align-items: center;
+  min-height: var(--control-height);
+  padding: var(--space-xs) var(--space-sm);
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+}
+
+.option {
+  cursor: pointer;
+}
+
+.option[aria-selected='true'] {
+  background: var(--color-primary-soft);
+  color: var(--color-accent);
+}
+
+.empty {
+  color: var(--color-text-muted);
+}

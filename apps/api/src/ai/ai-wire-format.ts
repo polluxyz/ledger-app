@@ -2,6 +2,7 @@ import {
   AI_MAX_DRAFTS,
   CATEGORY_NAME_MAX_LENGTH,
   type ManualTransactionType,
+  type AccountType,
 } from '@ledger/shared';
 
 /**
@@ -36,8 +37,12 @@ export interface AiWireDraft {
   newCategory: string | null;
   /** 帳戶代號；`null`＝沒提；`"?"`＝提了但對不到。 */
   account: string | null;
+  accountType: AccountType | null;
+  accountInstitution: string | null;
   /** 轉入帳戶代號，只有轉帳用；`null`＝沒提；`"?"`＝提了但對不到。 */
   toAccount: string | null;
+  toAccountType: AccountType | null;
+  toAccountInstitution: string | null;
 }
 
 const nullableString = { type: ['string', 'null'] } as const;
@@ -69,6 +74,10 @@ export const AI_WIRE_JSON_SCHEMA: Record<string, unknown> = {
           'newCategory',
           'account',
           'toAccount',
+          'accountType',
+          'accountInstitution',
+          'toAccountType',
+          'toAccountInstitution',
         ],
         properties: {
           type: { type: 'string', enum: ['EXPENSE', 'INCOME', 'TRANSFER'] },
@@ -83,6 +92,16 @@ export const AI_WIRE_JSON_SCHEMA: Record<string, unknown> = {
           },
           account: nullableString,
           toAccount: nullableString,
+          accountType: {
+            type: ['string', 'null'],
+            enum: ['CASH', 'BANK', 'CREDIT_CARD', 'STORED_VALUE', null],
+          },
+          toAccountType: {
+            type: ['string', 'null'],
+            enum: ['CASH', 'BANK', 'CREDIT_CARD', 'STORED_VALUE', null],
+          },
+          accountInstitution: { ...nullableString, maxLength: 50 },
+          toAccountInstitution: { ...nullableString, maxLength: 50 },
         },
       },
     },

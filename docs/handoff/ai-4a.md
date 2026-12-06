@@ -2,13 +2,23 @@
 
 ## 現況與下一步
 
-1. Haiku 的程式已合併。T2 紀錄在本區的 `docs/ai-haiku-t3` 分支，提交 `6a926c5`。保留這筆提交供後續整合。[程式 PR #230](https://github.com/polluxyz/ledger-app/pull/230)
-2. T3 等開發者核對 Google Cloud 的請求與回應記錄、組織政策，或授權唯讀查詢。依計畫驗 SC-P51、SC-P52，通過後才由 main 切換 dev。切換期限為 2026-11-28。[Haiku 計畫 §1.4](../../tasks/ai-haiku-plan.md)
-3. 語音第 1～4 版已部署。與開發者約桌機 Chrome 現場驗收，記錄 T3 後完成 T4。手機虛擬鍵盤與 AI 欄位的位置另待實機確認。[語音任務](../../tasks/ai-voice-todo.md)
+1. Haiku 的格式修正已合併。SC-P51、SC-P52 共 74/74 筆通過。[格式修正 PR #244](https://github.com/polluxyz/ledger-app/pull/244) · [實測紀錄](../../tasks/archive/ai-haiku-plan.md#7-實作紀錄)
+2. 主工作區已切換 Haiku。第 81 次在 3200 暫時服務驗證通過，累計 81/100 次。計畫與任務清單已封存。[任務清單](../../tasks/archive/ai-haiku-todo.md)
+3. 語音第 1～4 版已部署。`voice-acceptance` 已掛在本線，保有待填驗收表。沿用 `ctx_6c473e9890b7` 回報通道，主區接回本次結果，ai-4a 負責本線後續驗收。約到現場時重查。與開發者約桌機 Chrome 現場驗收，記錄 T3 後完成 T4。手機虛擬鍵盤與 AI 欄位的位置另待實機確認。[語音任務](../../tasks/ai-voice-todo.md)
 4. 語音收尾後再開[匯入規劃](../operations/import-planning.md)。
+
+## 2026-11-22 每週補查
+
+AI 線協調者保留 `ai-4a` 及直屬的 `voice-acceptance`。本線的 2 個獨有提交均列於已合併的 [#244](https://github.com/polluxyz/ledger-app/pull/244)。語音區有 1 個未提交的驗收表。派工 `ctx_6c473e9890b7` 尚無完成回報，對話由使用者指定保留。語音負責人約到桌機現場驗收時重查。
 
 ## 操作限制
 
 - De-identify cloud resources, requests, logs and reports. Explain to the developer before creating resources or increasing permissions.
 - 11-28 後若新模型不可用，依[規格決策 405](../specs/phase-4a-ai-haiku.md)關閉 AI 解析。
 - Reassess tail latency and privacy before opening to external users. 舊模型的驗收數字、已知問題與本機工具位置見[歷史交接](https://github.com/polluxyz/ledger-app/blob/d190f4fd76c6f261e0bd84ff68d43eb46b2c4f25/docs/handoff/ai-4a.md)。
+
+## 2026-11-29 每週補查
+
+AI 線協調者保留本區與直屬的 `voice-acceptance`。本區有進行中的聊天與 1 個連線終端。2 個獨有提交 `6a926c5`、`c3f3356` 均列於已合併的 [#244](https://github.com/polluxyz/ledger-app/pull/244)。
+
+語音區有 1 份未提交的驗收表、1 個聊天及 1 個連線終端。派工 `ctx_6c473e9890b7` 沒有完成回報，Orca 記錄使用者要求保留對話。語音負責人完成桌機現場驗收並回報時重查。

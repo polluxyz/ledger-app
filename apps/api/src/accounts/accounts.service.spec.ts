@@ -1,7 +1,19 @@
+import { Logger } from '@nestjs/common';
+import { getInstitution, INSTITUTIONS, isInstitutionAllowed } from '@ledger/shared';
+import type { Institution } from '@ledger/shared';
 import { AccountsService } from './accounts.service';
 import { AppException } from '../common/exceptions/app.exception';
 import { Prisma } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+
+jest.mock('@ledger/shared', () => {
+  const actual = jest.requireActual<typeof import('@ledger/shared')>('@ledger/shared');
+  return {
+    ...actual,
+    getInstitution: jest.fn(actual.getInstitution),
+    isInstitutionAllowed: jest.fn(actual.isInstitutionAllowed),
+  };
+});
 
 /**
  * AccountsService 的單元測試（Prisma 全程 mock）。
@@ -36,6 +48,11 @@ describe('AccountsService', () => {
     name: '現金',
     initialBalance: 0,
     isTemporary: false,
+    type: 'CASH',
+    institutionId: null,
+    bankAccountLastDigits: null,
+    statementDay: null,
+    paymentDueDay: null,
     createdAt,
   };
   const p2002 = new Prisma.PrismaClientKnownRequestError('unique', {
@@ -90,13 +107,20 @@ describe('AccountsService', () => {
   it('creates an account and reports its initial balance', async () => {
     prisma.account.create.mockResolvedValue({ ...row, name: '國泰世華', initialBalance: 5000 });
 
-    await expect(service.create(userId, '國泰世華', 5000)).resolves.toEqual({
+    await expect(
+      service.create(userId, { name: '國泰世華', initialBalance: 5000, type: 'CASH' }),
+    ).resolves.toEqual({
       id: accountId,
       name: '國泰世華',
       initialBalance: 5000,
       balance: 5000,
       isTemporary: false,
       hasTransactions: false,
+      type: 'CASH',
+      institutionId: null,
+      institutionName: null,
+      bankAccountLastDigits: null,
+      creditCard: null,
       createdAt: createdAt.toISOString(),
     });
   });
@@ -104,17 +128,93 @@ describe('AccountsService', () => {
   it('accepts a negative initial balance (a credit card can start in debt)', async () => {
     prisma.account.create.mockResolvedValue({ ...row, name: '信用卡', initialBalance: -12000 });
 
-    const account = await service.create(userId, '信用卡', -12000);
+    const account = await service.create(userId, {
+      name: '信用卡',
+      initialBalance: -12000,
+      type: 'CASH',
+    });
     expect(account.balance).toBe(-12000);
   });
 
   it('maps a duplicate name to 409 ACCOUNT_NAME_TAKEN', async () => {
     prisma.account.create.mockRejectedValue(p2002);
 
-    await expect(service.create(userId, '現金')).rejects.toMatchObject({
+    await expect(service.create(userId, { name: '現金', type: 'CASH' })).rejects.toMatchObject({
       status: 409,
       errorCode: 'ACCOUNT_NAME_TAKEN',
     });
+  });
+
+  it('SC-AC6 rejects missing institution before writing', async () => {
+    for (const type of ['BANK', 'CREDIT_CARD'] as const) {
+      await expect(service.create(userId, { name: 'bank', type })).rejects.toMatchObject({
+        status: 400,
+        errorCode: 'INSTITUTION_REQUIRED',
+      });
+    }
+    expect(prisma.account.create).not.toHaveBeenCalled();
+  });
+
+  it('maps required institution CHECK constraint to 400', async () => {
+    const error = new Error('private SQL', {
+      cause: {
+        originalCode: '23514',
+        originalMessage: 'violates check constraint "Account_institution_required"',
+      },
+    });
+    error.name = 'DriverAdapterError';
+    prisma.account.create.mockRejectedValue(error);
+    await expect(
+      service.create(userId, { name: 'bank', type: 'BANK', institutionId: 'other' }),
+    ).rejects.toMatchObject({ status: 400, errorCode: 'INSTITUTION_REQUIRED' });
+  });
+
+  it('maps a database CHECK constraint violation without exposing its message', async () => {
+    prisma.account.create.mockRejectedValue(
+      new Prisma.PrismaClientKnownRequestError('private SQL', {
+        code: 'P2004',
+        clientVersion: 'test',
+      }),
+    );
+    await expect(
+      service.create(userId, { name: 'bank', type: 'BANK', institutionId: 'other' }),
+    ).rejects.toMatchObject({
+      status: 409,
+      errorCode: 'VALIDATION_FAILED',
+    });
+  });
+
+  it('maps the Prisma pg adapter CHECK error without exposing its details', async () => {
+    const error = new Error('private SQL', {
+      cause: { originalCode: '23514', detail: 'private value' },
+    });
+    error.name = 'DriverAdapterError';
+    prisma.account.create.mockRejectedValue(error);
+    await expect(
+      service.create(userId, { name: 'bank', type: 'BANK', institutionId: 'other' }),
+    ).rejects.toMatchObject({
+      status: 409,
+      errorCode: 'VALIDATION_FAILED',
+      message: 'Account details are inconsistent.',
+    });
+  });
+
+  // 預期外的寫入錯誤：回通用 500，伺服器端只記錯誤種類與代碼，訊息裡的末碼不能進 log。
+  it('logs an unexpected write error without its message', async () => {
+    const logError = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    prisma.account.create.mockRejectedValue(new Error('bankAccountLastDigits: "012345"'));
+
+    await expect(
+      service.create(userId, {
+        name: 'bank',
+        type: 'BANK',
+        institutionId: 'other',
+        bankAccountLastDigits: '012345',
+      }),
+    ).rejects.toMatchObject({ status: 500, errorCode: 'INTERNAL_ERROR' });
+    expect(logError).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(logError.mock.calls)).not.toContain('012345');
+    logError.mockRestore();
   });
 
   it('only ever writes the name when renaming', async () => {
@@ -130,6 +230,69 @@ describe('AccountsService', () => {
     expect(prisma.account.update).toHaveBeenCalledWith(
       expect.objectContaining({ data: { name: '國泰' } }),
     );
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(prisma.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      prisma.account.findUnique.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  /** SC-IP6：以含停用項目的假目錄驗證 API 寫入與讀取規則。 */
+  describe('retired institutions (SC-IP6)', () => {
+    const catalog: readonly Institution[] = INSTITUTIONS.map((entry) =>
+      entry.id === 'skbank' || entry.id === 'kingstown' ? { ...entry, retired: true } : entry,
+    );
+    const actual = jest.requireActual<typeof import('@ledger/shared')>('@ledger/shared');
+    const retiredRow = { ...row, type: 'BANK', institutionId: 'skbank' };
+
+    beforeEach(() => {
+      jest.mocked(getInstitution).mockImplementation((id) => actual.getInstitution(id, catalog));
+      jest
+        .mocked(isInstitutionAllowed)
+        .mockImplementation((id, type) => actual.isInstitutionAllowed(id, type, catalog));
+    });
+    afterEach(() => {
+      jest.mocked(getInstitution).mockImplementation(actual.getInstitution);
+      jest.mocked(isInstitutionAllowed).mockImplementation(actual.isInstitutionAllowed);
+    });
+
+    it('rejects creation with a retired institution', async () => {
+      await expect(
+        service.create(userId, { name: '銀行', type: 'BANK', institutionId: 'skbank' }),
+      ).rejects.toMatchObject({ status: 400, errorCode: 'INSTITUTION_RETIRED' });
+      expect(prisma.account.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects changing to a different retired institution', async () => {
+      prisma.account.findUnique.mockResolvedValue(retiredRow);
+      await expect(
+        service.update(userId, accountId, { institutionId: 'kingstown' }),
+      ).rejects.toMatchObject({ status: 400, errorCode: 'INSTITUTION_RETIRED' });
+      expect(prisma.account.update).not.toHaveBeenCalled();
+    });
+
+    it('accepts keeping the current retired institution in PATCH', async () => {
+      prisma.account.findUnique.mockResolvedValue(retiredRow);
+      prisma.account.update.mockResolvedValue({ ...retiredRow, name: '新名稱' });
+      prisma.transaction.groupBy.mockResolvedValue([]);
+      await expect(
+        service.update(userId, accountId, { name: '新名稱', institutionId: 'skbank' }),
+      ).resolves.toMatchObject({
+        institutionId: 'skbank',
+        institutionName: '新光銀行',
+        name: '新名稱',
+      });
+      expect(prisma.account.update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: { name: '新名稱' } }),
+      );
+    });
+
+    it('reads the standard name of a retired institution', async () => {
+      prisma.account.findMany.mockResolvedValue([retiredRow]);
+      prisma.transaction.groupBy.mockResolvedValue([]);
+      await expect(service.list(userId)).resolves.toMatchObject([
+        { institutionId: 'skbank', institutionName: '新光銀行' },
+      ]);
+    });
   });
 
   it.each(['update', 'remove'] as const)('locks temporary accounts against %s', async (action) => {
@@ -193,7 +356,7 @@ describe('AccountsService', () => {
 
     await service.remove(userId, accountId);
 
-    expect(prisma.account.delete).toHaveBeenCalledWith({ where: { id: accountId } });
+    expect(prisma.account.delete).toHaveBeenCalledWith({ where: { id: accountId, userId } });
   });
 
   // ── 餘額計算 ─────────────────────────────────────────────────────────────

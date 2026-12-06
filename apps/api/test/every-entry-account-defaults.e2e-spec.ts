@@ -105,7 +105,9 @@ describe('Every entry has an account — record defaults (e2e)', () => {
     const bob = await person(app, 'bob@example.com', 'Bob');
     const sharedId = await createSharedLedger(app, alice.token);
     const unusedId = await createSharedLedger(app, alice.token, 'Unused');
-    const second = await prisma.account.create({ data: { userId: alice.userId, name: '銀行' } });
+    const second = await prisma.account.create({
+      data: { type: 'BANK', institutionId: 'other', userId: alice.userId, name: '銀行' },
+    });
     await record(alice, sharedId, alice.cashId, new Date(date.getTime() - 1_000));
     await record(alice, alice.ledgerId, second.id, date);
     expect(await defaults(alice, sharedId)).toEqual({
@@ -129,7 +131,9 @@ describe('Every entry has an account — record defaults (e2e)', () => {
   it('1 萬筆混合交易量測五次 HTTP 回應時間', async () => {
     const alice = await person(app, 'alice@example.com', 'Alice');
     const sharedId = await createSharedLedger(app, alice.token);
-    const second = await prisma.account.create({ data: { userId: alice.userId, name: '銀行' } });
+    const second = await prisma.account.create({
+      data: { type: 'BANK', institutionId: 'other', userId: alice.userId, name: '銀行' },
+    });
     const rows = Array.from({ length: 10_000 }, (_, index) => ({
       ledgerId: index % 2 === 0 ? alice.ledgerId : sharedId,
       creatorId: alice.userId,

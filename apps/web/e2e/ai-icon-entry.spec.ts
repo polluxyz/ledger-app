@@ -1,3 +1,5 @@
+import { mkdir } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import type { CreateTransactionRequest } from '@ledger/shared';
 import { formatMoney } from '../src/lib/format';
 import {
@@ -59,6 +61,8 @@ test.describe('AI 記帳圖示入口', () => {
             newCategoryName: null,
             accountId: cash.id,
             toAccountId: null,
+            accountCandidateIds: [],
+            toAccountCandidateIds: [],
           })),
         },
       }),
@@ -767,7 +771,7 @@ async function createPersonalAiCatalog(
   const accounts = await listAccounts(request, token);
   const cash = accounts.find((account) => account.name === '現金' && !account.isTemporary);
   if (!cash) throw new Error('測試帳號缺少預設的「現金」帳戶。');
-  const credit = await createAccount(request, token, { name: '信用卡' });
+  const credit = await createAccount(request, token, { type: 'CASH', name: '信用卡' });
   const breakfastCategory = await createCategory(request, token, personal.id, {
     name: '早餐',
     type: 'EXPENSE',
@@ -809,3 +813,72 @@ async function openDebtsView(page: import('@playwright/test').Page) {
   await details.click();
   await expect(details).toHaveAttribute('aria-pressed', 'true');
 }
+
+/** SC-AC11：只在候選選定後確認交易；順便保存 SC-AC12 的候選畫面。 */
+test('SC-AC11 選信用卡候選後確認交易', async ({ signedInPage: page, userA, request }) => {
+  test.setTimeout(90_000);
+  const personal = await personalLedger(request, userA.token);
+  await createAccount(request, userA.token, {
+    name: '台新卡',
+    type: 'CREDIT_CARD',
+    institutionId: 'taishin',
+  });
+  const card = await createAccount(request, userA.token, {
+    name: '國泰 Cube',
+    type: 'CREDIT_CARD',
+    institutionId: 'cathay',
+  });
+  const screenshotDir = process.env.AI_ACCOUNT_CANDIDATES_SCREENSHOT_DIR;
+  if (screenshotDir) await mkdir(resolve(screenshotDir), { recursive: true });
+  await page.reload();
+  await openTransactions(page);
+  // 切換主題需重新載入，故各輪重新解析而不寫入。
+  for (const theme of screenshotDir ? ['light', 'dark'] : ['light']) {
+    for (const width of screenshotDir ? [1280, 390] : [1280]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.evaluate((value) => localStorage.setItem('ledger.theme', value), theme);
+      await page.reload();
+      await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+      await submitFromCurrentPage(page, '刷卡 120 午餐');
+      const choose = page.getByRole('button', { name: '選擇帳戶' });
+      const confirm = page.getByRole('button', { name: '確認草稿：午餐' });
+      await expect(choose).toBeVisible();
+      await expect(confirm).toBeDisabled();
+      if (screenshotDir)
+        await page.screenshot({
+          path: resolve(screenshotDir, `${theme}-${width}-candidate.png`),
+          animations: 'disabled',
+        });
+      await choose.click();
+      const dialog = page.getByRole('dialog', { name: '選擇帳戶' });
+      await expect(dialog.getByRole('button', { name: '台新卡' })).toBeVisible();
+      await expect(dialog.getByRole('button', { name: '國泰 Cube' })).toBeVisible();
+      const rect = (await dialog.boundingBox())!;
+      expect(rect.x).toBeGreaterThanOrEqual(0);
+      expect(rect.x + rect.width).toBeLessThanOrEqual(width);
+      if (screenshotDir)
+        await page.screenshot({
+          path: resolve(screenshotDir, `${theme}-${width}-dialog.png`),
+          animations: 'disabled',
+        });
+      await page.keyboard.press('Escape');
+      await expect(dialog).toHaveCount(0);
+      await choose.click();
+      await dialog.getByRole('button', { name: '國泰 Cube' }).press('Enter');
+      await expect(confirm).toBeEnabled();
+      await expect(choose).toBeVisible();
+      expect((await listLedgerTransactions(request, userA.token, personal.id)).items).toHaveLength(
+        0,
+      );
+    }
+  }
+  await page.getByRole('button', { name: '確認草稿：午餐' }).click();
+  await expect(page.getByRole('button', { name: '確認草稿：午餐' })).toHaveCount(0);
+  const transactions = await listLedgerTransactions(request, userA.token, personal.id);
+  expect(transactions.items).toHaveLength(1);
+  expect(transactions.items[0]).toMatchObject({
+    title: '午餐',
+    account: { id: card.id },
+    amount: 12000,
+  });
+});

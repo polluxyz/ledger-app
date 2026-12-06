@@ -23,9 +23,11 @@ import {
   newTransactionForm,
   openDashboard,
   openNewTransaction,
+  openTransactions,
   openUserMenu,
   selectCategory,
   switchLedger,
+  waitForLoadedHomeCards,
 } from './ui';
 
 interface HomeSetup {
@@ -216,10 +218,27 @@ test.describe('2l 首頁 A+ 版面端對端', () => {
     await net.click();
     await expect(card.getByLabel('本月結餘 $3,750', { exact: true })).toBeVisible();
     await expect(card.locator('svg')).not.toHaveAttribute('data-animating', 'true');
+    const detail = card.locator('[aria-live="polite"]');
+    await expect(detail).toBeEmpty();
+    const latestTotal = card.getByLabel('本月結餘 $3,750', { exact: true });
+    const currencyRatio = (locator: Locator) =>
+      locator.evaluate((element) => {
+        const number = Number.parseFloat(getComputedStyle(element).fontSize);
+        const currency = Number.parseFloat(getComputedStyle(element.firstElementChild!).fontSize);
+        return currency / number;
+      });
+    const summaryValue = page.locator('[data-home-card-id="net"] strong');
+    expect(await currencyRatio(latestTotal.locator('strong'))).toBeCloseTo(
+      await currencyRatio(summaryValue),
+    );
     const month = card.locator('g[role="button"]').first();
     await month.focus();
     await page.keyboard.press('ArrowRight');
     await expect(card.locator('g[role="button"]').nth(1)).toBeFocused();
+    await expect(detail).toHaveText(/\d{4}年\d{1,2}月\$0/);
+    await page.keyboard.press('End');
+    await expect(card.locator('g[role="button"]').last()).toBeFocused();
+    await expect(detail).toBeEmpty();
     await assets.click();
     await net.click();
     await assets.click();
@@ -314,6 +333,93 @@ test.describe('2l 首頁 A+ 版面端對端', () => {
     expect(desktop.cardIds).toEqual(HOME_CARD_IDS);
   });
 
+  test('SC-N1、N3、N5：窄摘要、無副標交易列與待確認按鈕尺寸', async ({
+    signedInPage: page,
+    request,
+    userA,
+    userB,
+  }, testInfo) => {
+    const ledger = await createLedger(request, userA.token, { name: '家庭日常', kind: 'SHARED' });
+    await addMember(request, userA.token, ledger.id, { email: userB.email, role: 'EDITOR' });
+    const { inviteeSideId } = await linkByEmail(request, userA, userB);
+    const date = currentTaiwanDate();
+    await createDebtEntry(request, userB.token, {
+      counterparty: { id: inviteeSideId },
+      kind: 'LEND',
+      amount: 85_000,
+      date,
+    });
+    const { account } = await getHomeSetup(request, userA);
+    const categories = await listCategories(request, userA.token, ledger.id);
+    const category = categories.find(({ type }) => type === 'EXPENSE')!;
+    for (const [amount, title] of [
+      [1_234_567_800, undefined],
+      [4_500, '晚餐'],
+    ] as const) {
+      await createTransaction(request, userA.token, ledger.id, {
+        type: 'EXPENSE',
+        amount,
+        title,
+        date,
+        accountId: account.id,
+        categoryId: category.id,
+      });
+    }
+
+    const card = (id: string) => page.locator(`[data-home-card-id="${id}"]`);
+    const pending = page.getByRole('region', { name: '待確認' });
+    const recent = card('activity').getByRole('tabpanel');
+    await page.setViewportSize({ width: 1280, height: 844 });
+    await page.reload();
+    await switchLedger(page, ledger.name);
+    await expect(card('expense')).toContainText('$12,345,723');
+    await expect(pending.getByText(/記了一筆 · \d{2}\/\d{2}：/)).toBeVisible();
+
+    const measurements = [];
+    for (const width of [1280, 390, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      const [expense, net, pendingBox, plain, named, accept, reject] = await Promise.all([
+        getRect(card('expense')),
+        getRect(card('net')),
+        getRect(pending),
+        getRect(recent.getByRole('listitem').filter({ hasText: '12,345,678' })),
+        getRect(recent.getByRole('listitem').filter({ hasText: '晚餐' })),
+        getRect(pending.getByRole('button', { name: '接受', exact: true })),
+        getRect(pending.getByRole('button', { name: '拒絕', exact: true })),
+      ]);
+      const summaryHeight = net.y + net.height - expense.y;
+      if (width === 390) {
+        expect(summaryHeight).toBeLessThanOrEqual(320);
+        expect(pendingBox.y).toBeLessThan(844);
+      }
+      if (width !== 320) {
+        expect(plain.height).toBeLessThanOrEqual(76.59375);
+        expect(named.height).toBeLessThanOrEqual(97);
+      }
+      for (const box of [accept, reject]) {
+        if (width === 1280) expect(box.height).toBe(30);
+        else expect(box.height).toBeGreaterThanOrEqual(44);
+      }
+      await expectNoHorizontalPageOverflow(page);
+      measurements.push({
+        width,
+        summaryHeight,
+        pendingY: pendingBox.y,
+        plain,
+        named,
+        accept,
+        reject,
+      });
+    }
+    await page.setViewportSize({ width: 1280, height: 844 });
+    await openTransactions(page);
+    const transactionRow = await getRect(
+      page.getByRole('listitem').filter({ hasText: '12,345,678' }),
+    );
+    expect(transactionRow.height).toBe(52);
+    await writeMeasurement(testInfo, { scenario: 'SC-N1、N3、N5', measurements, transactionRow });
+  });
+
   test('SC-H3：首頁新增支出後相關數字一起更新，重抓期間保留舊值', async ({
     signedInPage: page,
     userA,
@@ -321,6 +427,7 @@ test.describe('2l 首頁 A+ 版面端對端', () => {
   }, testInfo) => {
     const setup = await getHomeSetup(request, userA);
     await createAccount(request, userA.token, {
+      type: 'CASH',
       name: '記帳驗收現金',
       initialBalance: 100_000,
     });
@@ -474,6 +581,7 @@ test.describe('2l 首頁 A+ 版面端對端', () => {
     const justFitsViewport = viewportForContent(959, 240, 0);
     const onePixelShortViewport = viewportForContent(958, 240, 0);
     await page.setViewportSize({ width: justFitsViewport, height: 900 });
+    await waitForLoadedHomeCards(page);
     const justFits = await waitForHomeCards(page, (snapshot) => {
       expect(Math.round(snapshot.layout.width)).toBe(959);
       expectDefaultHomeRows(snapshot.cards);
@@ -556,6 +664,7 @@ test.describe('2l 首頁 A+ 版面端對端', () => {
   }, testInfo) => {
     for (let index = 2; index <= 5; index += 1) {
       await createAccount(request, userA.token, {
+        type: 'CASH',
         name: `首頁帳戶 ${String(index).padStart(2, '0')}`,
       });
     }
@@ -584,7 +693,7 @@ test.describe('2l 首頁 A+ 版面端對端', () => {
       (element as HTMLElement).style.width = '';
     });
 
-    await createAccount(request, userA.token, { name: '首頁帳戶 06' });
+    await createAccount(request, userA.token, { type: 'CASH', name: '首頁帳戶 06' });
     await page.reload();
     const apiOrder = (await listAccounts(request, userA.token))
       .filter((account) => !account.isTemporary || account.hasTransactions)
@@ -754,6 +863,7 @@ test.describe('2l 首頁 A+ 版面端對端', () => {
     const categoryCard = page.locator('[data-home-card-id="categories"]');
     const svg = trendCard.locator('svg[role="group"][aria-label^="每月資產"]');
     await expect(svg).toBeVisible();
+    await waitForLoadedHomeCards(page);
     const initialTrend = await getRect(trendCard);
     const initialSvg = await getRect(svg);
     expect(initialSvg.height).toBeGreaterThanOrEqual(180);
@@ -796,11 +906,12 @@ test.describe('2l 首頁 A+ 版面端對端', () => {
     const setup = await getHomeSetup(request, userA);
     const longAccountName = '這是一個很長的首頁帳戶名稱用來檢查換行能力';
     await createAccount(request, userA.token, {
+      type: 'CASH',
       name: longAccountName,
       initialBalance: 1_234_567_800,
     });
     for (let index = 2; index <= 11; index += 1) {
-      await createAccount(request, userA.token, { name: `手機首頁帳戶 ${index}` });
+      await createAccount(request, userA.token, { type: 'CASH', name: `手機首頁帳戶 ${index}` });
     }
 
     const longCategoryName = '這是一個很長的首頁支出分類名稱用來檢查換行';
@@ -1020,11 +1131,12 @@ test.describe('2l 首頁 A+ 版面端對端', () => {
   }) => {
     const longAccountName = '這是一個很長的首頁帳戶名稱用來檢查換行能力';
     await createAccount(request, userA.token, {
+      type: 'CASH',
       name: longAccountName,
       initialBalance: 1_234_567_800,
     });
     for (let index = 2; index <= 11; index += 1) {
-      await createAccount(request, userA.token, { name: `手機首頁帳戶 ${index}` });
+      await createAccount(request, userA.token, { type: 'CASH', name: `手機首頁帳戶 ${index}` });
     }
 
     for (const width of [309, 560]) {
@@ -1496,6 +1608,7 @@ async function prepareHomePaletteData(
 
   for (let index = 2; index <= 6; index += 1) {
     await createAccount(request, userA.token, {
+      type: 'CASH',
       name: `A+ 展示帳戶 ${index}`,
       initialBalance: index * 100_000,
     });

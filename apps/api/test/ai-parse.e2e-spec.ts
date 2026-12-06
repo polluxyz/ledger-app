@@ -1,4 +1,5 @@
 import { INestApplication, Logger } from '@nestjs/common';
+import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { ConfigService } from '@nestjs/config';
 import type { Express } from 'express';
 import type { Account, Category, ParseTransactionResponse, TransactionDraft } from '@ledger/shared';
@@ -88,7 +89,7 @@ describe('AI parse transaction (e2e)', () => {
         await request(httpServer(app))
           .post('/api/accounts')
           .set(auth(bob.token))
-          .send({ name: '信用卡', initialBalance: 0 })
+          .send({ type: 'CREDIT_CARD', institutionId: 'other', name: '信用卡', initialBalance: 0 })
           .expect(201)
       ).body as Account
     ).id;
@@ -97,7 +98,7 @@ describe('AI parse transaction (e2e)', () => {
         await request(httpServer(app))
           .post('/api/accounts')
           .set(auth(bob.token))
-          .send({ name: '儲蓄', initialBalance: 0 })
+          .send({ type: 'BANK', institutionId: 'other', name: '儲蓄', initialBalance: 0 })
           .expect(201)
       ).body as Account
     ).id;
@@ -106,6 +107,33 @@ describe('AI parse transaction (e2e)', () => {
     process.env.NODE_ENV = originalNodeEnv;
   });
   afterAll(() => app.close());
+
+  it('SC-AC5 returns only my two credit card candidates', async () => {
+    const second = await prisma.account.create({
+      data: { userId: bob.userId, name: '第二張卡', type: 'CREDIT_CARD', institutionId: 'other' },
+    });
+    const alice = await person(app, 'alice@example.com', 'Alice');
+    await prisma.account.create({
+      data: { userId: alice.userId, name: '他人卡', type: 'CREDIT_CARD', institutionId: 'other' },
+    });
+    const res = await parse('刷卡 120 午餐').expect(200);
+    const draft = responseDrafts(res.body)[0]!;
+    expect(draft.accountId).toBeNull();
+    expect([...draft.accountCandidateIds].sort()).toEqual([cardId, second.id].sort());
+    expect(draft.toAccountCandidateIds).toEqual([]);
+    const doc = SwaggerModule.createDocument(app, new DocumentBuilder().build());
+    expect(doc.components?.schemas?.TransactionDraftDto).toMatchObject({
+      properties: {
+        accountCandidateIds: { type: 'array', items: { type: 'string' } },
+        toAccountCandidateIds: { type: 'array', items: { type: 'string' } },
+      },
+    });
+    const schema = doc.components?.schemas?.TransactionDraftDto;
+    if (!schema || '$ref' in schema) throw new Error('Missing draft schema');
+    expect(schema.required).toEqual(
+      expect.arrayContaining(['accountCandidateIds', 'toAccountCandidateIds']),
+    );
+  });
 
   function parse(text: string, ledgerId = bob.ledgerId, token = bob.token, ip?: string) {
     const req = request(httpServer(app)).post('/api/ai/parse-transaction').set(auth(token));
@@ -124,6 +152,8 @@ describe('AI parse transaction (e2e)', () => {
     newCategoryName: null,
     accountId: bob.cashId,
     toAccountId: null,
+    accountCandidateIds: [],
+    toAccountCandidateIds: [],
     ...overrides,
   });
   async function transaction(ledgerId: string, accountId: string, category: string) {

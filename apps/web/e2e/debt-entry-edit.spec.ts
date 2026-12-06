@@ -34,7 +34,7 @@ test.describe('3i 借還紀錄可編輯', () => {
     if (!cash) {
       throw new Error('找不到一般帳戶「現金」。');
     }
-    const bank = await createAccount(request, userA.token, { name: '銀行' });
+    const bank = await createAccount(request, userA.token, { type: 'CASH', name: '銀行' });
     const categories = await listCategories(request, userA.token, ledger.id);
     const incomeCategory = categories.find((category) => category.type === 'INCOME');
     if (!incomeCategory) {

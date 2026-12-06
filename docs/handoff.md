@@ -2,15 +2,20 @@
 
 On takeover read your workspace handoff. Update it and its index row. Merge both with the final PR for that work.
 
-| 工作區                                  | 現況與下一步                        |
-| --------------------------------------- | ----------------------------------- |
-| [main](handoff/main.md)                 | 等模型驗收與 R11 安全標頭方案核可。 |
-| [ai-4a](handoff/ai-4a.md)               | Haiku 待模型驗收。語音待現場驗收。  |
-| [review-specs](handoff/review-specs.md) | R6 已部署。R5 spec 已核可，實作中。 |
+| 工作區                                    | 現況與下一步                                  |
+| ----------------------------------------- | --------------------------------------------- |
+| [main](handoff/main.md)                   | 11-29 補查保留 6 區。下次 12-06。             |
+| [ai-4a](handoff/ai-4a.md)                 | Haiku 已結案。語音待現場驗收。                |
+| [review-specs](handoff/review-specs.md)   | R5 規格已核可。部署假設已同意，撰寫部署規格。 |
+| [web-unslop](handoff/web-unslop.md)       | 2p 已合併（#252）。手機版面待網頁定案後大改。 |
+| [account-types](handoff/account-types.md) | 2t 已合併（#263）並部署 dev。                 |
 
 ## 共用資源與操作限制
 
-- main 分配新編號。下一個決策號 407、W 號 W307。R5 保留 385～394、W300～W306 與 `SC-BK`。
+- main 分配新編號。下一個決策號 529、W 號 W366。workflow-migration 用了決策 513～528 與 `SC-WF`。
+- 2026-12-04 規則檔改名（#265）：`CLAUDE.md` → `AGENTS.md`，舊 §8～§14 變成 §9～§15。合併 `main` 後重開 session，舊引用依 [舊引用對照](README.md#舊引用對照) 換算。
+- account-types 保留決策 443～462、W331～W340 與驗收前綴 `SC-AT`；2r logo 保留決策 463～472、W341～W345 與 `SC-IL`；2s 機構選單保留決策 473～492、W346～W355 與 `SC-IP`；2t AI 帳戶候選保留決策 493～512、W356～W365 與 `SC-AC`。
+- web-unslop 保留決策 407～442、W307～W330。R5 保留 385～394、W300～W306 與 `SC-BK`。
 - The workspace merging later resolves shared-file conflicts.
 - Before inviting external testers, complete the privacy policy and AI informed consent, and confirm the use case with the model provider. See [新分類規格 §8](specs/phase-4a-ai-new-category.md)。
 

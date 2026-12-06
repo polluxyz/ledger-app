@@ -15,6 +15,11 @@ describe('HomeAccountList', () => {
       initialBalance: 0,
       balance: index === 1 ? -12500 : (index + 1) * 10000,
       isTemporary: index === 7,
+      type: index === 7 ? null : 'CASH',
+      institutionId: null,
+      institutionName: null,
+      bankAccountLastDigits: null,
+      creditCard: null,
       hasTransactions: index === 7,
       createdAt: '2026-10-01T00:00:00.000Z',
     }));
@@ -27,6 +32,11 @@ describe('HomeAccountList', () => {
       initialBalance: 0,
       balance: 5000,
       isTemporary: true,
+      type: null,
+      institutionId: null,
+      institutionName: null,
+      bankAccountLastDigits: null,
+      creditCard: null,
       hasTransactions,
       createdAt: '2026-10-01T00:00:00.000Z',
     };
@@ -45,6 +55,19 @@ describe('HomeAccountList', () => {
     expect(screen.getByText('還沒有帳戶。')).toBeInTheDocument();
     expect(screen.queryByRole('list')).not.toBeInTheDocument();
     expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  });
+
+  it('SC-IP10 does not display institution names or badges on the home account list', () => {
+    const accounts: Account[] = makeAccounts(1).map((account) => ({
+      ...account,
+      type: 'BANK',
+      institutionId: 'taishin',
+      institutionName: '台新銀行',
+    }));
+    render(<HomeAccountList accounts={accounts} />);
+    expect(screen.getByText('帳戶 1')).toBeInTheDocument();
+    expect(screen.queryByText(/台新銀行|812/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('img')).not.toBeInTheDocument();
   });
 
   it('shows all five accounts in one column without an expansion control', () => {

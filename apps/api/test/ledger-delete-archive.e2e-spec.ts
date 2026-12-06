@@ -192,7 +192,7 @@ describe('Ledger delete and archive (e2e)', () => {
     const bankRes = await request(server())
       .post('/api/accounts')
       .set(auth(alice.token))
-      .send({ name: 'Bank', initialBalance: 20000 })
+      .send({ type: 'BANK', institutionId: 'other', name: 'Bank', initialBalance: 20000 })
       .expect(201);
     const bankId = (bankRes.body as { id: string }).id;
     await request(server())

@@ -7,6 +7,17 @@ describe('UpdateAccountDto name', () => {
   const createDto = (body: Record<string, unknown>) => plainToInstance(UpdateAccountDto, body);
   const errors = (body: Record<string, unknown>) => validate(createDto(body));
 
+  it.each(['taishin', null, undefined])('accepts institutionId %s', async (institutionId) => {
+    expect(await errors({ institutionId })).toHaveLength(0);
+  });
+
+  it.each(['missing', ' taishin ', 812, '', ['taishin']])(
+    'rejects invalid institutionId %p',
+    async (institutionId) => {
+      expect(await errors({ institutionId })).not.toHaveLength(0);
+    },
+  );
+
   it.each([
     ['一般空白', ' 台灣銀行 ', '台灣銀行'],
     ['Tab', '\t台灣銀行\t', '台灣銀行'],
@@ -44,5 +55,17 @@ describe('UpdateAccountDto name', () => {
   it('略過未送出的名稱，但拒絕 null', async () => {
     expect(await errors({})).toHaveLength(0);
     expect(await errors({ name: null })).not.toHaveLength(0);
+  });
+
+  it('accepts omitted type and rejects null type', async () => {
+    expect(await errors({})).toHaveLength(0);
+    expect(await errors({ type: null })).not.toHaveLength(0);
+  });
+
+  it('accepts nullable details and rejects invalid card days', async () => {
+    expect(
+      await errors({ institutionId: null, bankAccountLastDigits: null, creditCard: null }),
+    ).toHaveLength(0);
+    expect(await errors({ creditCard: { statementDay: 32 } })).not.toHaveLength(0);
   });
 });

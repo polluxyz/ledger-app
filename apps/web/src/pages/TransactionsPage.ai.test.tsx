@@ -54,6 +54,8 @@ function makeDraft(overrides: Partial<TransactionDraft> = {}): TransactionDraft 
     newCategoryName: null,
     accountId: 'acc-cash',
     toAccountId: null,
+    accountCandidateIds: [],
+    toAccountCandidateIds: [],
     ...overrides,
   };
 }

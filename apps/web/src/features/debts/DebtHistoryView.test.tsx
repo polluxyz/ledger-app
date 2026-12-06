@@ -64,6 +64,11 @@ describe('DebtHistoryView', () => {
     initialBalance: 0,
     balance: 10000,
     isTemporary: false,
+    type: 'CASH',
+    institutionId: null,
+    institutionName: null,
+    bankAccountLastDigits: null,
+    creditCard: null,
     hasTransactions: true,
     createdAt: '2026-09-01T00:00:00.000Z',
   };

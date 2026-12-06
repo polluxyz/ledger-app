@@ -45,7 +45,7 @@ describe('Debt entry edit (e2e)', () => {
     const res = await request(server())
       .post('/api/accounts')
       .set(auth(who.token))
-      .send({ name: '銀行' })
+      .send({ type: 'BANK', institutionId: 'other', name: '銀行' })
       .expect(201);
     return (res.body as { id: string }).id;
   }

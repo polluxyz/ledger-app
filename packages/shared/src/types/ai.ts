@@ -47,8 +47,12 @@ export interface TransactionDraft {
   newCategoryName: string | null;
   /** 支出／收入的帳戶，或轉帳的轉出帳戶。 */
   accountId: string | null;
+  /** 至少 2 個不重複的合法候選；有候選時 accountId 為 null，否則空陣列。 */
+  accountCandidateIds: string[];
   /** 只有轉帳用；支出／收入恆為 null。 */
   toAccountId: string | null;
+  /** 與轉出端相同規則；支出／收入恆為空陣列（決策 497）。 */
+  toAccountCandidateIds: string[];
 }
 
 export interface ParseTransactionResponse {

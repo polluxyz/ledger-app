@@ -134,7 +134,7 @@ describe('Create transaction with a new category (e2e)', () => {
     const account = await request(server())
       .post('/api/accounts')
       .set(auth(owner.token))
-      .send({ name: 'Bank' })
+      .send({ type: 'BANK', institutionId: 'other', name: 'Bank' })
       .expect(201);
     const before = await prisma.category.count({ where: { ledgerId: owner.ledgerId } });
     const res = await create(owner.ledgerId, {

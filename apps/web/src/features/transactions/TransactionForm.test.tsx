@@ -740,6 +740,8 @@ describe('TransactionForm', () => {
       newCategoryName: '日用品',
       accountId: 'acc-1',
       toAccountId: null,
+      accountCandidateIds: [],
+      toAccountCandidateIds: [],
     };
     routeFetch(trackingLedger, { categories: [category, otherCategory] });
     const user = userEvent.setup();
@@ -774,6 +776,8 @@ describe('TransactionForm', () => {
       newCategoryName: '日用品',
       accountId: 'acc-1',
       toAccountId: null,
+      accountCandidateIds: [],
+      toAccountCandidateIds: [],
     };
     routeFetch(trackingLedger, { categories: [category, otherCategory] });
     const user = userEvent.setup();
@@ -881,6 +885,29 @@ describe('TransactionForm', () => {
     );
 
     expect(await screen.findByRole('combobox', { name: '帳戶' }, WAIT)).toHaveValue('');
+  });
+
+  it('SC-IP10 uses only account names in the transaction account selector', async () => {
+    routeFetch(trackingLedger, {
+      accounts: accounts.map((account) =>
+        account.id === 'acc-2'
+          ? { ...account, type: 'BANK', institutionId: 'taishin', institutionName: '台新銀行' }
+          : account,
+      ),
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <TransactionForm ledger={trackingLedger} />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+    const accountSelect = await screen.findByRole('combobox', { name: '帳戶' }, WAIT);
+    expect(
+      await within(accountSelect).findByRole('option', { name: '銀行' }, WAIT),
+    ).toBeInTheDocument();
+    expect(accountSelect).not.toHaveTextContent(/台新銀行|812/);
   });
 
   it('SC-IK12 分帳失敗與修改後保留鍵及內容，成功後換鍵', async () => {

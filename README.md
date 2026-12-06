@@ -160,7 +160,7 @@ CI runs formatting, lint, type check, unit tests, build, and both e2e suites (ag
 ## Documentation
 
 - **Start here:** [`docs/README.md`](docs/README.md) — index of every spec, plan and report.
-- Working conventions for contributors and AI assistance: [`CLAUDE.md`](CLAUDE.md), plus
-  [`apps/api/CLAUDE.md`](apps/api/CLAUDE.md) and [`apps/web/CLAUDE.md`](apps/web/CLAUDE.md) for the
+- Working conventions for contributors and AI assistance: [`AGENTS.md`](AGENTS.md), plus
+  [`apps/api/AGENTS.md`](apps/api/AGENTS.md) and [`apps/web/AGENTS.md`](apps/web/AGENTS.md) for the
   backend and frontend layers.
-- Why each technology was chosen: [`專案決策脈絡.md`](專案決策脈絡.md) (Traditional Chinese).
+- Why each technology was chosen: [`docs/decisions.md`](docs/decisions.md) (Traditional Chinese).

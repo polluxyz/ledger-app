@@ -124,7 +124,12 @@ test('情境 8：刪除後那一筆從列表消失', async ({ signedInPage: page
 });
 
 test('情境 9：轉帳讓兩個帳戶的餘額都變動', async ({ signedInPage: page, userA, request }) => {
-  await createAccount(request, userA.token, { name: '國泰世華', initialBalance: 500000 });
+  await createAccount(request, userA.token, {
+    type: 'BANK',
+    name: '國泰世華',
+    institutionId: 'other',
+    initialBalance: 500000,
+  });
 
   await page.reload();
   // 右側欄預設關閉（spec 2i 修訂 5），先打開新增表單。

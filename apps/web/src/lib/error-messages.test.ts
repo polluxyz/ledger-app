@@ -24,6 +24,12 @@ describe('toUserMessage', () => {
     expect(ERROR_MESSAGES).toMatchObject(messages);
   });
 
+  it('SC-AC10 localizes the required institution error', () => {
+    expect(toUserMessage(new ApiError(400, 'INSTITUTION_REQUIRED', 'Required'))).toBe(
+      '請選擇機構。',
+    );
+  });
+
   it('returns the localized message for a code the table covers', () => {
     const error = new ApiError(
       409,

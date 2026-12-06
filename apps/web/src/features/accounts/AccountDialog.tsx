@@ -1,10 +1,51 @@
 import { useState, type FormEvent } from 'react';
-import { parseMoneyInput, type Account } from '@ledger/shared';
+import {
+  ACCOUNT_TYPES,
+  isInstitutionAllowed,
+  isInstitutionRequired,
+  BANK_ACCOUNT_LAST_DIGITS_PATTERN,
+  CREDIT_CARD_DAY_MAX,
+  parseMoneyInput,
+  type Account,
+  type AccountType,
+  type CreditCardDetails,
+  type InstitutionId,
+} from '@ledger/shared';
 import { Button } from '../../components/Button';
 import { Dialog, type DialogVariant } from '../../components/Dialog';
 import { FormError } from '../../components/FormError';
 import { TextField } from '../../components/TextField';
+import { Select } from '../../components/Select';
 import { useCreateAccount, useUpdateAccount } from './use-accounts';
+import { InstitutionCombobox } from './InstitutionCombobox';
+import { accountTypeLabels, formatCardDay } from './account-type-labels';
+import styles from './AccountDialog.module.css';
+
+/** 日期可以留空；選單只提供合法日號。 */
+function CardDayField({
+  label,
+  day,
+  onChange,
+}: {
+  label: string;
+  day: number | null;
+  onChange: (day: number | null) => void;
+}) {
+  return (
+    <Select
+      label={label}
+      value={day ?? ''}
+      onChange={(event) => onChange(event.target.value ? Number(event.target.value) : null)}
+    >
+      <option value="">未填</option>
+      {Array.from({ length: CREDIT_CARD_DAY_MAX }, (_, index) => index + 1).map((value) => (
+        <option key={value} value={value}>
+          {formatCardDay(value)}
+        </option>
+      ))}
+    </Select>
+  );
+}
 
 interface AccountDialogProps {
   /** null 代表關閉；`'new'` 為新增；給帳戶則是編輯那一筆。 */
@@ -48,24 +89,71 @@ function AccountDialogForm({
   const isNew = target === 'new';
   const [name, setName] = useState(isNew ? '' : target.name);
   const [initialBalance, setInitialBalance] = useState('0');
+  const [type, setType] = useState<AccountType | ''>(isNew ? '' : (target.type ?? ''));
+  const [institutionId, setInstitutionId] = useState<InstitutionId | null>(
+    isNew ? null : target.institutionId,
+  );
+  const [digits, setDigits] = useState(isNew ? '' : (target.bankAccountLastDigits ?? ''));
+  const [creditCard, setCreditCard] = useState<CreditCardDetails>(
+    isNew || !target.creditCard ? { statementDay: null, paymentDueDay: null } : target.creditCard,
+  );
+  const hasInstitution = type !== '' && type !== 'CASH';
+  const digitsInvalid =
+    type === 'BANK' &&
+    digits.trim() !== '' &&
+    !BANK_ACCOUNT_LAST_DIGITS_PATTERN.test(digits.trim());
 
   const createAccount = useCreateAccount();
   const updateAccount = useUpdateAccount();
   const mutation = isNew ? createAccount : updateAccount;
   const initialBalanceCents = parseMoneyInput(initialBalance, { allowNegative: true });
+  const invalid =
+    !type ||
+    digitsInvalid ||
+    (isInstitutionRequired(type) && institutionId === null) ||
+    (isNew && initialBalanceCents === null);
+
+  function changeType(value: string) {
+    const next = ACCOUNT_TYPES.find((candidate) => candidate === value) ?? '';
+    setType(next);
+    if (institutionId !== null && !isInstitutionAllowed(institutionId, next || null))
+      setInstitutionId(null);
+    if (next !== 'BANK') setDigits('');
+    if (next !== 'CREDIT_CARD') setCreditCard({ statementDay: null, paymentDueDay: null });
+  }
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (invalid || !type || mutation.isPending) return;
 
+    const details = {
+      name,
+      type,
+      institutionId: hasInstitution ? institutionId : null,
+      bankAccountLastDigits: type === 'BANK' ? digits.trim() || null : null,
+    };
     if (isNew) {
       if (initialBalanceCents === null) {
         return;
       }
-      createAccount.mutate({ name, initialBalance: initialBalanceCents }, { onSuccess: onClose });
+      createAccount.mutate(
+        {
+          ...details,
+          initialBalance: initialBalanceCents,
+          ...(type === 'CREDIT_CARD' ? { creditCard } : {}),
+        },
+        { onSuccess: onClose },
+      );
     } else {
-      // 編輯只送名稱。多送 initialBalance 會被後端退回 400（DTO 沒有這個欄位，
-      // 且全域開了 forbidNonWhitelisted）。
-      updateAccount.mutate({ id: target.id, name }, { onSuccess: onClose });
+      // PATCH 明確清空隱藏的欄位；初始餘額仍不允許修改。
+      updateAccount.mutate(
+        {
+          id: target.id,
+          ...details,
+          creditCard: type === 'CREDIT_CARD' ? creditCard : null,
+        },
+        { onSuccess: onClose },
+      );
     }
   }
 
@@ -81,6 +169,51 @@ function AccountDialogForm({
           maxLength={50}
           onChange={(event) => setName(event.target.value)}
         />
+        <Select
+          label="種類"
+          required
+          value={type}
+          onChange={(event) => changeType(event.target.value)}
+        >
+          <option value="">請選擇</option>
+          {ACCOUNT_TYPES.map((value) => (
+            <option key={value} value={value}>
+              {accountTypeLabels[value].label}
+            </option>
+          ))}
+        </Select>
+        {hasInstitution && (
+          <InstitutionCombobox
+            key={type}
+            type={type}
+            value={institutionId}
+            onChange={setInstitutionId}
+          />
+        )}
+        {type === 'BANK' && (
+          <TextField
+            label="帳號末碼"
+            inputMode="numeric"
+            value={digits}
+            aria-invalid={digitsInvalid}
+            hint={digitsInvalid ? '請輸入 5～6 碼半形數字。' : undefined}
+            onChange={(event) => setDigits(event.target.value)}
+          />
+        )}
+        {type === 'CREDIT_CARD' && (
+          <div className={styles.days}>
+            <CardDayField
+              label="結帳日"
+              day={creditCard.statementDay}
+              onChange={(statementDay) => setCreditCard((value) => ({ ...value, statementDay }))}
+            />
+            <CardDayField
+              label="繳款日"
+              day={creditCard.paymentDueDay}
+              onChange={(paymentDueDay) => setCreditCard((value) => ({ ...value, paymentDueDay }))}
+            />
+          </div>
+        )}
 
         {/* 只有新增時才問初始餘額，而且只問這一次——事後不能改。
             刻意不設 min：信用卡在導入前就有欠款是常態，負數是正確的表達，
@@ -97,11 +230,7 @@ function AccountDialogForm({
           />
         )}
 
-        <Button
-          type="submit"
-          block
-          disabled={mutation.isPending || (isNew && initialBalanceCents === null)}
-        >
+        <Button type="submit" block disabled={mutation.isPending || invalid}>
           {mutation.isPending ? '儲存中…' : isNew ? '新增' : '儲存'}
         </Button>
       </form>

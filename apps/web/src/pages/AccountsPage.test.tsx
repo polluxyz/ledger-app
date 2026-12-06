@@ -20,6 +20,12 @@ describe('Accounts page header actions', () => {
     initialBalance: 0,
     balance: 380000,
     isTemporary: false,
+    type: 'CASH',
+    institutionId: null,
+    institutionName: null,
+    bankAccountLastDigits: null,
+    creditCard: null,
+    createdAt: '2026-10-01T00:00:00.000Z',
     hasTransactions: true,
   };
 

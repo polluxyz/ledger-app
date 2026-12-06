@@ -34,15 +34,18 @@ import { useLedgerGroups } from '../features/ledger-people/use-ledger-pointers';
 import { AuthDialog, type AuthDialogMode } from '../features/auth/AuthDialog';
 import { useAuth } from '../features/auth/use-auth';
 import { useCurrentUser } from '../features/auth/use-current-user';
+import { useCategories } from '../features/categories/use-categories';
 import { LedgerSwitcher } from '../features/ledgers/LedgerSwitcher';
 import { useActiveLedger } from '../features/ledgers/use-active-ledger';
 import { HomeLayoutRenderer, type HomeCardContents } from '../features/home/HomeLayoutRenderer';
 import { HomeLayoutConflictDialog } from '../features/home/HomeLayoutConflictDialog';
 import { useHomeLayout } from '../features/home/use-home-layout';
 import { HomeFinancialTrendChart } from '../features/statistics/HomeFinancialTrendChart';
+import currencyStyles from '../features/home/HomeCurrency.module.css';
 import { HomeTrendHeader, type HomeTrendMetric } from '../features/statistics/HomeTrendHeader';
 import { HomeCategorySection } from '../features/statistics/HomeCategorySection';
 import { useChartTheme } from '../features/statistics/charts/use-chart-theme';
+import { createCategoryGroupColor } from '../features/statistics/charts/chart-colors';
 import { currentTaiwanMonthRange } from '../features/statistics/stats-url';
 import { useBalanceTrend } from '../features/statistics/use-balance-trend';
 import { useLedgerStatistics } from '../features/statistics/use-ledger-statistics';
@@ -90,7 +93,9 @@ export default function HomePage() {
       <section className={`${styles.card} ${styles.guest}`}>
         <p className={styles.note}>登入後即可開始記帳，並在這裡看到你的收支。</p>
         <div className={styles.actions}>
-          <Button onClick={() => setAuthDialog('login')}>登入</Button>
+          <Button variant="secondary" onClick={() => setAuthDialog('login')}>
+            登入
+          </Button>
           <Button variant="secondary" onClick={() => setAuthDialog('register')}>
             註冊
           </Button>
@@ -101,6 +106,11 @@ export default function HomePage() {
       <AuthDialog mode={authDialog} onClose={() => setAuthDialog(null)} />
     </>
   );
+}
+
+/** 首頁月度卡片共用帳本與年月格式。 */
+function ledgerMonthLabel(name: string, periodStart: string): string {
+  return `${name} · ${periodStart.slice(0, 4)} 年 ${Number(periodStart.slice(5, 7))} 月`;
 }
 
 /**
@@ -238,6 +248,7 @@ function Dashboard({
   const statistics = useLedgerStatistics(ledger.id, { ...period, perspective: 'LEDGER' });
   const { mode } = useHomeCategoryColors();
   const chartTheme = useChartTheme();
+  const categories = useCategories(ledger.id);
   const [panelTargetState, setPanelTargetState] = useState(() => ({
     ledgerId: ledger.id,
     target: targetForPendingAction(pendingMarkedAction, ledger.id),
@@ -372,6 +383,12 @@ function Dashboard({
 
   const statisticsData = statistics.data;
   const statisticsHref = `/stats?tab=cat&ledger=${encodeURIComponent(ledger.id)}&month=${period.from.slice(0, 7)}`;
+  const categoryColorOf = createCategoryGroupColor(
+    categories.data,
+    'EXPENSE',
+    statisticsData?.expenseGroups ?? [],
+    chartTheme,
+  );
   const categoryContent =
     statistics.error || (statisticsData && (!statisticsData.ledger || !statisticsData.mine)) ? (
       <p className={styles.status} role="status">
@@ -385,7 +402,7 @@ function Dashboard({
       <HomeCategorySection
         expenseGroups={statisticsData.expenseGroups}
         colorOf={(group: StatisticsGroup, isFirstGroup: boolean) =>
-          homeCategoryColor(group, mode, chartTheme, isFirstGroup)
+          homeCategoryColor(group, mode, chartTheme, isFirstGroup, categoryColorOf(group))
         }
       />
     );
@@ -445,7 +462,9 @@ function Dashboard({
       ),
     },
     categories: {
-      title: ledger.kind === 'SHARED' ? `本月支出 · ${ledger.name}` : '本月支出',
+      titleMeta: (
+        <span className={styles.categoryPeriod}>{ledgerMonthLabel(ledger.name, period.from)}</span>
+      ),
       action: <Link to={statisticsHref}>明細 →</Link>,
       children: categoryContent,
     },
@@ -482,7 +501,11 @@ function Dashboard({
                 <LedgerSwitcher />
                 {homeLayout.isEditing ? (
                   <>
-                    <Button disabled={homeLayout.isSaving} onClick={homeLayout.finishEditing}>
+                    <Button
+                      variant="secondary"
+                      disabled={homeLayout.isSaving}
+                      onClick={homeLayout.finishEditing}
+                    >
                       {homeLayout.isSaving ? '儲存中…' : '完成'}
                     </Button>
                     <Button
@@ -958,17 +981,18 @@ function LedgerStatContent({
 
   return (
     <div className={styles.statContent}>
-      <strong className={styles.statValue}>
-        <span className={styles.statCurrency}>{formattedAmount.slice(0, currencyEnd)}</span>
+      <strong
+        className={styles.statValue}
+        data-long-amount={formattedAmount.length > 13 || undefined}
+      >
+        <span className={currencyStyles.symbol}>{formattedAmount.slice(0, currencyEnd)}</span>
         {formattedAmount.slice(currencyEnd)}
       </strong>
       {ledger.kind === 'SHARED' && (
         <span className={styles.statMine}>我 {formatMoney(mineTotals[field])}</span>
       )}
       <span className={styles.statFooter}>
-        {field === 'net'
-          ? '收入與支出的差額'
-          : `${ledger.name} · ${periodStart.slice(0, 4)} 年 ${Number(periodStart.slice(5, 7))} 月`}
+        {field === 'net' ? '收入與支出的差額' : ledgerMonthLabel(ledger.name, periodStart)}
       </span>
     </div>
   );
