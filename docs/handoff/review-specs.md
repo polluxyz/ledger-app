@@ -2,13 +2,11 @@
 
 R6 已合併並部署 dev。登出後使用舊憑證，dev 回應 401。[部署紀錄 #229](https://github.com/polluxyz/ledger-app/pull/229)
 
-R5 的備份與還原方案取決於正式部署位置。等開發者在本區定案，再列假設並送審規格。[專案審查報告](../reports/2026-11-11-project-review.md)
+R5 正式環境採家用 Proxmox 上的專用 VM（尚未建立）。[spec](../specs/r5-backup-restore.md) 開發者 2026-11-25 核可：每日備份到 NAS，加密副本上傳開發者的 Google Drive，每月自動還原演練。下一步照 [plan](../../tasks/r5-backup-restore-plan.md) 實作，本機 WSL2 驗證。上線前驗證（SC-BK13、SC-BK14）等 VM 建好。
 
-2026-11-18 已向開發者列出 3 個選項。開發者還沒選，也還沒徵詢 advisor。開發者要建議時，先依 [§1.1](../orca-multi-agent.md) 徵詢 advisor，再並列雙方看法。
-
-1. 自己的 Linux 主機：排程跑 `pg_dump`，備份複製到別處。最省錢，排程與監控要自己寫。
-2. GCP 的 Cloud Run 加 Cloud SQL：內建每日備份與時間點還原，R5 只要寫還原演練。要付月費。
-3. 先留在這台 Windows 電腦：用工作排程器跑 `pg_dump`，備份要另外複製到別處。
+- 開發者知情後接受 Google Drive 沒有鎖定的風險。服務對外開放前要重新評估（決策 390 (g)）。
+- 先不用外部告警，開發者每 2～3 天人工檢查（決策 392）。
+- 建 Google Cloud 專案或 OAuth 用戶端前要另外核可，命名去識別化。
 
 ## 操作限制
 
