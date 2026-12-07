@@ -1,0 +1,235 @@
+# R5 實作計畫：資料庫備份與還原
+
+spec：`docs/specs/r5-backup-restore.md`（決策 385～394、SC-BK1～SC-BK14）。本步只加腳本與文件，不改 `apps/`、`packages/`、schema、API、CI。
+
+> 核可：spec 由開發者 2026-11-25 回「核可」（含 §10 的 4 項）。2026-12-07 開發者同意改在記帳 VM 上驗證（[`r5-vm-deploy.md`](../docs/specs/r5-vm-deploy.md) 決策 541），本 plan 已跟著改。開發者 2026-12-07 核可本 plan 與 `tasks/r5-backup-restore-todo.md`。
+
+## 0. 起點
+
+- 先開 docs PR：spec、plan、todo、`docs/README.md` 索引、`docs/handoff.md`、`docs/handoff/review-specs.md`、審查報告的進度註記。分支用現在的 `docs/r5-backup-restore`。合進 `main` 後才開始實作。
+- 實作分支 `feature/r5-backup-restore`，從合併後的 `main` 開，用 `review-specs` worktree。
+- 由本 worker 自己做，不再派 worker。理由：
+  - 腳本彼此共用設定與函式，拆給多人要多花交接成本。
+  - 不碰 `apps/web`，不屬於只交給 Codex 的範圍。
+- 驗證環境是記帳 VM。開工條件：部署 spec 的 A、B0 段通過（`SC-VM1`～`SC-VM8`）。PostgreSQL 18 與 NFS 掛載由 A 段裝好。
+- 開發者在 VM 上用 apt 安裝 `age`、`rclone`（Debian 套件）。這些不是 repo 的相依，也不進 CI。
+- `shellcheck`（檢查 bash 寫法的工具）裝在 VM 上，只在驗證時跑。
+- 要 sudo 的步驟由開發者執行，我提供指令並讀回輸出（部署 spec 決策 544）。
+- 一律用合成資料，不讀 `ledger_dev`，也不碰正式資料庫。
+
+## 1. 檔案
+
+全部放在新目錄 `ops/backup/`：
+
+| 檔案                             | 內容                                                            |
+| -------------------------------- | --------------------------------------------------------------- |
+| `lib.sh`                         | 共用函式：讀設定、寫日誌、檢查檔案系統類型與空間、寫狀態檔。    |
+| `ledger-backup.sh`               | 每日備份（決策 386～391）。                                     |
+| `ledger-backup-status.sh`        | 檢查指令（決策 392）。                                          |
+| `ledger-restore-drill.sh`        | 每月還原演練（決策 394 (a)）。                                  |
+| `backup.conf.example`            | 設定檔範例，只有預留位置。                                      |
+| `systemd/ledger-backup.*`        | 每日備份的 service 與 timer。                                   |
+| `systemd/ledger-restore-drill.*` | 每月演練的 service 與 timer。                                   |
+| `test/local-check.sh`            | 在 VM 上重跑 SC-BK1～SC-BK9 的情境腳本。不進 CI，不是測試框架。 |
+
+文件：新增 `docs/operations/backup-restore.md`（§2.6）。
+
+### 主機上的路徑
+
+| 用途                  | 路徑                                 | 擁有者與權限  |
+| --------------------- | ------------------------------------ | ------------- |
+| 設定檔（不含密鑰）    | `/etc/ledger-backup/backup.conf`     | postgres，600 |
+| NAS 備份目錄（NFS）   | `/srv/backup/ledger`                 | postgres，700 |
+| 狀態檔與加密暫存      | `/var/lib/ledger-backup/`            | postgres，700 |
+| rclone 設定（含授權） | `/var/lib/ledger-backup/rclone.conf` | postgres，600 |
+
+rclone 刷新授權時會改寫自己的設定檔，所以 rclone 設定放在可寫的狀態目錄，不放 `/etc`。
+
+設定檔用 600 符合 SC-BK11。擁有者是 `postgres`，因為備份以 `postgres` 執行，要能讀設定檔。
+
+腳本預設讀 `/etc/ledger-backup/backup.conf`。環境變數 `LEDGER_BACKUP_CONF` 可以指定別的設定檔，正式與測試都用同一個機制，不算測試專用參數。
+
+## 2. 元件
+
+### 2.1 設定檔（`backup.conf.example`）
+
+bash 可直接 `source` 的 `KEY=value` 格式。欄位：
+
+- `DATABASE`、`PGPORT`：要備份的資料庫與 port。
+- `PG_BIN`：預設 `/usr/lib/postgresql/18/bin`，明確指定大版本，不經過 Debian 的版本切換程式。
+- `BACKUP_DIR`：NAS 備份目錄。
+- `BACKUP_FS_TYPE`：預設 `nfs`。只有本機測試會改成 `ext4` 或 `tmpfs`。
+- `STATE_DIR`：狀態目錄。
+- `AGE_RECIPIENT`：`age` 公鑰。
+- `RCLONE_REMOTE`：例如 `gdrive:ledger-backup`，資料夾名稱由開發者定。
+- `APP_DIR`：API 的「目前版本」連結，用來讀 commit。腳本先用 `readlink -f` 取得實際的發布目錄。
+- `KEEP_LOCAL=7`、`KEEP_MIN=3`、`OFFSITE_DAILY_DAYS=14`、`OFFSITE_MONTHS=6`、`STALE_HOURS=26`。
+
+腳本啟動時先檢查必要欄位都有值，缺一個就回傳非 0。
+
+### 2.2 每日備份（`ledger-backup.sh`）
+
+以 `postgres` 系統帳號執行，用 peer 認證（作業系統帳號就是資料庫帳號，不需要密碼）。`set -Eeuo pipefail`、`umask 077`。步驟：
+
+1. **前置檢查**（決策 388 第 1 步）：
+   - 先列一次目錄，觸發自動掛載。再用 `stat -f -c %T` 確認是 `BACKUP_FS_TYPE`。
+   - 剩餘空間至少是 `pg_database_size` 的 2 倍。不到就中止。
+   - 刪除上次中斷留下的 `*.partial`（SC-BK7）。
+2. **名稱**：`ledger-YYYYMMDDTHHMMSSZ`（UTC）。正式檔已存在就中止，不覆寫。
+3. **同一個資料庫快照**（決策 387 (c)）：用 bash 的 `coproc`（在背景開著一個程式，持續和它對話）開 1 個 `psql`：
+   1. `BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT pg_export_snapshot();`，取得快照代號。
+   2. `pg_dump --snapshot=<代號> --format=custom --compress=zstd:3`，寫成 `.dump.partial`。
+   3. 在同一個交易裡查最新的 migration 名稱（`_prisma_migrations` 裡已完成的最後 1 筆），以及 `public` 裡每張表的筆數。還沒跑過 migration 的空資料庫沒有 `_prisma_migrations`，這時寫 `migration=none` 並在日誌留警告，不中止備份。
+   4. `COMMIT`，關掉 `psql`。
+4. **角色**：`pg_dumpall --globals-only --no-role-passwords`，寫成 `.globals.sql.partial`。
+5. **說明檔** `.meta.partial`，每行 `key=value`：`created_at`、`database`、`app_commit`、`migration`、`pg_version`、`table.<表名>=<筆數>`。
+   - `app_commit` 先用發布目錄記的 commit（部署 spec 決策 534 (d)）。沒有時用 `git -c safe.directory=<實際目錄> -C <實際目錄> rev-parse HEAD` 讀，`<實際目錄>` 是 `readlink -f` 的結果。`safe.directory` 不接受連結路徑。讀不到時寫 `unknown`，並在日誌留警告，不中止備份。理由：缺 commit 時還能靠 migration 名稱對回版本，少 1 份備份的損失比較大。
+   - 用 `key=value` 不用 JSON。理由：bash 直接解析，不必另裝 `jq`。
+6. **檢查**（決策 388 第 3、4 步）：
+   - `pg_restore -f /dev/null` 讀完整個 `.dump.partial`。
+   - `.globals.sql.partial` 至少要有 1 行 `CREATE ROLE`。
+   - 算 3 個檔的 SHA-256，寫成 `.sha256.partial`，內容用正式檔名。
+   - 依序改成正式檔名。`.sha256` 最後改，有 `.sha256` 才代表這份完整。
+7. **本機狀態**：寫 `last-local-success`（UTC 時間與備份名稱）。
+8. **NAS 保留**（決策 391 (a)、(c)）：依檔名排序，保留最新 `KEEP_LOCAL` 份，而且至少 `KEEP_MIN` 份。只看有 `.sha256` 的備份。
+9. **加密**（決策 389）：把 3 個檔和 `.sha256` 用 `age -r <公鑰>` 加密，寫到 `STATE_DIR/outgoing/`，副檔名加 `.age`。
+10. **上傳**（決策 390 (c)）：`rclone copy --immutable --config <rclone 設定> outgoing/ <RCLONE_REMOTE>`。
+    - 不用 `sync`，也不用 `--drive-use-trash=false`。
+11. **讀回比對**（決策 388 第 5 步）：`rclone check --one-way` 比對 `outgoing/` 與遠端。比對的是雲端記錄的雜湊，不是檔案大小。
+12. **異地狀態**：寫 `last-offsite-success`，再清空 `outgoing/`。
+13. **異地保留**（決策 391 (b)、(c)）：用 `rclone lsf` 列出遠端檔名，依檔名裡的 UTC 時間決定要留哪些：
+    - 14 天內的每一份。
+    - 6 個月內，每個月份（UTC）最早的 1 份。
+    - 不論多舊，最新 3 份。
+    - 其餘用 `rclone deletefile` 刪除，刪除的檔進 Drive 垃圾桶。
+    - 只在第 11 步通過後才執行。
+
+錯誤處理：
+
+- 任何一步失敗：`ERR` trap 寫 1 行錯誤與步驟名稱，回傳非 0。不改正式檔名、不刪舊檔、不寫該層狀態。
+- 第 9～13 步失敗時：本機那一層已完成，`last-local-success` 已更新（決策 388 (b)）。`outgoing/` 留著，下次執行前清掉。
+- 日誌只寫檔名、大小、秒數、雜湊。不寫連線字串、授權、公鑰以外的金鑰資料。
+- 保留的挑選邏輯寫成 `lib.sh` 的函式：輸入檔名清單與現在時間，輸出要刪的檔名。腳本不提供任何測試專用的參數。
+
+### 2.3 檢查指令（`ledger-backup-status.sh`）
+
+- 印出 3 行：本機、異地、每月演練。每行包含最後成功時間（UTC 與台北時間）、距今幾小時、備份名稱。
+- 本機或異地任一項超過 `STALE_HOURS`（26 小時）或狀態檔不存在：印「警告」，回傳 1。
+- 每月演練最後 1 次失敗，或超過 40 天沒跑：同樣印警告、回傳 1。這是決策 394 (a)「結果寫進狀態檔」的讀取端。40 天是月排程加 1 週寬限。
+- 不需要 root。`backup-restore.md` 寫明用 `sudo -u postgres` 執行。
+
+### 2.4 每月演練（`ledger-restore-drill.sh`）
+
+以 `postgres` 執行。只會建立與刪除固定名稱的暫存資料庫 `ledger_restore_drill`，這個名稱寫死在腳本裡，不能用參數或環境變數改。
+
+1. `trap` 在 `EXIT` 時 `dropdb --force --if-exists ledger_restore_drill`。service 另設 `ExecStopPost` 再刪 1 次，處理腳本被強制結束的情況。
+2. 找 NAS 上最新、有 `.sha256` 的備份，執行 `sha256sum -c`。
+3. 檢查剩餘空間至少是正式資料庫的 1.5 倍。
+4. `createdb`，再 `pg_restore --no-owner --exit-on-error`。每月演練只比對內容，不建角色，所以用 `--no-owner`。SC-BK10 照決策 393 先建角色，還原時保留擁有者。
+5. 比對說明檔的 `migration` 與每張表的筆數，也比對表的數量。有任何不同就失敗。
+6. 寫 `last-drill`：時間、備份名稱、結果（成功或失敗）、還原秒數。
+
+### 2.5 systemd
+
+- `ledger-backup.service`：
+  - `Type=oneshot`、`User=postgres`、`RequiresMountsFor=/srv/backup/ledger`。
+  - `ProtectSystem=strict`、`ReadWritePaths=/srv/backup/ledger /var/lib/ledger-backup`、`ProtectHome=yes`、`PrivateTmp=yes`、`NoNewPrivileges=yes`。
+  - `TimeoutStartSec=1h`。
+- `ledger-backup.timer`：`OnCalendar=*-*-* 01:30:00 Asia/Taipei`、`Persistent=true`。
+  - 時區寫在排程裡，不依賴 VM 的時區設定。
+  - 01:30 避開 03:00 的整機備份，也早於 06:00 的 NAS 快照。
+  - 和家中另一個專案 01:00 的備份錯開 30 分鐘。那個專案的資料庫很小，備份在 1 分鐘內就結束。
+- `ledger-restore-drill.service`：同樣的權限設定，加 `ExecStopPost`。
+- `ledger-restore-drill.timer`：`OnCalendar=Wed *-*-15..21 02:30:00 Asia/Taipei`、`Persistent=true`。
+  - 每月第 3 個週三。
+  - `Persistent=true`：那天 VM 沒開機時，開機後補跑。這點和另一個專案不同，理由是這樣才確保每月至少 1 次。
+- 手動備份一律用 `systemctl start ledger-backup.service`（決策 386 (c)），不直接執行腳本。
+
+### 2.6 文件（`docs/operations/backup-restore.md`）
+
+1. **安裝**：
+   - NAS 上建 NFS 備份區，只允許記帳 VM 寫入，設容量上限。
+   - VM 上安裝套件、腳本、設定檔、systemd 單元。
+   - 產生 `age` 金鑰：私鑰存密碼管理器與屋外離線副本；VM 只放公鑰。
+   - rclone 授權 Google Drive：權限範圍 `drive.file`，建專用資料夾。授權檔另存密碼管理器。
+2. **日常檢查**：每 2～3 天執行檢查指令。看到警告時怎麼查日誌。
+3. **`migrate deploy` 前備份**：`systemctl start`，確認成功才繼續。
+4. **還原程序**：照決策 393 的 7 步，每步附指令，IP、主機名、帳號名都用預留位置。
+5. **更換 `JWT_SECRET`**：產生 256 bits 以上的值（SEC-6），改 `.env`，重啟 API。
+6. **演練紀錄表**：日期、哪一份備份、花多少時間、結果。
+
+## 3. VM 上的驗證方式
+
+`test/local-check.sh` 在記帳 VM 上跑。它在自己的測試環境裡跑，不碰正式 cluster（部署 spec 決策 541）：
+
+- 測試 cluster：開發者先用 `pg_createcluster 18 bktest --port <測試埠>` 建 1 個暫時的 PostgreSQL cluster，只聽本機。理由：`pg_dumpall --globals-only` 備份整個 cluster 的角色，和正式 cluster 分開才測得準，還原角色時也不會動到正式 cluster。
+- 測試 cluster 裡有來源資料庫 `ledger_bk_src`、還原目標 `ledger_bk_restore`，擁有者是測試角色 `ledger_bk_test`（不是 superuser）。
+- 測試設定檔、測試用的 `STATE_DIR`、rclone 設定都放在 1 個獨立的測試目錄。設定檔用 `LEDGER_BACKUP_CONF` 指定。
+- 異地端用 rclone 的本機資料夾模擬 Google Drive，名稱 `fake-drive`。
+- 測試備份目錄放在 NFS 掛載下的獨立子目錄 `bk-test/`，不和正式備份混在一起。測 SC-BK2 時另外用 `/tmp`。
+- 用 1 組測試專用的 `age` 金鑰，不用正式公鑰。
+- 腳本結束前印出測試物清單（測試 cluster、測試目錄、`bk-test/`、`fake-drive`、測試金鑰）。開發者確認後只刪這些。
+
+來源資料庫的 schema：用 B0 發布目錄執行 `prisma migrate deploy`，明確帶指向 `ledger_bk_src` 的 `DATABASE_URL`，再寫入合成資料。不從開發者電腦複製資料庫。R5 spec §6 已跟著改。
+
+各條成功條件的做法：
+
+| SC      | 做法                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| SC-BK1  | 跑 1 次備份，列出備份目錄與 `fake-drive` 的檔案，檢查 2 個狀態檔。                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| SC-BK2  | `BACKUP_FS_TYPE=nfs` 對 `/tmp` 跑；再掛 1 MB 的 tmpfs 當備份目錄，測空間不足。2 次都比對前後的檔案清單與狀態檔。                                                                                                                                                                                                                                                                                                                                                                                        |
+| SC-BK3  | 測試設定的 `PG_BIN` 指向 1 個測試目錄。目錄裡的 `pg_dump` 先呼叫真的 `pg_dump`，再把輸出截掉一半。正式腳本不需要任何測試專用的開關。                                                                                                                                                                                                                                                                                                                                                                    |
+| SC-BK4  | 用錯誤的金鑰解密失敗；用正確金鑰解密後，SHA-256 與本機相同。                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| SC-BK5  | 把 `fake-drive` 上 1 個檔改成不同內容的同名檔，再上傳，確認失敗且雲端檔不變。刪本機檔後再跑 1 次，確認雲端舊檔還在。                                                                                                                                                                                                                                                                                                                                                                                    |
+| SC-BK6  | 在 `fake-drive` 與備份目錄放不同日期的空檔，由測試腳本載入 `lib.sh`，直接呼叫挑選保留檔案的函式，比對留下的檔名。                                                                                                                                                                                                                                                                                                                                                                                       |
+| SC-BK7  | 放 1 個 `.partial` 後跑備份。                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| SC-BK8  | 改狀態檔的時間為 25、27 小時前，看結束碼。                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| SC-BK9  | 跑演練；再改壞說明檔的筆數重跑；2 次後都用 `psql -l` 確認暫存資料庫不在。                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| SC-BK10 | 手動做，指令記在 §7。先停 B0 的 API 服務。用 B0 的發布目錄另起 1 個 API 程序，只對這個程序注入測試設定：`DATABASE_URL`、`JWT_SECRET`、`PORT=3190`、`HOST=127.0.0.1`、`NODE_ENV=production`、不開 AI。啟動前用 `psql` 確認 `current_database()`、`current_user` 與發布 commit。流程：登入取得憑證 T → 備份 → 用 T 登出 → 照決策 393 建角色並還原到 `ledger_bk_restore` → API 改連還原資料庫 → T 得 200 → 換 `JWT_SECRET` → T 得 401 → 重新登入、新增 1 筆。不改 `/etc` 的 API 設定檔與「目前版本」連結。 |
+| SC-BK11 | 用 `grep` 檢查日誌與說明檔沒有密碼、授權、私鑰；`stat` 看權限；`git grep` 檢查 `ops/` 與文件沒有私有 IP 格式、主機名、email。                                                                                                                                                                                                                                                                                                                                                                           |
+| SC-BK12 | 在開發者電腦跑 `pnpm lint`、`typecheck`、`test`、`format:check`；API e2e 用自己的 `*_test` 資料庫跑 1 次，不在 VM 上跑。                                                                                                                                                                                                                                                                                                                                                                                |
+
+另外用測試設定裝 1 次 systemd 單元，確認 `systemctl start` 在執行中不會啟動第 2 次。測完停用測試用的 timer，刪掉測試狀態檔。正式設定與排程在 T6 安裝，SC-BK13 再驗 1 次。
+
+## 4. 順序與相依
+
+1. **D**：docs PR 合併。
+2. **T0**：VM 上的驗證環境。依賴 D 與部署 spec 的 A、B0 段。
+3. **T1**：`lib.sh`、設定檔範例、每日備份的第 1～8 步。依賴 T0。
+4. **T2**：加密、上傳、讀回、異地保留（第 9～13 步）。依賴 T1。
+5. **T3**：檢查指令、每月演練、systemd 單元。依賴 T1。可以和 T2 交錯做，但都在同一條分支。
+6. **T4**：`backup-restore.md` 與 SC-BK10。依賴 T2、T3。
+7. **T5**：VM 上全部驗證、PR、合併、文件收尾。依賴 T4。
+8. **T6**：合併後在正式 cluster 安裝設定與排程，通過 SC-BK13。依賴 T5。
+
+## 5. 風險與替代做法
+
+| 風險                                                                      | 處理                                                                                                                                                |
+| ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `coproc` 保持同一個快照的寫法容易出錯（等不到輸出、卡住）。               | 每段查詢後印 1 個結束標記，讀到標記才往下。整段設逾時。若做不出穩定的版本，替代做法是只在每月演練時記筆數，但這會改到決策 387 (c)，要先回報開發者。 |
+| Debian 的 rclone 版本較舊。                                               | 本機驗證用 Debian 套件。VM 安裝時記下版本；SC-BK13 用真的 Drive 再驗 1 次 `--immutable` 與 `check`。                                                |
+| 測試物誤刪到正式資料或正式備份。                                          | 測試用獨立的 cluster 與目錄，名稱固定；刪除前列清單給開發者確認。正式資料庫在 C 段之前只有合成資料。                                                |
+| 驗證期間 VM 只有 4 GB 記憶體，同時跑正式與測試 2 個 cluster、API 與還原。 | 驗證時停掉 B0 的 API 服務。測試 cluster 用較小的記憶體參數。記憶體不足時記在 §7，回報開發者是否加記憶體。                                           |
+| PGDG 套件庫的 PostgreSQL 18 小版本和 dev 不同。                           | 備份與還原只要求同一個大版本，不影響。                                                                                                              |
+
+不採用的做法：
+
+- 用 bats 寫測試：要新增相依，也要改 CI（spec §6）。
+- 每月的 Drive 副本另外上傳 1 份到 `monthly/` 資料夾：會多 1 次上傳。改成同一個資料夾，用檔名的日期決定留哪些。
+- 說明檔用 JSON：要另裝 `jq`。
+
+## 6. 完成條件
+
+- VM 上的 SC-BK1～SC-BK12 全部通過，指令與輸出記在 §7。
+- PR 的 CI 全綠，squash merge。
+- 測試 cluster 與測試物已由開發者確認後刪除。
+- 合併後：
+  - T6 通過 SC-BK13。
+  - spec 狀態改成「已實作，待開始使用前驗證（SC-BK14）」。
+  - 審查報告 R5 標註同樣的狀態。
+  - SC-BK13、SC-BK14 寫進 `backup-restore.md` 的檢查清單。SC-BK14 在部署 spec 的 C 段執行。
+  - plan 與 todo 移到 `tasks/archive/`。
+
+## 7. 執行紀錄
+
+（實作時填寫：每條 SC 的指令、輸出摘要、遇到的問題與處理。）
