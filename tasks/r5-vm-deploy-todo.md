@@ -4,7 +4,7 @@ plan：`tasks/r5-vm-deploy-plan.md`；spec：`docs/specs/r5-vm-deploy.md`。repo
 
 - [ ] **D docs PR**：部署 spec、plan、todo，改過的 R5 spec、plan、todo，`docs/README.md`、`docs/handoff.md`、`docs/handoff/review-specs.md`。與 R5 todo 的 D 是同一個 PR。
       驗收：format:check 綠；CI 全綠、squash merge；主工作區 `git pull` 完成。
-- [ ] **P1 範本與文件**（依賴 D）：plan §1、§2.1～§2.3。
+- [x] **P1 範本與文件**（依賴 D，PR 272）：plan §1、§2.1～§2.3。
       驗收：
   - `ops/deploy/` 有 plan §1 列的 A、B0 範本與 `build-release.sh`；nginx 範本可以留到 VB。
   - `build-release.sh` 通過 `shellcheck`；CI 結果不是成功時中止（用假的 commit 測 1 次）；加 `--web` 但 `VITE_API_BASE_URL` 是空值時中止。
