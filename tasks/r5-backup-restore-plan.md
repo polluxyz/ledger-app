@@ -2,7 +2,7 @@
 
 spec：`docs/specs/r5-backup-restore.md`（決策 385～394、SC-BK1～SC-BK14）。本步只加腳本與文件，不改 `apps/`、`packages/`、schema、API、CI。
 
-> 核可：spec 由開發者 2026-11-25 回「核可」（含 §10 的 4 項）。2026-12-07 開發者同意改在記帳 VM 上驗證（[`r5-vm-deploy.md`](../docs/specs/r5-vm-deploy.md) 決策 541），本 plan 已跟著改。本 plan 與 `tasks/r5-backup-restore-todo.md` 待開發者核可。
+> 核可：spec 由開發者 2026-11-25 回「核可」（含 §10 的 4 項）。2026-12-07 開發者同意改在記帳 VM 上驗證（[`r5-vm-deploy.md`](../docs/specs/r5-vm-deploy.md) 決策 541），本 plan 已跟著改。開發者 2026-12-07 核可本 plan 與 `tasks/r5-backup-restore-todo.md`。
 
 ## 0. 起點
 

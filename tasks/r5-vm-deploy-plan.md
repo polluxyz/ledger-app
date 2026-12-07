@@ -2,7 +2,7 @@
 
 spec：`docs/specs/r5-vm-deploy.md`（決策 529～546、SC-VM1～SC-VM17）。本步只加範本與文件，不改 `apps/`、`packages/`、schema、API、CI，不加 npm 相依。
 
-> 核可：本 plan 與 `tasks/r5-vm-deploy-todo.md` 隨 spec 一起送開發者核可。決策號是暫定值，待 main 確認。
+> 核可：開發者 2026-12-07 核可本 plan、`tasks/r5-vm-deploy-todo.md` 與 spec（含 §10 的 6 項，第 5 項照 Codex）。決策號是暫定值，待 main 確認。
 
 ## 0. 起點
 

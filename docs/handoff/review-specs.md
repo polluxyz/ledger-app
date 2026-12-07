@@ -2,7 +2,7 @@
 
 R6 已合併並部署 dev。登出後使用舊憑證，dev 回應 401。[部署紀錄 #229](https://github.com/polluxyz/ledger-app/pull/229)
 
-R5 規格 11-25 核可：家用 Proxmox 上的專用 VM、每 24 小時備份、Google Drive 異地副本。11-29 開發者改為先建 VM，再在 VM 上驗證 R5。12-07 開發者同意 9 項部署假設（第 2 版）：第一階段只有開發者本人用、走區網與 WireGuard、網域由開發者之後自租。規劃者正在撰寫部署規格，並把 R5 的規格、計畫、待辦改成在 VM 上驗證。派工 `ctx_1cf49c673b35`。[審查報告](../reports/2026-11-11-project-review.md)
+R5 規格 11-25 核可：家用 Proxmox 上的專用 VM、每 24 小時備份、Google Drive 異地副本。11-29 開發者改為先建 VM，再在 VM 上驗證 R5。12-07 開發者同意 9 項部署假設（第 2 版）：第一階段只有開發者本人用、走區網與 WireGuard、網域由開發者之後自租。同日開發者核可部署規格與 R5 改在 VM 上驗證的規格、計畫、待辦；DNS token 規則照 Codex（只能改驗證紀錄）。下一步：docs PR 合併後做 P1 範本與文件。派工 `ctx_1cf49c673b35`。[審查報告](../reports/2026-11-11-project-review.md)
 
 借還補驗由本線追蹤，`debt-f12-close` 是專用 worker 工作區。補驗已合併，worker 對話已釋放。F12 待開發者現場驗收，誤建成員清理另待授權。有結果時重查工作區與本機驗收資料。[補驗紀錄](../../tasks/phase-3f-plan.md#2026-11-21-f12-補驗)
 

@@ -1,6 +1,6 @@
 # Spec：R5 資料庫備份與還原
 
-> 狀態：**已核可**（開發者 2026-11-25，含 §10 的 4 項）。2026-12-07 開發者同意改在記帳 VM 上驗證，§0 第 10 條、§5、§6、§8 已照 [`r5-vm-deploy.md`](r5-vm-deploy.md) 決策 541 修改。實作計畫：[`tasks/r5-backup-restore-plan.md`](../../tasks/r5-backup-restore-plan.md)。
+> 狀態：**已核可**（開發者 2026-11-25，含 §10 的 4 項）。2026-12-07 開發者同意改在記帳 VM 上驗證，§0 第 10 條、§5、§6、§8 已照 [`r5-vm-deploy.md`](r5-vm-deploy.md) 決策 541 修改，開發者同日核可修改後的內容。實作計畫：[`tasks/r5-backup-restore-plan.md`](../../tasks/r5-backup-restore-plan.md)。
 > 上游：[`docs/reports/2026-11-11-project-review.md`](../reports/2026-11-11-project-review.md) §3 R5；[`security-baseline.md`](security-baseline.md) SEC-6、SEC-9。
 > 依據：
 >
