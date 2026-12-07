@@ -4,11 +4,12 @@ plan：`tasks/r5-backup-restore-plan.md`；spec：`docs/specs/r5-backup-restore.
 
 - [ ] **D docs PR**：spec、plan、todo、`docs/README.md` 索引、`docs/handoff.md`、`docs/handoff/review-specs.md`、審查報告進度。
       驗收：format:check 綠；CI 全綠、squash merge；主工作區 `git pull` 完成。
-- [ ] **T0 WSL2 環境**（依賴 D）：plan §0。
+- [ ] **T0 VM 上的驗證環境**（依賴 D、部署 spec 的 A 與 B0 段）：plan §0。
       驗收：
   - `feature/r5-backup-restore` 從合併後的 `main` 開好，`pnpm install` 完成。
-  - WSL2 的 PostgreSQL 18 在 port 5442 運作；`age`、`rclone`、`shellcheck` 可執行。版本記在 plan §7。
-  - Windows 連得到 WSL2 的 `localhost:5442`；連不到時改用的做法記在 plan §7。
+  - 部署 spec 的 `SC-VM1`～`SC-VM8` 已通過，記錄在部署 plan。
+  - VM 上 `age`、`rclone`、`shellcheck` 可執行。版本記在 plan §7。
+  - 測試角色 `ledger_bk_test` 建好，不是 superuser，也不是正式資料庫的擁有者。
 - [ ] **T1 本機備份**（依賴 T0）：plan §2.1、§2.2 第 1～8 步。
       驗收：
   - `backup.conf.example` 只有預留位置；缺必要欄位時腳本回傳非 0。
@@ -26,12 +27,12 @@ plan：`tasks/r5-backup-restore-plan.md`；spec：`docs/specs/r5-backup-restore.
       驗收：
   - SC-BK8、SC-BK9 通過。
   - 演練腳本刪除的資料庫名稱寫死，無法用參數或環境變數改。
-  - 在 WSL2 裝好單元後，`systemctl start` 跑 1 次備份成功；執行中再 `start` 1 次不會啟動第 2 次。
+  - 用測試設定在 VM 裝好單元後，`systemctl start` 跑 1 次備份成功；執行中再 `start` 1 次不會啟動第 2 次。
   - `systemd-analyze verify` 沒有錯誤。
 - [ ] **T4 文件與還原**（依賴 T2、T3）：plan §2.6、§3 的 SC-BK10。
       驗收：
-  - `docs/operations/backup-restore.md` 有安裝、日常檢查、`migrate deploy` 前備份、還原 7 步、更換 `JWT_SECRET`、演練紀錄表、上線檢查清單（SC-BK13、SC-BK14）。
-  - 照文件在 WSL2 還原，SC-BK10 的 3 項都通過，指令與輸出記在 plan §7。
+  - `docs/operations/backup-restore.md` 有安裝、日常檢查、`migrate deploy` 前備份、還原 7 步、更換 `JWT_SECRET`、演練紀錄表、開始使用前的檢查清單（SC-BK13、SC-BK14）。
+  - 照文件在 VM 的測試資料庫還原，SC-BK10 的 3 項都通過，指令與輸出記在 plan §7。
   - `security-baseline.md` SEC-6、`dev-deployment.md` 的連結已加。
 - [ ] **T5 驗證、PR、收尾**（依賴 T4）：plan §3、§6。
       驗收：
@@ -39,5 +40,5 @@ plan：`tasks/r5-backup-restore-plan.md`；spec：`docs/specs/r5-backup-restore.
   - SC-BK12：lint、typecheck、test、format:check 綠；API e2e 全綠。
   - 只新增或修改 `ops/backup/`、`docs/`、`tasks/`；沒有改 `apps/`、`packages/`、CI；沒有新增 npm 套件。
   - CI 全綠、squash merge。
-  - spec 與審查報告標「已實作，待上線前驗證」；`docs/README.md`、`docs/handoff.md`、`docs/handoff/review-specs.md` 更新；plan 與 todo 移到 `tasks/archive/`。
-  - WSL2 的測試資料庫、測試金鑰、`fake-drive` 清掉；分支清掉。
+  - spec 與審查報告標「已實作，待開始使用前驗證」；`docs/README.md`、`docs/handoff.md`、`docs/handoff/review-specs.md` 更新；plan 與 todo 移到 `tasks/archive/`。
+  - 先列出 VM 上的測試物清單（2 個測試資料庫、`ledger_bk_test`、`bk-test/`、`fake-drive`、測試金鑰），開發者確認後清掉；分支清掉。

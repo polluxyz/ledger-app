@@ -2,7 +2,7 @@
 
 spec：`docs/specs/r5-backup-restore.md`（決策 385～394、SC-BK1～SC-BK14）。本步只加腳本與文件，不改 `apps/`、`packages/`、schema、API、CI。
 
-> 核可：spec 由開發者 2026-11-25 回「核可」（含 §10 的 4 項）。本 plan 與 `tasks/r5-backup-restore-todo.md` 待開發者核可。
+> 核可：spec 由開發者 2026-11-25 回「核可」（含 §10 的 4 項）。2026-12-07 開發者同意改在記帳 VM 上驗證（[`r5-vm-deploy.md`](../docs/specs/r5-vm-deploy.md) 決策 541），本 plan 已跟著改。本 plan 與 `tasks/r5-backup-restore-todo.md` 待開發者核可。
 
 ## 0. 起點
 
@@ -11,12 +11,11 @@ spec：`docs/specs/r5-backup-restore.md`（決策 385～394、SC-BK1～SC-BK14�
 - 由本 worker 自己做，不再派 worker。理由：
   - 腳本彼此共用設定與函式，拆給多人要多花交接成本。
   - 不碰 `apps/web`，不屬於只交給 Codex 的範圍。
-- 驗證環境是本機 WSL2 的 Debian 13（已確認 systemd 在跑）。在 WSL2 用 apt 安裝下列套件。這些裝在本機 WSL2，不是 repo 的相依，也不進 CI：
-  - PostgreSQL 18（加 PGDG 套件庫）。
-  - `age`、`rclone`（Debian 套件）。
-  - `shellcheck`（檢查 bash 寫法的工具），只在本機跑。
-- WSL2 的 PostgreSQL 改用 port 5442。理由：Windows 上的 dev PostgreSQL 已占用 5432。
-- 一律用合成資料，不讀 `ledger_dev`。
+- 驗證環境是記帳 VM。開工條件：部署 spec 的 A、B0 段通過（`SC-VM1`～`SC-VM8`）。PostgreSQL 18 與 NFS 掛載由 A 段裝好。
+- 開發者在 VM 上用 apt 安裝 `age`、`rclone`（Debian 套件）。這些不是 repo 的相依，也不進 CI。
+- `shellcheck`（檢查 bash 寫法的工具）裝在 VM 上，只在驗證時跑。
+- 要 sudo 的步驟由開發者執行，我提供指令並讀回輸出（部署 spec 決策 544）。
+- 一律用合成資料，不讀 `ledger_dev`，也不碰正式資料庫。
 
 ## 1. 檔案
 
@@ -31,7 +30,7 @@ spec：`docs/specs/r5-backup-restore.md`（決策 385～394、SC-BK1～SC-BK14�
 | `backup.conf.example`            | 設定檔範例，只有預留位置。                                      |
 | `systemd/ledger-backup.*`        | 每日備份的 service 與 timer。                                   |
 | `systemd/ledger-restore-drill.*` | 每月演練的 service 與 timer。                                   |
-| `test/local-check.sh`            | 在 WSL2 重跑 SC-BK1～SC-BK9 的情境腳本。不進 CI，不是測試框架。 |
+| `test/local-check.sh`            | 在 VM 上重跑 SC-BK1～SC-BK9 的情境腳本。不進 CI，不是測試框架。 |
 
 文件：新增 `docs/operations/backup-restore.md`（§2.6）。
 
@@ -76,7 +75,7 @@ bash 可直接 `source` 的 `KEY=value` 格式。欄位：
 3. **同一個資料庫快照**（決策 387 (c)）：用 bash 的 `coproc`（在背景開著一個程式，持續和它對話）開 1 個 `psql`：
    1. `BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT pg_export_snapshot();`，取得快照代號。
    2. `pg_dump --snapshot=<代號> --format=custom --compress=zstd:3`，寫成 `.dump.partial`。
-   3. 在同一個交易裡查最新的 migration 名稱（`_prisma_migrations` 裡已完成的最後 1 筆），以及 `public` 裡每張表的筆數。
+   3. 在同一個交易裡查最新的 migration 名稱（`_prisma_migrations` 裡已完成的最後 1 筆），以及 `public` 裡每張表的筆數。還沒跑過 migration 的空資料庫沒有 `_prisma_migrations`，這時寫 `migration=none` 並在日誌留警告，不中止備份。
    4. `COMMIT`，關掉 `psql`。
 4. **角色**：`pg_dumpall --globals-only --no-role-passwords`，寫成 `.globals.sql.partial`。
 5. **說明檔** `.meta.partial`，每行 `key=value`：`created_at`、`database`、`app_commit`、`migration`、`pg_version`、`table.<表名>=<筆數>`。
@@ -155,55 +154,56 @@ bash 可直接 `source` 的 `KEY=value` 格式。欄位：
 5. **更換 `JWT_SECRET`**：產生 256 bits 以上的值（SEC-6），改 `.env`，重啟 API。
 6. **演練紀錄表**：日期、哪一份備份、花多少時間、結果。
 
-## 3. 本機驗證方式
+## 3. VM 上的驗證方式
 
-`test/local-check.sh` 在 WSL2 跑。它建立自己的測試環境，跑完清掉：
+`test/local-check.sh` 在記帳 VM 上跑。它建立自己的測試環境，跑完清掉：
 
-- 測試資料庫 `ledger_bk_src`（來源）與 `ledger_bk_restore`（還原目標），都在 WSL2 的 PostgreSQL 18。
+- 測試資料庫 `ledger_bk_src`（來源）與 `ledger_bk_restore`（還原目標），都在 VM 的 PostgreSQL 18。擁有者是測試角色 `ledger_bk_test`，不是正式角色。
 - 異地端用 rclone 的本機資料夾模擬 Google Drive，名稱 `fake-drive`。
-- 備份目錄放在 `/tmp`。`BACKUP_FS_TYPE` 設成實際的類型，讓正常流程可以跑。
+- 測試備份目錄放在 NFS 掛載下的獨立子目錄 `bk-test/`，不和正式備份混在一起。測 SC-BK2 時另外用 `/tmp`。
 - 用 1 組測試專用的 `age` 金鑰，跑完刪除。
+- 腳本結束前印出要刪的測試物清單（2 個資料庫、1 個角色、`bk-test/`、`fake-drive`、測試金鑰），只刪這些。
 
-來源資料庫的 schema 取得方式：用 Windows 上的 `pg_dump` 匯出 `ledger_review_test`（只有合成資料），還原到 `ledger_bk_src`。理由：spec §6 限定 Prisma 指令只能對還原資料庫或 `.env.test` 執行，所以不對 `ledger_bk_src` 跑 `migrate deploy`。
+來源資料庫的 schema 取得方式：用開發者電腦上的 `pg_dump` 匯出 `ledger_review_test`（只有合成資料），複製到 VM，還原到 `ledger_bk_src`。理由：spec §6 限定 Prisma 指令只能對還原資料庫或 `.env.test` 執行，所以不對 `ledger_bk_src` 跑 `migrate deploy`。
 
 各條成功條件的做法：
 
-| SC      | 做法                                                                                                                                                                                                                      |
-| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| SC-BK1  | 跑 1 次備份，列出備份目錄與 `fake-drive` 的檔案，檢查 2 個狀態檔。                                                                                                                                                        |
-| SC-BK2  | `BACKUP_FS_TYPE=nfs` 對 `/tmp` 跑；再掛 1 MB 的 tmpfs 當備份目錄，測空間不足。2 次都比對前後的檔案清單與狀態檔。                                                                                                          |
-| SC-BK3  | 測試設定的 `PG_BIN` 指向 1 個測試目錄。目錄裡的 `pg_dump` 先呼叫真的 `pg_dump`，再把輸出截掉一半。正式腳本不需要任何測試專用的開關。                                                                                      |
-| SC-BK4  | 用錯誤的金鑰解密失敗；用正確金鑰解密後，SHA-256 與本機相同。                                                                                                                                                              |
-| SC-BK5  | 把 `fake-drive` 上 1 個檔改成不同內容的同名檔，再上傳，確認失敗且雲端檔不變。刪本機檔後再跑 1 次，確認雲端舊檔還在。                                                                                                      |
-| SC-BK6  | 在 `fake-drive` 與備份目錄放不同日期的空檔，由測試腳本載入 `lib.sh`，直接呼叫挑選保留檔案的函式，比對留下的檔名。                                                                                                         |
-| SC-BK7  | 放 1 個 `.partial` 後跑備份。                                                                                                                                                                                             |
-| SC-BK8  | 改狀態檔的時間為 25、27 小時前，看結束碼。                                                                                                                                                                                |
-| SC-BK9  | 跑演練；再改壞說明檔的筆數重跑；2 次後都用 `psql -l` 確認暫存資料庫不在。                                                                                                                                                 |
-| SC-BK10 | 手動做，指令記在 §7。Windows 上起 API（port 3190），連 WSL2 的資料庫。登入取得憑證 T → 備份 → 用 T 登出 → 還原到 `ledger_bk_restore` → API 改連還原資料庫 → T 得 200 → 換 `JWT_SECRET` → T 得 401 → 重新登入、新增 1 筆。 |
-| SC-BK11 | 用 `grep` 檢查日誌與說明檔沒有密碼、授權、私鑰；`stat` 看權限；`git grep` 檢查 `ops/` 與文件沒有私有 IP 格式、主機名、email。                                                                                             |
-| SC-BK12 | `pnpm lint`、`typecheck`、`test`、`format:check`；API e2e 跑 1 次。                                                                                                                                                       |
+| SC      | 做法                                                                                                                                                                                                                                                                              |
+| ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| SC-BK1  | 跑 1 次備份，列出備份目錄與 `fake-drive` 的檔案，檢查 2 個狀態檔。                                                                                                                                                                                                                |
+| SC-BK2  | `BACKUP_FS_TYPE=nfs` 對 `/tmp` 跑；再掛 1 MB 的 tmpfs 當備份目錄，測空間不足。2 次都比對前後的檔案清單與狀態檔。                                                                                                                                                                  |
+| SC-BK3  | 測試設定的 `PG_BIN` 指向 1 個測試目錄。目錄裡的 `pg_dump` 先呼叫真的 `pg_dump`，再把輸出截掉一半。正式腳本不需要任何測試專用的開關。                                                                                                                                              |
+| SC-BK4  | 用錯誤的金鑰解密失敗；用正確金鑰解密後，SHA-256 與本機相同。                                                                                                                                                                                                                      |
+| SC-BK5  | 把 `fake-drive` 上 1 個檔改成不同內容的同名檔，再上傳，確認失敗且雲端檔不變。刪本機檔後再跑 1 次，確認雲端舊檔還在。                                                                                                                                                              |
+| SC-BK6  | 在 `fake-drive` 與備份目錄放不同日期的空檔，由測試腳本載入 `lib.sh`，直接呼叫挑選保留檔案的函式，比對留下的檔名。                                                                                                                                                                 |
+| SC-BK7  | 放 1 個 `.partial` 後跑備份。                                                                                                                                                                                                                                                     |
+| SC-BK8  | 改狀態檔的時間為 25、27 小時前，看結束碼。                                                                                                                                                                                                                                        |
+| SC-BK9  | 跑演練；再改壞說明檔的筆數重跑；2 次後都用 `psql -l` 確認暫存資料庫不在。                                                                                                                                                                                                         |
+| SC-BK10 | 手動做，指令記在 §7。用 B0 段的發布目錄在 VM 上另起 1 個 API 程序（port 3190，只聽 127.0.0.1），連測試資料庫，用 `curl` 呼叫。登入取得憑證 T → 備份 → 用 T 登出 → 還原到 `ledger_bk_restore` → API 改連還原資料庫 → T 得 200 → 換 `JWT_SECRET` → T 得 401 → 重新登入、新增 1 筆。 |
+| SC-BK11 | 用 `grep` 檢查日誌與說明檔沒有密碼、授權、私鑰；`stat` 看權限；`git grep` 檢查 `ops/` 與文件沒有私有 IP 格式、主機名、email。                                                                                                                                                     |
+| SC-BK12 | `pnpm lint`、`typecheck`、`test`、`format:check`；API e2e 跑 1 次。                                                                                                                                                                                                               |
 
-另外在 WSL2 裝 systemd 單元跑 1 次，確認 `systemctl start` 在執行中不會啟動第 2 次。這是 SC-BK13 第 5 項的預演，正式結果仍以 VM 為準。
+另外用測試設定裝 1 次 systemd 單元，確認 `systemctl start` 在執行中不會啟動第 2 次。SC-BK13 改成正式設定後再驗 1 次。
 
 ## 4. 順序與相依
 
 1. **D**：docs PR 合併。
-2. **T0**：WSL2 環境。依賴 D。
+2. **T0**：VM 上的驗證環境。依賴 D 與部署 spec 的 A、B0 段。
 3. **T1**：`lib.sh`、設定檔範例、每日備份的第 1～8 步。依賴 T0。
 4. **T2**：加密、上傳、讀回、異地保留（第 9～13 步）。依賴 T1。
 5. **T3**：檢查指令、每月演練、systemd 單元。依賴 T1。可以和 T2 交錯做，但都在同一條分支。
 6. **T4**：`backup-restore.md` 與 SC-BK10。依賴 T2、T3。
-7. **T5**：本機全部驗證、PR、合併、文件收尾。依賴 T4。
+7. **T5**：VM 上全部驗證、PR、合併、文件收尾。依賴 T4。
 
 ## 5. 風險與替代做法
 
-| 風險                                                        | 處理                                                                                                                                                |
-| ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| WSL2 沒有 NFS，本機測不到真的掛載。                         | 檔案系統類型可設定，本機只測「類型不符會被擋」。真的 NFS 留到 SC-BK13。                                                                             |
-| `coproc` 保持同一個快照的寫法容易出錯（等不到輸出、卡住）。 | 每段查詢後印 1 個結束標記，讀到標記才往下。整段設逾時。若做不出穩定的版本，替代做法是只在每月演練時記筆數，但這會改到決策 387 (c)，要先回報開發者。 |
-| Debian 的 rclone 版本較舊。                                 | 本機驗證用 Debian 套件。VM 安裝時記下版本；SC-BK13 用真的 Drive 再驗 1 次 `--immutable` 與 `check`。                                                |
-| Windows 的 API 連不到 WSL2 的 PostgreSQL。                  | 先測 `localhost:5442`。連不到時改在 WSL2 裝 Node 跑 API，不改 repo。                                                                                |
-| PGDG 套件庫的 PostgreSQL 18 小版本和 dev 不同。             | 備份與還原只要求同一個大版本，不影響。                                                                                                              |
+| 風險                                                             | 處理                                                                                                                                                |
+| ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `coproc` 保持同一個快照的寫法容易出錯（等不到輸出、卡住）。      | 每段查詢後印 1 個結束標記，讀到標記才往下。整段設逾時。若做不出穩定的版本，替代做法是只在每月演練時記筆數，但這會改到決策 387 (c)，要先回報開發者。 |
+| Debian 的 rclone 版本較舊。                                      | 本機驗證用 Debian 套件。VM 安裝時記下版本；SC-BK13 用真的 Drive 再驗 1 次 `--immutable` 與 `check`。                                                |
+| 測試物誤刪到正式資料或正式備份。                                 | 測試資料庫、角色、目錄都用固定的測試名稱；刪除前列清單給開發者確認。正式資料庫在 C 段之前只有合成資料。                                             |
+| 驗證期間 VM 只有 4 GB 記憶體，同時跑 API、2 個測試資料庫與還原。 | 驗證時停掉正式的 API 服務。記憶體不足時記在 §7，回報開發者是否加記憶體。                                                                            |
+| PGDG 套件庫的 PostgreSQL 18 小版本和 dev 不同。                  | 備份與還原只要求同一個大版本，不影響。                                                                                                              |
 
 不採用的做法：
 
@@ -213,12 +213,12 @@ bash 可直接 `source` 的 `KEY=value` 格式。欄位：
 
 ## 6. 完成條件
 
-- 本機可驗的 SC-BK1～SC-BK12 全部通過，指令與輸出記在 §7。
+- VM 上的 SC-BK1～SC-BK12 全部通過，指令與輸出記在 §7。
 - PR 的 CI 全綠，squash merge。
 - 合併後：
-  - spec 狀態改成「已實作，待上線前驗證（SC-BK13、SC-BK14）」。
+  - spec 狀態改成「已實作，待開始使用前驗證（SC-BK13、SC-BK14）」。
   - 審查報告 R5 標註同樣的狀態。
-  - SC-BK13、SC-BK14 寫進 `backup-restore.md` 的上線檢查清單，由 VM 部署的工作執行。
+  - SC-BK13、SC-BK14 寫進 `backup-restore.md` 的檢查清單。SC-BK14 在部署 spec 的 C 段執行。
   - plan 與 todo 移到 `tasks/archive/`。
 
 ## 7. 執行紀錄

@@ -1,0 +1,35 @@
+# 記帳 VM 部署任務清單
+
+plan：`tasks/r5-vm-deploy-plan.md`；spec：`docs/specs/r5-vm-deploy.md`。repo 的工作由本 worker 在 `review-specs` worktree 做；VM 上要 sudo 的步驟由開發者執行（決策 544）。
+
+- [ ] **D docs PR**：部署 spec、plan、todo，改過的 R5 spec、plan、todo，`docs/README.md`、`docs/handoff.md`、`docs/handoff/review-specs.md`。與 R5 todo 的 D 是同一個 PR。
+      驗收：format:check 綠；CI 全綠、squash merge；主工作區 `git pull` 完成。
+- [ ] **P1 範本與文件**（依賴 D）：plan §1、§2.1～§2.3。
+      驗收：
+  - `ops/deploy/` 有 plan §1 列的 A、B0 範本與 `build-release.sh`；nginx 範本可以留到 VB。
+  - `build-release.sh` 通過 `shellcheck`；CI 結果不是成功時中止（用假的 commit 測 1 次）。
+  - `production.md` 有 A、B0 的安裝步驟、部署新版、切回前一版、人工檢查。
+  - SC-VM15 第 1 項：`git grep` 查不到內網 IP、網段、網域、主機名、帳號名、email。
+  - 只改 `ops/`、`docs/`、`tasks/`；CI 全綠、squash merge。
+- [ ] **VA A 段**（依賴 P1）：plan §2.1。
+      驗收：SC-VM1～SC-VM5 通過，輸出摘要記在 plan §7。
+- [ ] **VB0 B0 段**（依賴 VA）：plan §2.2。
+      驗收：SC-VM6～SC-VM8 通過，輸出摘要記在 plan §7。實際的 systemd 沙箱選項寫回範本。
+- [ ] **R5 備份還原**（依賴 VB0）：`tasks/r5-backup-restore-todo.md` 的 T0～T5。
+      驗收：R5 的 SC-BK1～SC-BK13 通過，記在 R5 plan §7。
+- [ ] **VB B 段**（依賴 R5、開發者租好網域）：plan §2.4、§2.6。
+      驗收：
+  - 開發者選定的 DNS 服務商符合決策 539 (b)、(c)；不符合時先問開發者。
+  - SC-VM9～SC-VM13 通過，輸出摘要記在 plan §7。
+  - nginx 範本與 `production.md` 的 B 章節另開 PR，CI 全綠、squash merge。
+- [ ] **VC C 段**（依賴 VB）：plan §2.5。
+      驗收：
+  - SC-VM14 與 R5 的 SC-BK14 通過；紀錄表有 API 恢復時刻、完整服務恢復時刻、文件修正處。
+  - 文件修正另開 PR 合併。
+  - 開發者已刪掉演練用 VM。
+- [ ] **VS 開始使用與收尾**（依賴 VC）：plan §6。
+      驗收：
+  - SC-VM15 第 2 項：日誌查不到 `JWT_SECRET`、資料庫密碼、DNS token。
+  - SC-VM16：CI 全綠。
+  - SC-VM17：正式資料庫清掉合成資料（刪前列清單給開發者確認），重跑 `prisma migrate deploy`，開發者記第 1 筆真實資料。
+  - plan §6 的文件收尾完成，plan 與 todo 移到 `tasks/archive/`。

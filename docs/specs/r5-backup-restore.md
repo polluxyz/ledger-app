@@ -1,6 +1,6 @@
 # Spec：R5 資料庫備份與還原
 
-> 狀態：**已核可**（開發者 2026-11-25，含 §10 的 4 項）。實作計畫：[`tasks/r5-backup-restore-plan.md`](../../tasks/r5-backup-restore-plan.md)。
+> 狀態：**已核可**（開發者 2026-11-25，含 §10 的 4 項）。2026-12-07 開發者同意改在記帳 VM 上驗證，§0 第 10 條、§5、§6、§8 已照 [`r5-vm-deploy.md`](r5-vm-deploy.md) 決策 541 修改。實作計畫：[`tasks/r5-backup-restore-plan.md`](../../tasks/r5-backup-restore-plan.md)。
 > 上游：[`docs/reports/2026-11-11-project-review.md`](../reports/2026-11-11-project-review.md) §3 R5；[`security-baseline.md`](security-baseline.md) SEC-6、SEC-9。
 > 依據：
 >
@@ -39,7 +39,7 @@
 7. **實作形式**：bash 腳本加 systemd timer（Linux 內建排程），放在 `ops/backup/`。不加 npm 套件，不改 CI。
 8. **既有家用備份**：Proxmox 每天整機備份 VM 到 NAS，NAS 備份區每天拍快照。這 2 層沿用，只當輔助，不取代 `pg_dump`。
 9. **告警**：先不用外部告警服務，改由開發者每 2～3 天人工檢查（決策 392）。
-10. **驗證順序**：VM 建好前，先在本機 WSL2 Debian 用合成資料跑完整流程。VM 建好後，再驗 NFS 掛載、重開機補跑、Google Drive 讀回。
+10. **驗證順序**（2026-12-07 修改）：先照 [`r5-vm-deploy.md`](r5-vm-deploy.md) 建好記帳 VM 的 A、B0 段，再直接在 VM 上用合成資料驗證，不另外在 WSL2 架環境。測試用的資料庫、角色、備份目錄都獨立，測完只刪這些測試物。
 
 ---
 
@@ -56,7 +56,7 @@
 
 ### 範圍外
 
-- 建立記帳 VM、安裝 Node 與 API、對外連線、HTTPS：另立部署 spec。
+- 建立記帳 VM、安裝 Node 與 API、對外連線、HTTPS：見 [`r5-vm-deploy.md`](r5-vm-deploy.md)。
 - 時間點還原（WAL 封存，PostgreSQL 持續記錄每次寫入，可以還原到任一秒）：目前的 RPO 用不到。
 - 有鎖定功能的異地儲存（B2 加 Object Lock 等）：服務對外開放前重新評估（決策 390 (g)）。
 - 外部告警服務：先不做，之後只要在腳本加 1 個通知呼叫（決策 392 (d)）。
@@ -95,12 +95,12 @@
 
 分 2 個階段驗證：
 
-- **本機可驗**：在 WSL2 Debian 用合成資料驗證。異地端先用 rclone 的本機資料夾模擬 Google Drive。這一批是本 spec 的 PR 合併條件。
-- **上線前**：記帳 VM 建好、Google Drive 授權核可後驗證。結果記在 `docs/operations/backup-restore.md` 的紀錄表。
+- **VM 上用合成資料驗**：記帳 VM 的 A、B0 段完成後，在 VM 上用獨立的測試資料庫驗證。`SC-BK5`、`SC-BK6` 用 rclone 的本機資料夾模擬 Google Drive。這一批是本 spec 實作 PR 的合併條件。
+- **開始使用前**：Google Drive 授權核可後驗證 `SC-BK13`；部署 spec 的 C 段驗證 `SC-BK14`。結果記在 `docs/operations/backup-restore.md` 的紀錄表。
 
 每一條「被拒絕」的條件，都要同時確認「沒有產生正式檔、沒有上傳、沒有更新狀態檔」。只看結束碼不算通過。
 
-本機可驗：
+VM 上用合成資料驗：
 
 - **SC-BK1**（完整流程）：對有合成資料的資料庫跑 1 次備份。NAS 目錄出現資料庫檔、角色檔、說明檔、SHA-256。模擬的異地資料夾只有加密檔。本機與異地狀態檔都更新。
 - **SC-BK2**（掛載檢查）：備份目的地不是 NFS 時，腳本回傳非 0，目的地沒有任何新檔。空間不足時同樣處理。
@@ -120,7 +120,7 @@
   1. 還原到暫存資料庫後，migration 名稱與每張表的筆數都與說明檔相同。
   2. 故意改壞說明檔的筆數，演練回報失敗。
   3. 不論成功或失敗，暫存資料庫都被刪掉。
-- **SC-BK10**（還原與換密鑰）：在 WSL2 的空資料庫照決策 393 還原：
+- **SC-BK10**（還原與換密鑰）：在 VM 上的空測試資料庫照決策 393 還原：
   1. `prisma migrate status` 沒有待執行項目，筆數與說明檔相同。
   2. 備份前登入、備份後登出的憑證，換 `JWT_SECRET` 前打 `GET /api/users/me` 會得 200。這一步用來證明換密鑰是必要的。
   3. 換 `JWT_SECRET` 後，同一張憑證得 401。重新登入後可以新增 1 筆交易。
@@ -130,7 +130,7 @@
   3. `ops/backup/` 與文件不含內網 IP、主機名、帳號名、email，用 `git grep` 檢查。
 - **SC-BK12**（回歸）：`pnpm lint`、`typecheck`、`test`、`format:check` 全綠。
 
-上線前：
+開始使用前：
 
 - **SC-BK13**（VM 上的排程）：
   1. `systemctl list-timers` 顯示每天 1 次。
@@ -138,15 +138,16 @@
   3. 真的上傳到 Google Drive，讀回的雜湊與本機相同。
   4. `migrate deploy` 前用 `systemctl start` 跑的手動備份成功。
   5. 備份執行中再執行 1 次 `systemctl start`，不會啟動第 2 次。
-- **SC-BK14**（空機演練）：照決策 394 (b) 做第 1 次空機演練。只用 Google Drive 上的備份、離線私鑰、密碼管理器和文件，在全新環境還原。從取得備份到 API 可用不超過 1 小時；超過時照決策 394 (d) 回報。換 `JWT_SECRET` 後舊憑證得 401。結果寫進紀錄表。
+- **SC-BK14**（空機演練）：照決策 394 (b) 做第 1 次空機演練，與部署 spec 的 `SC-VM14` 一起做。只用 Google Drive 上的備份、離線私鑰、密碼管理器和文件，在全新的空 VM 還原。從取得備份到 API 可用不超過 1 小時；超過時照決策 394 (d) 回報。換 `JWT_SECRET` 後舊憑證得 401。結果寫進紀錄表。
 
 ---
 
 ## 6. 測試策略
 
-- 腳本在 WSL2 Debian 上跑。PostgreSQL 18 從 PGDG 套件庫安裝，用合成資料，不碰 `ledger_dev`。
-- 用 rclone 的本機資料夾模擬 Google Drive，驗 SC-BK1～SC-BK8。真的 Google Drive 只在 SC-BK13 驗，而且要等 §10 第 2 項核可。
-- SC-BK10 要起 API。API 連 WSL2 裡的還原資料庫，不連 `ledger_review_test` 以外的共用資料庫。Prisma 指令只對這個還原資料庫或 `.env.test` 執行。
+- 腳本在記帳 VM 上跑，用部署 spec A 段裝好的 PostgreSQL 18。用合成資料與獨立的測試資料庫、測試角色、測試備份目錄，不碰之後的正式資料庫，也不碰 `ledger_dev`。
+- 用 rclone 的本機資料夾模擬 Google Drive，驗 SC-BK1～SC-BK8。`SC-BK5`、`SC-BK6` 只用模擬資料夾。真的 Google Drive 只在 SC-BK13 驗，而且要等 §10 第 2 項核可。
+- SC-BK10 要起 API。用部署 spec B0 段的發布目錄，另起 1 個連還原測試資料庫的 API 程序，只聽 127.0.0.1。Prisma 指令只對這個還原測試資料庫或 `.env.test` 執行。
+- 測完列出測試資料庫、角色、目錄的清單，開發者確認後只刪這些測試物。
 - 每條 SC 的指令與輸出記在 plan。不另外加測試框架（例如 bats）。理由：加框架要新增相依，也要改 CI。
 - 不跑 Web e2e。API e2e 照常跑，確認沒有回歸。
 
@@ -163,12 +164,12 @@
 ## 8. 部署
 
 1. 本步的 PR 只加腳本與文件，不改 dev 環境。dev 照 [部署手冊](../operations/dev-deployment.md) 繼續用人工 `pg_dump`。
-2. 記帳 VM 建好後（另立 spec），照 `docs/operations/backup-restore.md` 安裝：
+2. 記帳 VM 的 A、B0 段完成後（[`r5-vm-deploy.md`](r5-vm-deploy.md) 決策 530），照 `docs/operations/backup-restore.md` 安裝：
    1. 在 NAS 建記帳專用的 NFS 備份區，只允許記帳 VM 寫入，並設容量上限。
    2. 在 VM 安裝腳本、設定檔、systemd 單元。
    3. 授權 Google Drive，建專用資料夾。
    4. 產生 `age` 金鑰。私鑰存密碼管理器與屋外離線副本；VM 只放公鑰。
-3. 跑 SC-BK13、SC-BK14，通過後才開放使用。
+3. 跑 SC-BK13；SC-BK14 在部署 spec 的 C 段跑。兩條都通過後，開發者才開始用真實資料。
 4. 之後每次 `prisma migrate deploy` 前，先手動跑 1 次備份（決策 386 (e)）。
 5. 回復：停用 timer 即可。腳本不改資料庫內容。
 
