@@ -1,0 +1,431 @@
+# 正式環境（記帳 VM）
+
+這份文件是記帳 VM 的操作手冊：安裝、部署新版、切回前一版、人工檢查、從零重建。規格見 [部署 spec](../specs/r5-vm-deploy.md)，步驟與參數的理由見 [部署 plan](../../tasks/r5-vm-deploy-plan.md)。備份與還原見 R5 的 `backup-restore.md`（R5 實作時新增）。
+
+> 狀態：A、B0 兩段的指令還沒在 VM 上跑過。VA、VB0 驗收時照實際結果修正，修正記在 plan §7。B 段（Web、nginx、HTTPS）等網域租好後另開 PR 補上。
+
+## 0. 總覽
+
+### 預留位置
+
+文件與 `ops/deploy/` 的範本只寫預留位置，例如 `<開發者帳號>`、`<網域>`。實際值只寫在 VM 上，機敏值另存 1 份到密碼管理器（決策 540）。repo 是公開的，不寫內網 IP、網段、主機名、網域、帳號名、email。
+
+### 帳號
+
+| 帳號           | 用途                              | 登入                |
+| -------------- | --------------------------------- | ------------------- |
+| `<開發者帳號>` | 開發者操作 VM，可以 sudo。        | SSH 金鑰            |
+| `ledger`       | 執行 API 的服務帳號。             | 不能登入            |
+| `ledger-build` | 建置帳號，不能 sudo。             | 不能登入            |
+| `postgres`     | PostgreSQL 的管理帳號（套件建）。 | 只用 `sudo -u` 切換 |
+
+### 主機上的路徑
+
+| 路徑                                          | 擁有者與權限            | 用途                                                         |
+| --------------------------------------------- | ----------------------- | ------------------------------------------------------------ |
+| `~/ledger-src`                                | 開發者                  | 開發者 clone 的 repo，用來取範本與建置腳本。                 |
+| `/opt/node-v<版本>`、`/opt/node`              | root                    | Node 官方壓縮檔解開的目錄，`/opt/node` 是指向它的連結。      |
+| `/usr/local/bin/ledger-build-release`         | root，755               | 從 repo 複製來的 `ops/deploy/build-release.sh`。             |
+| `/opt/ledger/releases/<UTC 時間>-<短 commit>` | 建好後 root:ledger，750 | 每次建置 1 個發布目錄。目錄內的 `RELEASE` 檔記建置設定。     |
+| `/opt/ledger/releases`                        | root:ledger-build，1775 | 建置帳號能建新目錄，但刪不掉 root 擁有的目錄（sticky bit）。 |
+| `/opt/ledger/current`                         | root                    | 「目前版本」連結，指向某個發布目錄。                         |
+| `/etc/ledger/api.env`                         | ledger，600             | API 環境設定。                                               |
+| `/etc/ledger/web-build.env`                   | root:ledger-build，640  | Web 建置設定（B 段）。                                       |
+| `/srv/backup/ledger`                          | R5 設定                 | NAS 的 NFS 掛載點。                                          |
+
+### 範本
+
+| 範本                                        | 裝到                                         |
+| ------------------------------------------- | -------------------------------------------- |
+| `ops/deploy/sshd-ledger.conf.example`       | `/etc/ssh/sshd_config.d/00-ledger.conf`      |
+| `ops/deploy/nftables.conf.example`          | `/etc/nftables.conf`                         |
+| `ops/deploy/postgresql-ledger.conf.example` | `/etc/postgresql/18/main/conf.d/ledger.conf` |
+| `ops/deploy/ledger-api.env.example`         | `/etc/ledger/api.env`                        |
+| `ops/deploy/ledger-api.service.example`     | `/etc/systemd/system/ledger-api.service`     |
+| `ops/deploy/web-build.env.example`          | `/etc/ledger/web-build.env`（B 段）          |
+| `ops/deploy/build-release.sh`               | `/usr/local/bin/ledger-build-release`        |
+
+## 1. A 段：建 VM
+
+### 1.1 在 Proxmox 建 VM（決策 531）
+
+1. 機器類型 q35，韌體 UEFI（OVMF），不開 Secure Boot。
+2. 2 vCPU，CPU 類型 `host`。記憶體 4 GB，不開 ballooning。
+3. 磁碟 60 GB thin。控制器用 VirtIO SCSI single，磁碟開 discard 與 iothread。
+4. 選項開 QEMU Guest Agent。
+5. 開機順序排在 TrueNAS 之後，並設 1 段啟動延遲。
+
+### 1.2 安裝 Debian 13
+
+1. 不裝桌面。軟體只選「SSH server」與「standard system utilities」。
+2. 分割用 LVM，另切 2～4 GB swap。
+3. 安裝時建 `<開發者帳號>`，不設 root 密碼，讓這個帳號用 sudo。
+4. 開機後安裝基本工具：
+
+   ```sh
+   sudo apt update && sudo apt full-upgrade
+   sudo apt install git curl ca-certificates xz-utils qemu-guest-agent
+   sudo systemctl enable --now qemu-guest-agent
+   ```
+
+5. clone repo，之後的範本都從這裡取：
+
+   ```sh
+   git clone https://github.com/<擁有者>/<repo>.git ~/ledger-src
+   ```
+
+### 1.3 SSH 只收金鑰（決策 532 (a)）
+
+先從開發者電腦放公鑰，確認能用金鑰登入。下面的設定會關掉密碼登入，金鑰沒放好會被鎖在外面。被鎖時從 Proxmox 主控台登入修正。
+
+1. 在開發者電腦執行 `ssh-copy-id <開發者帳號>@<VM 位址>`。
+2. 在 VM 安裝設定，並把 `AllowUsers` 改成實際帳號：
+
+   ```sh
+   sudo install -o root -g root -m 644 ~/ledger-src/ops/deploy/sshd-ledger.conf.example /etc/ssh/sshd_config.d/00-ledger.conf
+   sudoedit /etc/ssh/sshd_config.d/00-ledger.conf
+   sudo sshd -t
+   sudo sshd -T | grep -Ei 'passwordauth|kbdinteractive|permitroot|allowusers'
+   sudo systemctl reload ssh
+   ```
+
+3. 不關目前的連線，另開 1 個終端機用金鑰登入，確認成功。
+
+### 1.4 防火牆（決策 532 (b)）
+
+```sh
+sudo apt install nftables
+sudo install -o root -g root -m 644 ~/ledger-src/ops/deploy/nftables.conf.example /etc/nftables.conf
+sudoedit /etc/nftables.conf      # 填 ADMIN_HOSTS；WEB_NETS 到 B 段才用
+sudo nft -c -f /etc/nftables.conf
+sudo systemctl enable --now nftables
+sudo nft list ruleset
+```
+
+`nft -c` 沒有輸出才套用。套用後同樣另開終端機確認 SSH 能連。
+
+### 1.5 自動安全更新（決策 532 (c)）
+
+Debian 預設的設定也會裝一般的版本更新。下面的檔案清掉預設清單，只留安全更新，並關掉自動重開機。
+
+```sh
+sudo apt install unattended-upgrades
+sudo tee /etc/apt/apt.conf.d/52ledger-unattended >/dev/null <<'EOF'
+#clear Unattended-Upgrade::Origins-Pattern;
+Unattended-Upgrade::Origins-Pattern {
+  "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
+  "origin=Debian,codename=${distro_codename},label=Debian-Security";
+};
+Unattended-Upgrade::Automatic-Reboot "false";
+EOF
+sudo dpkg-reconfigure -plow unattended-upgrades   # 選 Yes，啟用每日執行
+sudo unattended-upgrade --dry-run --debug 2>&1 | grep -E 'Allowed origins|Automatic-Reboot'
+```
+
+PGDG 套件庫的 PostgreSQL 小版本不在自動更新範圍。開發者在人工檢查時手動更新（§5）。
+
+### 1.6 PostgreSQL 18（決策 533）
+
+1. 加 PGDG 套件庫並安裝。`apt.postgresql.org.sh` 是 PostgreSQL 官方提供的設定腳本，由 `postgresql-common` 套件附帶：
+
+   ```sh
+   sudo apt install postgresql-common
+   sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh
+   sudo apt install postgresql-18
+   ```
+
+2. 裝參數檔，重啟後確認：
+
+   ```sh
+   sudo install -o root -g root -m 644 ~/ledger-src/ops/deploy/postgresql-ledger.conf.example /etc/postgresql/18/main/conf.d/ledger.conf
+   sudo systemctl restart postgresql
+   sudo -u postgres psql -c 'SHOW shared_buffers;' -c 'SHOW listen_addresses;'
+   sudo ss -ltnp | grep 5432
+   ```
+
+3. 確認 `ss` 只顯示本機位址。資料庫在 B0 段建（§2.5），建時指定 `builtin` locale。
+
+### 1.7 NAS 的 NFS 掛載（決策 531 (e)）
+
+`nofail` 讓 NAS 沒開時 VM 照樣開機。`x-systemd.automount` 讓第一次存取目錄時才掛上。
+
+```sh
+sudo apt install nfs-common
+sudo mkdir -p /srv/backup/ledger
+echo '<NAS 位址>:<NAS 匯出路徑>  /srv/backup/ledger  nfs  nofail,x-systemd.automount,x-systemd.mount-timeout=30,_netdev,noatime  0  0' | sudo tee -a /etc/fstab
+sudo systemctl daemon-reload
+sudo systemctl restart remote-fs.target
+ls /srv/backup/ledger
+findmnt -T /srv/backup/ledger
+```
+
+`findmnt` 的 FSTYPE 要是 `nfs` 或 `nfs4`。目錄的擁有者與權限由 R5 安裝時設定。
+
+### 1.8 Proxmox 整機備份
+
+在 Proxmox 的「資料中心 → 備份」確認每日工作包含新 VM。
+
+### 1.9 A 段驗收（SC-VM1～SC-VM5）
+
+| 條件   | 指令或做法                                                                                                                                                       |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| SC-VM1 | Proxmox 上 `qm config <vmid>`、`qm agent <vmid> ping`。VM 內 `swapon --show`。                                                                                   |
+| SC-VM2 | 用密碼與 root 各登入 1 次，都被拒絕。從其他區網裝置連 22 埠，連不上。`sudo nft list ruleset`。`apt-config dump \| grep -E 'Origins-Pattern\|Automatic-Reboot'`。 |
+| SC-VM3 | `sudo -u postgres psql -c 'SELECT version();'`。`sudo ss -ltnp \| grep 5432`。locale 在 §2.5 建庫後驗。                                                          |
+| SC-VM4 | `findmnt -T /srv/backup/ledger`。關 NAS 後重開 VM，確認 SSH 能登入。NAS 開回後 `ls /srv/backup/ledger`。                                                         |
+| SC-VM5 | 隔天看 Proxmox 備份紀錄有這台 VM。                                                                                                                               |
+
+## 2. B0 段：只聽本機的 API
+
+### 2.1 帳號與目錄
+
+```sh
+sudo useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin ledger
+sudo useradd --system --create-home --home-dir /var/lib/ledger-build --shell /usr/sbin/nologin ledger-build
+sudo install -d -o root -g root -m 755 /opt/ledger /etc/ledger
+sudo install -d -o root -g ledger-build -m 1775 /opt/ledger/releases
+```
+
+`ledger-build` 的家目錄放 pnpm 的套件快取與 corepack（Node 附帶的套件管理器啟動工具）下載的 pnpm。
+
+### 2.2 Node 與 pnpm（決策 534 (g)）
+
+1. 版本照 repo 的 `.node-version`。下載官方壓縮檔，比對 SHA-256 後解開：
+
+   ```sh
+   NODE_VERSION="$(cat ~/ledger-src/.node-version)"
+   cd "$(mktemp -d)"
+   curl -fsSLO "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"
+   curl -fsSLO "https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt"
+   grep " node-v${NODE_VERSION}-linux-x64.tar.xz\$" SHASUMS256.txt | sha256sum -c -
+   sudo mkdir "/opt/node-v${NODE_VERSION}"
+   sudo tar -xJf "node-v${NODE_VERSION}-linux-x64.tar.xz" -C "/opt/node-v${NODE_VERSION}" --strip-components=1 --no-same-owner
+   sudo ln -sfn "/opt/node-v${NODE_VERSION}" /opt/node
+   /opt/node/bin/node --version
+   ```
+
+2. 用 corepack 建 `pnpm` 指令。實際的 pnpm 版本由 repo 的 `packageManager` 決定，corepack 第一次執行時下載：
+
+   ```sh
+   sudo /opt/node/bin/corepack enable --install-directory /opt/node/bin pnpm
+   ```
+
+### 2.3 建置
+
+1. 安裝建置腳本。腳本改版時，先在 `~/ledger-src` 執行 `git pull`，看過差異再重裝：
+
+   ```sh
+   sudo install -o root -g root -m 755 ~/ledger-src/ops/deploy/build-release.sh /usr/local/bin/ledger-build-release
+   ```
+
+2. 取 `main` 最新的完整 commit，確認 GitHub 上這個 commit 的 CI 已跑完：
+
+   ```sh
+   git -C ~/ledger-src pull --ff-only
+   COMMIT="$(git -C ~/ledger-src rev-parse origin/main)"
+   ```
+
+3. 用建置帳號建置。B0 段不加 `--web`，B 段起一律加：
+
+   ```sh
+   sudo -u ledger-build -H env PATH=/opt/node/bin:/usr/bin:/bin LEDGER_REPO=<擁有者>/<repo> /usr/local/bin/ledger-build-release "$COMMIT"
+   ```
+
+   腳本依序做下面的事，任一步失敗就中止，並刪掉做到一半的目錄：
+   - 查 GitHub 上這個 commit 的檢查結果。全部完成、沒有失敗，而且「Lint, typecheck, test, build」成功，才繼續。
+   - clone 到新的發布目錄，確認 commit 在 `main` 上。
+   - 確認 Node 與 pnpm 版本和 repo 指定的一致。
+   - 照決策 534 (c) 的順序建置，建置時不設 `NODE_ENV`。
+   - 確認 `git status --porcelain` 是空的，再寫 `RELEASE` 檔。
+
+4. 把發布目錄改成 root 擁有，服務帳號只能讀：
+
+   ```sh
+   REL=/opt/ledger/releases/<腳本印出的目錄名>
+   sudo chown -R root:ledger "$REL"
+   sudo chmod -R u=rwX,g=rX,o= "$REL"
+   cat "$REL/RELEASE"
+   ```
+
+### 2.4 API 環境設定（決策 536）
+
+1. 建空檔並設好權限，再照 `ops/deploy/ledger-api.env.example` 填值：
+
+   ```sh
+   sudo install -o ledger -g ledger -m 600 /dev/null /etc/ledger/api.env
+   sudoedit /etc/ledger/api.env
+   ```
+
+2. `JWT_SECRET` 用 `openssl rand -base64 48` 產生，存進密碼管理器。
+3. 值不加引號、不含空白與 `$`。systemd 與 §2.5 的 `bash` 都要讀這個檔，兩邊解析引號的方式不同。
+
+### 2.5 資料庫（決策 533）
+
+1. 建角色與資料庫。密碼用 `openssl rand -hex 24` 產生，只有英數字，寫進 `DATABASE_URL` 不用編碼：
+
+   ```sh
+   sudo -u postgres createuser --pwprompt ledger
+   sudo -u postgres createdb --owner=ledger --template=template0 --encoding=UTF8 --locale-provider=builtin --locale=C.UTF-8 ledger
+   sudo -u postgres psql -c "SELECT datname, datlocprovider, datlocale, datcollate, datctype FROM pg_database WHERE datname = 'ledger';"
+   ```
+
+2. 把角色與密碼填進 `/etc/ledger/api.env` 的 `DATABASE_URL`，資料庫名填 `ledger`。
+3. 用發布目錄的 Prisma 建表。指令從 `api.env` 讀 `DATABASE_URL`，不把連線字串打在指令列：
+
+   ```sh
+   sudo -u ledger env PATH=/opt/node/bin:/usr/bin:/bin bash -c 'set -a && . /etc/ledger/api.env && set +a && cd "$1" && node_modules/.bin/prisma migrate deploy && node_modules/.bin/prisma migrate status' _ "$REL/apps/api"
+   ```
+
+### 2.6 systemd 服務（決策 535）
+
+```sh
+sudo install -o root -g root -m 644 ~/ledger-src/ops/deploy/ledger-api.service.example /etc/systemd/system/ledger-api.service
+sudo ln -s "$REL" /opt/ledger/current.new && sudo mv -T /opt/ledger/current.new /opt/ledger/current
+sudo systemctl daemon-reload
+sudo systemctl enable --now ledger-api
+systemctl status ledger-api --no-pager
+```
+
+API 起不來時看 `journalctl -u ledger-api -n 50 --no-pager`。原因是沙箱選項時，一次拿掉 1 個選項重試，拿掉的選項記在 plan §7。
+
+### 2.7 B0 段驗收（SC-VM6～SC-VM8）
+
+```sh
+systemctl is-active ledger-api
+sudo ss -ltnp | grep 3000                         # 只有 127.0.0.1:3000
+PID="$(systemctl show -p MainPID --value ledger-api)"
+sudo readlink -f "/proc/$PID/cwd"                 # 指向「目前版本」連結的發布目錄
+sudo kill -9 "$PID"; sleep 8; systemctl is-active ledger-api
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/docs        # 404
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/docs-json   # 404
+sudo stat -c '%U %a %n' /etc/ledger/api.env      # ledger 600
+```
+
+- SC-VM6 要用 2 個不同的 commit 各建 1 次，再照 §3.3 切到前 1 版、切回來。
+- SC-VM7 第 5 項與 SC-VM8 的註冊、登入、新增交易，用合成資料以 `curl` 呼叫 `/api/auth/register`、`/api/auth/login` 等端點。完整指令在 VB0 驗收時提供，結果記在 plan §7。
+
+## 3. 部署新版
+
+先看 §4：`.node-version` 改了時要先裝新 Node。
+
+### 3.1 判斷有沒有 migration
+
+照 §2.3 建好新的發布目錄 `$REL` 後，用新版的 Prisma 查正式資料庫：
+
+```sh
+sudo -u ledger env PATH=/opt/node/bin:/usr/bin:/bin bash -c 'set -a && . /etc/ledger/api.env && set +a && cd "$1" && node_modules/.bin/prisma migrate status' _ "$REL/apps/api"
+```
+
+- 顯示 `Database schema is up to date`：沒有 migration，照 §3.2。
+- 列出待執行的 migration：照 §3.3。
+
+### 3.2 沒有 migration
+
+```sh
+PREV="$(readlink -f /opt/ledger/current)"
+sudo ln -s "$REL" /opt/ledger/current.new && sudo mv -T /opt/ledger/current.new /opt/ledger/current
+sudo systemctl restart ledger-api
+systemctl is-active ledger-api
+```
+
+驗證失敗時，照 §3.4 切回 `$PREV`。
+
+### 3.3 有 migration（決策 534 (h)）
+
+migration 改了資料庫結構，舊版不一定能用新結構。所以這種版本不能切回前一版，失敗時要照 R5 還原。
+
+1. 停 API，停止寫入：`sudo systemctl stop ledger-api`。
+2. 手動備份，確認成功：
+
+   ```sh
+   sudo systemctl start ledger-backup.service
+   systemctl show -p Result --value ledger-backup.service   # 要是 success
+   ```
+
+3. 用新版跑 migration：
+
+   ```sh
+   sudo -u ledger env PATH=/opt/node/bin:/usr/bin:/bin bash -c 'set -a && . /etc/ledger/api.env && set +a && cd "$1" && node_modules/.bin/prisma migrate deploy' _ "$REL/apps/api"
+   ```
+
+4. 切換連結：`sudo ln -s "$REL" /opt/ledger/current.new && sudo mv -T /opt/ledger/current.new /opt/ledger/current`。
+5. 啟動 API 並驗證：`sudo systemctl start ledger-api`，再跑 §2.7 的檢查。
+
+任一步失敗：API 保持停止。照 R5 的還原文件還原後，連結切回前一版，才啟動 API。
+
+`ledger-backup.service` 在 R5 安裝。R5 裝好前沒有 migration 的部署需求，因為正式資料庫只有合成資料。
+
+### 3.4 切回前一版（只限沒有 migration 的版本）
+
+```sh
+ls -1 /opt/ledger/releases
+cat /opt/ledger/releases/<前一版目錄>/RELEASE
+sudo ln -s /opt/ledger/releases/<前一版目錄> /opt/ledger/current.new && sudo mv -T /opt/ledger/current.new /opt/ledger/current
+sudo systemctl restart ledger-api
+```
+
+`RELEASE` 的 `node` 和目前的 `/opt/node` 不同時，先照 §4 把 `/opt/node` 切回那個版本。
+
+### 3.5 清掉舊版
+
+至少保留目前版本與前 1 版（決策 534 (f)）。刪之前確認不是目前版本：
+
+```sh
+readlink -f /opt/ledger/current
+ls -1 /opt/ledger/releases
+sudo rm -rf /opt/ledger/releases/<要刪的目錄>
+```
+
+## 4. Node 與 pnpm 升級
+
+- **Node**：`.node-version` 改了時，建置腳本會中止並提示版本不同。
+  1. 照 §2.2 第 1 步裝新版到 `/opt/node-v<新版本>`，先不改 `/opt/node` 連結。
+  2. 建置時把 `PATH` 換成新版：`env PATH=/opt/node-v<新版本>/bin:/usr/bin:/bin`。
+  3. 切換發布目錄時，同時切 `/opt/node`：`sudo ln -sfn /opt/node-v<新版本> /opt/node`，再重啟 API。
+  4. 舊版 Node 保留到前一版發布目錄刪掉為止，切回前一版時要用。
+- **pnpm**：corepack 照 `packageManager` 自動下載對的版本，不用手動升級。建置輸出的 `RELEASE` 檔記有實際版本。
+
+## 5. 人工檢查（決策 543）
+
+開發者每 2～3 天檢查 1 次：
+
+```sh
+systemctl is-active ledger-api
+systemctl --failed --no-pager
+journalctl -u ledger-api --since '3 days ago' -p warning --no-pager
+test -f /run/reboot-required && cat /run/reboot-required.pkgs
+apt list --upgradable 2>/dev/null
+df -h / /srv/backup/ledger
+```
+
+- 有待重開機的更新：找方便的時間 `sudo reboot`，開機後確認 API 正常。
+- 有 PostgreSQL 小版本更新：`sudo apt upgrade`，再確認 API 正常。大版本升級另外處理（R5 決策 394 (b)）。
+- 備份狀態照 R5 的 `backup-restore.md` 檢查。
+- B 段起加查憑證到期日：`sudo certbot certificates`。
+
+## 6. B 段：Web、nginx、HTTPS
+
+網域租好後，另開 PR 補上這一章與 `ops/deploy/nginx-ledger.conf.example`。內容照 plan §2.4。
+
+## 7. 從零重建
+
+C 段用這一章驗證文件（決策 542）。照下面的順序，只看這份文件與 R5 的還原文件：
+
+1. §1 A 段，§2 B0 段，§6 B 段。
+2. 照 R5 的 `backup-restore.md` 從 Google Drive 的備份還原。
+3. 驗收 SC-VM1～SC-VM13，與 R5 的 SC-BK14。
+
+演練用 VM 要和正式環境隔開（決策 542 (e)～(g)）：
+
+- 不掛正式的 NAS 備份區，不啟用備份排程，不加入 Proxmox 整機備份排程。
+- 不授權 Google Drive。開發者在自己的電腦下載、解密備份，再複製到演練用 VM。私鑰不留在演練用 VM。
+- 不用正式 VM 的 IP 與 DDNS 名稱。不改家中 DNS，演練用電腦改 hosts 檔。
+- certbot 加 `--staging`。
+- 演練完先撤銷演練用的暫時授權，再刪掉演練用 VM。
+
+文件缺步驟或寫錯時，先修文件再繼續。修正用 docs PR，也套回正式 VM。
+
+## 8. 演練紀錄
+
+| 日期 | 類型 | 發布 commit | API 恢復時刻 | 完整服務恢復時刻 | 文件修正 | 結果 |
+| ---- | ---- | ----------- | ------------ | ---------------- | -------- | ---- |

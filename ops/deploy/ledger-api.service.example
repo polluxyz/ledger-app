@@ -1,0 +1,55 @@
+# 記帳 API 的 systemd 服務範本（部署 spec 決策 535）。
+# 安裝位置：/etc/systemd/system/ledger-api.service
+# 安裝步驟見 docs/operations/production.md 的 B0 段。
+#
+# 沙箱選項照 plan §5 一次加 1 個確認 API 能啟動。
+# 起不來的選項記在 plan §7 並從這裡拿掉。
+# 不加 MemoryDenyWriteExecute：Node 的 JIT 需要可寫又可執行的記憶體。
+
+[Unit]
+Description=Ledger API
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=simple
+User=ledger
+Group=ledger
+# 「目前版本」連結。切換版本只改連結，再重啟服務。
+WorkingDirectory=/opt/ledger/current/apps/api
+# 權限 600，擁有者是服務帳號。內容見 ledger-api.env.example。
+EnvironmentFile=/etc/ledger/api.env
+ExecStart=/opt/node/bin/node dist/main.js
+Restart=on-failure
+RestartSec=5
+# API 有 enableShutdownHooks，收到 SIGTERM 會先關資料庫連線。
+TimeoutStopSec=30
+
+# ---- 沙箱 ----
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+LockPersonality=true
+RemoveIPC=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
