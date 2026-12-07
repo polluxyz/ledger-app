@@ -1,0 +1,28 @@
+# 記帳 VM 的 PostgreSQL 18 參數（部署 spec 決策 533 (b)，數值與理由見 plan §2.3）。
+# 安裝位置：/etc/postgresql/18/main/conf.d/ledger.conf。不改主設定檔。
+# 依 4 GB 記憶體、API 與 PostgreSQL 同機調整。
+# 改完執行 systemctl restart postgresql，再用 SHOW <參數>; 確認。
+
+# 只聽本機（決策 533 (a)）。
+listen_addresses = 'localhost'
+
+# Prisma 連線池加 R5 腳本與人工連線，用不到預設的 100。
+max_connections = 40
+
+# 約記憶體的 1/8，留空間給 API、建置與每月還原演練。
+shared_buffers = 512MB
+effective_cache_size = 2GB
+
+work_mem = 4MB
+maintenance_work_mem = 256MB
+autovacuum_work_mem = 64MB
+
+wal_compression = on
+
+# 磁碟是 SSD 時用 1.1。Proxmox 儲存不是 SSD 時改回預設 4。
+random_page_cost = 1.1
+
+# 超過 1 秒的查詢寫進日誌，方便人工檢查。
+log_min_duration_statement = 1000
+# 慢查詢日誌不記參數值，避免記帳資料與密碼雜湊進日誌。
+log_parameter_max_length = 0

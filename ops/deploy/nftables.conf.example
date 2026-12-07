@@ -1,0 +1,44 @@
+#!/usr/sbin/nft -f
+# 記帳 VM 的防火牆範本（部署 spec 決策 532 (b)）。
+# 安裝位置：/etc/nftables.conf
+#
+# 預設拒絕連入。SSH 只放行開發者電腦。
+# 443 與 80 只放行家中區網與 WireGuard 網段，B 段才取消註解。
+# 實際位址只寫在 VM 上，repo 只放預留位置（決策 532 (e)）。
+#
+# 套用前先檢查語法：nft -c -f /etc/nftables.conf
+# 套用：systemctl enable --now nftables
+# 設錯被鎖在 SSH 外時，從 Proxmox 主控台登入修正。
+
+flush ruleset
+
+# 開發者電腦的位址，可以填多個，例如 { <位址 1>, <位址 2> }。
+define ADMIN_HOSTS = { <開發者電腦的位址> }
+# 家中區網與 WireGuard 網段（B 段才用）。
+define WEB_NETS = { <家中區網網段>, <WireGuard 網段> }
+
+table inet filter {
+  chain input {
+    type filter hook input priority filter; policy drop;
+
+    ct state established,related accept
+    ct state invalid drop
+    iifname "lo" accept
+
+    meta l4proto icmp accept
+    meta l4proto ipv6-icmp accept
+
+    ip saddr $ADMIN_HOSTS tcp dport 22 accept
+
+    # B 段：取消下一行的註解。80 只用來導向 https（決策 537 (f)）。
+    # ip saddr $WEB_NETS tcp dport { 80, 443 } accept
+  }
+
+  chain forward {
+    type filter hook forward priority filter; policy drop;
+  }
+
+  chain output {
+    type filter hook output priority filter; policy accept;
+  }
+}

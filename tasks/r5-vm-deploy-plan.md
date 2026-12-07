@@ -150,14 +150,14 @@ DigitalOcean、OVH、Gandi 的外掛不在 Debian 13。
 | ------------------- | -------------------------------------------------------------- | ------------------------ | ------------------------------------------------------------------------------- |
 | 1. deSEC 代管 DNS   | 符合：token 可限定子網域名稱與紀錄類型。                       | DNS 代管免費，網域另付。 | 也提供 dynDNS 更新，可當 WireGuard 端點。UniFi 能不能直接更新 deSEC，還沒驗證。 |
 | 2. Route 53         | 符合：IAM 政策可限定紀錄名稱與類型。                           | 每個區域每月收費。       | 要開 AWS 帳號。                                                                 |
-| 3. Cloudflare       | 不符合：token 最小只能限定到整個區域，同區域的所有紀錄都能改。 | DNS 代管免費。           | 選這個要改決策 539 (b)，屬 Ask first。                                          |
+| 3. Cloudflare       | 不符合：token 最小只能限定到整個區域，同區域的所有紀錄都能改。 | DNS 代管免費。           | 開發者 2026-12-07 核可：另開專用 zone，用 CNAME 指過去。                        |
 | 4. Google Cloud DNS | 未查證：能不能限定到單筆紀錄。                                 | 每個區域每月收費。       | 要建 GCP 資源，另外核可。                                                       |
 
 `infomaniak` 的 token 權限範圍還沒查證，`rfc2136` 要自架 DNS，`standalone` 要開連入的埠，這 3 個不列入比較。
 
 補充：
 
-- 選 Cloudflare 時，Codex 建議另開 1 個只放驗證紀錄的 zone，用 CNAME 把 `_acme-challenge` 指過去，token 只給那個 zone。Gemini 認為網域只給記帳用時，單一 zone 的 token 就可以。由開發者在 spec §10 第 5 項決定。
+- 選 Cloudflare 時，Codex 建議另開 1 個只放驗證紀錄的 zone，用 CNAME 把 `_acme-challenge` 指過去，token 只給那個 zone。Gemini 認為網域只給記帳用時，單一 zone 的 token 就可以。開發者 2026-12-07 選 Codex 的做法（決策 539 (i)）。
 - 憑證會公開記在 CT log。網域與子網域名稱不用真名、專案名（決策 539 (g)）。
 
 ### 2.7 WireGuard 端點的 DDNS
@@ -223,3 +223,5 @@ A、B0 執行中發現文件錯誤時，直接在 P1 之後補 docs PR，不等�
 ## 7. 執行紀錄
 
 （各段完成時填寫。只寫結果與遮蔽後的輸出。）
+
+- 2026-12-07 P1：新增 `ops/deploy/` 的 6 個範本與 `build-release.sh`，以及 `production.md` 的 A、B0、部署、切回、人工檢查、升級、重建章節。nginx 範本照 §4 延到 VB。`build-release.sh` 在開發者電腦（Git Bash）測過：假 commit、CI 失敗、不在 main、空的與相對的 `VITE_API_BASE_URL`、短 SHA 都中止；main 上的 commit 完整建置成功。shellcheck 0.12.0 沒有警告。VM 上的指令待 VA、VB0 驗證。

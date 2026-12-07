@@ -1,0 +1,18 @@
+# 記帳 VM 的 SSH 設定（部署 spec 決策 532 (a)）。
+# 安裝位置：/etc/ssh/sshd_config.d/00-ledger.conf
+#
+# 檔名用 00 開頭：sshd 對同一個選項只採用第 1 次出現的值。
+# Debian 的雲端映像可能有 50-cloud-init.conf 開啟密碼登入，排在後面就不會蓋過這裡。
+#
+# 套用前先確認開發者帳號能用金鑰登入，並保留 Proxmox 主控台。
+# 檢查：sshd -t 沒有輸出；sshd -T | grep -Ei 'passwordauth|kbdinteractive|permitroot|allowusers'
+# 確認後：systemctl reload ssh
+
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+PubkeyAuthentication yes
+PermitEmptyPasswords no
+X11Forwarding no
+# 只允許開發者的登入帳號。服務帳號與建置帳號不從 SSH 登入。
+AllowUsers <開發者帳號>
