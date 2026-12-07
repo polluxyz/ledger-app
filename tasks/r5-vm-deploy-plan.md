@@ -25,18 +25,20 @@ spec：`docs/specs/r5-vm-deploy.md`（決策 529～546、SC-VM1～SC-VM17）。�
 | `ops/deploy/nftables.conf.example`          | 防火牆範本（決策 532 (b)）。網段用預留位置。                                            |
 | `ops/deploy/sshd-ledger.conf.example`       | 放進 `/etc/ssh/sshd_config.d/` 的 SSH 設定（決策 532 (a)）。                            |
 | `ops/deploy/postgresql-ledger.conf.example` | PostgreSQL 參數（決策 533 (b)），數值見 §2.3。                                          |
-| `ops/deploy/build-release.sh`               | 在 VM 上建置指定 commit 到新的發布目錄（決策 534 (c)～(e)）。只用 bash 與 repo 的指令。 |
+| `ops/deploy/build-release.sh`               | 在 VM 上建置指定 commit 到新的發布目錄（決策 534 (c)～(g)）。只用 bash 與 repo 的指令。 |
+| `ops/deploy/web-build.env.example`          | Web 建置設定範本，只有 `VITE_API_BASE_URL` 的預留位置（決策 536 (d)）。B 段才用。       |
 | `docs/operations/production.md`             | 安裝、部署新版、切回前一版、人工檢查、從零重建、演練紀錄表（決策 545 (c)）。            |
 
 ### 主機上的路徑
 
-| 路徑                            | 用途                                                 |
-| ------------------------------- | ---------------------------------------------------- |
-| `/opt/ledger/releases/<commit>` | 每個 commit 1 個發布目錄。建好後改成服務帳號唯讀。   |
-| `/opt/ledger/current`           | 「目前版本」連結，指向某個發布目錄。                 |
-| `/etc/ledger/api.env`           | API 環境設定，權限 600。                             |
-| `/etc/ledger/certbot-dns.ini`   | DNS API token，權限 600（B 段）。                    |
-| `/srv/backup/ledger`            | NAS 的 NFS 掛載點，R5 使用（R5 plan 的主機路徑表）。 |
+| 路徑                                          | 用途                                                                                                      |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `/opt/ledger/releases/<UTC 時間>-<短 commit>` | 每次建置 1 個發布目錄。建好後擁有者改成 root，服務帳號只能讀。目錄內的 `RELEASE` 檔記 commit 與建置設定。 |
+| `/opt/ledger/current`                         | 「目前版本」連結，指向某個發布目錄。                                                                      |
+| `/etc/ledger/api.env`                         | API 環境設定，權限 600。                                                                                  |
+| `/etc/ledger/certbot-dns.ini`                 | DNS API token，權限 600（B 段）。                                                                         |
+| `/etc/ledger/web-build.env`                   | Web 建置設定（B 段）。`VITE_API_BASE_URL` 不可為空，空值時建置中止。                                      |
+| `/srv/backup/ledger`                          | NAS 的 NFS 掛載點，R5 使用（R5 plan 的主機路徑表）。                                                      |
 
 ## 2. 元件
 
@@ -53,17 +55,23 @@ spec：`docs/specs/r5-vm-deploy.md`（決策 529～546、SC-VM1～SC-VM17）。�
 
 ### 2.2 B0 段：只聽本機的 API
 
-1. 建服務帳號 `ledger`，不能登入（shell 設成 `nologin`）。
-2. 下載 Node 官方壓縮檔，比對 SHA-256，解到 `/opt/node`。版本符合 `package.json` 的 `engines`。用 corepack 或官方方式裝 `packageManager` 指定的 pnpm 版本。
-3. 跑 `build-release.sh <commit>`：
+1. 建服務帳號 `ledger`，不能登入（shell 設成 `nologin`）。另建建置帳號 `ledger-build`，不能 sudo，只能寫 `/opt/ledger/releases/` 下正在建置的目錄。
+2. 下載 Node 官方壓縮檔，比對 SHA-256，解到 `/opt/node`。版本照 `.node-version`（目前 24.22.1）。用 corepack 或官方方式裝 `packageManager` 指定的 pnpm 版本。
+3. 以 `ledger-build` 跑 `build-release.sh <commit> [--web]`：
    1. 確認 commit 在 `main` 上，而且 GitHub 上這個 commit 的 CI 結果是成功。腳本用公開 API 查，查不到或不是成功就中止。
-   2. 在 `/opt/ledger/releases/<commit>` clone 並 checkout。
-   3. 照決策 534 (c) 的順序建置。
+   2. 在新的發布目錄 clone 並 checkout。
+   3. 照決策 534 (c) 的順序建置。B0 段不加 `--web`，只建 API。B 段起一律加 `--web`，從 `/etc/ledger/web-build.env` 讀設定。建置時不設 `NODE_ENV`。
    4. 確認 `git status --porcelain` 是空的，代表 lockfile 沒被改。
-   5. 把整個目錄改成 root 擁有、服務帳號只能讀。
-4. 寫 `/etc/ledger/api.env`：照決策 536，`DATABASE_URL` 指本機資料庫。`VITE_API_BASE_URL` 在 B 段才需要。
-5. 建資料庫角色與資料庫，跑 `prisma migrate deploy`。
-6. 照範本裝 systemd 服務，啟動後跑 SC-VM6～SC-VM8。
+   5. 寫 `RELEASE` 檔：commit、建置時間、Node 與 pnpm 版本、`VITE_API_BASE_URL`。
+4. 開發者用 sudo 把整個目錄改成 root 擁有、服務帳號只能讀。
+5. 寫 `/etc/ledger/api.env`：照決策 536，`DATABASE_URL` 指本機資料庫，`CORS_ORIGIN` 先填 https 的預留網址。
+6. 建資料庫角色與資料庫，明確帶 `DATABASE_URL` 跑 `prisma migrate deploy`。
+7. 照範本裝 systemd 服務，啟動後跑 SC-VM6～SC-VM8。SC-VM6 要建 2 個不同的 commit。
+
+部署新版的步驟（寫進 `production.md`）：
+
+- 沒有 migration：建新發布目錄 → 切換連結 → 重啟 API → 驗證。失敗時切回前一版。
+- 有 migration：停 API → `systemctl start ledger-backup.service` 並確認成功 → `prisma migrate deploy` → 切換連結 → 啟動 API → 驗證。任一步失敗時，API 保持停止，照 R5 還原後才啟動（決策 534 (h)）。
 
 ### 2.3 PostgreSQL 參數（建議值，隨 plan 核可）
 
@@ -73,15 +81,19 @@ spec：`docs/specs/r5-vm-deploy.md`（決策 529～546、SC-VM1～SC-VM17）。�
 | ---------------------------- | ----------- | ----------------------------------------------------- |
 | `listen_addresses`           | `localhost` | 只聽本機（決策 533 (a)）。                            |
 | `max_connections`            | `40`        | Prisma 連線池加 R5 腳本與人工連線，用不到預設的 100。 |
-| `shared_buffers`             | `768MB`     | 約記憶體的 1/5，留空間給 API、建置與每月演練。        |
+| `shared_buffers`             | `512MB`     | 約記憶體的 1/8，留空間給 API、建置與每月演練。        |
 | `effective_cache_size`       | `2GB`       | 告訴查詢規劃器作業系統大約能快取多少。                |
-| `work_mem`                   | `8MB`       | 資料量小，查詢不複雜。                                |
+| `work_mem`                   | `4MB`       | 資料量小，查詢不複雜。                                |
 | `maintenance_work_mem`       | `256MB`     | 讓還原時建索引快一點。                                |
+| `autovacuum_work_mem`        | `64MB`      | 不跟著 `maintenance_work_mem` 用到 256MB。            |
 | `wal_compression`            | `on`        | 減少寫入量。                                          |
 | `random_page_cost`           | `1.1`       | 磁碟是 SSD 時用。Proxmox 儲存不是 SSD 時改回預設 4。  |
 | `log_min_duration_statement` | `1000`      | 超過 1 秒的查詢寫進日誌，方便人工檢查。               |
+| `log_parameter_max_length`   | `0`         | 慢查詢日誌不記參數值，避免記帳資料與密碼雜湊進日誌。  |
 
-實際值記在 `production.md`。
+設定檔放在 `/etc/postgresql/18/main/conf.d/`，不改主設定檔。實際值記在 `production.md`。
+
+2 位 advisor 的差異：`shared_buffers` Codex 認為 768MB 可以，Gemini 建議 512MB；`maintenance_work_mem` Codex 認為 256MB 可以，Gemini 建議 128MB。我選 `shared_buffers` 512MB，因為 VM 還要在本機建置與跑每月演練；`maintenance_work_mem` 只在建索引與還原時用，維持 256MB。
 
 ### 2.4 B 段：Web、nginx、HTTPS（網域租好後）
 
@@ -89,23 +101,30 @@ spec：`docs/specs/r5-vm-deploy.md`（決策 529～546、SC-VM1～SC-VM17）。�
 2. 裝 `nginx`、`certbot`、對應的 DNS 外掛（§2.6）。
 3. 照範本寫站台設定：
    - 靜態檔根目錄指向 `/opt/ledger/current/apps/web/dist`。
-   - `location /api/` 轉給 `127.0.0.1:<API 埠>`，`proxy_set_header X-Forwarded-For $remote_addr`，`proxy_read_timeout 90s`。
-   - `location = /docs` 與 `location /docs/` 回 404。
+   - `location /api` 轉給 `proxy_pass http://127.0.0.1:<API 埠>;`，網址結尾不加 `/`，保留 `/api` 前綴。`/api` 與 `/api/` 都進這個 location，不會落到 SPA。
+   - `proxy_set_header X-Forwarded-For $remote_addr`，`proxy_read_timeout 90s`。
+   - `location ^~ /docs` 回 404，涵蓋 `/docs`、`/docs/`、`/docs-json`、`/docs-yaml`。
    - 其他路徑 `try_files $uri /index.html`。
    - 加 `frame-ancestors 'none'` 與 `X-Frame-Options: DENY`。
    - port 80 一律回 301 導向 https。
-4. 用 `certbot certonly --dns-<服務商>` 取憑證，確認 `certbot.timer` 啟用。
-5. nftables 放行 443 與 80，只限家中區網與 WireGuard 網段。
+4. 用 `certbot certonly --dns-<服務商> --deploy-hook "systemctl reload nginx"` 取憑證，確認 `certbot.timer` 啟用。DDNS 與憑證驗證各用 1 個 token（決策 539 (h)）。
+   - `certbot renew --dry-run` 預設不跑 deploy hook。VM 上的 certbot 支援 `--run-deploy-hooks` 時加上，驗證 hook 真的會執行；不支援時改查續期設定檔有記下 hook。這個選項的版本支援還沒查證。
+5. nftables 放行 443 與 80，只限家中區網與 WireGuard 網段。實際網段記在 §7 的遮蔽紀錄，由開發者確認只有信任的裝置（SC-VM9 第 4 項）。
 6. 家中 DNS 把網域指到 VM。
 7. 跑 SC-VM9～SC-VM13。
 
 ### 2.5 C 段：空機重建
 
 1. 開發者照 `production.md` 開 1 台新 VM，從 A 段做起，只看文件。
-2. 用 R5 還原文件，從 Google Drive 的備份還原（R5 的 SC-BK14）。
-3. 分開記 2 個時刻：API 恢復可用、完整服務恢復可用。
-4. 文件缺步驟時先修文件。修正用另一個 docs PR。
-5. 演練完，開發者刪掉演練用 VM（決策 542 (e)）。
+2. 隔開正式環境（決策 542 (e)）：
+   - 不掛正式的 NAS 備份區，不啟用備份排程，不加入 Proxmox 整機備份排程。
+   - 演練用 VM 不授權 Google Drive，不會寫入正式資料夾。
+   - 不用正式 VM 的 IP 與 DDNS 名稱。不改家中 DNS，演練用電腦改 hosts 檔。
+   - certbot 加 `--staging`，用 Let's Encrypt 的測試環境。
+3. 用 R5 還原文件，從 Google Drive 的備份還原（R5 的 SC-BK14）。開發者用自己的電腦從 Drive 下載備份，在離線環境用私鑰解密，再把解好的備份複製到演練用 VM。
+4. 分開記 2 個時刻：API 恢復可用、完整服務恢復可用。
+5. 文件缺步驟時先修文件。修正用另一個 docs PR，也套回原本的 VM。
+6. 演練完，開發者撤銷演練用的暫時授權（例如演練用的 DNS token），再刪掉演練用 VM（決策 542 (g)）。
 
 ### 2.6 DNS 服務商（供開發者租網域時參考）
 
@@ -136,6 +155,11 @@ DigitalOcean、OVH、Gandi 的外掛不在 Debian 13。
 
 `infomaniak` 的 token 權限範圍還沒查證，`rfc2136` 要自架 DNS，`standalone` 要開連入的埠，這 3 個不列入比較。
 
+補充：
+
+- 選 Cloudflare 時，Codex 建議另開 1 個只放驗證紀錄的 zone，用 CNAME 把 `_acme-challenge` 指過去，token 只給那個 zone。Gemini 認為網域只給記帳用時，單一 zone 的 token 就可以。由開發者在 spec §10 第 5 項決定。
+- 憑證會公開記在 CT log。網域與子網域名稱不用真名、專案名（決策 539 (g)）。
+
 ### 2.7 WireGuard 端點的 DDNS
 
 - 決策 538 (d)：家中公網 IP 會變，WireGuard 端點用 DDNS 名稱。
@@ -156,7 +180,7 @@ DigitalOcean、OVH、Gandi 的外掛不在 Debian 13。
 2. **P1**：範本與 `production.md` 的 A、B0 章節，開 PR 合進 `main`。VM 從 `main` clone，所以範本要先合併。依賴 D。
 3. **VA**：A 段，SC-VM1～SC-VM5。依賴 P1。
 4. **VB0**：B0 段，SC-VM6～SC-VM8。依賴 VA。
-5. **R5**：R5 todo 的 T0～T5。依賴 VB0。
+5. **R5**：R5 todo 的 T0～T6。依賴 VB0。
 6. **VB**：B 段。依賴 R5 與開發者租好網域。`production.md` 的 B 章節與 nginx 範本另開 PR。
 7. **VC**：C 段，SC-VM14 與 R5 的 SC-BK14。依賴 VB。
 8. **VS**：SC-VM17 開始使用、文件收尾。依賴 VC。
@@ -165,16 +189,19 @@ A、B0 執行中發現文件錯誤時，直接在 P1 之後補 docs PR，不等�
 
 ## 5. 風險與替代做法
 
-| 風險                                                          | 處理                                                                                   |
-| ------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| 在 VM 上建置時記憶體不足（`vite build` 與 `tsc -b`）。        | 建置時先停 API。仍不足時，回報開發者是否加記憶體。不改成在別處建置，否則違反決策 534。 |
-| `pnpm install` 要連 npm registry，VM 要能連外。               | 只放行連出。連入維持預設拒絕。                                                         |
-| systemd 沙箱選項讓 API 起不來（例如 Prisma 引擎要寫暫存檔）。 | 一次加 1 個選項，每次確認 API 能啟動。起不來的選項記在 §7 並拿掉。                     |
-| nftables 設錯，開發者被鎖在 SSH 外。                          | 套用前先用 `nft -c` 檢查語法。開發者保留 Proxmox 主控台，可以直接登入修。              |
-| 查 CI 結果的 GitHub API 有未登入的次數上限。                  | 每次建置只查 1 次。超過上限時腳本中止並提示稍後再試，不改用 token。                    |
-| 選定的 DNS 服務商沒有 Debian 13 外掛。                        | 照決策 539 (c)，改用其他工具前先問開發者。                                             |
-| 開發者還沒租網域，B 段卡住。                                  | A、B0、R5 不受影響。B 段等網域。                                                       |
-| 共用擁有者角色（決策 533 (c)）。                              | 第一階段接受。家人加入前重新評估。                                                     |
+| 風險                                                          | 處理                                                                                       |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| 在 VM 上建置時記憶體不足（`vite build` 與 `tsc -b`）。        | 建置時先停 API。仍不足時，回報開發者是否加記憶體。不改成在別處建置，否則違反決策 534。     |
+| `pnpm install` 要連 npm registry，VM 要能連外。               | 只放行連出。連入維持預設拒絕。                                                             |
+| systemd 沙箱選項讓 API 起不來（例如 Prisma 引擎要寫暫存檔）。 | 一次加 1 個選項，每次確認 API 能啟動。起不來的選項記在 §7 並拿掉。                         |
+| nftables 設錯，開發者被鎖在 SSH 外。                          | 套用前先用 `nft -c` 檢查語法。開發者保留 Proxmox 主控台，可以直接登入修。                  |
+| 查 CI 結果的 GitHub API 有未登入的次數上限。                  | 每次建置只查 1 次。超過上限時腳本中止並提示稍後再試，不改用 token。                        |
+| 選定的 DNS 服務商沒有 Debian 13 外掛。                        | 照決策 539 (c)，改用其他工具前先問開發者。                                                 |
+| 開發者還沒租網域，B 段卡住。                                  | A、B0、R5 不受影響。B 段等網域。                                                           |
+| 共用擁有者角色（決策 533 (c)）。                              | 第一階段接受。家人加入前重新評估。                                                         |
+| 家中區網任何裝置都能呼叫註冊端點（決策 529 (e)）。            | 第一階段接受，前提是區網與 WireGuard 只有信任的裝置。家人加入前加註冊控管。                |
+| Node 或 pnpm 版本隨 repo 升級，VM 上的版本落後。              | `production.md` 寫升級步驟：比對 `.node-version` 與 `packageManager`，不同時先升級再建置。 |
+| 有 migration 的部署中途失敗。                                 | API 保持停止，照 R5 還原後才啟動（決策 534 (h)）。                                         |
 
 ### 不採用的做法
 

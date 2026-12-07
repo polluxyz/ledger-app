@@ -9,7 +9,9 @@ plan：`tasks/r5-backup-restore-plan.md`；spec：`docs/specs/r5-backup-restore.
   - `feature/r5-backup-restore` 從合併後的 `main` 開好，`pnpm install` 完成。
   - 部署 spec 的 `SC-VM1`～`SC-VM8` 已通過，記錄在部署 plan。
   - VM 上 `age`、`rclone`、`shellcheck` 可執行。版本記在 plan §7。
-  - 測試角色 `ledger_bk_test` 建好，不是 superuser，也不是正式資料庫的擁有者。
+  - 開發者建好測試 cluster（plan §3），只聽本機；`pg_lsclusters` 顯示正式與測試 2 個 cluster。
+  - 測試 cluster 裡的 `ledger_bk_test` 不是 superuser。
+  - `ledger_bk_src` 用 B0 發布目錄的 `prisma migrate deploy` 建表，`migrate status` 沒有待執行項目。
 - [ ] **T1 本機備份**（依賴 T0）：plan §2.1、§2.2 第 1～8 步。
       驗收：
   - `backup.conf.example` 只有預留位置；缺必要欄位時腳本回傳非 0。
@@ -32,13 +34,18 @@ plan：`tasks/r5-backup-restore-plan.md`；spec：`docs/specs/r5-backup-restore.
 - [ ] **T4 文件與還原**（依賴 T2、T3）：plan §2.6、§3 的 SC-BK10。
       驗收：
   - `docs/operations/backup-restore.md` 有安裝、日常檢查、`migrate deploy` 前備份、還原 7 步、更換 `JWT_SECRET`、演練紀錄表、開始使用前的檢查清單（SC-BK13、SC-BK14）。
-  - 照文件在 VM 的測試資料庫還原，SC-BK10 的 3 項都通過，指令與輸出記在 plan §7。
+  - 照文件在測試 cluster 還原（含建角色），SC-BK10 的 3 項都通過，指令與輸出記在 plan §7。
+  - 測試用的 API 程序啟動前已確認連到的資料庫、角色、發布 commit；正式的 API 設定檔與「目前版本」連結沒有改。
   - `security-baseline.md` SEC-6、`dev-deployment.md` 的連結已加。
 - [ ] **T5 驗證、PR、收尾**（依賴 T4）：plan §3、§6。
       驗收：
   - `test/local-check.sh` 一次跑完 SC-BK1～SC-BK9 全部通過；SC-BK11 通過。
-  - SC-BK12：lint、typecheck、test、format:check 綠；API e2e 全綠。
+  - SC-BK12：在開發者電腦跑 lint、typecheck、test、format:check 綠；API e2e 用自己的 `*_test` 資料庫全綠。
   - 只新增或修改 `ops/backup/`、`docs/`、`tasks/`；沒有改 `apps/`、`packages/`、CI；沒有新增 npm 套件。
   - CI 全綠、squash merge。
-  - spec 與審查報告標「已實作，待開始使用前驗證」；`docs/README.md`、`docs/handoff.md`、`docs/handoff/review-specs.md` 更新；plan 與 todo 移到 `tasks/archive/`。
-  - 先列出 VM 上的測試物清單（2 個測試資料庫、`ledger_bk_test`、`bk-test/`、`fake-drive`、測試金鑰），開發者確認後清掉；分支清掉。
+  - 先列出 VM 上的測試物清單（測試 cluster、測試目錄、`bk-test/`、`fake-drive`、測試金鑰、測試用 timer），開發者確認後清掉；分支清掉。
+- [ ] **T6 正式排程**（依賴 T5）：plan §6。
+      驗收：
+  - 開發者照 `backup-restore.md` 在正式 cluster 安裝設定檔與排程；`/etc/ledger-backup/backup.conf` 是正式值，權限 600。
+  - SC-BK13 的 5 項通過，記在 plan §7。真的 Google Drive 照 R5 spec §10 第 2 項，由開發者建資料夾並授權。
+  - spec 與審查報告標「已實作，待開始使用前驗證（SC-BK14）」；`docs/README.md`、`docs/handoff.md`、`docs/handoff/review-specs.md` 更新；plan 與 todo 移到 `tasks/archive/`（另開 docs PR）。
