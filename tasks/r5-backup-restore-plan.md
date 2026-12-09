@@ -232,4 +232,30 @@ bash 可直接 `source` 的 `KEY=value` 格式。欄位：
 
 ## 7. 執行紀錄
 
-（實作時填寫：每條 SC 的指令、輸出摘要、遇到的問題與處理。）
+測試都在記帳 VM 上做，只用測試 cluster 與測試目錄。指令由開發者執行，輸出貼回後記在這裡。
+
+### T0（2026-12-09）
+
+- 工具版本：`age` 1.2.1、`rclone` v1.60.1-DEV、`shellcheck` 0.10.0。
+- `pg_lsclusters` 顯示正式與測試 2 個 cluster。測試 cluster 只聽本機。`ledger_bk_test` 不是 superuser。
+- `ledger_bk_src`：`prisma migrate status` 印出 34 個 migration、`Database schema is up to date!`。
+- 測試備份目錄的 `stat -f -c %T` 印出 `nfs`。`postgres` 可以在 NFS 掛載下建目錄。
+
+### T1（2026-12-09，commit `15b1fcb`）
+
+| 項目          | 做法                                                                  | 結果                                                                                                                                                  |
+| ------------- | --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `shellcheck`  | `shellcheck -x ops/backup/lib.sh ops/backup/ledger-backup.sh`         | 結束碼 0，沒有輸出。                                                                                                                                  |
+| SC-BK1        | 放 3 筆合成使用者，跑 1 次備份。                                      | 結束碼 0。備份目錄 4 個檔（權限 600）。`fake-drive` 4 個 `.age` 檔。2 個狀態檔都寫了。說明檔有 `migration=`、`app_commit=`、`table.User=3`。          |
+| 缺必要欄位    | 設定檔拿掉 `AGE_RECIPIENT`。                                          | 「中止：設定檔缺少 AGE_RECIPIENT。」，結束碼 1。                                                                                                      |
+| SC-BK2 非 NFS | `BACKUP_DIR` 指向測試目錄下的本機目錄。                               | 「…的檔案系統是 ext2/ext3，不是 nfs。」，結束碼 1，目錄是空的。                                                                                       |
+| SC-BK2 空間   | 掛 1 MB 的 tmpfs 當備份目錄，`BACKUP_FS_TYPE=tmpfs`。                 | 「剩餘 1048576 bytes，不到資料庫大小 9770687 bytes 的 2 倍。」，結束碼 1，目錄是空的。                                                                |
+| SC-BK3        | `PG_BIN` 指向測試目錄，裡面的 `pg_dump` 匯出後把檔案截掉一半。        | `pg_restore: error: could not read from input file: end of file`，「失敗：步驟「檢查備份檔」」，結束碼 1。前後 2 個狀態檔相同，本機與異地檔數都不變。 |
+| SC-BK7        | 先放 1 個 `.dump.partial` 再跑備份。                                  | 「已刪除上次留下的暫存檔」，結束碼 0。備份目錄沒有 `.partial`，`fake-drive` 只多這次的 4 個檔。                                                       |
+| 同一個快照    | `PG_BIN` 指向測試目錄，裡面的 `pg_dump` 在匯出前先新增第 4 筆使用者。 | 來源資料庫 4 筆。說明檔 `table.User=3`。把這份 `.dump` 還原到暫時的資料庫後是 3 筆。                                                                  |
+
+和計畫不同的地方：
+
+- `app_commit`：`postgres` 讀不進發布目錄（擁有者 root、群組 `ledger`、權限 750），所以讀不到 `RELEASE` 檔與 git 紀錄。腳本改用發布目錄名稱結尾的 7 碼，結果與實際發布的 commit 相同。
+- SC-BK2 的非 NFS 目錄用測試目錄下的子目錄，不用 `/tmp`。理由：服務的 `PrivateTmp=yes` 會讓 `/tmp` 在 systemd 下變成另一個目錄，用固定的測試目錄比較一致。
+- `shellcheck` 第 1 次有 3 類警告（SC2034、SC2015、SC2153），已修正或加註記關閉。

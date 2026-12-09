@@ -4,7 +4,7 @@ plan：`tasks/r5-backup-restore-plan.md`；spec：`docs/specs/r5-backup-restore.
 
 - [ ] **D docs PR**：spec、plan、todo、`docs/README.md` 索引、`docs/handoff.md`、`docs/handoff/review-specs.md`、審查報告進度。
       驗收：format:check 綠；CI 全綠、squash merge；主工作區 `git pull` 完成。
-- [ ] **T0 VM 上的驗證環境**（依賴 D、部署 spec 的 A 與 B0 段）：plan §0。
+- [x] **T0 VM 上的驗證環境**（依賴 D、部署 spec 的 A 與 B0 段）：plan §0。
       驗收：
   - `feature/r5-backup-restore` 從合併後的 `main` 開好，`pnpm install` 完成。
   - 部署 spec 的 `SC-VM1`～`SC-VM8` 已通過，記錄在部署 plan。
