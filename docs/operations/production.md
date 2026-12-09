@@ -207,8 +207,10 @@ sudo install -d -o root -g ledger-build -m 1775 /opt/ledger/releases
 2. 用 corepack 建 `pnpm` 指令。實際的 pnpm 版本由 repo 的 `packageManager` 決定，corepack 第一次執行時下載：
 
    ```sh
-   sudo /opt/node/bin/corepack enable --install-directory /opt/node/bin pnpm
+   sudo env PATH=/opt/node/bin:/usr/bin:/bin /opt/node/bin/corepack enable --install-directory /opt/node/bin pnpm
    ```
+
+   `corepack` 本身用 Node 執行。`sudo` 的 PATH 沒有 `/opt/node/bin`，所以要明確指定。
 
 ### 2.3 建置
 
@@ -244,8 +246,10 @@ sudo install -d -o root -g ledger-build -m 1775 /opt/ledger/releases
    REL=/opt/ledger/releases/<腳本印出的目錄名>
    sudo chown -R root:ledger "$REL"
    sudo chmod -R u=rwX,g=rX,o= "$REL"
-   cat "$REL/RELEASE"
+   sudo cat "$REL/RELEASE"
    ```
+
+   腳本用複製把套件放進發布目錄，所以改擁有者不會動到建置帳號的套件快取。
 
 ### 2.4 API 環境設定（決策 536）
 
