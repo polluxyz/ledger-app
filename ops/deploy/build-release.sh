@@ -161,7 +161,10 @@ actual_pnpm="$(pnpm --version)"
 # DATABASE_URL 建置用不到，不讓它出現在建置程序裡。
 unset NODE_ENV DATABASE_URL
 
-pnpm install --frozen-lockfile
+# 用複製，不用硬連結：快取和發布目錄在同 1 個檔案系統時，pnpm 預設用硬連結。
+# 建好後發布目錄會改成 root 擁有（決策 534 (e)），硬連結會讓快取裡的同 1 份檔案
+# 一起變成 root 的，下一次建置就讀不到快取。
+pnpm install --frozen-lockfile --package-import-method=copy
 pnpm --filter @ledger/shared build
 pnpm --filter @ledger/api exec prisma generate
 pnpm --filter @ledger/api build

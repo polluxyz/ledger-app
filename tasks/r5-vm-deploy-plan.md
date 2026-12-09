@@ -225,3 +225,8 @@ A、B0 執行中發現文件錯誤時，直接在 P1 之後補 docs PR，不等�
 （各段完成時填寫。只寫結果與遮蔽後的輸出。）
 
 - 2026-12-07 P1：新增 `ops/deploy/` 的 6 個範本與 `build-release.sh`，以及 `production.md` 的 A、B0、部署、切回、人工檢查、升級、重建章節。nginx 範本照 §4 延到 VB。`build-release.sh` 在開發者電腦（Git Bash）測過：假 commit、CI 失敗、不在 main、空的與相對的 `VITE_API_BASE_URL`、短 SHA 都中止；main 上的 commit 完整建置成功。shellcheck 0.12.0 沒有警告。VM 上的指令待 VA、VB0 驗證。
+- 2026-12-09 VB0（進行中）：在 VM 上發現 3 個問題，已修正。
+  - `build-release.sh`：第 1 次建置成功，第 2 次在 `pnpm install` 得 `EACCES`。原因是 pnpm 用硬連結把套件從快取放進發布目錄，§2.3 把發布目錄改成 root 擁有時，快取裡的同 1 份檔案也變成 root 的（同 1 個 inode，連結數 3，快取內 36242 個檔案屬於 root）。修法：`pnpm install` 加 `--package-import-method=copy`。VM 上要刪掉已損壞的快取再建置。VM 實測：刪掉快取、加上這個選項後建置成功；發布目錄內檔案的連結數是 1；改擁有者後快取內屬於 root 的檔案是 0 個。
+  - `production.md` §2.2：`sudo corepack enable` 得 `env: 'node': No such file or directory`，因為 `sudo` 的 PATH 沒有 `/opt/node/bin`。改成用 `sudo env PATH=...` 執行。
+  - `production.md` §2.3：發布目錄改權限後，管理帳號讀不到 `RELEASE`，`cat` 要加 `sudo`。
+  - 沙箱選項全部保留，API 能啟動，沒有拿掉任何選項。
