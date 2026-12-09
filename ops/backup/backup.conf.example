@@ -1,0 +1,42 @@
+# 記帳資料庫備份的設定檔範例（R5 spec 決策 386～392）。
+# 安裝位置：/etc/ledger-backup/backup.conf，擁有者 postgres，權限 600。
+# 安裝步驟見 docs/operations/backup-restore.md。
+#
+# 這個檔會被 bash 用 source 讀入，格式是 KEY=value，等號兩邊不留空白。
+# 這裡只有預留位置。實際值只放在主機上，不進 repo。
+# 這個檔不放密碼、私鑰、Google 授權。
+
+# 要備份的資料庫與 port。備份以 postgres 系統帳號連線，不需要密碼。
+DATABASE=<資料庫名稱>
+PGPORT=5432
+
+# PostgreSQL 工具的目錄。明確指定大版本，不經過 Debian 的版本切換程式。
+PG_BIN=/usr/lib/postgresql/18/bin
+
+# NAS 備份目錄（NFS 掛載），擁有者 postgres，權限 700。
+BACKUP_DIR=/srv/backup/ledger
+# BACKUP_DIR 應該是哪一種檔案系統，值是 `stat -f -c %T <目錄>` 印出的名稱。
+# 正式環境固定用 nfs：NAS 沒掛上時腳本會中止，不會寫到 VM 自己的磁碟。
+BACKUP_FS_TYPE=nfs
+
+# 狀態檔、加密暫存、rclone 設定（rclone.conf）的目錄，擁有者 postgres，權限 700。
+STATE_DIR=/var/lib/ledger-backup
+
+# age 公鑰（age1 開頭）。私鑰不放在這台主機。
+AGE_RECIPIENT=<age 公鑰>
+
+# rclone 的遠端與資料夾，格式 <遠端名稱>:<資料夾>。
+RCLONE_REMOTE=<遠端名稱>:<資料夾>
+
+# API 的「目前版本」連結，用來在說明檔記下 API 的 commit。
+APP_DIR=/opt/ledger/current
+
+# NAS 保留最新幾份；任何情況至少保留幾份（NAS 與異地都適用）。
+KEEP_LOCAL=7
+KEEP_MIN=3
+# 異地：幾天內每一份都留；幾個月內每月留最早的 1 份。
+OFFSITE_DAILY_DAYS=14
+OFFSITE_MONTHS=6
+
+# 最後成功時間超過幾小時，檢查指令就印出警告。
+STALE_HOURS=26
