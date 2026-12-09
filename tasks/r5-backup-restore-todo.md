@@ -31,7 +31,7 @@ plan：`tasks/r5-backup-restore-plan.md`；spec：`docs/specs/r5-backup-restore.
   - 演練腳本刪除的資料庫名稱寫死，無法用參數或環境變數改。
   - 用測試設定在 VM 裝好單元後，`systemctl start` 跑 1 次備份成功；執行中再 `start` 1 次不會啟動第 2 次。
   - `systemd-analyze verify` 沒有錯誤。
-- [ ] **T4 文件與還原**（依賴 T2、T3）：plan §2.6、§3 的 SC-BK10。
+- [x] **T4 文件與還原**（依賴 T2、T3）：plan §2.6、§3 的 SC-BK10。
       驗收：
   - `docs/operations/backup-restore.md` 有安裝、日常檢查、`migrate deploy` 前備份、還原 7 步、更換 `JWT_SECRET`、演練紀錄表、開始使用前的檢查清單（SC-BK13、SC-BK14）。
   - 照文件在測試 cluster 還原（含建角色），SC-BK10 的 3 項都通過，指令與輸出記在 plan §7。

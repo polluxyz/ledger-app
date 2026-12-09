@@ -310,3 +310,54 @@ systemd（用 drop-in 把設定檔與可寫目錄換成測試用的，timer 不�
 - 腳本的安裝位置：計畫沒寫，用 `/usr/local/lib/ledger-backup/`（擁有者 root，腳本 755、`lib.sh` 644）。
 - `ExecStopPost` 呼叫 `ledger-restore-drill.sh --cleanup`，不直接呼叫 `dropdb`。理由：連線埠跟著設定檔走，測試時不會連到正式 cluster。資料庫名稱仍然寫死。
 - 說明檔在 `.sha256` 的範圍內，只改說明檔會在「比對 SHA-256」就失敗。SC-BK9 分 2 步：只改說明檔；連雜湊一起改，才會走到「比對筆數」。
+
+### T4（2026-12-09，commit `6036b53`）
+
+文件 `docs/operations/backup-restore.md` 與 4 個連結在 `6036b53`。SC-BK10 照文件 §4 在 VM 上做，全部用合成資料。正式的 `ledger-api` 在測試期間停著，測試用的 API 是 `systemd-run` 起的暫時單元，只聽 `127.0.0.1:3190`。
+
+啟動前的確認：
+
+| 項目           | 做法                                            | 結果                                                                               |
+| -------------- | ----------------------------------------------- | ---------------------------------------------------------------------------------- |
+| 資料庫與角色   | 用測試設定檔的連線查 `current_database()` 等。  | `ledger_bk_src`、`ledger_bk_test`、port 5433。                                     |
+| 發布 commit    | 讀「目前版本」目錄的 `RELEASE`。                | `60d9ce73df3102016c67ba4d800dbff411e40844`。                                       |
+| 測試設定檔     | `stat`、算行數。                                | 9 行，`root 600`，放在 `/run` 下，不在版本庫。                                     |
+| 正式設定沒有改 | 測試後 `stat /etc/ledger/api.env`、`readlink`。 | 設定檔的修改時間早於測試開始，仍是 `ledger 600`。連結仍指向 `60d9ce7` 的發布目錄。 |
+
+第 1 段（備份前後的憑證）：
+
+| 步驟                          | 結果                                             |
+| ----------------------------- | ------------------------------------------------ |
+| 註冊測試使用者                | `register=201`                                   |
+| 登入，取得憑證 T              | `token_bytes=285`                                |
+| 用 T 打 `GET /api/users/me`   | `me_before_backup=200`                           |
+| 跑 `ledger-backup.service`    | `backup=success`，備份 `ledger-20261209T144226Z` |
+| 用 T 登出                     | `logout=204`                                     |
+| 再用 T 打 `GET /api/users/me` | `me_after_logout=401`                            |
+
+第 2 段（還原，照文件 §4.2～§4.6，每個 PostgreSQL 指令加 `-p 5434`）：
+
+| 文件步驟             | 做法                                                                              | 結果                                                                                             |
+| -------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| §4.2 取得備份        | 從 NAS 的測試目錄複製 4 個檔到 `/var/tmp/ledger-restore`。                        | 複製成功。                                                                                       |
+| §4.3 比對 SHA-256    | `sha256sum --check --strict`                                                      | `.dump`、`.globals.sql`、`.meta` 3 行都是 `OK`。                                                 |
+| §4.4 建角色          | `grep '^CREATE ROLE'`；在空的 cluster 建 `ledger_bk_test`。                       | 清單是 `ledger_bk_test`、`postgres`。`role=ok`。                                                 |
+| §4.4 還原            | `createdb`（`template0`、`builtin`、`C.UTF-8`）、`pg_restore --exit-on-error`     | `createdb=0`、`restore=0`。                                                                      |
+| §4.4 比對筆數        | 文件的 `diff` 指令。                                                              | 「筆數相同」。                                                                                   |
+| §4.5 migration       | 以 `ledger` 身分跑 `prisma migrate status`，`DATABASE_URL` 明確指向還原的資料庫。 | `34 migrations found`、`Database schema is up to date!`，結束碼 0。                              |
+| SC-BK10-2            | API 改連還原的資料庫，`JWT_SECRET` 不變。用 T 打 `GET /api/users/me`。            | `me_restored_old_secret=200`。備份之後才登出的憑證在還原後又能用，和決策 393 第 6 步的理由相符。 |
+| SC-BK10-3 舊憑證     | 只換 `JWT_SECRET`（其他 8 行相同），重啟測試 API，再用 T。                        | `me_after_rotate=401`。                                                                          |
+| SC-BK10-3 登入與新增 | 重新登入；`POST /api/ledgers/{id}/transactions` 新增 1 筆支出。                   | `login=200`、`me_new_token=200`、`create_tx=201`。                                               |
+| 新增有寫進資料庫     | 再跑 1 次筆數比對。                                                               | `AuthSession` 1→2、`Category` 12→13、`IdempotencyKey` 0→1、`Transaction` 0→1，其他表不變。       |
+| 開回正式 API         | 停掉暫時單元，`systemctl start ledger-api`。                                      | `active`，只有 `127.0.0.1:3000` 在聽，沒帶憑證打 `GET /api/users/me` 得 401。                    |
+
+SC-BK10 的 3 項都通過。文件 §4 的指令照做沒有出錯，文件沒有修改。
+
+和計畫不同的地方：
+
+- 還原目標：§3 寫的是同一個測試 cluster 的 `ledger_bk_restore`。實際另開 1 個暫時的測試 cluster（port 5434）。理由：原本的測試 cluster 已經有 `ledger_bk_test` 角色，「建角色」那一步測不到。
+- 建角色的指令：文件用 `createuser --pwprompt` 手動輸入密碼。測試改成由 root 從測試密碼檔讀出，經標準輸入送進 `psql` 的 `CREATE ROLE ... PASSWORD`。理由：開發者不用看到或貼出密碼。`createuser --pwprompt` 這個指令本身沒有在這次驗證到。
+- 文件 §4.5 第 2 步（切換「目前版本」連結）沒有做：備份的 `app_commit` 與目前的發布相同，而且測試不能動連結。
+- 文件 §4.2 的 Google Drive 路徑與 `age` 解密沒有在這次做，留到 SC-BK14 的空機演練。
+
+T5 要清掉的測試物多了：測試 cluster `18 bk10`、`/run/ledger-bk10/`、`/var/tmp/ledger-restore/`。
