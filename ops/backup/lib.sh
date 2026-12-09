@@ -57,8 +57,9 @@ load_config() {
 
   [ -f "$conf" ] && [ -r "$conf" ] || die "讀不到設定檔 $conf。"
   # 設定檔會被當成 bash 執行，所以不接受擁有者以外的人能改的檔。
-  [ -z "$(find "$conf" -maxdepth 0 -perm /022)" ] ||
+  if (((8#$(stat -c %a "$conf") & 8#022) != 0)); then
     die "設定檔 $conf 的權限太寬，請改成 600。"
+  fi
   # shellcheck source=/dev/null
   . "$conf"
 
