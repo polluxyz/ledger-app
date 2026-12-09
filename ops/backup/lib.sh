@@ -5,7 +5,8 @@
 # ledger-restore-drill.sh 用 source 載入，載入時不執行任何動作。
 # test/local-check.sh 也載入它，直接呼叫挑選保留檔案的函式。
 
-# 下面 3 個常數由載入這個檔的腳本使用，所以各自關掉「變數沒用到」的檢查。
+# 有些常數只由載入這個檔的腳本使用，所以各自關掉「變數沒用到」的檢查。
+
 # 備份名稱的格式：ledger-YYYYMMDDTHHMMSSZ（UTC，決策 387 (d)）。
 readonly BACKUP_NAME_PATTERN='^ledger-[0-9]{8}T[0-9]{6}Z$'
 
