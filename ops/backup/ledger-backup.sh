@@ -57,6 +57,8 @@ snap_open() {
   coproc SNAP {
     exec "$PG_BIN/psql" -X -q -A -t -v ON_ERROR_STOP=1 -p "$PGPORT" -d "$DATABASE" 2>&1
   }
+  # SNAP_PID 是 coproc 自動設定的變數，不是 snap_pid 打錯。
+  # shellcheck disable=SC2153
   snap_pid="$SNAP_PID"
   # psql 結束時 bash 會收回 SNAP 陣列，所以另外複製 1 份檔案代號來用。
   exec {SNAP_W}>&"${SNAP[1]}" {SNAP_R}<&"${SNAP[0]}"

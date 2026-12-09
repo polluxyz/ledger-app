@@ -35,6 +35,8 @@ die() {
 
 # 讀設定檔並檢查必要欄位。缺任何一個就中止。
 # 預設讀 /etc/ledger-backup/backup.conf；LEDGER_BACKUP_CONF 可以指定別的檔。
+# 這裡設定的變數由載入這個檔的腳本使用，所以關掉「變數沒用到」的檢查。
+# shellcheck disable=SC2034
 load_config() {
   local conf="${LEDGER_BACKUP_CONF:-/etc/ledger-backup/backup.conf}"
   local key
@@ -55,7 +57,9 @@ load_config() {
   OFFSITE_MONTHS=6
   STALE_HOURS=26
 
-  [ -f "$conf" ] && [ -r "$conf" ] || die "讀不到設定檔 $conf。"
+  if [ ! -f "$conf" ] || [ ! -r "$conf" ]; then
+    die "讀不到設定檔 $conf。"
+  fi
   # 設定檔會被當成 bash 執行，所以不接受擁有者以外的人能改的檔。
   if (((8#$(stat -c %a "$conf") & 8#022) != 0)); then
     die "設定檔 $conf 的權限太寬，請改成 600。"
@@ -77,7 +81,9 @@ load_config() {
     [[ "${!key}" == /* ]] || die "設定檔的 ${key} 要是絕對路徑。"
   done
   [ -x "$PG_BIN/pg_dump" ] || die "找不到 $PG_BIN/pg_dump。"
-  [ -d "$STATE_DIR" ] && [ -w "$STATE_DIR" ] || die "狀態目錄 $STATE_DIR 不存在或不能寫。"
+  if [ ! -d "$STATE_DIR" ] || [ ! -w "$STATE_DIR" ]; then
+    die "狀態目錄 $STATE_DIR 不存在或不能寫。"
+  fi
 }
 
 # 確認目錄所在的檔案系統類型（決策 388 第 1 步）。
@@ -131,7 +137,9 @@ list_local_backups() {
   for file in "$dir"/ledger-*.sha256; do
     [ -e "$file" ] || continue
     name="$(basename "$file" .sha256)"
-    [[ "$name" =~ $BACKUP_NAME_PATTERN ]] && printf '%s\n' "$name"
+    if [[ "$name" =~ $BACKUP_NAME_PATTERN ]]; then
+      printf '%s\n' "$name"
+    fi
   done | sort
 }
 
