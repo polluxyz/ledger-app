@@ -2,7 +2,7 @@
 
 plan：`tasks/r5-backup-restore-plan.md`；spec：`docs/specs/r5-backup-restore.md`。全部由本 worker 在 `review-specs` worktree 執行。
 
-- [ ] **D docs PR**：spec、plan、todo、`docs/README.md` 索引、`docs/handoff.md`、`docs/handoff/review-specs.md`、審查報告進度。
+- [x] **D docs PR**：spec、plan、todo、`docs/README.md` 索引、`docs/handoff.md`、`docs/handoff/review-specs.md`、審查報告進度。
       驗收：format:check 綠；CI 全綠、squash merge；主工作區 `git pull` 完成。
 - [x] **T0 VM 上的驗證環境**（依賴 D、部署 spec 的 A 與 B0 段）：plan §0。
       驗收：
@@ -12,7 +12,7 @@ plan：`tasks/r5-backup-restore-plan.md`；spec：`docs/specs/r5-backup-restore.
   - 開發者建好測試 cluster（plan §3），只聽本機；`pg_lsclusters` 顯示正式與測試 2 個 cluster。
   - 測試 cluster 裡的 `ledger_bk_test` 不是 superuser。
   - `ledger_bk_src` 用 B0 發布目錄的 `prisma migrate deploy` 建表，`migrate status` 沒有待執行項目。
-- [ ] **T1 本機備份**（依賴 T0）：plan §2.1、§2.2 第 1～8 步。
+- [x] **T1 本機備份**（依賴 T0）：plan §2.1、§2.2 第 1～8 步。
       驗收：
   - `backup.conf.example` 只有預留位置；缺必要欄位時腳本回傳非 0。
   - SC-BK1 的本機部分、SC-BK2、SC-BK3、SC-BK7 通過。

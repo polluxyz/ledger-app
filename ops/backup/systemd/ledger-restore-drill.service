@@ -1,0 +1,23 @@
+# 每月還原演練（R5 plan §2.4、§2.5）。
+# 演練只讀備份目錄，但沙箱設定和每日備份相同，2 個服務好對照。
+
+[Unit]
+Description=Ledger database restore drill
+After=postgresql.service
+RequiresMountsFor=/srv/backup/ledger
+
+[Service]
+Type=oneshot
+User=postgres
+Group=postgres
+ExecStart=/usr/local/lib/ledger-backup/ledger-restore-drill.sh
+# 腳本被強制結束時來不及刪暫存資料庫，這裡再刪 1 次。
+# 開頭的 - 表示這行失敗不影響服務的結果：結果只看演練本身。
+ExecStopPost=-/usr/local/lib/ledger-backup/ledger-restore-drill.sh --cleanup
+TimeoutStartSec=1h
+
+ProtectSystem=strict
+ReadWritePaths=/srv/backup/ledger /var/lib/ledger-backup
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
