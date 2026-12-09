@@ -73,7 +73,10 @@ name="$(list_local_backups "$BACKUP_DIR" | tail -n 1)"
 log "開始演練：$name"
 
 step='比對 SHA-256'
-(cd "$BACKUP_DIR" && sha256sum --check --strict --quiet "$name.sha256")
+# .sha256 裡是相對檔名，所以先進備份目錄。腳本其他地方都用絕對路徑。
+# 不用子 shell：子 shell 會繼承 ERR 的處理，失敗訊息會印 2 次。
+cd "$BACKUP_DIR"
+sha256sum --check --strict --quiet "$name.sha256"
 
 # ---- 2. 空間：資料庫所在的磁碟至少要有正式資料庫的 1.5 倍 ----
 
