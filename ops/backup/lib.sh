@@ -5,19 +5,23 @@
 # ledger-restore-drill.sh 用 source 載入，載入時不執行任何動作。
 # test/local-check.sh 也載入它，直接呼叫挑選保留檔案的函式。
 
+# 下面 3 個常數由載入這個檔的腳本使用，所以各自關掉「變數沒用到」的檢查。
 # 備份名稱的格式：ledger-YYYYMMDDTHHMMSSZ（UTC，決策 387 (d)）。
 readonly BACKUP_NAME_PATTERN='^ledger-[0-9]{8}T[0-9]{6}Z$'
 
 # 每份本機備份的 4 個檔。.sha256 最後產生，有它才代表這份完整。
+# shellcheck disable=SC2034
 readonly BACKUP_SUFFIXES=(dump globals.sql meta sha256)
 
 # 每張表的筆數，1 行 1 張表，格式 table.<表名>=<筆數>。
 # 用 query_to_xml 在 1 個查詢裡數完所有表：備份時整個查詢在同一個交易裡執行，
 # 所以筆數和 pg_dump 讀到的是同一個快照（決策 387 (c)）。
 # 每月演練對還原後的資料庫跑同一個查詢，再和說明檔逐行比對。
+# shellcheck disable=SC2034
 readonly TABLE_COUNT_SQL="SELECT 'table.' || tablename || '=' || (xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM %I.%I', schemaname, tablename), false, true, '')))[1]::text FROM pg_catalog.pg_tables WHERE schemaname = 'public' ORDER BY tablename COLLATE \"C\";"
 
 # 最新一筆已完成的 migration 名稱。名稱開頭是時間，照名稱排序就是套用順序。
+# shellcheck disable=SC2034
 readonly MIGRATION_SQL="SELECT migration_name FROM public._prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL ORDER BY migration_name DESC LIMIT 1;"
 
 log() {
