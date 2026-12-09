@@ -53,11 +53,12 @@
 2. 2 vCPU，CPU 類型 `host`。記憶體 4 GB，不開 ballooning。
 3. 磁碟 60 GB thin。控制器用 VirtIO SCSI single，磁碟開 discard 與 iothread。
 4. 選項開 QEMU Guest Agent。
-5. 開機順序排在 TrueNAS 之後，並設 1 段啟動延遲。
+5. 開機順序排在 NAS 的 VM 之後。啟動延遲設在 NAS 的 VM 上：Proxmox 的延遲是「這台開機後，等多久才開下一台」。
+6. 作業系統類型選 Linux（`6.x - 2.6 Kernel`）。
 
 ### 1.2 安裝 Debian 13
 
-1. 不裝桌面。軟體只選「SSH server」與「standard system utilities」。
+1. 不裝桌面。軟體只選「SSH server」與「standard system utilities」。網路在安裝程式裡設成固定 IP，防火牆與 NFS 的允許清單都靠這個位址。
 2. 分割用 LVM，另切 2～4 GB swap。
 3. 安裝時建 `<開發者帳號>`，不設 root 密碼，讓這個帳號用 sudo。
 4. 開機後安裝基本工具：
@@ -78,7 +79,12 @@
 
 先從開發者電腦放公鑰，確認能用金鑰登入。下面的設定會關掉密碼登入，金鑰沒放好會被鎖在外面。被鎖時從 Proxmox 主控台登入修正。
 
-1. 在開發者電腦執行 `ssh-copy-id <開發者帳號>@<VM 位址>`。
+1. 在開發者電腦執行 `ssh-copy-id <開發者帳號>@<VM 位址>`。Windows 沒有 `ssh-copy-id`，在 PowerShell 改用：
+
+   ```powershell
+   type $env:USERPROFILE\.ssh\id_ed25519.pub | ssh <開發者帳號>@<VM 位址> "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
+   ```
+
 2. 在 VM 安裝設定，並把 `AllowUsers` 改成實際帳號：
 
    ```sh
@@ -147,7 +153,14 @@ PGDG 套件庫的 PostgreSQL 小版本不在自動更新範圍。開發者在人
 
 ### 1.7 NAS 的 NFS 掛載（決策 531 (e)）
 
-`nofail` 讓 NAS 沒開時 VM 照樣開機。`x-systemd.automount` 讓第一次存取目錄時才掛上。
+先在 NAS 上準備匯出的目錄：
+
+1. 建 1 個專用帳號，只給這份備份用。
+2. 建 1 個專用的 dataset，擁有者是這個帳號，權限 700，關掉 `exec`。
+3. 空間上限用 `refquota` 設，它只算這個 dataset 自己的資料，不含快照。
+4. 建 NFS 匯出，只允許這台 VM 的位址，Mapall 設成這個專用帳號。
+
+再回到 VM 掛載。`nofail` 讓 NAS 沒開時 VM 照樣開機。`x-systemd.automount` 讓第一次存取目錄時才掛上。
 
 ```sh
 sudo apt install nfs-common
@@ -159,7 +172,7 @@ ls /srv/backup/ledger
 findmnt -T /srv/backup/ledger
 ```
 
-`findmnt` 的 FSTYPE 要是 `nfs` 或 `nfs4`。目錄的擁有者與權限由 R5 安裝時設定。
+`findmnt` 的 FSTYPE 要是 `nfs` 或 `nfs4`。NAS 關機時不要用 `ls` 或 `findmnt -T` 檢查，它們會觸發掛載並等到逾時。改看 `grep /srv/backup/ledger /proc/mounts`。目錄的擁有者與權限由 R5 安裝時設定。
 
 ### 1.8 Proxmox 整機備份
 
@@ -169,10 +182,10 @@ findmnt -T /srv/backup/ledger
 
 | 條件   | 指令或做法                                                                                                                                                       |
 | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| SC-VM1 | Proxmox 上 `qm config <vmid>`、`qm agent <vmid> ping`。VM 內 `swapon --show`。                                                                                   |
+| SC-VM1 | Proxmox 上 `qm config <vmid>`、`qm agent <vmid> ping`。VM 內 `sudo swapon --show`。                                                                              |
 | SC-VM2 | 用密碼與 root 各登入 1 次，都被拒絕。從其他區網裝置連 22 埠，連不上。`sudo nft list ruleset`。`apt-config dump \| grep -E 'Origins-Pattern\|Automatic-Reboot'`。 |
 | SC-VM3 | `sudo -u postgres psql -c 'SELECT version();'`。`sudo ss -ltnp \| grep 5432`。locale 在 §2.5 建庫後驗。                                                          |
-| SC-VM4 | `findmnt -T /srv/backup/ledger`。關 NAS 後重開 VM，確認 SSH 能登入。NAS 開回後 `ls /srv/backup/ledger`。                                                         |
+| SC-VM4 | `findmnt -T /srv/backup/ledger`。關 NAS 後重開 VM，確認 SSH 能登入（這時只看 `/proc/mounts`）。NAS 開回後 `ls /srv/backup/ledger`。                              |
 | SC-VM5 | 隔天看 Proxmox 備份紀錄有這台 VM。                                                                                                                               |
 
 ## 2. B0 段：只聽本機的 API

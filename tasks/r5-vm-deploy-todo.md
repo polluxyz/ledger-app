@@ -13,7 +13,7 @@ plan：`tasks/r5-vm-deploy-plan.md`；spec：`docs/specs/r5-vm-deploy.md`。repo
   - 只改 `ops/`、`docs/`、`tasks/`；CI 全綠、squash merge。
 - [ ] **VA A 段**（依賴 P1）：plan §2.1。
       驗收：SC-VM1～SC-VM5 通過，輸出摘要記在 plan §7。
-- [ ] **VB0 B0 段**（依賴 VA）：plan §2.2。
+- [x] **VB0 B0 段**（依賴 VA）：plan §2.2。
       驗收：SC-VM6～SC-VM8 通過（SC-VM6 用 2 個不同的 commit），輸出摘要記在 plan §7。實際的 systemd 沙箱選項寫回範本。
 - [ ] **R5 備份還原**（依賴 VB0）：`tasks/r5-backup-restore-todo.md` 的 T0～T6。
       驗收：R5 的 SC-BK1～SC-BK13 通過，記在 R5 plan §7。測試 cluster 已刪，正式 cluster 的備份排程已啟用。
