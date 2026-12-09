@@ -1,0 +1,13 @@
+# 每月第 3 個週三 02:30（台北時間）演練還原。
+# 15～21 日之間一定剛好有 1 個週三。
+
+[Unit]
+Description=Monthly ledger database restore drill
+
+[Timer]
+OnCalendar=Wed *-*-15..21 02:30:00 Asia/Taipei
+# 那天主機沒開機時，開機後補跑，確保每月至少 1 次。
+Persistent=true
+
+[Install]
+WantedBy=timers.target

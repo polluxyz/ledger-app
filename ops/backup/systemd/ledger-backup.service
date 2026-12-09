@@ -1,0 +1,24 @@
+# 記帳資料庫的每日備份（R5 plan §2.5）。
+# 手動備份也用 systemctl start ledger-backup.service：
+# systemd 不會在服務執行中再啟動第 2 次，所以不會有 2 個備份同時跑。
+
+[Unit]
+Description=Ledger database backup
+After=postgresql.service network-online.target
+Wants=network-online.target
+# NAS 沒掛上就不啟動。腳本自己還會再檢查 1 次檔案系統類型。
+RequiresMountsFor=/srv/backup/ledger
+
+[Service]
+Type=oneshot
+User=postgres
+Group=postgres
+ExecStart=/usr/local/lib/ledger-backup/ledger-backup.sh
+TimeoutStartSec=1h
+
+# 沙箱：整個系統唯讀，只有備份目錄與狀態目錄可寫。
+ProtectSystem=strict
+ReadWritePaths=/srv/backup/ledger /var/lib/ledger-backup
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes

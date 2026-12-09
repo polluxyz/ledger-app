@@ -1,6 +1,6 @@
 # 正式環境（記帳 VM）
 
-這份文件是記帳 VM 的操作手冊：安裝、部署新版、切回前一版、人工檢查、從零重建。規格見 [部署 spec](../specs/r5-vm-deploy.md)，步驟與參數的理由見 [部署 plan](../../tasks/r5-vm-deploy-plan.md)。備份與還原見 R5 的 `backup-restore.md`（R5 實作時新增）。
+這份文件是記帳 VM 的操作手冊：安裝、部署新版、切回前一版、人工檢查、從零重建。規格見 [部署 spec](../specs/r5-vm-deploy.md)，步驟與參數的理由見 [部署 plan](../../tasks/r5-vm-deploy-plan.md)。備份與還原見 [備份與還原](backup-restore.md)。
 
 > 狀態：A、B0 兩段的指令還沒在 VM 上跑過。VA、VB0 驗收時照實際結果修正，修正記在 plan §7。B 段（Web、nginx、HTTPS）等網域租好後另開 PR 補上。
 
@@ -417,7 +417,7 @@ df -h / /srv/backup/ledger
 
 - 有待重開機的更新：找方便的時間 `sudo reboot`，開機後確認 API 正常。
 - 有 PostgreSQL 小版本更新：`sudo apt upgrade`，再確認 API 正常。大版本升級另外處理（R5 決策 394 (b)）。
-- 備份狀態照 R5 的 `backup-restore.md` 檢查。
+- 備份狀態照 [備份與還原](backup-restore.md) §2 檢查。
 - B 段起加查憑證到期日：`sudo certbot certificates`。
 
 ## 6. B 段：Web、nginx、HTTPS
@@ -429,7 +429,7 @@ df -h / /srv/backup/ledger
 C 段用這一章驗證文件（決策 542）。照下面的順序，只看這份文件與 R5 的還原文件：
 
 1. §1 A 段，§2 B0 段，§6 B 段。
-2. 照 R5 的 `backup-restore.md` 從 Google Drive 的備份還原。
+2. 照 [備份與還原](backup-restore.md) §4 從 Google Drive 的備份還原。
 3. 驗收 SC-VM1～SC-VM13，與 R5 的 SC-BK14。
 
 演練用 VM 要和正式環境隔開（決策 542 (e)～(g)）：
