@@ -225,8 +225,19 @@ A、B0 執行中發現文件錯誤時，直接在 P1 之後補 docs PR，不等�
 （各段完成時填寫。只寫結果與遮蔽後的輸出。）
 
 - 2026-12-07 P1：新增 `ops/deploy/` 的 6 個範本與 `build-release.sh`，以及 `production.md` 的 A、B0、部署、切回、人工檢查、升級、重建章節。nginx 範本照 §4 延到 VB。`build-release.sh` 在開發者電腦（Git Bash）測過：假 commit、CI 失敗、不在 main、空的與相對的 `VITE_API_BASE_URL`、短 SHA 都中止；main 上的 commit 完整建置成功。shellcheck 0.12.0 沒有警告。VM 上的指令待 VA、VB0 驗證。
-- 2026-12-09 VB0（進行中）：在 VM 上發現 3 個問題，已修正。
+- 2026-12-09 VA：SC-VM1～SC-VM4 通過，SC-VM5 待 2026-12-10 每日備份跑完後確認。
+  - SC-VM1：VM 設定符合 §2.1，Guest Agent 有回應，swap 已啟用。
+  - SC-VM2：密碼登入與 root 登入都被拒絕；管理位址以外的裝置連不上 22 埠；自動更新只留安全更新，不自動重開機。
+  - SC-VM3：PostgreSQL 18 只聽本機位址。建庫後查到 locale provider 是 `builtin`，locale 是 `C.UTF-8`。
+  - SC-VM4：掛載類型是 NFS；NAS 關機時 VM 照樣開機、SSH 能登入；NAS 開回後目錄可讀。
+  - `production.md` 照實作修正 A 段：啟動延遲設在 NAS 的 VM 上；安裝時設固定 IP；補 NAS 端的準備步驟；Windows 放公鑰的指令；`swapon` 加 `sudo`；NAS 關機時改看 `/proc/mounts`。
+- 2026-12-09 VB0：SC-VM6～SC-VM8 通過。過程中在 VM 上發現 3 個問題，已修正（PR 273）。
   - `build-release.sh`：第 1 次建置成功，第 2 次在 `pnpm install` 得 `EACCES`。原因是 pnpm 用硬連結把套件從快取放進發布目錄，§2.3 把發布目錄改成 root 擁有時，快取裡的同 1 份檔案也變成 root 的（同 1 個 inode，連結數 3，快取內 36242 個檔案屬於 root）。修法：`pnpm install` 加 `--package-import-method=copy`。VM 上要刪掉已損壞的快取再建置。VM 實測：刪掉快取、加上這個選項後建置成功；發布目錄內檔案的連結數是 1；改擁有者後快取內屬於 root 的檔案是 0 個。
   - `production.md` §2.2：`sudo corepack enable` 得 `env: 'node': No such file or directory`，因為 `sudo` 的 PATH 沒有 `/opt/node/bin`。改成用 `sudo env PATH=...` 執行。
   - `production.md` §2.3：發布目錄改權限後，管理帳號讀不到 `RELEASE`，`cat` 要加 `sudo`。
   - 沙箱選項全部保留，API 能啟動，沒有拿掉任何選項。
+  - 驗收結果：SC-VM6～SC-VM8 通過。
+    - SC-VM6：建了 3 個 commit（`64a66ec`、`1d48d4e`、`60d9ce7`）。在前 2 版之間切過去再切回來，服務都是 `active`，工作目錄跟著換，`/docs` 都是 404。發布目錄的擁有者是 root，服務帳號只能讀（`root:ledger`，750）；建置後 `git status` 沒有改動；`RELEASE` 檔的 commit、Node、pnpm 版本正確。
+    - `60d9ce7` 用 PR 273 合併後重裝的腳本建置，沿用上一次改過擁有者之後的快取，建置成功；發布目錄內檔案的連結數是 1，快取內屬於 root 的檔案是 0 個。目前版本指向這一版。
+    - SC-VM7：服務 `active`，只聽 `127.0.0.1:3000`；`kill -9` 後自動重啟（NRestarts=1）；`/docs` 與 `/docs-json` 404；AI 解析回 503 `AI_NOT_CONFIGURED`；`api.env` 是服務帳號擁有、權限 600；從開發者電腦連不上 3000 埠。
+    - SC-VM8：34 個 migration 全部套用，schema 是最新；註冊 201、登入拿到 token、建交易 201。測試用的假帳號與 1 筆交易留在正式資料庫，SC-VM17 重建資料庫時清掉。
