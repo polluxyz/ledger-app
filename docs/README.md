@@ -11,7 +11,7 @@
 
 On takeover first read [handoff.md](handoff.md) and your `handoff/<工作區>.md`. Update at each handoff.
 
-Read by operation: [部署手冊](operations/dev-deployment.md), [測試環境](operations/test-environment.md), [匯入規劃](operations/import-planning.md), [正式環境](operations/production.md).
+Read by operation: [部署手冊](operations/dev-deployment.md), [測試環境](operations/test-environment.md), [匯入規劃](operations/import-planning.md), [正式環境](operations/production.md), [備份與還原](operations/backup-restore.md).
 
 規範文件另外放：根目錄的 `AGENTS.md`（怎麼做）、[`multi-agent.md`](multi-agent.md)（多代理派工與交接，由工作流管理）、[`multi-agent-roles.md`](multi-agent-roles.md)（角色表）、[`multi-agent-local.md`](multi-agent-local.md)（本專案的多代理規則）、[`decisions.md`](decisions.md)（當初為何這樣決定）、`README.md`（怎麼跑起來）。分層規範在 `apps/api/AGENTS.md` 與 `apps/web/AGENTS.md`。舊檔名與舊節號見[舊引用對照](#舊引用對照)。
 

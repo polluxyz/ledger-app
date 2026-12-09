@@ -2,7 +2,7 @@
 
 ## 替開發者部署
 
-Use for dev deployment from main only. R5 tracks production backups and deployment location.
+Use for dev deployment from main only. Production runs on the ledger VM per [正式環境](production.md). Back up production per [備份與還原](backup-restore.md).
 
 The developer runs dev in the main workspace (`D:\Projects\ledger-app`, confirmed 2026-10-21). API runs `node dist/main` without watch.
 
