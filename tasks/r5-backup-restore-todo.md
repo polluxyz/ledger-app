@@ -37,7 +37,7 @@ plan：`tasks/r5-backup-restore-plan.md`；spec：`docs/specs/r5-backup-restore.
   - 照文件在測試 cluster 還原（含建角色），SC-BK10 的 3 項都通過，指令與輸出記在 plan §7。
   - 測試用的 API 程序啟動前已確認連到的資料庫、角色、發布 commit；正式的 API 設定檔與「目前版本」連結沒有改。
   - `security-baseline.md` SEC-6、`dev-deployment.md` 的連結已加。
-- [ ] **T5 驗證、PR、收尾**（依賴 T4）：plan §3、§6。
+- [x] **T5 驗證、PR、收尾**（依賴 T4）：plan §3、§6。
       驗收：
   - `test/local-check.sh` 一次跑完 SC-BK1～SC-BK9 全部通過；SC-BK11 通過。
   - SC-BK12：在開發者電腦跑 lint、typecheck、test、format:check 綠；API e2e 用自己的 `*_test` 資料庫全綠。

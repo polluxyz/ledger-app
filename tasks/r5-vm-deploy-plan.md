@@ -226,6 +226,7 @@ A、B0 執行中發現文件錯誤時，直接在 P1 之後補 docs PR，不等�
 
 - 2026-12-07 P1：新增 `ops/deploy/` 的 6 個範本與 `build-release.sh`，以及 `production.md` 的 A、B0、部署、切回、人工檢查、升級、重建章節。nginx 範本照 §4 延到 VB。`build-release.sh` 在開發者電腦（Git Bash）測過：假 commit、CI 失敗、不在 main、空的與相對的 `VITE_API_BASE_URL`、短 SHA 都中止；main 上的 commit 完整建置成功。shellcheck 0.12.0 沒有警告。VM 上的指令待 VA、VB0 驗證。
 - 2026-12-09 VA：SC-VM1～SC-VM4 通過，SC-VM5 待 2026-12-10 每日備份跑完後確認。
+- 2026-12-10 VA：SC-VM5 通過。當天 03:00 的 Proxmox 每日整機備份工作狀態 OK（03:00:02～03:03:45），備份儲存區列出記帳 VM 當天的備份檔 1 份（`vma.zst`，約 2.0 GB）。VA 完成。
   - SC-VM1：VM 設定符合 §2.1，Guest Agent 有回應，swap 已啟用。
   - SC-VM2：密碼登入與 root 登入都被拒絕；管理位址以外的裝置連不上 22 埠；自動更新只留安全更新，不自動重開機。
   - SC-VM3：PostgreSQL 18 只聽本機位址。建庫後查到 locale provider 是 `builtin`，locale 是 `C.UTF-8`。
