@@ -411,3 +411,8 @@ T6 發現：NAS 匯出用 Mapall，VM 上 `ledger` 與管理帳號（不加 `sud
 - 套用後：`postgres` 讀寫正常（`nfs`、可寫）；`ledger` 與管理帳號都是 Permission denied；`ledger-api` 與 `postgresql@18-main` 都是 `active`。
 - 文件：`production.md` 的路徑表、§1.7、SC-VM4、每日檢查；`backup-restore.md` 的路徑表、§1.1 驗證指令、前置檢查加 `sudo`；`backup.conf.example` 的註解。
 - 留到 VB 段：API 的 systemd 單元加 `InaccessiblePaths=/srv/backup`。
+- NAS 的匯出設定沒有 `insecure`（`grep -c insecure /etc/exports` 印 `0`），也就是沒有開「允許非 root 掛載」。
+
+T6 第 2、3 步（2026-12-10）：開發者在自己的電腦產生 `age` 金鑰，私鑰存進密碼管理器並做了離線副本，然後刪掉電腦上的檔案。`backup.conf` 已填正式值，擁有者與權限是 `postgres:postgres 600`，沒有漏填的預留位置，公鑰試加密成功。
+
+T6 第 4 步受阻：rclone 內建的 OAuth 用戶端被 Google 擋下（`403 rate_limit_exceeded`，新增使用者的速度超過上限）。先擇時重試；一直被擋才改建自有用戶端（決策 390 (e)，要另外核可）。
