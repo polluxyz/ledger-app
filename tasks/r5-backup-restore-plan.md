@@ -392,3 +392,12 @@ SC-BK12（開發者電腦，commit `8cf8caa`）：`pnpm format:check`、`pnpm li
 - 腳本多檢查 1 段「上傳失敗時只更新本機狀態」（決策 388 (b)），§3 原本沒有列。
 
 T5 要清掉的測試物多了：`/var/lib/ledger-bk-check.*`、NAS 測試目錄下的 `local-check-*`。
+
+PR #275 的 CI 全綠（head `31a5c06`），squash merge 成 `f5413a6`。
+
+清除測試物（2026-12-10，開發者確認清單後在記帳 VM 執行）：
+
+- 刪掉的：測試 cluster `18 bktest`、`18 bk10`；`/var/lib/ledger-bk-test/`、`/var/lib/ledger-bk-check.*`、`/run/ledger-bk10/`、`/var/tmp/ledger-restore/`、`/usr/local/lib/ledger-backup/`；NAS 的 `bk-test/`（32 個檔）；測試時裝的 2 個 service、2 個 timer 與 2 個 `test.conf`。
+- 刪除後：`pg_lsclusters` 只剩 `18 main`，只有 5432 在聽；上面的路徑都不存在；NAS 的備份目錄是空的；`ledger-*` 的單元只剩 `ledger-api.service`。
+- 正式環境沒有變：`ledger-api` 與 `postgresql@18-main` 都是 `active`；API 設定檔的擁有者、權限、修改時間與清除前相同；「目前版本」連結沒有變；不帶登入資訊呼叫 API 回 401。
+- `/etc/ledger-backup/` 還沒有建立，留到 T6。
