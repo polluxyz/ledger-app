@@ -11,7 +11,7 @@ plan：`tasks/r5-vm-deploy-plan.md`；spec：`docs/specs/r5-vm-deploy.md`。repo
   - `production.md` 有 A、B0 的安裝步驟、部署新版（分有無 migration）、切回前一版、人工檢查、Node 與 pnpm 升級步驟。
   - SC-VM15 第 1 項：`git grep` 查不到內網 IP、網段、網域、主機名、帳號名、email。
   - 只改 `ops/`、`docs/`、`tasks/`；CI 全綠、squash merge。
-- [ ] **VA A 段**（依賴 P1）：plan §2.1。
+- [x] **VA A 段**（依賴 P1）：plan §2.1。
       驗收：SC-VM1～SC-VM5 通過，輸出摘要記在 plan §7。
 - [x] **VB0 B0 段**（依賴 VA）：plan §2.2。
       驗收：SC-VM6～SC-VM8 通過（SC-VM6 用 2 個不同的 commit），輸出摘要記在 plan §7。實際的 systemd 沙箱選項寫回範本。
