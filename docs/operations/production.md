@@ -31,7 +31,8 @@
 | `/opt/ledger/current`                         | root                    | 「目前版本」連結，指向某個發布目錄。                         |
 | `/etc/ledger/api.env`                         | ledger，600             | API 環境設定。                                               |
 | `/etc/ledger/web-build.env`                   | root:ledger-build，640  | Web 建置設定（B 段）。                                       |
-| `/srv/backup/ledger`                          | R5 設定                 | NAS 的 NFS 掛載點。                                          |
+| `/srv/backup`                                 | root:postgres，750      | 只讓 `postgres` 進入下面的 NAS 掛載點（R5）。                |
+| `/srv/backup/ledger`                          | NAS 決定                | NAS 的 NFS 掛載點。                                          |
 
 ### 範本
 
@@ -158,21 +159,24 @@ PGDG 套件庫的 PostgreSQL 小版本不在自動更新範圍。開發者在人
 1. 建 1 個專用帳號，只給這份備份用。
 2. 建 1 個專用的 dataset，擁有者是這個帳號，權限 700，關掉 `exec`。
 3. 空間上限用 `refquota` 設，它只算這個 dataset 自己的資料，不含快照。
-4. 建 NFS 匯出，只允許這台 VM 的位址，Mapall 設成這個專用帳號。
+4. 建 NFS 匯出，只允許這台 VM 的位址，Mapall 設成這個專用帳號。不要開「允許非 root 掛載」（Allow non-root mount），否則 VM 上的一般帳號可以不經過下面的目錄權限，直接連 NAS。
 
 再回到 VM 掛載。`nofail` 讓 NAS 沒開時 VM 照樣開機。`x-systemd.automount` 讓第一次存取目錄時才掛上。
 
 ```sh
 sudo apt install nfs-common
-sudo mkdir -p /srv/backup/ledger
+sudo install -d -o root -g postgres -m 0750 /srv/backup
+sudo mkdir /srv/backup/ledger
 echo '<NAS 位址>:<NAS 匯出路徑>  /srv/backup/ledger  nfs  nofail,x-systemd.automount,x-systemd.mount-timeout=30,_netdev,noatime  0  0' | sudo tee -a /etc/fstab
 sudo systemctl daemon-reload
 sudo systemctl restart remote-fs.target
-ls /srv/backup/ledger
-findmnt -T /srv/backup/ledger
+sudo ls /srv/backup/ledger
+sudo findmnt -T /srv/backup/ledger
 ```
 
-`findmnt` 的 FSTYPE 要是 `nfs` 或 `nfs4`。NAS 關機時不要用 `ls` 或 `findmnt -T` 檢查，它們會觸發掛載並等到逾時。改看 `grep /srv/backup/ledger /proc/mounts`。目錄的擁有者與權限由 R5 安裝時設定。
+`findmnt` 的 FSTYPE 要是 `nfs` 或 `nfs4`。NAS 關機時不要用 `ls` 或 `findmnt -T` 檢查，它們會觸發掛載並等到逾時。改看 `grep /srv/backup/ledger /proc/mounts`。
+
+Mapall 讓 NAS 把 VM 上每個帳號都當成同一個專用帳號，所以掛載點本身的權限擋不住 VM 上的其他帳號。上層的 `/srv/backup` 因此只讓 `postgres` 群組進入，其他帳號（例如 `ledger`、`ledger-build`）連目錄都進不去。管理帳號看這個目錄要加 `sudo`。在 VM 上 `stat` 掛載點，擁有者會印 `UNKNOWN`，因為 VM 沒有和 NAS 專用帳號同編號的帳號，這是正常的。
 
 ### 1.8 Proxmox 整機備份
 
@@ -185,7 +189,7 @@ findmnt -T /srv/backup/ledger
 | SC-VM1 | Proxmox 上 `qm config <vmid>`、`qm agent <vmid> ping`。VM 內 `sudo swapon --show`。                                                                              |
 | SC-VM2 | 用密碼與 root 各登入 1 次，都被拒絕。從其他區網裝置連 22 埠，連不上。`sudo nft list ruleset`。`apt-config dump \| grep -E 'Origins-Pattern\|Automatic-Reboot'`。 |
 | SC-VM3 | `sudo -u postgres psql -c 'SELECT version();'`。`sudo ss -ltnp \| grep 5432`。locale 在 §2.5 建庫後驗。                                                          |
-| SC-VM4 | `findmnt -T /srv/backup/ledger`。關 NAS 後重開 VM，確認 SSH 能登入（這時只看 `/proc/mounts`）。NAS 開回後 `ls /srv/backup/ledger`。                              |
+| SC-VM4 | `sudo findmnt -T /srv/backup/ledger`。關 NAS 後重開 VM，確認 SSH 能登入（這時只看 `/proc/mounts`）。NAS 開回後 `sudo ls /srv/backup/ledger`。                    |
 | SC-VM5 | 隔天看 Proxmox 備份紀錄有這台 VM。                                                                                                                               |
 
 ## 2. B0 段：只聽本機的 API
@@ -412,7 +416,7 @@ systemctl --failed --no-pager
 journalctl -u ledger-api --since '3 days ago' -p warning --no-pager
 test -f /run/reboot-required && cat /run/reboot-required.pkgs
 apt list --upgradable 2>/dev/null
-df -h / /srv/backup/ledger
+sudo df -h / /srv/backup/ledger
 ```
 
 - 有待重開機的更新：找方便的時間 `sudo reboot`，開機後確認 API 正常。

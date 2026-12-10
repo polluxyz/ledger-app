@@ -28,14 +28,15 @@
 
 ### 主機上的路徑
 
-| 路徑                                 | 擁有者與權限  | 用途                                          |
-| ------------------------------------ | ------------- | --------------------------------------------- |
-| `/usr/local/lib/ledger-backup/`      | root，755     | 從 repo 複製來的 `ops/backup/` 腳本。         |
-| `/etc/ledger-backup/backup.conf`     | postgres，600 | 設定檔。不放密碼、私鑰、Google 授權。         |
-| `/srv/backup/ledger`                 | postgres，700 | NAS 的 NFS 掛載點，放備份。                   |
-| `/var/lib/ledger-backup/`            | postgres，700 | 狀態檔、加密暫存。                            |
-| `/var/lib/ledger-backup/rclone.conf` | postgres，600 | rclone 設定，含 Google 授權。                 |
-| `/etc/systemd/system/ledger-*`       | root，644     | 每日備份與每月演練的 service、timer 各 1 組。 |
+| 路徑                                 | 擁有者與權限       | 用途                                          |
+| ------------------------------------ | ------------------ | --------------------------------------------- |
+| `/usr/local/lib/ledger-backup/`      | root，755          | 從 repo 複製來的 `ops/backup/` 腳本。         |
+| `/etc/ledger-backup/backup.conf`     | postgres，600      | 設定檔。不放密碼、私鑰、Google 授權。         |
+| `/srv/backup`                        | root:postgres，750 | 只讓 `postgres` 進入下面的掛載點。            |
+| `/srv/backup/ledger`                 | NAS 專用帳號，700  | NAS 的 NFS 掛載點，放備份。                   |
+| `/var/lib/ledger-backup/`            | postgres，700      | 狀態檔、加密暫存。                            |
+| `/var/lib/ledger-backup/rclone.conf` | postgres，600      | rclone 設定，含 Google 授權。                 |
+| `/etc/systemd/system/ledger-*`       | root，644          | 每日備份與每月演練的 service、timer 各 1 組。 |
 
 ### 密鑰放在哪裡
 
@@ -69,17 +70,28 @@
 1. 匯出的對象只填記帳 VM 的位址，其他主機不能掛載。
 2. 設容量上限。資料庫很小，上限設成 NAS 管理者覺得合理的值即可，目的是備份失控時不佔滿 NAS。
 3. 開每日快照，保留 14 天（決策 391 (a)）。
-4. 讓 VM 上的 `postgres` 帳號擁有這個目錄，權限 700。
+4. 這個目錄的擁有者是 production.md §1.7 的 NAS 專用帳號，權限 700；匯出用 Mapall，不開「允許非 root 掛載」。
+
+Mapall 讓 VM 上每個帳號寫進 NAS 時都變成同一個帳號，掛載點的權限擋不住 VM 上的其他帳號。所以靠上層的 `/srv/backup`（`root:postgres`，750）擋：只有 `postgres` 進得去。
 
 回到 VM 確認：
 
 ```sh
-findmnt -T /srv/backup/ledger
-sudo stat -c '%U %a' /srv/backup/ledger
-sudo -u postgres touch /srv/backup/ledger/.write-test && sudo -u postgres rm /srv/backup/ledger/.write-test && echo 可寫
+sudo stat -c '%U:%G %a' /srv/backup
+sudo findmnt -T /srv/backup/ledger
+sudo -u postgres stat -f -c %T /srv/backup/ledger
+sudo -u postgres sh -c 'p=$(mktemp /srv/backup/ledger/.write-test.XXXXXX) && rm -- "$p" && echo 可寫'
+sudo -u ledger ls -A /srv/backup/ledger; echo "ledger=$?"
+ls -A /srv/backup/ledger; echo "admin=$?"
 ```
 
-`findmnt` 的 FSTYPE 要是 `nfs` 或 `nfs4`。`stat` 要印 `postgres 700`。
+預期：
+
+- `/srv/backup` 是 `root:postgres 750`。
+- `findmnt` 的 FSTYPE 是 `nfs` 或 `nfs4`；`stat -f` 印 `nfs`；接著印「可寫」。
+- `ledger=2` 和 `admin=2`，都印「Permission denied」。
+
+在 VM 上 `stat` 掛載點，擁有者會印 `UNKNOWN`：VM 沒有和 NAS 專用帳號同編號的帳號。這是正常的。
 
 ### 1.2 套件與腳本
 
@@ -229,12 +241,12 @@ journalctl -u ledger-restore-drill.service -n 60 --no-pager
 systemctl list-timers 'ledger-*' --no-pager
 ```
 
-| 停在哪一步           | 先查什麼                                                                             |
-| -------------------- | ------------------------------------------------------------------------------------ |
-| 前置檢查             | NAS 有沒有開機：`grep /srv/backup/ledger /proc/mounts`、`df -h /srv/backup/ledger`。 |
-| 匯出資料庫、匯出角色 | PostgreSQL 有沒有在跑：`systemctl status postgresql --no-pager`。                    |
-| 上傳、讀回比對       | VM 能不能上網；授權有沒有失效（§1.5 最後 1 段）。                                    |
-| 比對 SHA-256         | NAS 上最新 1 份備份的檔案壞了或被改過。手動再備份 1 次，然後重跑演練。               |
+| 停在哪一步           | 先查什麼                                                                                  |
+| -------------------- | ----------------------------------------------------------------------------------------- |
+| 前置檢查             | NAS 有沒有開機：`grep /srv/backup/ledger /proc/mounts`、`sudo df -h /srv/backup/ledger`。 |
+| 匯出資料庫、匯出角色 | PostgreSQL 有沒有在跑：`systemctl status postgresql --no-pager`。                         |
+| 上傳、讀回比對       | VM 能不能上網；授權有沒有失效（§1.5 最後 1 段）。                                         |
+| 比對 SHA-256         | NAS 上最新 1 份備份的檔案壞了或被改過。手動再備份 1 次，然後重跑演練。                    |
 
 排除原因後手動補 1 次：`sudo systemctl start ledger-backup.service`。只有上傳失敗時，NAS 那一層已經完成，下次備份會連同新的一份一起處理。
 

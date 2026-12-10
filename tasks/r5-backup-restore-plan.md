@@ -401,3 +401,13 @@ PR #275 的 CI 全綠（head `31a5c06`），squash merge 成 `f5413a6`。
 - 刪除後：`pg_lsclusters` 只剩 `18 main`，只有 5432 在聽；上面的路徑都不存在；NAS 的備份目錄是空的；`ledger-*` 的單元只剩 `ledger-api.service`。
 - 正式環境沒有變：`ledger-api` 與 `postgresql@18-main` 都是 `active`；API 設定檔的擁有者、權限、修改時間與清除前相同；「目前版本」連結沒有變；不帶登入資訊呼叫 API 回 401。
 - `/etc/ledger-backup/` 還沒有建立，留到 T6。
+
+T6 第 1 步（2026-12-10，記帳 VM）：照 `backup-restore.md` §1.2 裝好腳本與 3 個目錄，7 個路徑的擁有者與權限都符合；NAS 掛載可寫，`stat -f` 印 `nfs`。
+
+T6 發現：NAS 匯出用 Mapall，VM 上 `ledger` 與管理帳號（不加 `sudo`）都讀得到 NAS 備份目錄；原本的上層 `/srv/backup` 是 `root:root 755`。文件原本預期掛載點 `stat` 印 `postgres 700`，實際印 `UNKNOWN 700`。
+
+- 2 位 advisor 與 worker 都選「只在 VM 收緊上層目錄」，開發者採用。NAS 設定不動。
+- 改法：`/srv/backup` 改成 `root:postgres 750`。
+- 套用後：`postgres` 讀寫正常（`nfs`、可寫）；`ledger` 與管理帳號都是 Permission denied；`ledger-api` 與 `postgresql@18-main` 都是 `active`。
+- 文件：`production.md` 的路徑表、§1.7、SC-VM4、每日檢查；`backup-restore.md` 的路徑表、§1.1 驗證指令、前置檢查加 `sudo`；`backup.conf.example` 的註解。
+- 留到 VB 段：API 的 systemd 單元加 `InaccessiblePaths=/srv/backup`。
