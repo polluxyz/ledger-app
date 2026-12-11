@@ -457,6 +457,8 @@ VM 換裝 age 1.4.0（2026-12-11）：下載官方 `age-v1.4.0-linux-amd64.tar.g
 
 SC-BK13-3 通過（2026-12-11，開發者電腦）：從 Drive 下載 `ledger-20261211T031946Z` 的 4 個 `.age` 檔，`age --version` 印 `v1.4.0`。`age-inspect` 顯示 4 檔都是 `mlkem768x25519`，並標示 post-quantum encryption。私鑰從密碼管理器暫存成 `key.txt`，解密 4 檔後立即刪除，`Test-Path key.txt` 印 `False`。解密出的 `.sha256` 內容、電腦用 `Get-FileHash` 算出的 3 個值、NAS 上同名 `.sha256` 的 3 個值，三方完全相同。
 
+SC-BK13-3 後的清理（2026-12-11）：電腦上的下載檔與解密檔連同資料夾已刪除，`Test-Path` 印 `False`。Drive 上 2 份舊的 X25519 合成備份先用 `rclone delete --dry-run` 預覽，數到 8 個檔，再加 `--drive-use-trash=false` 永久刪除。這樣不進垃圾桶，所以不用清空整個 Drive 垃圾桶。刪除後 `rclone lsf` 只列出 `ledger-20261211T031946Z` 的 4 個 `.age` 檔。
+
 T6 剩下的步驟：
 
 1. SC-BK13-2：12-12 01:30 前關機、過了 01:30 再開機，查 `sudo journalctl -u ledger-backup.service -b --no-pager | tail -n 12` 看補跑。
