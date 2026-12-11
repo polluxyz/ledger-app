@@ -146,18 +146,19 @@ DigitalOcean、OVH、Gandi 的外掛不在 Debian 13。
 
 網域註冊商與 DNS 代管可以分開：在任何註冊商買網域，再把 NS 紀錄指到 DNS 代管服務。比較：
 
-| 選項（建議順序）    | 符合 539 (b)                                                   | 費用                     | 備註                                                                            |
-| ------------------- | -------------------------------------------------------------- | ------------------------ | ------------------------------------------------------------------------------- |
-| 1. deSEC 代管 DNS   | 符合：token 可限定子網域名稱與紀錄類型。                       | DNS 代管免費，網域另付。 | 也提供 dynDNS 更新，可當 WireGuard 端點。UniFi 能不能直接更新 deSEC，還沒驗證。 |
-| 2. Route 53         | 符合：IAM 政策可限定紀錄名稱與類型。                           | 每個區域每月收費。       | 要開 AWS 帳號。                                                                 |
-| 3. Cloudflare       | 不符合：token 最小只能限定到整個區域，同區域的所有紀錄都能改。 | DNS 代管免費。           | 開發者 2026-12-07 核可：另開專用 zone，用 CNAME 指過去。                        |
-| 4. Google Cloud DNS | 未查證：能不能限定到單筆紀錄。                                 | 每個區域每月收費。       | 要建 GCP 資源，另外核可。                                                       |
+| 選項（建議順序）    | 符合 539 (b)                                                   | 費用                     | 備註                                                                             |
+| ------------------- | -------------------------------------------------------------- | ------------------------ | -------------------------------------------------------------------------------- |
+| 1. deSEC 代管 DNS   | 符合：token 可限定子網域名稱與紀錄類型。                       | DNS 代管免費，網域另付。 | 也提供 dynDNS 更新，可當 WireGuard 端點。UniFi 能不能直接更新 deSEC，還沒驗證。  |
+| 2. Route 53         | 符合：IAM 政策可限定紀錄名稱與類型。                           | 每個區域每月收費。       | 要開 AWS 帳號。                                                                  |
+| 3. Cloudflare       | 不符合：token 最小只能限定到整個區域，同區域的所有紀錄都能改。 | DNS 代管免費。           | 開發者 2026-12-07 核可：另開專用 zone，用 CNAME 指過去。外掛不跟 CNAME，見補充。 |
+| 4. Google Cloud DNS | 未查證：能不能限定到單筆紀錄。                                 | 每個區域每月收費。       | 要建 GCP 資源，另外核可。                                                        |
 
 `infomaniak` 的 token 權限範圍還沒查證，`rfc2136` 要自架 DNS，`standalone` 要開連入的埠，這 3 個不列入比較。
 
 補充：
 
 - 選 Cloudflare 時，Codex 建議另開 1 個只放驗證紀錄的 zone，用 CNAME 把 `_acme-challenge` 指過去，token 只給那個 zone。Gemini 認為網域只給記帳用時，單一 zone 的 token 就可以。開發者 2026-12-07 選 Codex 的做法（決策 539 (i)）。
+- 2026-12-11 查證：Debian 13 的 Cloudflare 外掛（4.0.0）不會跟著 CNAME 改專用 zone。加上這個功能的 certbot PR #10371 查詢時仍未合併；通用的 CNAME 委派 issue #10555 已在 2026-02-03 關閉，certbot 團隊改走 dns-persist-01（#10549）。所以選項 3 要換工具才做得到。Debian 的 deSEC 外掛 1.2.1 也不跟 CNAME（上游 main 分支才有），本案不用 CNAME，不受影響。
 - 憑證會公開記在 CT log。網域與子網域名稱不用真名、專案名（決策 539 (g)）。
 
 ### 2.7 WireGuard 端點的 DDNS
@@ -247,3 +248,11 @@ A、B0 執行中發現文件錯誤時，直接在 P1 之後補 docs PR，不等�
   - 安全標頭放在 server 層，location 裡不寫 `add_header`，否則 server 層的標頭不會套用。API 回應也會帶這 2 個標頭，不影響 API。
   - nginx 用 `www-data` 執行，讀不到 `root:ledger` 750 的發布目錄。§2.3 第 4 步加上：只對 `apps/web/dist` 開放其他帳號讀取，路徑上的目錄只給進入權限。
   - 待查證：certbot 的 Cloudflare 外掛會不會跟著 CNAME 改專用 zone（只影響選 Cloudflare 時）；`--run-deploy-hooks` 是否支援，VM 上查。
+- 2026-12-12 VB 前置：網域與 DNS 準備好。開發者另開 1 個顧問 session 處理，以下照該 session 的交接摘要記錄。網域只寫在 VM 與開發者的密碼管理器。
+  - 註冊商與 DNS 代管分開。註冊商帳號開了 2FA、自動續約、網域鎖定、WHOIS 隱私。DNS 代管用 deSEC。
+  - NS 已生效：向 .com 的權威伺服器查、向家中 DNS 查，都回 deSEC 的 2 台 NS。DNSSEC 已啟用，.com 上的 DS 紀錄與 deSEC 一致。公開 DNS 沒有 A、AAAA 紀錄。
+  - 憑證驗證用的 token 符合決策 539 (b)：預設規則不給寫入，例外規則只給 `_acme-challenge` 的 TXT；建立、刪除網域與管理 token 的權限都關閉；閒置 120 天失效，不設總有效期限。token 存在開發者的密碼管理器，B 段時由開發者放到 VM（決策 540）。
+  - 開發者在自己電腦用這個 token 實測 6 項，結果都符合預期：查網域所屬 zone 成功（文件沒寫限定 token 能不能查）；寫 `_acme-challenge` 的 TXT 成功；寫其他名稱的 TXT 得 403；寫網域本身的 A 得 403；用空的紀錄清除 `_acme-challenge` 的 TXT 成功；再查得 404。這些 API 呼叫與 deSEC 外掛 1.2.1 原始碼用的相同。設定權限用的臨時管理 token 已刪除。
+  - 不建 DDNS token。WireGuard 端點沿用現有 UniFi 設定（§2.7）。
+  - Cloudflare 外掛不跟 CNAME，查證結果寫在 §2.6。`--run-deploy-hooks` 仍待 VM 上查。
+  - `production.md` §6 補上：deSEC token 的權限與閒置期限、第 1 次取憑證先加 `--dry-run`、VM 區網位址做 DHCP 保留、WireGuard 的 `AllowedIPs` 要涵蓋路由器位址。

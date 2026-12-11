@@ -448,8 +448,9 @@ df -h / /srv/backup/ledger
 
 1. 網域與 DNS 服務照 plan §2.6 選，首選 deSEC。網域與子網域不用真名、專案名，因為憑證會公開記在 CT log（決策 539 (g)）。
 2. 在 DNS 服務建 1 個憑證驗證專用的 token，只能改 `_acme-challenge.<網域>` 的 TXT 紀錄（決策 539 (i)）。
-   - deSEC：用 token 的權限政策限定子網域名稱與紀錄類型。
-   - Cloudflare：另開 1 個專用 zone，原網域的 `_acme-challenge` 用 CNAME 指過去，token 只給專用 zone。certbot 的 Cloudflare 外掛會不會跟著 CNAME 改專用 zone，還沒查證，選 Cloudflare 前先查。
+   - deSEC：用 token 的權限政策限定子網域名稱與紀錄類型。預設規則不給寫入，例外規則只給 `_acme-challenge` 的 TXT。建立、刪除網域與管理 token 的權限都關閉。
+   - deSEC 的閒置期限（Maximum unused period）要大於續期間隔 60 天。VM 停用超過閒置期限時，token 會失效，要重建。
+   - Cloudflare：另開 1 個專用 zone，原網域的 `_acme-challenge` 用 CNAME 指過去，token 只給專用 zone。Debian 13 的 Cloudflare 外掛不會跟著 CNAME 改專用 zone（plan §2.6），要用這個做法得換工具，所以本案選 deSEC。
 3. token 存進密碼管理器（決策 540 (b)）。DDNS 另用 1 個 token，不和這個共用（決策 539 (h)）。
 
 ### 6.2 憑證（決策 539）
@@ -468,7 +469,7 @@ df -h / /srv/backup/ledger
    sudoedit /etc/letsencrypt/dns-<服務商>.ini
    ```
 
-3. 取憑證。第 1 次執行會問 email 與服務條款。續期成功後，deploy hook 重新載入 nginx（決策 539 (e)）：
+3. 取憑證。第 1 次執行會問 email 與服務條款。續期成功後，deploy hook 重新載入 nginx（決策 539 (e)）。先加 `--dry-run` 跑 1 次：它向 Let's Encrypt 的測試環境申請，不存憑證，也不占正式環境的申請次數上限。成功後拿掉 `--dry-run` 再跑：
 
    ```sh
    sudo certbot certonly --authenticator dns-<服務商> --dns-<服務商>-credentials /etc/letsencrypt/dns-<服務商>.ini -d <網域> --deploy-hook "systemctl reload nginx"
@@ -535,8 +536,8 @@ df -h / /srv/backup/ledger
    `nft -c` 沒有輸出才套用。套用後另開終端機確認 SSH 能連。
 
 2. 把 `WEB_NETS` 的網段遮蔽後記到 plan §7。開發者確認這些網段只有信任的裝置（SC-VM9 第 4 項）。
-3. 在家中路由器的 DNS 加 1 筆紀錄，把 `<網域>` 指到 VM 的區網位址。公開的 DNS 不加指向 VM 的紀錄。
-4. WireGuard 的用戶端設定把 DNS 指到家中路由器，連上時才查得到 `<網域>`。
+3. 在家中路由器的 DNS 加 1 筆紀錄，把 `<網域>` 指到 VM 的區網位址。VM 的區網位址先在路由器做 DHCP 保留，位址才不會變。公開的 DNS 不加指向 VM 的紀錄。
+4. WireGuard 的用戶端設定把 DNS 指到家中路由器，連上時才查得到 `<網域>`。路由器位址要在用戶端的 `AllowedIPs` 範圍內，否則 DNS 查詢不會走 WireGuard。
 5. 路由器不設任何轉送到 VM 的規則（SC-VM12）。
 
 ### 6.6 B 段驗收（SC-VM9～SC-VM13）
