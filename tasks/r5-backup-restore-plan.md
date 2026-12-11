@@ -455,6 +455,8 @@ VM 換裝 age 1.4.0（2026-12-11）：下載官方 `age-v1.4.0-linux-amd64.tar.g
 
 換鑰與第一份後量子備份（2026-12-11）：開發者依步驟在自己電腦用 winget 裝的 age 1.4.0 產生後量子金鑰，私鑰存密碼管理器（電腦端輸出沒有貼回）。`backup.conf` 的 `AGE_RECIPIENT` 換成 `age1pq1` 開頭的公鑰（長度 1959 字元，格式檢查通過），檔案權限仍是 `postgres:postgres 600`。手動跑一次 `ledger-backup.service`，結束碼 0、`success`，17 秒產生 `ledger-20261211T031946Z`，Drive 上 4 個 `.age` 檔都在。Drive 現有 3 份備份共 12 檔：2 份舊的 X25519 合成備份（`…T001509Z`、`…T002401Z`）與這份後量子備份。未確認：`backup.conf` 行數（`sudo wc -l < 檔案` 因轉向不經 sudo 而被拒，正確寫法 `sudo wc -l 檔案`）；開發者電腦上 `age --version`、公鑰長度與暫存 `key.txt` 已刪除的輸出沒有貼回。
 
+SC-BK13-3 通過（2026-12-11，開發者電腦）：從 Drive 下載 `ledger-20261211T031946Z` 的 4 個 `.age` 檔，`age --version` 印 `v1.4.0`。`age-inspect` 顯示 4 檔都是 `mlkem768x25519`，並標示 post-quantum encryption。私鑰從密碼管理器暫存成 `key.txt`，解密 4 檔後立即刪除，`Test-Path key.txt` 印 `False`。解密出的 `.sha256` 內容、電腦用 `Get-FileHash` 算出的 3 個值、NAS 上同名 `.sha256` 的 3 個值，三方完全相同。
+
 T6 剩下的步驟：
 
 1. SC-BK13-2：12-12 01:30 前關機、過了 01:30 再開機，查 `sudo journalctl -u ledger-backup.service -b --no-pager | tail -n 12` 看補跑。
