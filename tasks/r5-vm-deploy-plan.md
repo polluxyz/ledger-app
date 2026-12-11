@@ -242,3 +242,8 @@ A、B0 執行中發現文件錯誤時，直接在 P1 之後補 docs PR，不等�
     - `60d9ce7` 用 PR 273 合併後重裝的腳本建置，沿用上一次改過擁有者之後的快取，建置成功；發布目錄內檔案的連結數是 1，快取內屬於 root 的檔案是 0 個。目前版本指向這一版。
     - SC-VM7：服務 `active`，只聽 `127.0.0.1:3000`；`kill -9` 後自動重啟（NRestarts=1）；`/docs` 與 `/docs-json` 404；AI 解析回 503 `AI_NOT_CONFIGURED`；`api.env` 是服務帳號擁有、權限 600；從開發者電腦連不上 3000 埠。
     - SC-VM8：34 個 migration 全部套用，schema 是最新；註冊 201、登入拿到 token、建交易 201。測試用的假帳號與 1 筆交易留在正式資料庫，SC-VM17 重建資料庫時清掉。
+- 2026-12-11 VB（repo 部分）：開發者要求先推進部署，網域還沒租，所以先做範本與文件，VM 上的步驟等網域。新增 `ops/deploy/nginx-ledger.conf.example` 與 `production.md` §6。
+  - 本機測試：在開發者電腦的 WSL Debian 13 解開 Debian 13 的 nginx 1.26.3 套件（只解到暫存目錄，沒有安裝），用自簽憑證、假的 API 跑範本。`nginx -t` 通過。http 回 301 導向 `https://<網域>`；首頁、深層網址、`theme-init.js` 回 200 且 `no-cache`；`/assets/` 的檔案長期快取，找不到時回 404；`/docs`、`/docs/`、`/docs-json`、`/docs-yaml` 都是 404；`/api`、`/api/`、`/api/nope?a=1` 原樣轉給 API；用戶端送的 `X-Forwarded-For` 被換成實際來源位址；所有回應都有 `frame-ancestors 'none'` 與 `X-Frame-Options: DENY`。HTTP/2 沒有測到，本機 curl 不支援。
+  - 安全標頭放在 server 層，location 裡不寫 `add_header`，否則 server 層的標頭不會套用。API 回應也會帶這 2 個標頭，不影響 API。
+  - nginx 用 `www-data` 執行，讀不到 `root:ledger` 750 的發布目錄。§2.3 第 4 步加上：只對 `apps/web/dist` 開放其他帳號讀取，路徑上的目錄只給進入權限。
+  - 待查證：certbot 的 Cloudflare 外掛會不會跟著 CNAME 改專用 zone（只影響選 Cloudflare 時）；`--run-deploy-hooks` 是否支援，VM 上查。

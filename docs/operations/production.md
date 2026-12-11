@@ -43,6 +43,7 @@
 | `ops/deploy/ledger-api.env.example`         | `/etc/ledger/api.env`                        |
 | `ops/deploy/ledger-api.service.example`     | `/etc/systemd/system/ledger-api.service`     |
 | `ops/deploy/web-build.env.example`          | `/etc/ledger/web-build.env`（B 段）          |
+| `ops/deploy/nginx-ledger.conf.example`      | `/etc/nginx/sites-available/ledger`（B 段）  |
 | `ops/deploy/build-release.sh`               | `/usr/local/bin/ledger-build-release`        |
 
 ## 1. A 段：建 VM
@@ -264,6 +265,15 @@ sudo install -d -o root -g ledger-build -m 1775 /opt/ledger/releases
 
    腳本用複製把套件放進發布目錄，所以改擁有者不會動到建置帳號的套件快取。
 
+   B 段起加了 `--web`，再讓 nginx 讀得到 Web 的檔案。nginx 用 `www-data` 帳號執行，不在 `ledger` 群組：
+
+   ```sh
+   sudo chmod o+x "$REL" "$REL/apps" "$REL/apps/web"
+   sudo chmod -R o+rX "$REL/apps/web/dist"
+   ```
+
+   其他帳號只能讀 `dist` 裡的檔案，讀不到 API 的程式與套件。
+
 ### 2.4 API 環境設定（決策 536）
 
 1. 建空檔並設好權限，再照 `ops/deploy/ledger-api.env.example` 填值：
@@ -422,7 +432,140 @@ df -h / /srv/backup/ledger
 
 ## 6. B 段：Web、nginx、HTTPS
 
-網域租好後，另開 PR 補上這一章與 `ops/deploy/nginx-ledger.conf.example`。內容照 plan §2.4。
+網域租好後才做這一章（決策 539 (f)）。內容照 plan §2.4。照下面的順序做：先取憑證，nginx 設定要讀憑證檔。
+
+這一章在 VM 上新增的檔案：
+
+| 路徑                                   | 擁有者與權限           | 用途                                     |
+| -------------------------------------- | ---------------------- | ---------------------------------------- |
+| `/etc/letsencrypt/dns-<服務商>.ini`    | root，600              | DNS API token（決策 539 (d)、540）。     |
+| `/etc/letsencrypt/live/<網域>/`        | certbot 管理           | 憑證與私鑰。                             |
+| `/etc/letsencrypt/renewal/<網域>.conf` | certbot 管理           | 續期設定，記有 deploy hook。             |
+| `/etc/nginx/sites-available/ledger`    | root，644              | 站台設定，`sites-enabled` 有連結指向它。 |
+| `/etc/ledger/web-build.env`            | root:ledger-build，640 | Web 建置設定。                           |
+
+### 6.1 網域與 DNS token
+
+1. 網域與 DNS 服務照 plan §2.6 選，首選 deSEC。網域與子網域不用真名、專案名，因為憑證會公開記在 CT log（決策 539 (g)）。
+2. 在 DNS 服務建 1 個憑證驗證專用的 token，只能改 `_acme-challenge.<網域>` 的 TXT 紀錄（決策 539 (i)）。
+   - deSEC：用 token 的權限政策限定子網域名稱與紀錄類型。
+   - Cloudflare：另開 1 個專用 zone，原網域的 `_acme-challenge` 用 CNAME 指過去，token 只給專用 zone。certbot 的 Cloudflare 外掛會不會跟著 CNAME 改專用 zone，還沒查證，選 Cloudflare 前先查。
+3. token 存進密碼管理器（決策 540 (b)）。DDNS 另用 1 個 token，不和這個共用（決策 539 (h)）。
+
+### 6.2 憑證（決策 539）
+
+1. 裝 certbot 與對應的 DNS 外掛，套件名稱見 plan §2.6：
+
+   ```sh
+   sudo apt install certbot python3-certbot-dns-<服務商>
+   ```
+
+2. 建 token 檔，再照外掛說明填入 token。deSEC 外掛的格式是 `dns_desec_token = <token>`：
+
+   ```sh
+   sudo install -d -o root -g root -m 755 /etc/letsencrypt
+   sudo install -o root -g root -m 600 /dev/null /etc/letsencrypt/dns-<服務商>.ini
+   sudoedit /etc/letsencrypt/dns-<服務商>.ini
+   ```
+
+3. 取憑證。第 1 次執行會問 email 與服務條款。續期成功後，deploy hook 重新載入 nginx（決策 539 (e)）：
+
+   ```sh
+   sudo certbot certonly --authenticator dns-<服務商> --dns-<服務商>-credentials /etc/letsencrypt/dns-<服務商>.ini -d <網域> --deploy-hook "systemctl reload nginx"
+   ```
+
+4. 確認憑證、續期排程與 hook：
+
+   ```sh
+   sudo certbot certificates
+   systemctl list-timers certbot.timer --no-pager
+   sudo grep renew_hook /etc/letsencrypt/renewal/<網域>.conf   # renew_hook = systemctl reload nginx
+   ```
+
+### 6.3 Web 建置（決策 536 (d)）
+
+1. 建 Web 建置設定，照 `ops/deploy/web-build.env.example` 填網域：
+
+   ```sh
+   sudo install -o root -g ledger-build -m 640 /dev/null /etc/ledger/web-build.env
+   sudoedit /etc/ledger/web-build.env
+   ```
+
+2. 確認 `/etc/ledger/api.env` 的 `CORS_ORIGIN` 是 `https://<網域>`。改過時，下一步切換版本會重啟 API。
+3. 照 §2.3 建置，這次起一律加 `--web`。第 4 步的 `www-data` 權限也要做。
+4. 照 §3 切到新版。
+
+### 6.4 nginx（決策 537）
+
+1. 安裝。Debian 套件裝好會啟動附帶的預設站台，port 80 還被防火牆擋著：
+
+   ```sh
+   sudo apt install nginx
+   ```
+
+2. 裝站台設定，換掉 `<網域>` 與 `<API 埠>`，再停用預設站台：
+
+   ```sh
+   sudo install -o root -g root -m 644 ~/ledger-src/ops/deploy/nginx-ledger.conf.example /etc/nginx/sites-available/ledger
+   sudoedit /etc/nginx/sites-available/ledger
+   sudo ln -s /etc/nginx/sites-available/ledger /etc/nginx/sites-enabled/ledger
+   sudo rm /etc/nginx/sites-enabled/default
+   ```
+
+3. 檢查語法再套用：
+
+   ```sh
+   sudo nginx -t
+   sudo systemctl reload nginx
+   ```
+
+   `nginx -t` 印出 `test is successful` 才套用。
+
+### 6.5 防火牆與家中 DNS
+
+1. 開 80 與 443。填 `WEB_NETS`，取消 `tcp dport { 80, 443 }` 那一行的註解：
+
+   ```sh
+   sudoedit /etc/nftables.conf
+   sudo nft -c -f /etc/nftables.conf
+   sudo nft -f /etc/nftables.conf
+   sudo nft list ruleset
+   ```
+
+   `nft -c` 沒有輸出才套用。套用後另開終端機確認 SSH 能連。
+
+2. 把 `WEB_NETS` 的網段遮蔽後記到 plan §7。開發者確認這些網段只有信任的裝置（SC-VM9 第 4 項）。
+3. 在家中路由器的 DNS 加 1 筆紀錄，把 `<網域>` 指到 VM 的區網位址。公開的 DNS 不加指向 VM 的紀錄。
+4. WireGuard 的用戶端設定把 DNS 指到家中路由器，連上時才查得到 `<網域>`。
+5. 路由器不設任何轉送到 VM 的規則（SC-VM12）。
+
+### 6.6 B 段驗收（SC-VM9～SC-VM13）
+
+在 VM 上：
+
+```sh
+sudo nginx -T 2>/dev/null | grep -E 'X-Forwarded-For|proxy_read_timeout'   # $remote_addr、90s
+sudo stat -c '%U %a %n' /etc/letsencrypt/dns-<服務商>.ini                  # root 600
+sudo certbot renew --dry-run
+```
+
+`certbot renew --dry-run` 預設不跑 deploy hook。先查 VM 上的 certbot 有沒有 `--run-deploy-hooks`：`certbot --help renew | grep -- --run-deploy-hooks`。有就加上這個選項重跑，確認 nginx 有重新載入；沒有就只看 §6.2 第 4 步的 `renew_hook`。
+
+在家中區網的電腦上（Git Bash）：
+
+```sh
+curl -sI http://<網域>/ | grep -i '^location'                       # https://<網域>/
+for p in /docs /docs/ /docs-json /docs-yaml; do curl -s -o /dev/null -w "$p %{http_code}\n" "https://<網域>$p"; done   # 都是 404
+for p in /api /api/ /api/no-such-path; do curl -s "https://<網域>$p"; echo; done   # API 的 JSON，不是 HTML
+curl -s "https://<網域>/transactions" | head -c 100; echo           # 首頁的 HTML
+curl -sI "https://<網域>/" | grep -iE 'content-security-policy|x-frame-options'
+curl -sI "https://<網域>/api/no-such-path" | grep -iE 'referrer-policy|x-content-type-options'
+```
+
+- SC-VM9：家中區網的電腦與手機用瀏覽器開 `https://<網域>`，沒有憑證警告。手機改用行動網路並連上 WireGuard，登入後新增 1 筆交易。斷開 WireGuard 後連不上。
+- SC-VM10：上面的 `curl` 結果。深層網址再用瀏覽器開 1 次，確認前端顯示該頁。
+- SC-VM12：從家外、不連 WireGuard 的裝置掃家中公網 IP，記帳 VM 沒有任何埠可連。路由器沒有轉送到 VM 的規則。
+- 結果遮蔽網域、IP 後記到 plan §7。
 
 ## 7. 從零重建
 
