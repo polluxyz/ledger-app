@@ -416,3 +416,51 @@ T6 發現：NAS 匯出用 Mapall，VM 上 `ledger` 與管理帳號（不加 `sud
 T6 第 2、3 步（2026-12-10）：開發者在自己的電腦產生 `age` 金鑰，私鑰存進密碼管理器並做了離線副本，然後刪掉電腦上的檔案。`backup.conf` 已填正式值，擁有者與權限是 `postgres:postgres 600`，沒有漏填的預留位置，公鑰試加密成功。
 
 T6 第 4 步受阻：rclone 內建的 OAuth 用戶端被 Google 擋下（`403 rate_limit_exceeded`，新增使用者的速度超過上限）。先擇時重試；一直被擋才改建自有用戶端（決策 390 (e)，要另外核可）。
+
+T6 第 4 步改走自有用戶端（2026-12-10）：重試 1 次仍被擋。2 位 advisor（Codex、Gemini）都建議建自有用戶端，開發者核可。做法：
+
+- 新建 1 個不綁帳單的 Google Cloud 專案，名稱去識別化。只啟用 Google Drive API。
+- OAuth 同意畫面選「外部」，scope 只用 `drive.file`，發布成「正式」，不送審查。發布時若要求首頁或隱私權網址，先停下來，不填假網址。
+- 用戶端類型選「電腦版應用程式」。client_id、client_secret 與整份 `[gdrive]` 設定存密碼管理器。
+- 不刪專案、不換用戶端：`drive.file` 只讓建立檔案的用戶端看到檔案，換了就看不到舊備份。重建主機時用同一組。
+
+進度（2026-12-10）：專案、Drive API、品牌、目標對象「外部」、`drive.file`（非機密範圍）都已完成，用戶端還沒建。「發布應用程式」按鈕停用。Google 的提示說明，要發布成正式，必須先填首頁網址和隱私權政策網址。依約定先停下來，不填假網址，並再次徵詢 2 位 advisor。
+
+advisor 結果（2026-12-10）：2 位都建議改用 Google Auth Platform 的 Personal mode（個人模式）。Google 說明頁（support.google.com/cloud/answer/15544987、13464323）載明 4 點：
+
+- 只有建立專案的那個帳號能授權。
+- 不需要應用程式驗證。
+- 不受 7 天測試權杖期限限制。
+- 支援電腦版應用程式。
+
+既有的「外部」專案不能轉成個人模式，要另建新專案。說明頁沒有提到首頁、隱私權網址或帳單，要實際操作才能確認。
+
+個人模式不可行時的備案有 2 個：改用 B2（推翻 390 (g)），或把真實頁面放在 GitHub Pages（會公開對應 GitHub 帳號）。其他選項排除：維持測試狀態，授權 7 天就失效；先不做異地，會卡住 SC-BK13 和 SC-BK14；重試內建用戶端，結果不穩定；服務帳戶在個人帳號下沒有儲存配額。
+
+開發者 2026-12-10 核可：另建 1 個個人模式專案（不綁帳單、名稱去識別化），並在專案裡建 1 個電腦版應用程式用戶端。舊的外部專案先保留，確認個人模式可用後再決定是否刪除。
+
+T6 第 4 步完成（2026-12-10）：個人模式專案建立時不需要首頁、隱私權網址或帳單；專案名稱由 Google 固定，不能改，名稱本身不含個人資訊。啟用 Drive API，建電腦版應用程式用戶端，client_id 和 client_secret 存進密碼管理器。VM 上以 postgres 身分跑 `rclone config`（v1.60.1），填自有用戶端、scope `drive.file`，透過 SSH 轉送 53682 埠在電腦瀏覽器授權，瀏覽器顯示 `Success!`。之後 `rclone mkdir gdrive:ledger-backup` 成功，`rclone lsf gdrive:` 列出 `ledger-backup/`，`rclone.conf` 權限為 `postgres 600`。完整 `[gdrive]` 設定另存進密碼管理器。
+
+T6 §1.6 完成（2026-12-11）：裝好 4 個 systemd 單元，`systemd-analyze verify` 結果 0。手動備份 `ledger-20261211T001509Z` 結果 `success`，共 11 秒，上傳到 Google Drive 後讀回比對 4 個檔相同。Drive 的 `ledger-backup` 資料夾列出這份備份的 4 個 `.age` 檔。手動演練還原同一份，28 張表，結果 `success`。狀態指令 3 行都正常，`status=0`。2 個排程已啟用：每日備份下次在 12-12 01:30（17 小時後），每月演練下次在 12-16 02:30。SC-BK13-1 通過。
+
+SC-BK13-5 通過（2026-12-11）：用 `--no-block` 背景啟動 1 次備份，2 秒後服務狀態是 `activating`。這時再執行 `systemctl start`，指令等第 1 次跑完才返回，結束碼 0，結果 `success`。日誌在這段時間只有 1 次「開始備份」。排程紀錄檔 `stamp-ledger-*.timer` 在啟用時建立，時間是 12-11 08:19:47，所以今晚可以測開機補跑。VM 上的 age 是 Debian 套件 1.2.1。
+
+後量子金鑰（2026-12-11）：2 位 advisor 都建議寫入真實資料前改用 age 原生的混合後量子金鑰（X25519 加 ML-KEM-768）。理由：目前 Drive 上只有 2 份合成資料的備份，換鑰成本最低；「先存後解」的密文事後無法收回；age 1.4.0 已預設產生後量子金鑰，並預告之後預設拒絕舊式加密。Debian 13 的 age 是 1.2.1，不支援後量子金鑰，trixie-backports 沒有 age，所以 VM 改裝 age 官方發行的 1.4.0 靜態執行檔，安裝前驗證雜湊值；代價是不隨 Debian 自動安全更新，要在人工檢查時追新版。分歧：Gemini 建議馬上刪舊密文、腳本不改；Codex 建議新備份驗證後再刪、腳本加檢查拒絕舊格式公鑰。採用：新備份通過 SC-BK13-3 後刪 Drive 上 2 份舊的合成備份並退役舊私鑰；腳本這次不改，列為後續項目。
+
+開發者 2026-12-11 核可：換成後量子金鑰、VM 改用官方 age 1.4.0；SC-BK13-3 通過後刪除 Drive 上 2 份舊的合成備份並退役舊私鑰。
+
+VM 換裝 age 1.4.0（2026-12-11）：下載官方 `age-v1.4.0-linux-amd64.tar.gz`，SHA-256 與 GitHub 發行頁公布的值相同（`sha256sum --check` 結果 `OK`）。裝 `age`、`age-keygen`、`age-inspect` 到 `/usr/local/bin`（root 755），移除 Debian 套件 `age 1.2.1-1+b5`。`command -v age` 是 `/usr/local/bin/age`，版本 `v1.4.0`。官方另有 Sigsum 簽章證明，驗證要另裝 Go 工具，這次沒有驗。Windows 版的 SHA-256 在 GitHub 與 winget 兩處公布的值相同。
+
+已解決（12-11 核可換後量子金鑰，見上方）：開發者電腦沒有 `age`。winget 上的 age 1.4.0 發行說明指出，原本的 X25519 金鑰不足以長期防量子破解，建議改用後量子金鑰並重新加密。VM 原本的金鑰是 X25519。
+
+換鑰與第一份後量子備份（2026-12-11）：開發者依步驟在自己電腦用 winget 裝的 age 1.4.0 產生後量子金鑰，私鑰存密碼管理器（電腦端輸出沒有貼回）。`backup.conf` 的 `AGE_RECIPIENT` 換成 `age1pq1` 開頭的公鑰（長度 1959 字元，格式檢查通過），檔案權限仍是 `postgres:postgres 600`。手動跑一次 `ledger-backup.service`，結束碼 0、`success`，17 秒產生 `ledger-20261211T031946Z`，Drive 上 4 個 `.age` 檔都在。Drive 現有 3 份備份共 12 檔：2 份舊的 X25519 合成備份（`…T001509Z`、`…T002401Z`）與這份後量子備份。未確認：`backup.conf` 行數（`sudo wc -l < 檔案` 因轉向不經 sudo 而被拒，正確寫法 `sudo wc -l 檔案`）；開發者電腦上 `age --version`、公鑰長度與暫存 `key.txt` 已刪除的輸出沒有貼回。
+
+T6 剩下的步驟：
+
+1. SC-BK13-2：12-12 01:30 前關機、過了 01:30 再開機，查 `sudo journalctl -u ledger-backup.service -b --no-pager | tail -n 12` 看補跑。
+2. SC-BK13-3：在開發者電腦從密碼管理器還原 `key.txt`，下載 `ledger-20261211T031946Z` 的 4 檔，`age-inspect` 應顯示 mlkem768x25519，解密後和 NAS 的明文比對 SHA-256（3 個 OK），最後刪 `key.txt` 與解密檔。
+3. SC-BK13-3 通過後：刪 Drive 上 2 份舊備份並清垃圾桶，退役舊 X25519 私鑰（密碼管理器與離線副本），新離線副本試解一次（§1.7）。
+4. 改文件與 spec（決策 389、390(f)(2)、393、394，§5 SC-BK4／13-3／14，操作手冊 §0～§1.7、§4，`production.md` §5，`backup.conf.example`，§1.5 改成個人模式專案）。
+5. 標記「已實作，待開始使用前驗證（SC-BK14）」，計畫與待辦移到 `tasks/archive/`，推送開 PR。
+
+後續項目（不在 T6）：腳本拒絕非 `age1pq1` 公鑰、Sigsum 驗證、追 age 上游更新、沒用到的第 1 個 GCP 專案是否刪（要核可）、VB 時 API 服務加 `InaccessiblePaths=/srv/backup`。
