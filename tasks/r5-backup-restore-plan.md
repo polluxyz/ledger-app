@@ -463,4 +463,6 @@ T6 剩下的步驟：
 4. 改文件與 spec（決策 389、390(f)(2)、393、394，§5 SC-BK4／13-3／14，操作手冊 §0～§1.7、§4，`production.md` §5，`backup.conf.example`，§1.5 改成個人模式專案）。
 5. 標記「已實作，待開始使用前驗證（SC-BK14）」，計畫與待辦移到 `tasks/archive/`，推送開 PR。
 
-後續項目（不在 T6）：腳本拒絕非 `age1pq1` 公鑰、Sigsum 驗證、追 age 上游更新、沒用到的第 1 個 GCP 專案是否刪（要核可）、VB 時 API 服務加 `InaccessiblePaths=/srv/backup`。
+後續項目（不在 T6）：腳本拒絕非 `age1pq1` 公鑰、Sigsum 驗證、追 age 上游更新、VB 時 API 服務加 `InaccessiblePaths=/srv/backup`。
+
+開發者 2026-12-11 核可刪除沒用到的第 1 個 GCP 專案（目標對象「外部」，沒有建用戶端，所以 Drive 上沒有它建立的檔案）。刪除前先確認該專案沒有 OAuth 用戶端、目標對象是「外部」，避免誤刪個人模式專案。
