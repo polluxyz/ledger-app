@@ -1,8 +1,8 @@
 # 備份與還原（記帳 VM）
 
-這份文件是記帳資料庫的備份操作手冊：安裝、日常檢查、`migrate deploy` 前備份、還原、更換 `JWT_SECRET`、演練紀錄。規格見 [R5 備份 spec](../specs/r5-backup-restore.md)，步驟與參數的理由見 [R5 備份 plan](../../tasks/r5-backup-restore-plan.md)。VM 本身的安裝與部署見 [正式環境](production.md)。
+這份文件是記帳資料庫的備份操作手冊：安裝、日常檢查、`migrate deploy` 前備份、還原、更換 `JWT_SECRET`、演練紀錄。規格見 [R5 備份 spec](../specs/r5-backup-restore.md)，步驟與參數的理由見 [R5 備份 plan](../../tasks/archive/r5-backup-restore-plan.md)。VM 本身的安裝與部署見 [正式環境](production.md)。
 
-> 狀態：§1 在 2026-12-10～11 的 T6 照實際結果修正過，§4.2 從 Google Drive 下載並解密也在 SC-BK13-3 做過。§4 其餘步驟在第 1 次空機演練（SC-BK14）時照實際結果修正。T6 的紀錄見 [R5 備份 plan](../../tasks/r5-backup-restore-plan.md) §7。
+> 狀態：§1 在 2026-12-10～11 的 T6 照實際結果修正過，§4.2 從 Google Drive 下載並解密也在 SC-BK13-3 做過。§4 其餘步驟在第 1 次空機演練（SC-BK14）時照實際結果修正。T6 的紀錄見 [R5 備份 plan](../../tasks/archive/r5-backup-restore-plan.md) §7。
 
 ## 0. 總覽
 

@@ -1,6 +1,6 @@
 # R5 任務清單：資料庫備份與還原
 
-plan：`tasks/r5-backup-restore-plan.md`；spec：`docs/specs/r5-backup-restore.md`。全部由本 worker 在 `review-specs` worktree 執行。
+plan：`tasks/archive/r5-backup-restore-plan.md`；spec：`docs/specs/r5-backup-restore.md`。全部由本 worker 在 `review-specs` worktree 執行。
 
 - [x] **D docs PR**：spec、plan、todo、`docs/README.md` 索引、`docs/handoff.md`、`docs/handoff/review-specs.md`、審查報告進度。
       驗收：format:check 綠；CI 全綠、squash merge；主工作區 `git pull` 完成。
