@@ -422,6 +422,7 @@ sudo df -h / /srv/backup/ledger
 - 有待重開機的更新：找方便的時間 `sudo reboot`，開機後確認 API 正常。
 - 有 PostgreSQL 小版本更新：`sudo apt upgrade`，再確認 API 正常。大版本升級另外處理（R5 決策 394 (b)）。
 - 備份狀態照 [備份與還原](backup-restore.md) §2 檢查。
+- `age` 是官方執行檔，不會隨 `apt` 更新。執行 `age --version`，再看 [age 發行頁](https://github.com/FiloSottile/age/releases) 有沒有新版。有安全修正時，照 [備份與還原](backup-restore.md) §1.2 換成新版，雜湊值改用新版公布的值。
 - B 段起加查憑證到期日：`sudo certbot certificates`。
 
 ## 6. B 段：Web、nginx、HTTPS

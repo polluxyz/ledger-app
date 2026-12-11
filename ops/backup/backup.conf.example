@@ -22,8 +22,9 @@ BACKUP_FS_TYPE=nfs
 # 狀態檔、加密暫存、rclone 設定（rclone.conf）的目錄，擁有者 postgres，權限 700。
 STATE_DIR=/var/lib/ledger-backup
 
-# age 公鑰（age1 開頭）。私鑰不放在這台主機。
-AGE_RECIPIENT=<age 公鑰>
+# age 後量子公鑰（age1pq1 開頭，需要 age 1.4.0 以上）。私鑰不放在這台主機。
+# 不要填 age1 開頭、不含 pq 的舊式 X25519 公鑰。
+AGE_RECIPIENT=<age 後量子公鑰>
 
 # rclone 的遠端與資料夾，格式 <遠端名稱>:<資料夾>。
 RCLONE_REMOTE=<遠端名稱>:<資料夾>
