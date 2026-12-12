@@ -44,7 +44,7 @@ plan：`tasks/archive/r5-backup-restore-plan.md`；spec：`docs/specs/r5-backup-
   - 只新增或修改 `ops/backup/`、`docs/`、`tasks/`；沒有改 `apps/`、`packages/`、CI；沒有新增 npm 套件。
   - CI 全綠、squash merge。
   - 先列出 VM 上的測試物清單（測試 cluster、測試目錄、`bk-test/`、`fake-drive`、測試金鑰、測試用 timer），開發者確認後清掉；分支清掉。
-- [ ] **T6 正式排程**（依賴 T5）：plan §6。
+- [x] **T6 正式排程**（依賴 T5）：plan §6。2026-12-13 完成。SC-BK13-4 要在第 1 次 `migrate deploy` 前做，列在 `backup-restore.md` §1.7。
       驗收：
   - 開發者照 `backup-restore.md` 在正式 cluster 安裝設定檔與排程；`/etc/ledger-backup/backup.conf` 是正式值，權限 600。
   - SC-BK13 的 5 項通過，記在 plan §7。真的 Google Drive 照 R5 spec §10 第 2 項，由開發者建資料夾並授權。

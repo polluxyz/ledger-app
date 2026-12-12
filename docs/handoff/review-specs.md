@@ -28,7 +28,15 @@ R5 規格 11-25 核可：家用 Proxmox 上的專用 VM、每 24 小時備份、
 
 分支 `docs/r5-t6-closeout`，PR 已開、先不合併。R5 T0～T5 已合併（#275、#276）。T6 正式排程已啟用：每天 01:30 備份、每月第 3 個週三 02:30 還原演練。SC-BK13-1、13-3、13-5 通過。12-11 開發者核可換成後量子金鑰、VM 改用官方 age 1.4.0。舊的合成備份、舊 X25519 私鑰、沒用到的 GCP 專案都已刪除。文件與 spec 已改，plan 與 todo 已封存。細節與後續項目見[計畫 §7 最後幾段](../../tasks/archive/r5-backup-restore-plan.md)。
 
-下一步：SC-BK13-2。開發者 12-12 01:30 前關機、過了 01:30 再開機，貼回 `journalctl` 輸出。記進計畫 §7 第 1 步、todo T6 打勾、`tasks/r5-vm-deploy-todo.md` 的 R5 項打勾，CI 全綠後合併。開始使用前另有 2 件事：開發者把後量子私鑰從密碼管理器複製到離線隨身碟並試解 1 次，以及 SC-BK14 空機演練。
+12-13 SC-BK13-2 通過，R5 完成，隨 #277 合併。開始使用前另有 3 件事：SC-BK13-4（第 1 次 `migrate deploy` 前）、開發者把後量子私鑰從密碼管理器複製到離線隨身碟並試解 1 次、SC-BK14 空機演練。
+
+## 2026-12-13 VB 段
+
+- #278 合併：nginx 範本與 `production.md` §6 B 段。#279 合併：DNS 服務就緒紀錄（deSEC，token 只能寫 `_acme-challenge` 的 TXT）。
+- 12-11 開了「租網域顧問」聊天，負責註冊網域與 DNS token，已完成交接，待釋放。網域只寫在 VM 上。
+- repo 的 `user.email` 12-13 改成 GitHub noreply。舊 commit 有私人信箱，處理方式交總控決定。
+- VB 進度：certbot 4.0.0 與 deSEC 外掛已裝，支援 `--run-deploy-hooks`。DNS 傳播等 80 秒會失敗，改 180 秒後測試與正式憑證都成功，續期設定已記 180 秒。`web-build.env` 與 `CORS_ORIGIN` 已設，含 Web 的新版已建置、尚未切換。
+- 下一步：發布目錄權限、§3 切換新版、§6.4 nginx、§6.5 防火牆與家中 DNS、§6.6 驗收。手冊要補 `--dns-desec-propagation-seconds 180`，以及首次取憑證時 nginx 還沒裝、deploy hook 會報錯但憑證照存。
 
 開發者偏好：
 
