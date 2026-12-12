@@ -1,8 +1,8 @@
 # 備份與還原（記帳 VM）
 
-這份文件是記帳資料庫的備份操作手冊：安裝、日常檢查、`migrate deploy` 前備份、還原、更換 `JWT_SECRET`、演練紀錄。規格見 [R5 備份 spec](../specs/r5-backup-restore.md)，步驟與參數的理由見 [R5 備份 plan](../../tasks/r5-backup-restore-plan.md)。VM 本身的安裝與部署見 [正式環境](production.md)。
+這份文件是記帳資料庫的備份操作手冊：安裝、日常檢查、`migrate deploy` 前備份、還原、更換 `JWT_SECRET`、演練紀錄。規格見 [R5 備份 spec](../specs/r5-backup-restore.md)，步驟與參數的理由見 [R5 備份 plan](../../tasks/archive/r5-backup-restore-plan.md)。VM 本身的安裝與部署見 [正式環境](production.md)。
 
-> 狀態：§1.5 的 Google Drive 授權、§4.2 從 Google Drive 取備份，還沒照這份文件實際做過。T6 與第 1 次空機演練（SC-BK14）時照實際結果修正，修正記在 plan §7。
+> 狀態：§1 在 2026-12-10～11 的 T6 照實際結果修正過，§4.2 從 Google Drive 下載並解密也在 SC-BK13-3 做過。§4 其餘步驟在第 1 次空機演練（SC-BK14）時照實際結果修正。T6 的紀錄見 [R5 備份 plan](../../tasks/archive/r5-backup-restore-plan.md) §7。
 
 ## 0. 總覽
 
@@ -28,26 +28,30 @@
 
 ### 主機上的路徑
 
-| 路徑                                 | 擁有者與權限  | 用途                                          |
-| ------------------------------------ | ------------- | --------------------------------------------- |
-| `/usr/local/lib/ledger-backup/`      | root，755     | 從 repo 複製來的 `ops/backup/` 腳本。         |
-| `/etc/ledger-backup/backup.conf`     | postgres，600 | 設定檔。不放密碼、私鑰、Google 授權。         |
-| `/srv/backup/ledger`                 | postgres，700 | NAS 的 NFS 掛載點，放備份。                   |
-| `/var/lib/ledger-backup/`            | postgres，700 | 狀態檔、加密暫存。                            |
-| `/var/lib/ledger-backup/rclone.conf` | postgres，600 | rclone 設定，含 Google 授權。                 |
-| `/etc/systemd/system/ledger-*`       | root，644     | 每日備份與每月演練的 service、timer 各 1 組。 |
+| 路徑                                 | 擁有者與權限       | 用途                                          |
+| ------------------------------------ | ------------------ | --------------------------------------------- |
+| `/usr/local/lib/ledger-backup/`      | root，755          | 從 repo 複製來的 `ops/backup/` 腳本。         |
+| `/etc/ledger-backup/backup.conf`     | postgres，600      | 設定檔。不放密碼、私鑰、Google 授權。         |
+| `/srv/backup`                        | root:postgres，750 | 只讓 `postgres` 進入下面的掛載點。            |
+| `/srv/backup/ledger`                 | NAS 專用帳號，700  | NAS 的 NFS 掛載點，放備份。                   |
+| `/var/lib/ledger-backup/`            | postgres，700      | 狀態檔、加密暫存。                            |
+| `/var/lib/ledger-backup/rclone.conf` | postgres，600      | rclone 設定，含 Google 授權。                 |
+| `/etc/systemd/system/ledger-*`       | root，644          | 每日備份與每月演練的 service、timer 各 1 組。 |
 
 ### 密鑰放在哪裡
 
-| 密鑰                         | VM                | 密碼管理器 | 屋外離線副本 |
-| ---------------------------- | ----------------- | ---------- | ------------ |
-| `age` 公鑰                   | `backup.conf`     | 有         | 不需要       |
-| `age` 私鑰                   | **不放**          | 有         | 有           |
-| Google 授權（`rclone.conf`） | 狀態目錄，600     | 有         | 不需要       |
-| `/etc/ledger/api.env`        | 有，600           | 有         | 不需要       |
-| 資料庫角色的密碼             | 只在 `api.env` 裡 | 有         | 不需要       |
+| 密鑰                          | VM                    | 密碼管理器 | 屋外離線副本 |
+| ----------------------------- | --------------------- | ---------- | ------------ |
+| `age` 公鑰（`age1pq1` 開頭）  | `backup.conf`         | 有         | 不需要       |
+| `age` 私鑰                    | **不放**              | 有         | 有           |
+| Google 授權（`rclone.conf`）  | 狀態目錄，600         | 有         | 不需要       |
+| 自有 OAuth 用戶端的 ID 與密鑰 | 只在 `rclone.conf` 裡 | 有         | 不需要       |
+| `/etc/ledger/api.env`         | 有，600               | 有         | 不需要       |
+| 資料庫角色的密碼              | 只在 `api.env` 裡     | 有         | 不需要       |
 
 `age` 私鑰也不放在 NAS（決策 389 (c)）。私鑰遺失時，Google Drive 上的備份全部無法解密。
+
+OAuth 用戶端建在 Google Auth Platform 的個人模式專案裡（§1.5）。不要刪這個專案，也不要換用戶端：`drive.file` 只讓建立檔案的用戶端看到檔案，換了就看不到舊備份。
 
 ### 排程
 
@@ -69,22 +73,47 @@
 1. 匯出的對象只填記帳 VM 的位址，其他主機不能掛載。
 2. 設容量上限。資料庫很小，上限設成 NAS 管理者覺得合理的值即可，目的是備份失控時不佔滿 NAS。
 3. 開每日快照，保留 14 天（決策 391 (a)）。
-4. 讓 VM 上的 `postgres` 帳號擁有這個目錄，權限 700。
+4. 這個目錄的擁有者是 production.md §1.7 的 NAS 專用帳號，權限 700；匯出用 Mapall，不開「允許非 root 掛載」。
+
+Mapall 讓 VM 上每個帳號寫進 NAS 時都變成同一個帳號，掛載點的權限擋不住 VM 上的其他帳號。所以靠上層的 `/srv/backup`（`root:postgres`，750）擋：只有 `postgres` 進得去。
 
 回到 VM 確認：
 
 ```sh
-findmnt -T /srv/backup/ledger
-sudo stat -c '%U %a' /srv/backup/ledger
-sudo -u postgres touch /srv/backup/ledger/.write-test && sudo -u postgres rm /srv/backup/ledger/.write-test && echo 可寫
+sudo stat -c '%U:%G %a' /srv/backup
+sudo findmnt -T /srv/backup/ledger
+sudo -u postgres stat -f -c %T /srv/backup/ledger
+sudo -u postgres sh -c 'p=$(mktemp /srv/backup/ledger/.write-test.XXXXXX) && rm -- "$p" && echo 可寫'
+sudo -u ledger ls -A /srv/backup/ledger; echo "ledger=$?"
+ls -A /srv/backup/ledger; echo "admin=$?"
 ```
 
-`findmnt` 的 FSTYPE 要是 `nfs` 或 `nfs4`。`stat` 要印 `postgres 700`。
+預期：
+
+- `/srv/backup` 是 `root:postgres 750`。
+- `findmnt` 的 FSTYPE 是 `nfs` 或 `nfs4`；`stat -f` 印 `nfs`；接著印「可寫」。
+- `ledger=2` 和 `admin=2`，都印「Permission denied」。
+
+在 VM 上 `stat` 掛載點，擁有者會印 `UNKNOWN`：VM 沒有和 NAS 專用帳號同編號的帳號。這是正常的。
 
 ### 1.2 套件與腳本
 
+`age` 要 1.4.0 以上才支援後量子金鑰（§1.3）。Debian 13 的套件是 1.2.1，所以改裝 age 官方發行的靜態執行檔，先比對 SHA-256 再安裝。下面的雜湊值是 [GitHub 發行頁](https://github.com/FiloSottile/age/releases/tag/v1.4.0) 公布的 `age-v1.4.0-linux-amd64.tar.gz`：
+
 ```sh
-sudo apt install age rclone
+sudo apt install rclone
+cd "$(mktemp -d)"
+curl -fsSLO https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz
+echo '63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd  age-v1.4.0-linux-amd64.tar.gz' | sha256sum --check --strict \
+  && tar -xzf age-v1.4.0-linux-amd64.tar.gz \
+  && sudo install -o root -g root -m 755 age/age age/age-keygen age/age-inspect /usr/local/bin/
+cd ~
+command -v age && age --version   # 要印 /usr/local/bin/age 與 v1.4.0
+```
+
+`sha256sum` 沒印 `OK` 時，後面的解壓與安裝不會執行。這時停下來，不要手動安裝。官方執行檔不會隨 Debian 自動更新，人工檢查時要追 age 的新版（production.md §5）。已經裝了 Debian 的 `age` 套件時，先 `sudo apt-get remove age`。
+
+```sh
 git -C ~/ledger-src pull --ff-only
 sudo install -d -o root -g root -m 755 /usr/local/lib/ledger-backup
 sudo install -o root -g root -m 755 ~/ledger-src/ops/backup/ledger-backup.sh ~/ledger-src/ops/backup/ledger-backup-status.sh ~/ledger-src/ops/backup/ledger-restore-drill.sh /usr/local/lib/ledger-backup/
@@ -97,13 +126,16 @@ sudo install -d -o root -g postgres -m 750 /etc/ledger-backup
 
 ### 1.3 `age` 金鑰（決策 389）
 
-在開發者電腦產生，不在 VM 上產生：
+用後量子金鑰（X25519 加 ML-KEM-768 的混合金鑰）。理由：Google Drive 上的密文可能被人先存下來，等日後有量子電腦再解。金鑰在開發者電腦產生，不在 VM 上產生。電腦也要裝 age 1.4.0 以上，Windows 可以用 `winget install FiloSottile.age`。
 
-1. 執行 `age-keygen -o ledger-backup-key.txt`。指令會印出 `Public key: age1...`。
-2. 把整個 `ledger-backup-key.txt` 的內容存進密碼管理器。
-3. 另做 1 份離線副本（例如印出來或存在不連網的隨身碟），放在屋外。
-4. 記下公鑰，§1.4 要填。公鑰可以公開。
-5. 刪掉電腦上的 `ledger-backup-key.txt`。
+1. 執行 `age --version`，要印 `v1.4.0` 或更新的版本。
+2. 執行 `age-keygen -o ledger-backup-key.txt`。1.4.0 起預設產生後量子金鑰，指令會印出 `Public key: age1pq1...`。開頭不是 `age1pq1` 就停下來，先檢查 age 的版本。
+3. 把整個 `ledger-backup-key.txt` 的內容存進密碼管理器。
+4. 另做 1 份離線副本（例如存在不連網的隨身碟），放在屋外。
+5. 記下公鑰，§1.4 要填。公鑰可以公開，但很長，用複製的。
+6. 刪掉電腦上的 `ledger-backup-key.txt`。
+
+私鑰以 `AGE-SECRET-KEY-PQ-1` 開頭。開頭是 `AGE-SECRET-KEY-1` 的是舊式 X25519 金鑰，不要用。
 
 ### 1.4 設定檔
 
@@ -126,6 +158,19 @@ sudoedit /etc/ledger-backup/backup.conf
 
 授權檔含 refresh token（讓程式免重新登入的憑證），只放在 VM 與密碼管理器。
 
+rclone 內建的 OAuth 用戶端在 T6 被 Google 限流（`403 rate_limit_exceeded`），所以改用自有用戶端。用戶端建在個人模式專案裡。個人模式是 Google Auth Platform 的一種專案：只有建立專案的帳號能授權，不需要應用程式審查，授權也不會每 7 天失效。
+
+先在開發者電腦的瀏覽器準備用戶端。用要放備份的 Google 帳號登入 Google Cloud 主控台：
+
+1. 用個人模式建 1 個新專案。不綁帳單。專案名稱由 Google 決定，不能改。
+2. 在這個專案啟用 Google Drive API。
+3. 在 Google Auth Platform 建 1 個用戶端，類型選「電腦版應用程式」。
+4. 把 client_id 與 client_secret 存進密碼管理器。
+
+一般的「外部」專案要發布成「正式」，必須先填首頁與隱私權政策網址，所以不用它。不要用「測試」狀態，授權 7 天就失效。
+
+接著在 VM 上授權：
+
 1. 從開發者電腦開 1 條 SSH 連線，把 VM 的 53682 埠轉到電腦。rclone 的授權網頁會開在這個埠：
 
    ```sh
@@ -140,18 +185,18 @@ sudoedit /etc/ledger-backup/backup.conf
 
 3. 照下表回答，表上沒有的問題直接按 Enter：
 
-   | 問題                      | 回答                                  |
-   | ------------------------- | ------------------------------------- |
-   | 第 1 個選單               | `n`（新增遠端）                       |
-   | name                      | `<遠端名稱>`                          |
-   | Storage                   | `drive`                               |
-   | client_id、client_secret  | 留空（用 rclone 內建的 OAuth 用戶端） |
-   | scope                     | `drive.file`                          |
-   | Edit advanced config      | `n`                                   |
-   | Use auto config           | `y`                                   |
-   | Configure as Shared Drive | `n`                                   |
+   | 問題                      | 回答                                |
+   | ------------------------- | ----------------------------------- |
+   | 第 1 個選單               | `n`（新增遠端）                     |
+   | name                      | `<遠端名稱>`                        |
+   | Storage                   | `drive`                             |
+   | client_id、client_secret  | 上面第 4 步存的值，從密碼管理器貼上 |
+   | scope                     | `drive.file`                        |
+   | Edit advanced config      | `n`                                 |
+   | Use auto config           | `y`                                 |
+   | Configure as Shared Drive | `n`                                 |
 
-4. 精靈印出 1 個 `http://127.0.0.1:53682/auth?...` 的網址。在開發者電腦的瀏覽器開這個網址，登入要放備份的 Google 帳號並同意。
+4. 精靈印出 1 個 `http://127.0.0.1:53682/auth?...` 的網址。在開發者電腦的瀏覽器開這個網址，登入建立專案的同一個 Google 帳號並同意。瀏覽器顯示 `Success!` 就是完成。
 5. 回到精靈確認並離開（`y`，再 `q`）。
 6. 用 rclone 建資料夾。**不要在 Google Drive 網頁上手動建**：`drive.file` 只看得到 rclone 自己建的檔案，手動建的資料夾 rclone 看不到，會再建 1 個同名的。
 
@@ -169,7 +214,7 @@ sudoedit /etc/ledger-backup/backup.conf
    sudo cat /var/lib/ledger-backup/rclone.conf
    ```
 
-授權失效時（rclone 回報 `invalid_grant`），重做第 1～5 步，在選單選 `e` 編輯原來的遠端並重新授權。被 Google 限流或停用時，要改用自有的 OAuth 用戶端。這屬於建立雲端資源，先取得核可（決策 390 (e)）。
+授權失效時（rclone 回報 `invalid_grant`），重做 VM 上的第 1～5 步，在選單選 `e` 編輯原來的遠端並重新授權。用戶端不換，沿用密碼管理器裡的 client_id 與 client_secret。在新主機重建時同樣用這一組（決策 390 (e)）。
 
 ### 1.6 systemd 單元與第 1 次備份
 
@@ -197,12 +242,13 @@ systemctl list-timers 'ledger-*' --no-pager
 
 - [ ] SC-BK13-1：`systemctl list-timers 'ledger-*'` 顯示每日備份的下次時間在 24 小時內。
 - [ ] SC-BK13-2：在 01:30 前把 VM 關機，過了 01:30 再開機。開機後 `journalctl -u ledger-backup.service --since today` 有 1 次成功的備份。
-- [ ] SC-BK13-3：備份真的上傳到 Google Drive。在開發者電腦下載 1 份、用私鑰解密，SHA-256 與 NAS 上的檔相同（§4.2 與 §4.3 的指令）。
+- [ ] SC-BK13-3：備份真的上傳到 Google Drive。在開發者電腦下載 1 份。`age-inspect` 顯示 4 個檔都是 `mlkem768x25519`。用私鑰解密後，SHA-256 與 NAS 上的檔相同（§4.2 與 §4.3 的指令）。
 - [ ] SC-BK13-4：照 §3 在 `migrate deploy` 前手動備份 1 次，結果是 `success`。
 - [ ] SC-BK13-5：備份執行中再執行 1 次 `sudo systemctl start ledger-backup.service`，NAS 上只多 1 份備份。
 - [ ] SC-BK14：做第 1 次空機演練（§4.7），從取得備份到 API 可用不超過 1 小時。
 - [ ] `age` 私鑰的 2 份副本、`rclone.conf`、`api.env`、資料庫角色的密碼都已存好（§0 的表）。
-- [ ] 用屋外的離線私鑰實際解密過 1 次（決策 389 (d)）。
+- [ ] 用屋外的離線私鑰實際解密過 1 次（決策 389 (d)）。確認離線副本是後量子私鑰（`AGE-SECRET-KEY-PQ-1` 開頭）。
+- [ ] 舊式 X25519 金鑰都已退役，Google Drive 上沒有用舊金鑰加密的備份。
 
 ## 2. 日常檢查（決策 392）
 
@@ -229,12 +275,12 @@ journalctl -u ledger-restore-drill.service -n 60 --no-pager
 systemctl list-timers 'ledger-*' --no-pager
 ```
 
-| 停在哪一步           | 先查什麼                                                                             |
-| -------------------- | ------------------------------------------------------------------------------------ |
-| 前置檢查             | NAS 有沒有開機：`grep /srv/backup/ledger /proc/mounts`、`df -h /srv/backup/ledger`。 |
-| 匯出資料庫、匯出角色 | PostgreSQL 有沒有在跑：`systemctl status postgresql --no-pager`。                    |
-| 上傳、讀回比對       | VM 能不能上網；授權有沒有失效（§1.5 最後 1 段）。                                    |
-| 比對 SHA-256         | NAS 上最新 1 份備份的檔案壞了或被改過。手動再備份 1 次，然後重跑演練。               |
+| 停在哪一步           | 先查什麼                                                                                  |
+| -------------------- | ----------------------------------------------------------------------------------------- |
+| 前置檢查             | NAS 有沒有開機：`grep /srv/backup/ledger /proc/mounts`、`sudo df -h /srv/backup/ledger`。 |
+| 匯出資料庫、匯出角色 | PostgreSQL 有沒有在跑：`systemctl status postgresql --no-pager`。                         |
+| 上傳、讀回比對       | VM 能不能上網；授權有沒有失效（§1.5 最後 1 段）。                                         |
+| 比對 SHA-256         | NAS 上最新 1 份備份的檔案壞了或被改過。手動再備份 1 次，然後重跑演練。                    |
 
 排除原因後手動補 1 次：`sudo systemctl start ledger-backup.service`。只有上傳失敗時，NAS 那一層已經完成，下次備份會連同新的一份一起處理。
 
@@ -268,7 +314,7 @@ ROLE=<角色>
 ### 4.1 準備主機（第 1 步）
 
 - VM 還在、只有資料庫壞掉：主機已經準備好，直接到 §4.2。
-- VM 壞掉或屋子損毀：照 production.md §7 從零重建，做到 §2.4（API 環境設定）為止，先不建資料庫。另外裝 `sudo apt install age rclone`。`api.env` 的內容從密碼管理器取。
+- VM 壞掉或屋子損毀：照 production.md §7 從零重建，做到 §2.4（API 環境設定）為止，先不建資料庫。另外照 §1.2 裝 rclone 與 age 1.4.0。`api.env` 的內容從密碼管理器取。
 
 停掉 API，還原期間不能有人寫入：
 
@@ -289,7 +335,7 @@ sudo -u postgres cp /srv/backup/ledger/"$B".dump /srv/backup/ledger/"$B".globals
 **屋子損毀**：從 Google Drive 取。私鑰不放到 VM 上，所以在開發者電腦下載與解密：
 
 1. 在電腦的瀏覽器開 Google Drive，從備份資料夾下載同一份備份的 4 個 `.age` 檔。
-2. 從密碼管理器或離線副本取出私鑰，存成 `ledger-backup-key.txt`。
+2. 確認電腦的 `age --version` 是 `v1.4.0` 以上，舊版解不開後量子金鑰加密的檔。從密碼管理器或離線副本取出私鑰，存成 `ledger-backup-key.txt`。
 3. 4 個檔各解密 1 次：
 
    ```sh
