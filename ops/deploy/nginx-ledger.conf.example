@@ -1,0 +1,77 @@
+# 記帳 VM 的 nginx 站台設定範本（部署 spec 決策 537、539）。
+# 安裝位置：/etc/nginx/sites-available/ledger，再連結到 sites-enabled。
+# 安裝步驟見 docs/operations/production.md 的 B 段。
+#
+# 這裡只有預留位置。實際網域只寫在 VM 上（決策 545）。
+# <網域> 換成實際網域，共 5 處。<API 埠> 換成 api.env 的 PORT。
+#
+# 改完先檢查語法：sudo nginx -t
+# 套用：sudo systemctl reload nginx
+
+# http 一律導向 https（決策 537 (f)）。
+# 導向的網址寫死網域，不用使用者送來的 Host。
+server {
+    listen 80;
+    listen [::]:80;
+    server_name <網域>;
+    server_tokens off;
+
+    return 301 https://<網域>$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name <網域>;
+    server_tokens off;
+
+    # certbot 用 DNS-01 取得的憑證（決策 539 (a)）。
+    ssl_certificate /etc/letsencrypt/live/<網域>/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/<網域>/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    # 補上 SEC-3、SEC-4 在 meta 標籤做不到的部分（決策 537 (e)）。
+    # 放在 server 層，所有回應都帶。
+    # 注意：location 裡只要寫了 add_header，這 2 行就不會套用到那個 location。
+    # 所以下面的 location 都不寫 add_header，快取改用 expires。
+    add_header Content-Security-Policy "frame-ancestors 'none'" always;
+    add_header X-Frame-Options DENY always;
+
+    # 「目前版本」連結指到的發布目錄。切換連結後，下一個請求就讀新版。
+    root /opt/ledger/current/apps/web/dist;
+
+    # API（決策 537 (a)、(c)、(d)）。
+    # proxy_pass 網址結尾不加 /，原本的 /api 前綴照樣傳給 API。
+    # /api 與 /api/ 都進這裡，不會落到下面的首頁 fallback。
+    location /api {
+        proxy_pass http://127.0.0.1:<API 埠>;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        # 覆寫成實際連線的來源位址，不沿用使用者送來的值。R10 會依賴這一點。
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        # 要大於 AI 呼叫的 60 秒上限。
+        proxy_read_timeout 90s;
+    }
+
+    # API 文件一律 404（SEC-5、決策 537 (b)）。
+    # ^~ 讓這個 location 優先，涵蓋 /docs、/docs/、/docs-json、/docs-yaml。
+    location ^~ /docs {
+        return 404;
+    }
+
+    # 建置產生的檔案，檔名含內容雜湊，可以長期快取。
+    # 找不到時回 404，不回首頁，避免瀏覽器把 HTML 當成程式碼載入。
+    location /assets/ {
+        expires max;
+        try_files $uri =404;
+    }
+
+    # 其他路徑：找不到檔案時回首頁，由前端路由顯示該頁（決策 537 (b)）。
+    # 首頁不快取：部署後瀏覽器要拿到新的首頁，才會載入新的雜湊檔名。
+    location / {
+        expires -1;
+        try_files $uri /index.html;
+    }
+}

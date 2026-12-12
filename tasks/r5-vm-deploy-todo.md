@@ -19,7 +19,7 @@ plan：`tasks/r5-vm-deploy-plan.md`；spec：`docs/specs/r5-vm-deploy.md`。repo
       驗收：R5 的 SC-BK1～SC-BK13 通過，記在 R5 plan §7。測試 cluster 已刪，正式 cluster 的備份排程已啟用。
 - [ ] **VB B 段**（依賴 R5、開發者租好網域）：plan §2.4、§2.6。
       驗收：
-  - 開發者選定的 DNS 服務商符合決策 539 (b)、(c) 與 spec §10 第 5 項的決定；不符合時先問開發者。
+  - [x] 開發者選定的 DNS 服務商符合決策 539 (b)、(c) 與 spec §10 第 5 項的決定；不符合時先問開發者。2026-12-12 選 deSEC，見 plan §7。
   - SC-VM9～SC-VM13 通過，輸出摘要記在 plan §7。
   - nginx 範本與 `production.md` 的 B 章節另開 PR，CI 全綠、squash merge。
 - [ ] **VC C 段**（依賴 VB）：plan §2.5。
