@@ -139,6 +139,15 @@ T14 的樣本設計可從 S1 開始。實機與模型測試由協調者另行取
 - [第 1 批草稿 PR #281](https://github.com/polluxyz/ledger-app/pull/281) 首次送驗版本 `2ac9545`。2 個原始子工作區都已整合並移除。暫留本機分支供追溯。
 - 協調者以 33 頁樣本的頁面尺寸模擬每頁 630 × 864 像素。20 頁共 32,659,200 位元組可載入。21 頁共 34,292,160 位元組就超過整份 32 MiB 限制。33 頁共 53,887,680 位元組。這只量測像素資料大小，不是整體記憶體峰值。必須逐頁處理，避免一次保留全部原圖及副本。
 - 第一位顧問因用量超過專案門檻缺席。第二位顧問初選 Debian 的 Poppler。考量 Windows 開發及現有 Linux 檢查環境，協調者與第二位顧問同意先評估 PDF.js 和 sharp。若中文或資源驗證失敗，再比較 Poppler。諮詢紀錄為 `ctx_bda330e172e4` 及 `ctx_d7550e3ddfba`。
-- 待核可的試做範圍為 `pdfjs-dist@6.5.438`、`@napi-rs/canvas@1.2.1`、`sharp@0.35.6` 與鎖定檔。逐頁產生無損 PNG，預覽及模擬交付使用同一副本。保留 64 頁和每次 32 MiB 像素限制。僅使用虛構檔，禁止網路、腳本及憑證存取。尚未安裝。正式環境的資源上限、安裝與部署另審。
+- 2026-12-14 開發者同意確認套件來源後採方案 A。核可後端加入以下 3 個固定版本並更新鎖定檔。依規格 §5.1 逐頁產生無損 PNG，預覽及模擬交付使用同一副本。保留 64 頁和每次 32 MiB 像素限制。只用虛構檔，解碼時禁止連網、執行文件腳本及存取憑證。正式環境的資源上限、安裝與部署另審。
 - 在既有相依範圍內，`task_6e5cf3f4acf3` / `ctx_fc60dfca36a6` 由 `polluxyz/import-privacy-samples` 準備隱藏文字、透明像素、拍攝方向及獨立核對資料。提交 `5e3f9c5` 已整合。協調者執行 `pnpm --filter @ledger/api test --runInBand imports/`，3 組共 66 項通過。新增 4 項僅驗證 3 份輸入樣本及產生器入口，仍須以實際解碼工具比對輸出。
 - `5e3f9c5` 本機格式、程式規則、型別檢查與預設單元測試均通過。共用 225 項、後端 1,385 項、網頁 1,386 項，合計 2,996 項。子工作區已移除。
+
+### T02 套件來源查核
+
+- 對照上游發布標籤與發布證明的提交。[pdfjs-dist@6.5.438](https://github.com/mozilla/pdf.js/releases/tag/v6.5.438) 對應 `0a41533`，[@napi-rs/canvas@1.2.1](https://github.com/Brooooooklyn/canvas/releases/tag/v1.2.1) 對應 `040880c`，[sharp@0.35.6](https://github.com/lovell/sharp/releases/tag/v0.35.6) 對應 `7fc8ce0`。Linux 的 libvips 1.3.5 對應 `lovell/sharp-libvips` 的 `2f980c0`。
+- 向 `https://registry.npmjs.org` 查核 44 個套件版本，包含各平台的選用套件。[npm 登錄站簽章](https://docs.npmjs.com/about-registry-signatures/)與 Sigstore 發布證明均通過。另下載 11 份共用、Windows x64 及 Linux x64 套件檔，以及 2 份其他平台的間接套件檔。逐檔計算 SHA-512，與登錄站紀錄全部一致。當次 npm 公告查詢回報 0 項已知漏洞。這些檢查無法排除未知漏洞。
+- 既有 `detect-libc@2.1.2` 與其他平台選用的 `@emnapi/runtime@1.11.3` 上游提交未簽章。提交與已驗證的發布證明一致。`semver@7.8.6` 的發布流程與簽章流程名稱不同。已確認[主流程](https://github.com/npm/node-semver/blob/b37b033b585ad5e575afeccadb426ea41bc6cea4/.github/workflows/release.yml)呼叫簽章所列的流程。鎖定檔若出現未查核的新增版本或檔案指紋不同，先停止安裝並重新查核。
+- 產生鎖定檔後，補查另 2 個間接套件 `@img/sharp-wasm32@0.35.6` 與 `@emnapi/runtime@1.11.3`，已計入上述數字。原有 954 筆檔案指紋均未改動。新增 43 筆與沿用的 1 筆均吻合。固定鎖定檔安裝及 Windows 本機載入測試通過。
+- Windows 另核對實際安裝的 8 個套件。逐檔比對解開的套件檔，708 個檔案內容全數一致。3 個直接套件的安裝版本與宣告授權分別為 PDF.js 6.5.438（Apache-2.0）、Canvas 1.2.1（MIT）、sharp 0.35.6（Apache-2.0）。尚未評估正式發行所需的全部內含元件授權。
+- 加入套件後，格式、程式規則、型別檢查與預設單元測試通過。共用 225 項、後端 1,385 項、網頁 1,386 項，共 2,996 項。這是實作解碼前的結果。
