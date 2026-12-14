@@ -133,6 +133,10 @@ async function decodePdf(input: Buffer, save: SavePage): Promise<number> {
     const factory = document.canvasFactory as BoundedCanvasFactory;
     for (let index = 0; index < document.numPages; index += 1) {
       const page = await document.getPage(index + 1);
+      // 停用註解繪製會露出註解遮住的內容。無法保留外觀時拒絕整份文件。
+      if ((await page.getAnnotations({ intent: 'any' })).length > 0) {
+        throw new Error('無法安全重製 PDF 註解');
+      }
       const viewport = page.getViewport({ scale: 1 });
       const surface = factory.create(Math.ceil(viewport.width), Math.ceil(viewport.height), true);
       try {
@@ -204,7 +208,10 @@ async function run(): Promise<void> {
       const type = input.toString('ascii', end + 4, end + 8);
       end += 12 + length;
       if (type === 'acTL' || type === 'fcTL' || type === 'fdAT') throw new Error('動畫圖片');
-      if (type === 'IEND' && length === 0 && end === input.length) break;
+      if (type === 'IEND') {
+        if (length !== 0 || end !== input.length) throw new Error('PNG 結尾不符');
+        break;
+      }
     }
     if (end !== input.length || input.toString('ascii', end - 8, end - 4) !== 'IEND') {
       throw new Error('PNG 截斷');

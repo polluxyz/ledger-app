@@ -155,6 +155,31 @@ describe('ImportPreview', () => {
   });
 
   it.each([
+    ['字串', '0'],
+    ['陣列', [0]],
+    ['原型鍵', '__proto__'],
+  ] as const)('拒絕以%s當頁碼，數字 0 修正後才交付遮蔽版', async (_label, pageIndex) => {
+    const { preview, accept } = await setup();
+    const original = await confirmPreview(preview);
+    const accepted = preview.setRedactions(OWNER, pageIndex as unknown as number, [BOX]);
+    const oldSent = await preview.simulateSend(OWNER, original, accept);
+    if (accepted) {
+      const ineffective = await confirmPreview(preview);
+      await preview.simulateSend(OWNER, ineffective, accept);
+    }
+    expect({ accepted, oldSent, deliveries: accept.mock.calls.length }).toEqual({
+      accepted: false,
+      oldSent: false,
+      deliveries: 0,
+    });
+    expect(preview.setRedactions(OWNER, 0, [BOX])).toBe(true);
+    const corrected = await confirmPreview(preview);
+    expect(await preview.simulateSend(OWNER, corrected, accept)).toBe(true);
+    expect(accept).toHaveBeenCalledTimes(1);
+    expect((await readRgb(corrected.pages[0])).slice(3, 6)).toEqual([0, 0, 0]);
+  });
+
+  it.each([
     ['未解碼的檔案', Buffer.from('%PDF-1.7'), false],
     [
       '偽裝成像素的文字',

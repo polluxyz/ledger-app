@@ -1,6 +1,6 @@
 /** 逐頁重製框選遮蔽後的 PNG。 */
 import sharp from 'sharp';
-import { MAX_PAGE_PIXELS } from './import-decode';
+import { MAX_PAGE_PIXELS, stripEncodedPngMetadata } from './import-decode';
 import type { DecodedImportPage } from './import-decode';
 
 /** 座標以左上角為原點，右界和下界不包含在內。 */
@@ -56,7 +56,8 @@ export async function renderImportPage(
       data.fill(0, rowStart + left * 3, rowStart + right * 3);
     }
   }
-  return sharp(data, { raw: { width, height, channels: 3 } })
+  const encoded = await sharp(data, { raw: { width, height, channels: 3 } })
     .png()
     .toBuffer();
+  return stripEncodedPngMetadata(encoded);
 }

@@ -33,6 +33,7 @@ function makePdf(
   pages: readonly { box?: string; extra?: string; paint?: string }[],
   action = '',
   trailer = '',
+  extraObjects: readonly string[] = [],
 ): Buffer {
   const objects = [
     `<< /Type /Catalog /Pages 2 0 R ${action} >>`,
@@ -44,6 +45,7 @@ function makePdf(
       `<< /Length ${paint.length} >>\nstream\n${paint}\nendstream`,
     );
   }
+  objects.push(...extraObjects);
   let pdf = '%PDF-1.7\n';
   const offsets = objects.map((object, index) => {
     const offset = pdf.length;
@@ -55,6 +57,15 @@ function makePdf(
   for (const offset of offsets) pdf += `${String(offset).padStart(10, '0')} 00000 n \n`;
   pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R ${trailer} >>\nstartxref\n${xref}\n%%EOF\n`;
   return Buffer.from(pdf);
+}
+
+/** 以編碼器寫出的區塊長度核對預覽與交付副本。 */
+function pngChunks(png: Buffer): string[] {
+  const chunks: string[] = [];
+  for (let offset = 8; offset < png.length; offset += 12 + png.readUInt32BE(offset)) {
+    chunks.push(png.toString('ascii', offset + 4, offset + 8));
+  }
+  return chunks;
 }
 
 async function rgba(png: Buffer) {
@@ -181,6 +192,97 @@ describe('匯入檔案解碼', () => {
     expect(blue.size).toEqual([20, 30]);
     expect(blue.at(7, 9)).toEqual([0, 0, 255, 255]);
     expect(first!.includes('DEMO_SCRIPT')).toBe(false);
+  });
+
+  it.each([1, 2])('第 %i 頁有黑色註解遮罩時，拒絕整份文件', async (count) => {
+    const cover = '0 0 0 rg 0 0 20 20 re f';
+    const annotId = 3 + 2 * count;
+    const bytes = makePdf(
+      [
+        ...Array.from({ length: count - 1 }, () => ({})),
+        { extra: `/Annots [${annotId} 0 R]`, paint: '1 0 0 rg 0 0 20 20 re f' },
+      ],
+      '',
+      '',
+      [
+        `<< /Type /Annot /Subtype /Square /Rect [0 0 20 20] /F 4 /AP << /N ${annotId + 1} 0 R >> /Contents (DEMO_ANNOTATION) >>`,
+        `<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] /Resources << >> /Length ${cover.length} >>\nstream\n${cover}\nendstream`,
+      ],
+    );
+    const preview = createPreview();
+    const loaded = await preview.replace(SCOPE, bytes);
+    const copy = await preview.preview(SCOPE);
+    const accept = jest.fn<undefined, [readonly Buffer[]]>(() => undefined);
+    if (copy) {
+      preview.confirm(
+        SCOPE,
+        copy.version,
+        Array.from({ length: count }, (_, i) => i),
+        true,
+      );
+      await preview.simulateSend(SCOPE, copy, accept);
+    }
+    const delivered = accept.mock.calls[0]?.[0][count - 1];
+    expect({
+      loaded,
+      previewPages: copy?.pages.length ?? 0,
+      deliveries: accept.mock.calls.length,
+      underlyingPixel: delivered && (await rgba(delivered)).at(1, 1),
+    }).toEqual({ loaded: false, previewPages: 0, deliveries: 0, underlyingPixel: undefined });
+  });
+
+  it.each(['PDF', 'JPEG', 'PNG'] as const)('%s 未遮與框選的副本只保留必要區塊', async (format) => {
+    const input = sharp({
+      create: { width: 20, height: 20, channels: 3, background: 'red' },
+    }).withMetadata({ density: 401 });
+    const bytes =
+      format === 'PDF'
+        ? makePdf([{ paint: '1 0 0 rg 0 0 10 20 re f' }])
+        : await (format === 'JPEG' ? input.jpeg() : input.png()).toBuffer();
+    if (format !== 'PDF') expect((await sharp(bytes).metadata()).density).toBe(401);
+    const preview = createPreview();
+    expect(await preview.replace(SCOPE, bytes)).toBe(true);
+    const results = [];
+    for (const masked of [false, true]) {
+      if (masked) {
+        expect(preview.setRedactions(SCOPE, 0, [{ left: 0, top: 0, right: 2, bottom: 2 }])).toBe(
+          true,
+        );
+      }
+      const copy = await preview.preview(SCOPE);
+      expect(preview.confirm(SCOPE, copy!.version, [0], true)).toBe(true);
+      const accept = jest.fn<undefined, [readonly Buffer[]]>(() => undefined);
+      expect(await preview.simulateSend(SCOPE, copy!, accept)).toBe(true);
+      expect(accept).toHaveBeenCalledTimes(1);
+      const delivered = accept.mock.calls[0]![0][0]!;
+      expect(delivered.equals(copy!.pages[0]!)).toBe(true);
+      const pixels = await rgba(delivered);
+      const red = [format === 'JPEG' ? 254 : 255, 0, 0, 255];
+      expect(pixels.at(1, 1)).toEqual(masked ? [0, 0, 0, 255] : red);
+      expect(pixels.at(3, 1)).toEqual(red);
+      if (format === 'PDF') expect(pixels.at(19, 19)).toEqual([255, 255, 255, 255]);
+      results.push([...new Set(pngChunks(delivered))]);
+    }
+    expect(results).toEqual([
+      ['IHDR', 'IDAT', 'IEND'],
+      ['IHDR', 'IDAT', 'IEND'],
+    ]);
+  });
+
+  it('拒絕結尾有第二個 IEND 的 PNG', async () => {
+    const png = await load('transparent.png', 'preview-files');
+    const preview = createPreview();
+    const loaded = await preview.replace(SCOPE, Buffer.concat([png, png.subarray(-12)]));
+    const copy = await preview.preview(SCOPE);
+    const accept = jest.fn(() => undefined);
+    if (copy) {
+      preview.confirm(SCOPE, copy.version, [0], true);
+      await preview.simulateSend(SCOPE, copy, accept);
+    }
+    expect({ loaded, deliveries: accept.mock.calls.length }).toEqual({
+      loaded: false,
+      deliveries: 0,
+    });
   });
 
   it.each([

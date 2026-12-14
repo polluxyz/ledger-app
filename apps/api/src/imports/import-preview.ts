@@ -93,8 +93,10 @@ export class ImportPreview {
     if (!this.isAllowed(scope)) return false;
     this.#review = undefined;
     this.#revision += 1;
-    const page = this.#pages?.[pageIndex];
-    if (!page) return false;
+    const pages = this.#pages;
+    if (!pages || !Number.isSafeInteger(pageIndex) || pageIndex < 0 || pageIndex >= pages.length)
+      return false;
+    const page = pages[pageIndex]!;
     const snapshot = snapshotRectangles(page, rectangles);
     this.#redactions.set(pageIndex, snapshot);
     return snapshot !== undefined;

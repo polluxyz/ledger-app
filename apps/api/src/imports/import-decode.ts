@@ -64,6 +64,40 @@ function runWorker(input: Buffer, directory: string, timeout: number): Promise<s
   });
 }
 
+/** 副本已解碼為真彩色並重新編碼。保留壓縮像素及必要區塊的原始校驗值。 */
+export function stripEncodedPngMetadata(png: Buffer): Buffer {
+  if (
+    png.length < 45 ||
+    !png.subarray(0, 8).equals(PNG_SIGNATURE) ||
+    png.readUInt32BE(8) !== 13 ||
+    png.toString('ascii', 12, 16) !== 'IHDR' ||
+    (png[25] !== 2 && png[25] !== 6)
+  ) {
+    throw new Error('輸出 PNG 標頭不符');
+  }
+
+  const retained = [png.subarray(0, 33)];
+  let hasPixels = false;
+  for (let start = 33; start <= png.length - 12;) {
+    const end = start + 12 + png.readUInt32BE(start);
+    if (end > png.length) break;
+    const type = png.toString('latin1', start + 4, start + 8);
+    if (type === 'IEND') {
+      if (!hasPixels || end !== png.length || !png.subarray(start, end).equals(PNG_END)) break;
+      retained.push(png.subarray(start, end));
+      return Buffer.concat(retained);
+    }
+    if (type === 'IDAT') {
+      hasPixels = true;
+      retained.push(png.subarray(start, end));
+    } else if (!/^[a-z][A-Za-z]{3}$/.test(type) || type === 'tRNS') {
+      throw new Error('輸出 PNG 依賴額外區塊');
+    }
+    start = end;
+  }
+  throw new Error('輸出 PNG 結尾不符');
+}
+
 async function readPages(directory: string, count: number): Promise<DecodedImportPage[]> {
   const files = await readdir(directory);
   if (files.length !== count) throw new Error('輸出頁數不符');
@@ -74,15 +108,9 @@ async function readPages(directory: string, count: number): Promise<DecodedImpor
     const info = await lstat(file);
     size += info.size;
     if (!info.isFile() || info.size < 45 || size > MAX_OUTPUT) throw new Error('輸出大小不符');
-    const png = await readFile(file);
-    if (
-      png.length !== info.size ||
-      !png.subarray(0, 8).equals(PNG_SIGNATURE) ||
-      png.toString('ascii', 12, 16) !== 'IHDR' ||
-      !png.subarray(-12).equals(PNG_END)
-    ) {
-      throw new Error('輸出格式不符');
-    }
+    const encoded = await readFile(file);
+    if (encoded.length !== info.size) throw new Error('輸出大小不符');
+    const png = stripEncodedPngMetadata(encoded);
     const width = png.readUInt32BE(16);
     const height = png.readUInt32BE(20);
     if (width < 1 || height < 1 || width * height > MAX_PAGE_PIXELS) throw new Error('尺寸超限');
