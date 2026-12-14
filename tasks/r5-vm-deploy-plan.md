@@ -107,8 +107,9 @@ spec：`docs/specs/r5-vm-deploy.md`（決策 529～546、SC-VM1～SC-VM17）。�
    - 其他路徑 `try_files $uri /index.html`。
    - 加 `frame-ancestors 'none'` 與 `X-Frame-Options: DENY`。
    - port 80 一律回 301 導向 https。
-4. 用 `certbot certonly --dns-<服務商> --deploy-hook "systemctl reload nginx"` 取憑證，確認 `certbot.timer` 啟用。DDNS 與憑證驗證各用 1 個 token（決策 539 (h)）。
-   - `certbot renew --dry-run` 預設不跑 deploy hook。VM 上的 certbot 支援 `--run-deploy-hooks` 時加上，驗證 hook 真的會執行；不支援時改查續期設定檔有記下 hook。這個選項的版本支援還沒查證。
+4. 用 `certbot certonly --dns-<服務商> --deploy-hook "systemctl reload nginx"` 取憑證，確認 `certbot.timer` 啟用。DDNS 與憑證驗證的憑證分開（決策 539 (h)）。
+   - `certbot renew --dry-run` 預設不跑 deploy hook。加 `--run-deploy-hooks` 驗證 hook 真的會執行。2026-12-13 在 VM 上查證：Debian 13 的 certbot 4.0.0 支援這個選項。
+   - deSEC 外掛預設等 80 秒讓紀錄傳播，實測不夠。加 `--dns-desec-propagation-seconds 180`，續期設定會記下這個值。
 5. nftables 放行 443 與 80，只限家中區網與 WireGuard 網段。實際網段記在 §7 的遮蔽紀錄，由開發者確認只有信任的裝置（SC-VM9 第 4 項）。
 6. 家中 DNS 把網域指到 VM。
 7. 跑 SC-VM9～SC-VM13。
@@ -146,12 +147,12 @@ DigitalOcean、OVH、Gandi 的外掛不在 Debian 13。
 
 網域註冊商與 DNS 代管可以分開：在任何註冊商買網域，再把 NS 紀錄指到 DNS 代管服務。比較：
 
-| 選項（建議順序）    | 符合 539 (b)                                                   | 費用                     | 備註                                                                             |
-| ------------------- | -------------------------------------------------------------- | ------------------------ | -------------------------------------------------------------------------------- |
-| 1. deSEC 代管 DNS   | 符合：token 可限定子網域名稱與紀錄類型。                       | DNS 代管免費，網域另付。 | 也提供 dynDNS 更新，可當 WireGuard 端點。UniFi 能不能直接更新 deSEC，還沒驗證。  |
-| 2. Route 53         | 符合：IAM 政策可限定紀錄名稱與類型。                           | 每個區域每月收費。       | 要開 AWS 帳號。                                                                  |
-| 3. Cloudflare       | 不符合：token 最小只能限定到整個區域，同區域的所有紀錄都能改。 | DNS 代管免費。           | 開發者 2026-12-07 核可：另開專用 zone，用 CNAME 指過去。外掛不跟 CNAME，見補充。 |
-| 4. Google Cloud DNS | 未查證：能不能限定到單筆紀錄。                                 | 每個區域每月收費。       | 要建 GCP 資源，另外核可。                                                        |
+| 選項（建議順序）    | 符合 539 (b)                                                   | 費用                     | 備註                                                                                              |
+| ------------------- | -------------------------------------------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------- |
+| 1. deSEC 代管 DNS   | 符合：token 可限定子網域名稱與紀錄類型。                       | DNS 代管免費，網域另付。 | 也提供 dynDNS 更新。2026-12-13 查：`dedyn.io` 從 2026-09-21 起暫停新註冊。DDNS 改用 §2.7 的做法。 |
+| 2. Route 53         | 符合：IAM 政策可限定紀錄名稱與類型。                           | 每個區域每月收費。       | 要開 AWS 帳號。                                                                                   |
+| 3. Cloudflare       | 不符合：token 最小只能限定到整個區域，同區域的所有紀錄都能改。 | DNS 代管免費。           | 開發者 2026-12-07 核可：另開專用 zone，用 CNAME 指過去。外掛不跟 CNAME，見補充。                  |
+| 4. Google Cloud DNS | 未查證：能不能限定到單筆紀錄。                                 | 每個區域每月收費。       | 要建 GCP 資源，另外核可。                                                                         |
 
 `infomaniak` 的 token 權限範圍還沒查證，`rfc2136` 要自架 DNS，`standalone` 要開連入的埠，這 3 個不列入比較。
 
@@ -165,8 +166,18 @@ DigitalOcean、OVH、Gandi 的外掛不在 Debian 13。
 
 - 決策 538 (d)：家中公網 IP 會變，WireGuard 端點用 DDNS 名稱。
 - UniFi 說明頁列的 DDNS 服務商：afraid、dnspark、dslreports、dyndns、easydns、namecheap、noip、sitelutions、zoneedit。其他服務商可用「自訂」設定，官方不保證。這份清單來自搜尋結果的摘錄，說明頁本身拒絕自動讀取。開發者在 UniFi 控制台的 DDNS 下拉選單確認。
-- 開發者現在已經在用 UniFi WireGuard。現有的端點設定能用就沿用，不必改。
-- 改用自己網域的 DDNS 時，選項 1（deSEC）的 token 要同時給 A 與 AAAA 的寫入權限。只給 A 時更新會失敗（deSEC 論壇的回報）。
+- 2026-12-13 更正：原本寫「現有的端點設定能用就沿用」。實際上 UniFi 的動態 DNS 是空的，WireGuard 端點原本是裸 IP。
+- 2026-12-13 開發者決定：用 No-IP 免費版。UniFi 原生支援，不必在家中機器另跑更新程式。
+  - DDNS 名稱是 No-IP 提供的隨機短名稱，和 `<網域>` 無關。`<網域>` 不加 CNAME 指過去（決策 538 (d)）。
+  - 名稱只建 A 紀錄，不勾萬用字元。不申請憑證。
+  - UniFi 設定位置：設定 → 網際網路 → Internet 1 → 動態 DNS。Service 選 `noip`，Hostname 填 `all.ddnskey.com`，Server 留空。
+  - 帳密填 No-IP 的 DDNS Key。DDNS Key 只能更新 1 個名稱，不是帳號密碼。
+  - DDNS 名稱與 DDNS Key 只存在路由器與密碼管理器（決策 540 (e)）。
+  - 免費版每 30 天要到 No-IP 確認 1 次，否則名稱會被停用。開發者在行事曆設提醒。
+- 不採用的做法：
+  - deSEC 的 `dedyn.io`：暫停新註冊（§2.6）。
+  - 在 `<網域>` 底下建 DDNS 紀錄：DDNS 的更新憑證會能改到網域的公開 DNS，而且要在家中另跑更新程式。
+  - 向 HiNet 申請固定 IP：要付費。
 
 ## 3. 驗證方式
 
@@ -253,6 +264,28 @@ A、B0 執行中發現文件錯誤時，直接在 P1 之後補 docs PR，不等�
   - NS 已生效：向 .com 的權威伺服器查、向家中 DNS 查，都回 deSEC 的 2 台 NS。DNSSEC 已啟用，.com 上的 DS 紀錄與 deSEC 一致。公開 DNS 沒有 A、AAAA 紀錄。
   - 憑證驗證用的 token 符合決策 539 (b)：預設規則不給寫入，例外規則只給 `_acme-challenge` 的 TXT；建立、刪除網域與管理 token 的權限都關閉；閒置 120 天失效，不設總有效期限。token 存在開發者的密碼管理器，B 段時由開發者放到 VM（決策 540）。
   - 開發者在自己電腦用這個 token 實測 6 項，結果都符合預期：查網域所屬 zone 成功（文件沒寫限定 token 能不能查）；寫 `_acme-challenge` 的 TXT 成功；寫其他名稱的 TXT 得 403；寫網域本身的 A 得 403；用空的紀錄清除 `_acme-challenge` 的 TXT 成功；再查得 404。這些 API 呼叫與 deSEC 外掛 1.2.1 原始碼用的相同。設定權限用的臨時管理 token 已刪除。
-  - 不建 DDNS token。WireGuard 端點沿用現有 UniFi 設定（§2.7）。
-  - Cloudflare 外掛不跟 CNAME，查證結果寫在 §2.6。`--run-deploy-hooks` 仍待 VM 上查。
+  - 不建 DDNS token。WireGuard 端點沿用現有 UniFi 設定（§2.7）。2026-12-13 更正：UniFi 的動態 DNS 原本是空的，改用 No-IP，見 §2.7 與下一筆紀錄。
+  - Cloudflare 外掛不跟 CNAME，查證結果寫在 §2.6。`--run-deploy-hooks` 仍待 VM 上查（2026-12-13 查證支援）。
   - `production.md` §6 補上：deSEC token 的權限與閒置期限、第 1 次取憑證先加 `--dry-run`、VM 區網位址做 DHCP 保留、WireGuard 的 `AllowedIPs` 要涵蓋路由器位址。
+- 2026-12-13 VB（VM 上）：SC-VM10～SC-VM13 通過。SC-VM9 第 1～4 項通過，換 IP 後重連待驗。先用主網域做完一輪，再照開發者決定搬到子網域，搬完重跑驗收。網域、子網域、IP、DDNS 名稱只寫在 VM、路由器與開發者的密碼管理器。
+  - 憑證：第 1 次 dry-run 失敗，Let's Encrypt 查 `_acme-challenge` 得 NXDOMAIN。原因是 deSEC 外掛預設只等 80 秒。加 `--dns-desec-propagation-seconds 180` 後 dry-run 與正式申請都成功，憑證是 ECDSA，續期設定記下 180 秒與 `renew_hook = systemctl reload nginx`。
+  - 第 1 次正式申請時 deploy hook 報 `Unit nginx.service not found`。原因是當時 nginx 還沒安裝，憑證照樣存下。`production.md` §6.2 補上這個說明。
+  - Web 建置：`web-build.env` 是 root:ledger-build 640。`CORS_ORIGIN` 從 B0 的預留網址改成實際網址。含 Web 的新版建置成功，`migrate status` 34 個 migration 都已套用。
+  - nginx 1.26.3，`nginx -t` 通過。防火牆 `WEB_NETS` 是 {家中區網, WireGuard 網段}，`nft -c` 通過，另開終端機的 SSH 能登入。開發者確認區網只有信任的裝置，沒有訪客 Wi-Fi（SC-VM9 第 4 項）。
+  - 家中 DNS：路由器替 VM 做固定位址，加 1 筆本機 DNS 紀錄指到 VM。查詢回 VM 的區網位址。
+  - SC-VM10（開發者電腦，PowerShell 的 `curl.exe`）：http 回 301 導向 https；`/docs`、`/docs/`、`/docs-json`、`/docs-yaml` 都是 404；`/api`、`/api/`、`/api/no-such-path` 都回 API 的 JSON 404；`/transactions` 回首頁的 HTML，瀏覽器顯示交易頁；Web 回應有 `frame-ancestors 'none'` 與 `X-Frame-Options: DENY`；API 回應有 `nosniff` 與 `no-referrer`。`connect-src` 在建置時寫進 `index.html` 的 `<meta>`，值是 `'self'` 與實際網址，不在回應標頭。curl.exe 走 HTTP/1.1，瀏覽器的 HTTP/2 沒有另外查。
+  - SC-VM11：`nginx -T` 有 `X-Forwarded-For $remote_addr` 與 `proxy_read_timeout 90s`。
+  - SC-VM13：token 檔 root 600。`certbot renew --dry-run --run-deploy-hooks` 成功，日誌有 nginx 重新載入的紀錄。
+  - SC-VM12：開發者在 Google Cloud Shell 裝 nmap 7.94，從家外掃家中公網 IP。22、80、443、3000、5173、5432、8006 都是 filtered（3.07 秒）。全部 65535 個 TCP 埠都沒有開著的（130.41 秒）。Cloud Shell 會斷線，所以用 `nohup` 加 `-oN` 把結果寫檔。路由器的連接埠轉送是 0 條，外部放行規則只有 DHCPv6、ICMPv6、WireGuard 的 UDP 與回應流量。WireGuard 的 UDP 由路由器接收，不到 VM。
+  - SC-VM9：家中的電腦與手機開網站，憑證由 Let's Encrypt 簽發，沒有警告。手機改用行動網路並連上 WireGuard，登入後新增 1 筆交易成功。斷開 WireGuard 後連不上。待驗：家中公網 IP 改變後，手機用同一份設定能重連。
+- 2026-12-13 網址搬家：記帳從主網域搬到 1 個中性子網域（決策 539 (g) 補充）。
+  - 起因：開發者說主網域以後可能放首頁或導覽頁。
+  - advisor 第 1 輪（問繼續用主網域或改萬用字元憑證）：Codex 與 Gemini 都建議繼續用主網域，並事先說明「主網域另有用途時改用子網域」。我原本建議萬用字元憑證，被 2 人的理由說服：2 台 VM 續期時會互相覆寫 `_acme-challenge` 紀錄；任一台 VM 被入侵就能冒充另一台。
+  - advisor 第 2 輪（問整體命名）：2 人都建議主網域留給首頁、家中服務各用中性子網域、各用 1 張一般憑證與 1 個 token。2 人都反對子網域直接用專案名，理由是 CT log 公開（決策 539 (g)）。
+  - 步驟：deSEC 建新 token，只能寫 `_acme-challenge.<子網域>` 的 TXT；取新憑證（dry-run 與正式都成功，ECDSA）；nginx 改用新名稱與新憑證；`CORS_ORIGIN` 與 `VITE_API_BASE_URL` 改新網址後重新建版，前一版保留可切回；家中 DNS 改指新名稱；確認 nginx 沒用到舊憑證後刪掉舊憑證。SC-VM10、SC-VM11、SC-VM13 用新網址重跑，結果同上一筆。
+- 2026-12-13 DDNS：照 §2.7 改用 No-IP 免費版。
+  - 起因：架 WireGuard 時發現 UniFi 的動態 DNS 是空的。開發者要求家中 IP 換了也能直接連線。現在用裸 IP 能連，代表沒有 CGNAT（電信商共用公網 IP）。
+  - advisor：Codex 推薦 No-IP。Gemini 推薦 deSEC 的 `dedyn.io`，但它已暫停新註冊。Gemini 對 No-IP 的顧慮是每月要確認、權限切不細；DDNS Key 只能改 1 個名稱，處理了後者，每月確認用行事曆提醒。2 人都同意 DDNS 名稱不放在 `<網域>` 底下，也不從 `<網域>` 加 CNAME。
+  - 驗證：路由器存檔後，No-IP 上的位址從測試值 1.2.3.4 自動改回家中 IP。用公開 DNS（1.1.1.1）查 DDNS 名稱，回家中 IP，TTL 60。手機的 WireGuard 端點改成 DDNS 名稱，`AllowedIPs` 是家中區網與 WireGuard 網段。
+  - WireGuard 只在連線時解析 1 次端點名稱。家中 IP 改變後，關掉再開 WireGuard 就會重新解析。
+- 2026-12-13 清理：nginx 設定的備份檔已刪除。3 輪 advisor 的 6 個對話都已釋放（run `run_bcedf9aecfaf`、`run_a2cca75ffed6`、`run_271f06f379d0`）。開發者待做：刪 Cloud Shell 的掃描結果檔、確認 deSEC 只剩記帳用的 token（臨時管理 token 與主網域的 token 都刪掉）、No-IP 開 2FA。

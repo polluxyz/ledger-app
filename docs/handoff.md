@@ -6,7 +6,7 @@ On takeover read your workspace handoff. Update it and its index row. Merge both
 | ----------------------------------------- | --------------------------------------------- |
 | [main](handoff/main.md)                   | 11-29 補查保留 6 區。下次 12-06。             |
 | [ai-4a](handoff/ai-4a.md)                 | Haiku 已結案。語音待現場驗收。                |
-| [review-specs](handoff/review-specs.md)   | R5 完成（#277）。VB 進行中：憑證已取得。      |
+| [review-specs](handoff/review-specs.md)   | VB：網站可用；剩換 IP 後重連驗收。下一步 VC。 |
 | [web-unslop](handoff/web-unslop.md)       | 2p 已合併（#252）。手機版面待網頁定案後大改。 |
 | [account-types](handoff/account-types.md) | 2t 已合併（#263）並部署 dev。                 |
 

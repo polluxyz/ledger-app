@@ -20,8 +20,8 @@ plan：`tasks/r5-vm-deploy-plan.md`；spec：`docs/specs/r5-vm-deploy.md`。repo
 - [ ] **VB B 段**（依賴 R5、開發者租好網域）：plan §2.4、§2.6。
       驗收：
   - [x] 開發者選定的 DNS 服務商符合決策 539 (b)、(c) 與 spec §10 第 5 項的決定；不符合時先問開發者。2026-12-12 選 deSEC，見 plan §7。
-  - SC-VM9～SC-VM13 通過，輸出摘要記在 plan §7。
-  - nginx 範本與 `production.md` 的 B 章節另開 PR，CI 全綠、squash merge。
+  - [ ] SC-VM9～SC-VM13 通過，輸出摘要記在 plan §7。2026-12-13：SC-VM10～SC-VM13 通過；SC-VM9 剩家中 IP 改變後重連。記帳改用中性子網域、DDNS 改用 No-IP，見 plan §2.7、§7。
+  - [x] nginx 範本與 `production.md` 的 B 章節另開 PR，CI 全綠、squash merge（#278；VM 實測後的修正隨 B 段結果的 docs PR）。
 - [ ] **VC C 段**（依賴 VB）：plan §2.5。
       驗收：
   - 演練用 VM 照決策 542 (e) 隔開：沒有寫入正式 NAS 與 Drive、沒有啟用備份排程、沒有改家中 DNS、憑證用 staging。
