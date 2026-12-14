@@ -1,7 +1,9 @@
 /** 管理單份匯入文件的預覽、逐頁確認與離線外送驗證。 */
 import { createHash, randomUUID } from 'node:crypto';
-import { renderImportPage, snapshotDecodedPages, snapshotRectangles } from './import-preview-image';
-import type { DecodedImportPage, RedactionRectangle } from './import-preview-image';
+import { decodeImportFile } from './import-decode';
+import type { DecodedImportPage } from './import-decode';
+import { renderImportPage, snapshotRectangles } from './import-preview-image';
+import type { RedactionRectangle } from './import-preview-image';
 
 const UPLOAD_LIFETIME_MS = 24 * 60 * 60 * 1000;
 
@@ -54,6 +56,7 @@ export class ImportPreview {
   readonly #redactions = new Map<number, readonly RedactionRectangle[] | undefined>();
   #pages?: readonly DecodedImportPage[];
   #review?: Review;
+  #revision = 0;
 
   constructor(
     scope: ImportPreviewScope,
@@ -65,12 +68,20 @@ export class ImportPreview {
   }
 
   /** 即使換檔失敗，也不能沿用舊副本。 */
-  replace(scope: ImportPreviewScope, decoded: unknown): boolean {
+  async replace(scope: ImportPreviewScope, input: unknown): Promise<boolean> {
     if (!this.isAllowed(scope)) return false;
     this.#review = undefined;
     this.#redactions.clear();
-    this.#pages = snapshotDecodedPages(decoded);
-    return this.#pages !== undefined;
+    this.#pages = undefined;
+    const revision = ++this.#revision;
+    try {
+      const decoded = await decodeImportFile(input);
+      if (!decoded || !this.isAllowed(scope) || revision !== this.#revision) return false;
+      this.#pages = decoded.pages;
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** 提交整頁的新框選；清空框選可復原。 */
@@ -81,6 +92,7 @@ export class ImportPreview {
   ): boolean {
     if (!this.isAllowed(scope)) return false;
     this.#review = undefined;
+    this.#revision += 1;
     const page = this.#pages?.[pageIndex];
     if (!page) return false;
     const snapshot = snapshotRectangles(page, rectangles);
@@ -88,10 +100,11 @@ export class ImportPreview {
     return snapshot !== undefined;
   }
 
-  preview(scope: ImportPreviewScope): ImportPreviewCopy | undefined {
+  async preview(scope: ImportPreviewScope): Promise<ImportPreviewCopy | undefined> {
     if (!this.isAllowed(scope)) return;
-    const pages = this.renderPages();
-    if (!pages) return;
+    const revision = this.#revision;
+    const pages = await this.renderPages(revision);
+    if (!pages || !this.isAllowed(scope) || revision !== this.#revision) return;
     const digest = digestPages(pages);
     this.#review ??= { version: randomUUID(), digest, confirmed: false };
     if (this.#review.digest !== digest) return;
@@ -108,6 +121,7 @@ export class ImportPreview {
     const review = this.#review;
     if (!review || review.version !== version) return false;
     if (consent !== true) {
+      this.#revision += 1;
       this.#review = undefined;
       return false;
     }
@@ -116,11 +130,11 @@ export class ImportPreview {
   }
 
   /** 只有重新產生且逐頁相同的副本能交給同步的本機模擬接收端。 */
-  simulateSend(
+  async simulateSend(
     scope: ImportPreviewScope,
     candidate: ImportPreviewCopy,
     accept: (pages: readonly Buffer[]) => undefined,
-  ): boolean {
+  ): Promise<boolean> {
     if (!this.isAllowed(scope)) return false;
     const review = this.#review;
     if (
@@ -130,7 +144,8 @@ export class ImportPreview {
     ) {
       return false;
     }
-    const pages = this.renderPages();
+    const revision = this.#revision;
+    const pages = await this.renderPages(revision);
     if (
       !pages ||
       pages.length !== candidate.pages.length ||
@@ -164,14 +179,21 @@ export class ImportPreview {
     }
   }
 
-  private renderPages(): readonly Buffer[] | undefined {
-    if ([...this.#redactions.values()].includes(undefined)) return;
+  private async renderPages(revision: number): Promise<readonly Buffer[] | undefined> {
+    const source = this.#pages;
+    if (!source || [...this.#redactions.values()].includes(undefined)) return;
     try {
-      return this.#pages?.map((page) =>
-        renderImportPage(page, this.#redactions.get(page.index) ?? []),
-      );
+      const pages: Buffer[] = [];
+      for (const page of source) {
+        pages.push(await renderImportPage(page, this.#redactions.get(page.index) ?? []));
+        if (revision !== this.#revision) return;
+      }
+      return pages;
     } catch {
-      this.#review = undefined;
+      if (revision === this.#revision) {
+        this.#revision += 1;
+        this.#review = undefined;
+      }
       return undefined;
     }
   }
