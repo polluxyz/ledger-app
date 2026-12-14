@@ -54,6 +54,7 @@ function hasCompleteReview(
 export class ImportPreview {
   readonly #scope: ImportPreviewScope;
   readonly #redactions = new Map<number, readonly RedactionRectangle[] | undefined>();
+  #hasInvalidRedactionPage = false;
   #pages?: readonly DecodedImportPage[];
   #review?: Review;
   #revision = 0;
@@ -78,6 +79,7 @@ export class ImportPreview {
       const decoded = await decodeImportFile(input);
       if (!decoded || !this.isAllowed(scope) || revision !== this.#revision) return false;
       this.#pages = decoded.pages;
+      this.#hasInvalidRedactionPage = false;
       return true;
     } catch {
       return false;
@@ -94,11 +96,15 @@ export class ImportPreview {
     this.#review = undefined;
     this.#revision += 1;
     const pages = this.#pages;
-    if (!pages || !Number.isSafeInteger(pageIndex) || pageIndex < 0 || pageIndex >= pages.length)
+    if (!pages || !Number.isSafeInteger(pageIndex) || pageIndex < 0 || pageIndex >= pages.length) {
+      // 無效頁碼無法記入某一頁，須阻擋整份文件直到收到有效框選。
+      this.#hasInvalidRedactionPage = true;
       return false;
+    }
     const page = pages[pageIndex]!;
     const snapshot = snapshotRectangles(page, rectangles);
     this.#redactions.set(pageIndex, snapshot);
+    if (snapshot !== undefined) this.#hasInvalidRedactionPage = false;
     return snapshot !== undefined;
   }
 
@@ -183,7 +189,12 @@ export class ImportPreview {
 
   private async renderPages(revision: number): Promise<readonly Buffer[] | undefined> {
     const source = this.#pages;
-    if (!source || [...this.#redactions.values()].includes(undefined)) return;
+    if (
+      !source ||
+      this.#hasInvalidRedactionPage ||
+      [...this.#redactions.values()].includes(undefined)
+    )
+      return;
     try {
       const pages: Buffer[] = [];
       for (const page of source) {

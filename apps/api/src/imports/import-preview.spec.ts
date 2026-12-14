@@ -158,25 +158,103 @@ describe('ImportPreview', () => {
     ['字串', '0'],
     ['陣列', [0]],
     ['原型鍵', '__proto__'],
+    ['負數', -1],
+    ['超界整數', 2],
+    ['小數', 0.5],
+    ['NaN', NaN],
   ] as const)('拒絕以%s當頁碼，數字 0 修正後才交付遮蔽版', async (_label, pageIndex) => {
     const { preview, accept } = await setup();
     const original = await confirmPreview(preview);
     const accepted = preview.setRedactions(OWNER, pageIndex as unknown as number, [BOX]);
+    const oldConfirmed = preview.confirm(OWNER, original.version, [0, 1], true);
     const oldSent = await preview.simulateSend(OWNER, original, accept);
-    if (accepted) {
-      const ineffective = await confirmPreview(preview);
-      await preview.simulateSend(OWNER, ineffective, accept);
-    }
-    expect({ accepted, oldSent, deliveries: accept.mock.calls.length }).toEqual({
+    const pending = await preview.preview(OWNER);
+    const candidate = pending ?? original;
+    const confirmed = preview.confirm(OWNER, candidate.version, [0, 1], true);
+    const sent = await preview.simulateSend(OWNER, candidate, accept);
+    expect({
+      accepted,
+      oldConfirmed,
+      oldSent,
+      hasPreview: pending !== undefined,
+      confirmed,
+      sent,
+      deliveries: accept.mock.calls.length,
+      unchanged: accept.mock.calls.length > 0 && candidate.pages[0]!.equals(original.pages[0]),
+    }).toEqual({
       accepted: false,
+      oldConfirmed: false,
       oldSent: false,
+      hasPreview: false,
+      confirmed: false,
+      sent: false,
       deliveries: 0,
+      unchanged: false,
     });
     expect(preview.setRedactions(OWNER, 0, [BOX])).toBe(true);
-    const corrected = await confirmPreview(preview);
+    const corrected = await readPreview(preview);
+    expect(corrected.version).not.toBe(original.version);
+    expect(await preview.simulateSend(OWNER, corrected, accept)).toBe(false);
+    expect(preview.confirm(OWNER, corrected.version, [0, 1], true)).toBe(true);
     expect(await preview.simulateSend(OWNER, corrected, accept)).toBe(true);
     expect(accept).toHaveBeenCalledTimes(1);
     expect((await readRgb(corrected.pages[0])).slice(3, 6)).toEqual([0, 0, 0]);
+  });
+
+  it('再次提交無效框選仍阻擋，清空並重新確認後才可交付', async () => {
+    const { preview, accept } = await setup();
+    expect(preview.setRedactions(OWNER, 0, [BOX])).toBe(true);
+    const masked = await confirmPreview(preview);
+    expect(preview.setRedactions(OWNER, -1, [])).toBe(false);
+    expect(preview.setRedactions(OWNER, 2, [BOX])).toBe(false);
+    expect(preview.setRedactions(OWNER, 0, [{ ...BOX, right: 4 }])).toBe(false);
+    expect(await preview.preview(OWNER)).toBeUndefined();
+    expect(preview.confirm(OWNER, masked.version, [0, 1], false)).toBe(false);
+    expect(await preview.preview(OWNER)).toBeUndefined();
+    expect(await preview.simulateSend(OWNER, masked, accept)).toBe(false);
+    expect(accept).not.toHaveBeenCalled();
+
+    expect(preview.setRedactions(OWNER, 1, [])).toBe(true);
+    expect(await preview.preview(OWNER)).toBeUndefined();
+    expect(preview.setRedactions(OWNER, 0, [])).toBe(true);
+    const restored = await readPreview(preview);
+    expect(restored.version).not.toBe(masked.version);
+    expect(await readRgb(restored.pages[0])).toEqual([...FIRST_RGB]);
+    expect(await preview.simulateSend(OWNER, restored, accept)).toBe(false);
+    expect(preview.confirm(OWNER, restored.version, [0, 1], true)).toBe(true);
+    expect(await preview.simulateSend(OWNER, restored, accept)).toBe(true);
+    expect(accept).toHaveBeenCalledTimes(1);
+  });
+
+  it('頁碼錯誤使進行中的預覽與交付失效', async () => {
+    const { preview, accept } = await setup();
+    const original = await confirmPreview(preview);
+    const pendingPreview = preview.preview(OWNER);
+    const pendingDelivery = preview.simulateSend(OWNER, original, accept);
+    expect(preview.setRedactions(OWNER, -1, [BOX])).toBe(false);
+    await expect(pendingPreview).resolves.toBeUndefined();
+    await expect(pendingDelivery).resolves.toBe(false);
+    expect(await preview.preview(OWNER)).toBeUndefined();
+    expect(accept).not.toHaveBeenCalled();
+  });
+
+  it('無效頁碼後換檔成功，仍須重新確認', async () => {
+    const { preview, accept } = await setup();
+    const original = await confirmPreview(preview);
+    expect(preview.setRedactions(OWNER, -1, [BOX])).toBe(false);
+    expect(await preview.preview(OWNER)).toBeUndefined();
+    expect(await preview.replace(OWNER, Buffer.from('DEMO_INVALID_FILE'))).toBe(false);
+    expect(await preview.preview(OWNER)).toBeUndefined();
+    jest.spyOn(decoder, 'decodeImportFile').mockResolvedValueOnce(decodedDocument());
+    expect(await preview.replace(OWNER, firstPng)).toBe(true);
+    const replacement = await readPreview(preview);
+    expect(replacement.version).not.toBe(original.version);
+    expect(await preview.simulateSend(OWNER, original, accept)).toBe(false);
+    expect(await preview.simulateSend(OWNER, replacement, accept)).toBe(false);
+    expect(accept).not.toHaveBeenCalled();
+    expect(preview.confirm(OWNER, replacement.version, [0, 1], true)).toBe(true);
+    expect(await preview.simulateSend(OWNER, replacement, accept)).toBe(true);
+    expect(accept).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -268,15 +346,6 @@ describe('ImportPreview', () => {
     expect(preview.confirm(OWNER, copy.version, [1, 0], true)).toBe(true);
     expect(await preview.simulateSend(OWNER, copy, accept)).toBe(true);
     expect(accept).toHaveBeenCalledTimes(1);
-  });
-
-  it.each([-1, 2, 0.5, NaN])('設定無效頁碼 %s 時，舊確認立即失效', async (pageIndex) => {
-    const { preview, accept } = await setup();
-    const copy = await confirmPreview(preview);
-    expect(preview.setRedactions(OWNER, pageIndex, [BOX])).toBe(false);
-    expect(preview.confirm(OWNER, copy.version, [0, 1], true)).toBe(false);
-    expect(await preview.simulateSend(OWNER, copy, accept)).toBe(false);
-    expect(accept).not.toHaveBeenCalled();
   });
 
   it('拒絕版本錯誤、位元損壞、換頁及漏頁的送出副本', async () => {
