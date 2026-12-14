@@ -189,14 +189,14 @@ export function documents(): FixtureDocument[] {
   ];
 }
 
-// 模擬已入帳的資料，供日後撤銷測試使用。
+// 模擬已入帳的資料，供日後撤銷測試使用。金額單位是分。
 export function undoSource() {
   return Array.from({ length: 1000 }, (_, index) => {
     const reference = index + 1;
     return {
       reference: `U${reference}`,
       currency: 'TWD',
-      amount: -(reference * 5),
+      amount: -(reference * 500),
       edited: index >= 950 && index < 970,
       linkedExisting: index >= 970 && index < 980,
       referenced: index >= 980 && index < 990,

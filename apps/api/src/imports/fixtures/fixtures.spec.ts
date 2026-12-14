@@ -1,6 +1,10 @@
 // 核對既有檔案與虛構來源列。這裡只讀已知的樣本欄位。
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { parseMoneyInput } from '@ledger/shared';
+import type { Cents } from '@ledger/shared';
 import {
   bankContinuation,
   historicalCardAnswer,
@@ -39,11 +43,11 @@ function expectedPages(name: string): ExpectedRow[][] {
   return required(answers[name], `${name} 的答案`);
 }
 
-function readAmount(value?: string): number | undefined {
+function readAmount(value?: string): Cents | undefined {
   if (!value) return undefined;
-  expect(value).toMatch(/^-?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{2})?$/);
-  // 樣本以 TWD 元與 USD 分記錄，各列都使用整數。
-  return Number(value.replace(/[,.]/g, ''));
+  const cents = parseMoneyInput(value, { allowNegative: true });
+  if (cents === null) throw new Error(`樣本金額無法換算為整數分：${value}`);
+  return cents;
 }
 
 function cells(name: string, row: string[]): ExpectedRow {
@@ -66,8 +70,8 @@ function cells(name: string, row: string[]): ExpectedRow {
   return [reference, row[3 + offset] || undefined, readAmount(row[4 + offset])];
 }
 
-function totals(name: string, fate: Fate = 'keep'): Record<string, number> {
-  const sums: Record<string, number> = {};
+function totals(name: string, fate: Fate = 'keep'): Record<string, Cents> {
+  const sums: Record<string, Cents> = {};
   expectedPages(name)
     .flat()
     .forEach(([, currency, amount, expectedFate = 'keep']) => {
@@ -80,6 +84,52 @@ function totals(name: string, fate: Fate = 'keep'): Record<string, number> {
 
 // 每個來源位置都對上獨立答案，再檢查合計、特殊列與檔案外觀。
 describe('交易匯入虛構樣本', () => {
+  it.each([
+    ['historical-bank.pdf', 3, ['B01', 'TWD', 250_000]],
+    ['bank-export.csv', 3, ['E02', 'USD', -125]],
+    ['receipt.png', 8, ['Paid', 'TWD', 50_000]],
+  ] as const)('%s 第 %i 列以分核對來源與獨立答案', (name, row, expected) => {
+    const source = required(sourcePage(name, 1)[row - 1], `${name} 第 ${row} 列`);
+    expect(cells(name, source)).toEqual(expected);
+    expect(expectedPages(name)[0]?.[row - 1]?.slice(0, 3)).toEqual(expected);
+  });
+
+  it.each([
+    ['TWD', '1,234.56', 123_456],
+    ['TWD', '1.5', 150],
+    ['TWD', '-0.05', -5],
+    ['TWD', '0.00', 0],
+    ['USD', '1.25', 125],
+  ] as const)('%s 原文 %s 精確換算為 %i 分', (currency, text, cents) => {
+    expect(cells('online-top.png', ['X01', '', '', currency, text, 'Posted'])).toEqual([
+      'X01',
+      currency,
+      cents,
+    ]);
+  });
+
+  it('匯入產生器時不載入瀏覽器工具', () => {
+    const generator = pathToFileURL(join(__dirname, 'generate.mjs')).href;
+    // 先隔離瀏覽器工具。即使入口保護失效，也不會改寫樣本。
+    execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '--eval',
+        `import { registerHooks } from 'node:module';
+      registerHooks({
+        resolve(specifier, context, nextResolve) {
+          if (specifier === '@playwright/test') throw new Error('匯入時載入瀏覽器工具');
+          return nextResolve(specifier, context);
+        },
+      });
+      await import(process.argv[1]);`,
+        generator,
+      ],
+      { stdio: 'pipe' },
+    );
+  });
+
   it.each(Object.keys(answers))('%s 的每頁逐列與人工答案相符', (name) => {
     const source = required(sources.get(name), name);
     const pages = expectedPages(name);
@@ -113,10 +163,14 @@ describe('交易匯入虛構樣本', () => {
     expect(
       expectedPages(name)
         .flat()
-        .filter((row) => row[3] === undefined),
+        .filter((row) => row[3] === undefined || row[3] === 'recognition-only'),
     ).toHaveLength(11);
-    expect(totals(name)).toEqual({ TWD: -123456789477 });
-    expect(200000000000 + required(totals(name).TWD, '銀行新臺幣淨額')).toBe(76543210523);
+    const regularNet = required(totals(name).TWD, '銀行新臺幣淨額');
+    const largeWithdrawal = required(totals(name, 'recognition-only').TWD, '銀行大額辨識');
+    expect(largeWithdrawal).toBe(-12_345_678_901_200);
+    const statementNet = regularNet + largeWithdrawal;
+    expect(statementNet).toBe(-12_345_678_947_700);
+    expect(20_000_000_000_000 + statementNet).toBe(7_654_321_052_300);
     expect(sources.get(name)!.caption).toBe('Account 000-000000-001');
     expect(sourcePage(name, 1)[4]?.[5]).toBe('123,456,789,012');
   });
@@ -132,10 +186,10 @@ describe('交易匯入虛構樣本', () => {
     expect(references).toHaveLength(1286);
     expect(new Set(references).size).toBe(1286);
     const lastPage = sourcePage(name, 33);
-    expect(cells(name, required(lastPage[6], '末筆交易'))).toEqual(['H1286', 'TWD', -1386]);
-    expect(cells(name, required(lastPage[7], '末頁小計'))).toEqual(['Subtotal', 'TWD', -8301]);
-    expect(totals(name)).toEqual({ TWD: -953574 });
-    expect(totals(name, 'subtotal')).toEqual({ TWD: -953574 });
+    expect(cells(name, required(lastPage[6], '末筆交易'))).toEqual(['H1286', 'TWD', -138_600]);
+    expect(cells(name, required(lastPage[7], '末頁小計'))).toEqual(['Subtotal', 'TWD', -830_100]);
+    expect(totals(name)).toEqual({ TWD: -95_357_400 });
+    expect(totals(name, 'subtotal')).toEqual({ TWD: -95_357_400 });
     expect(
       sourcePage(name, 1)
         .slice(1, 5)
@@ -164,7 +218,7 @@ describe('交易匯入虛構樣本', () => {
         .slice(1)
         .map((row) => row[3]),
     ).toEqual(['overlap', 'pending', 'clipped']);
-    expect(totals('online-top.png')).toEqual({ TWD: -210 });
+    expect(totals('online-top.png')).toEqual({ TWD: -21_000 });
     expect(totals('online-bottom.png')).toEqual({});
     expect(sources.get('online-top.png')!.caption).toBe('Account **** 0042');
   });
@@ -185,8 +239,8 @@ describe('交易匯入虛構樣本', () => {
     expect(selectionOutcome.before).toEqual([0, 0, 0]);
     expect(selectionOutcome.after).toEqual([1, 1, 30]);
     expect(selectionOutcome.pending).toBe(6);
-    expect(totals(first)).toEqual({ TWD: -6465 });
-    expect(totals(second, 'hold-card')).toEqual({ TWD: -1221 });
+    expect(totals(first)).toEqual({ TWD: -646_500 });
+    expect(totals(second, 'hold-card')).toEqual({ TWD: -122_100 });
   });
 
   it('核對 CSV 與 JSON 實檔以及兩個幣別的合計', () => {
@@ -225,8 +279,8 @@ describe('交易匯入虛構樣本', () => {
         toAccount: '',
       },
     ]);
-    expect(totals('bank-export.csv')).toEqual({ TWD: 305, USD: -125 });
-    expect(totals('app-export.json')).toEqual({ TWD: -385, USD: 205 });
+    expect(totals('bank-export.csv')).toEqual({ TWD: 30_500, USD: -125 });
+    expect(totals('app-export.json')).toEqual({ TWD: -38_500, USD: 205 });
   });
 
   it('核對存摺續頁與收據 1、4、2 筆的來源及實付額', () => {
@@ -235,7 +289,7 @@ describe('交易匯入虛構樣本', () => {
         .slice(1)
         .map((row) => row[6]),
     ).toEqual(['800', '1,000', '950']);
-    expect(totals('passbook-scan.jpg')).toEqual({ TWD: 150 });
+    expect(totals('passbook-scan.jpg')).toEqual({ TWD: 15_000 });
     const rows = sourcePage('receipt.png', 1);
     expect(receiptAnswer.map((groups) => groups.length)).toEqual([1, 4, 2]);
     for (const groups of receiptAnswer) {
@@ -243,13 +297,16 @@ describe('交易匯入虛構樣本', () => {
         2, 3, 4, 5, 6, 7,
       ]);
       for (const { sources: positions, amount } of groups) {
-        const actual = positions.reduce((sum, row) => sum + Number(rows[row - 1]?.[3]), 0);
+        const actual = positions.reduce(
+          (sum, row) => sum + required(readAmount(rows[row - 1]?.[3]), `收據第 ${row} 列金額`),
+          0,
+        );
         expect(actual).toBe(amount);
       }
-      expect(groups.reduce((sum, group) => sum + group.amount, 0)).toBe(500);
+      expect(groups.reduce((sum, group) => sum + group.amount, 0)).toBe(50_000);
     }
-    expect(totals('receipt.png', 'receipt-component')).toEqual({ TWD: 500 });
-    expect(totals('receipt.png', 'subtotal')).toEqual({ TWD: 500 });
+    expect(totals('receipt.png', 'receipt-component')).toEqual({ TWD: 50_000 });
+    expect(totals('receipt.png', 'subtotal')).toEqual({ TWD: 50_000 });
   });
 
   it.each(Object.keys(answers).filter((name) => /\.(pdf|png|jpg)$/.test(name)))(
@@ -301,7 +358,7 @@ describe('交易匯入虛構樣本', () => {
         expect([row.reference, row.currency, row.amount, status]).toEqual([
           `U${start + index + 1}`,
           'TWD',
-          -5 * (start + index + 1),
+          -500 * (start + index + 1),
           fate,
         ]);
       });
@@ -310,6 +367,6 @@ describe('交易匯入虛構樣本', () => {
     }
     expect(records.at(-1)?.reference).toBe('U1000');
     expect(undoRanges.slice(1, 5).reduce((sum, range) => sum + range.count, 0)).toBe(45);
-    expect(undoRanges.slice(1, 5).reduce((sum, range) => sum + range.total, 0)).toBe(-218925);
+    expect(undoRanges.slice(1, 5).reduce((sum, range) => sum + range.total, 0)).toBe(-21_892_500);
   });
 });

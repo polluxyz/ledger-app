@@ -4,8 +4,6 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { documents } from './sources.fixture-spec.ts';
 
-const requireWeb = createRequire(new URL('../../../../web/package.json', import.meta.url));
-const { chromium } = requireWeb('@playwright/test');
 const output = new URL('./files/', import.meta.url);
 const escape = (value) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
 
@@ -41,57 +39,63 @@ function html(document) {
     </style><body class="${document.photoEffect ? 'photo' : ''}">${sections.join('')}</body>`;
 }
 
-const browser = await chromium.launch({
-  channel: 'chrome',
-  args: ['--disable-background-networking'],
-});
-try {
-  await mkdir(output, { recursive: true });
-  const page = await browser.newPage({ viewport: { width: 840, height: 320 } });
-  await page.route('**/*', (route) => route.abort());
-  for (const document of documents()) {
-    const destination = new URL(document.file, output);
-    const [header, ...rows] = document.pages[0];
-    if (document.file.endsWith('.csv')) {
-      const csv = (cell) => `"${cell.replaceAll('"', '""')}"`;
-      await writeFile(
-        destination,
-        document.pages[0].map((row) => row.map(csv).join(',')).join('\n') + '\n',
-      );
-    } else if (document.file.endsWith('.json')) {
-      const entries = rows.map((row) =>
-        Object.fromEntries(header.map((field, index) => [field, row[index]])),
-      );
-      await writeFile(destination, JSON.stringify(entries, null, 2) + '\n');
-    } else {
-      await page.setContent(html(document));
-      const path = fileURLToPath(destination);
-      if (document.file.endsWith('.pdf')) {
-        if (document.rasterPdf) {
-          const scans = [];
-          for (const section of await page.locator('section').all()) {
-            const bytes = await section.screenshot({ type: 'jpeg', quality: 80 });
-            scans.push(`<img src="data:image/jpeg;base64,${bytes.toString('base64')}">`);
-          }
-          await page.setContent(`<!doctype html><style>
+async function generateFixtures() {
+  const requireWeb = createRequire(new URL('../../../../web/package.json', import.meta.url));
+  const { chromium } = requireWeb('@playwright/test');
+  const browser = await chromium.launch({
+    channel: 'chrome',
+    args: ['--disable-background-networking'],
+  });
+  try {
+    await mkdir(output, { recursive: true });
+    const page = await browser.newPage({ viewport: { width: 840, height: 320 } });
+    await page.route('**/*', (route) => route.abort());
+    for (const document of documents()) {
+      const destination = new URL(document.file, output);
+      const [header, ...rows] = document.pages[0];
+      if (document.file.endsWith('.csv')) {
+        const csv = (cell) => `"${cell.replaceAll('"', '""')}"`;
+        await writeFile(
+          destination,
+          document.pages[0].map((row) => row.map(csv).join(',')).join('\n') + '\n',
+        );
+      } else if (document.file.endsWith('.json')) {
+        const entries = rows.map((row) =>
+          Object.fromEntries(header.map((field, index) => [field, row[index]])),
+        );
+        await writeFile(destination, JSON.stringify(entries, null, 2) + '\n');
+      } else {
+        await page.setContent(html(document));
+        const path = fileURLToPath(destination);
+        if (document.file.endsWith('.pdf')) {
+          if (document.rasterPdf) {
+            const scans = [];
+            for (const section of await page.locator('section').all()) {
+              const bytes = await section.screenshot({ type: 'jpeg', quality: 80 });
+              scans.push(`<img src="data:image/jpeg;base64,${bytes.toString('base64')}">`);
+            }
+            await page.setContent(`<!doctype html><style>
             @page { size: 840px 1152px; margin: 0 }
             body { margin: 0 }
             img { display: block; break-after: page }
             img:last-child { break-after: auto }
             </style>${scans.join('')}`);
+          }
+          await page.pdf({ path, preferCSSPageSize: true, printBackground: true });
+        } else if (document.clipLastRow) {
+          const lastRow = await page.locator('tr').last().boundingBox();
+          await page.screenshot({
+            path,
+            clip: { x: 0, y: 0, width: 840, height: lastRow.y + 12 },
+          });
+        } else {
+          await page.screenshot({ path, fullPage: true });
         }
-        await page.pdf({ path, preferCSSPageSize: true, printBackground: true });
-      } else if (document.clipLastRow) {
-        const lastRow = await page.locator('tr').last().boundingBox();
-        await page.screenshot({
-          path,
-          clip: { x: 0, y: 0, width: 840, height: lastRow.y + 12 },
-        });
-      } else {
-        await page.screenshot({ path, fullPage: true });
       }
     }
+  } finally {
+    await browser.close();
   }
-} finally {
-  await browser.close();
 }
+
+if (import.meta.main) await generateFixtures();
