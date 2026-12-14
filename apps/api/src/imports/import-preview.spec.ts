@@ -199,6 +199,54 @@ describe('ImportPreview', () => {
     expect(accept).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['開頭', 1],
+    ['結尾', 0],
+  ] as const)('拒絕確認清單%s的空位', (_label, presentPosition) => {
+    const { preview, accept } = setup();
+    const copy = readPreview(preview);
+    const seen = new Array<number>(2);
+    seen[presentPosition] = presentPosition;
+    const confirmed = preview.confirm(OWNER, copy.version, seen, true);
+    const sent = preview.simulateSend(OWNER, copy, accept);
+    expect({ confirmed, sent, deliveries: accept.mock.calls.length }).toEqual({
+      confirmed: false,
+      sent: false,
+      deliveries: 0,
+    });
+  });
+
+  it('完整確認後送出有空位的清單，舊確認失效', () => {
+    const { preview, accept } = setup();
+    const copy = confirmPreview(preview);
+    const seen = [0];
+    seen.length = 2;
+    const confirmed = preview.confirm(OWNER, copy.version, seen, true);
+    const sent = preview.simulateSend(OWNER, copy, accept);
+    expect({ confirmed, sent, deliveries: accept.mock.calls.length }).toEqual({
+      confirmed: false,
+      sent: false,
+      deliveries: 0,
+    });
+  });
+
+  it('確認清單順序不同但頁碼完整時，只交付 1 次', () => {
+    const { preview, accept } = setup();
+    const copy = readPreview(preview);
+    expect(preview.confirm(OWNER, copy.version, [1, 0], true)).toBe(true);
+    expect(preview.simulateSend(OWNER, copy, accept)).toBe(true);
+    expect(accept).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([-1, 2, 0.5, NaN])('設定無效頁碼 %s 時，舊確認立即失效', (pageIndex) => {
+    const { preview, accept } = setup();
+    const copy = confirmPreview(preview);
+    expect(preview.setRedactions(OWNER, pageIndex, [BOX])).toBe(false);
+    expect(preview.confirm(OWNER, copy.version, [0, 1], true)).toBe(false);
+    expect(preview.simulateSend(OWNER, copy, accept)).toBe(false);
+    expect(accept).not.toHaveBeenCalled();
+  });
+
   it('拒絕版本錯誤、位元損壞、換頁及漏頁的送出副本', () => {
     const { preview, accept } = setup();
     const copy = confirmPreview(preview);

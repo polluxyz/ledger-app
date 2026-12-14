@@ -29,6 +29,22 @@ function digestPages(pages: readonly Buffer[]): string {
   return digest.digest('hex');
 }
 
+/** 確認清單的每個位置都須有值，且須涵蓋文件的每一頁。 */
+function hasCompleteReview(
+  pages: readonly DecodedImportPage[],
+  reviewedPages: readonly number[],
+): boolean {
+  if (!Array.isArray(reviewedPages) || reviewedPages.length !== pages.length) return false;
+  const seen = new Set<number>();
+  for (let position = 0; position < pages.length; position += 1) {
+    if (!Object.hasOwn(reviewedPages, position)) return false;
+    const pageIndex: unknown = reviewedPages[position];
+    if (typeof pageIndex !== 'number') return false;
+    seen.add(pageIndex);
+  }
+  return pages.every((page) => seen.has(page.index));
+}
+
 /**
  * 只由後端建立。綁定資料與上傳時間須取自伺服器。
  * 操作身分須取自已驗證的請求。驗權函式須查當下權限，不能採用前端旗標。
@@ -95,12 +111,7 @@ export class ImportPreview {
       this.#review = undefined;
       return false;
     }
-    const pageCount = this.#pages?.length;
-    review.confirmed =
-      Array.isArray(reviewedPages) &&
-      reviewedPages.length === pageCount &&
-      new Set(reviewedPages).size === pageCount &&
-      reviewedPages.every((index) => Number.isInteger(index) && index >= 0 && index < pageCount);
+    review.confirmed = this.#pages !== undefined && hasCompleteReview(this.#pages, reviewedPages);
     return review.confirmed;
   }
 
