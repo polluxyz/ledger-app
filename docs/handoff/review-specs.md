@@ -36,7 +36,10 @@ R5 規格 11-25 核可：家用 Proxmox 上的專用 VM、每 24 小時備份、
 - 12-11 開了「租網域顧問」聊天，負責註冊網域與 DNS token，已完成交接，待釋放。網域只寫在 VM 上。
 - repo 的 `user.email` 12-13 改成 GitHub noreply。舊 commit 有私人信箱，處理方式交總控決定。
 - VB 進度：certbot 4.0.0 與 deSEC 外掛已裝，支援 `--run-deploy-hooks`。DNS 傳播等 80 秒會失敗，改 180 秒後測試與正式憑證都成功，續期設定已記 180 秒。`web-build.env` 與 `CORS_ORIGIN` 已設，含 Web 的新版已建置、尚未切換。
-- 下一步：發布目錄權限、§3 切換新版、§6.4 nginx、§6.5 防火牆與家中 DNS、§6.6 驗收。手冊要補 `--dns-desec-propagation-seconds 180`，以及首次取憑證時 nginx 還沒裝、deploy hook 會報錯但憑證照存。
+- （12-13 上午）下一步：發布目錄權限、§3 切換新版、§6.4 nginx、§6.5 防火牆與家中 DNS、§6.6 驗收。手冊要補 `--dns-desec-propagation-seconds 180`，以及首次取憑證時 nginx 還沒裝、deploy hook 會報錯但憑證照存。
+- 12-13 晚：SC-VM10～SC-VM13 通過，SC-VM9 剩家中 IP 改變後重連。開發者同意記帳搬到中性子網域、主網域留給首頁；DDNS 改用 No-IP 免費版。決策 538 (d)、539 (g)(h)、540 已改，結果與 advisor 意見見[計畫 §7](../../tasks/r5-vm-deploy-plan.md)。「租網域顧問」聊天仍待釋放。
+- 開發者待做：刪 Cloud Shell 掃描結果檔、確認 deSEC 只剩記帳用 token、No-IP 開 2FA、每 25 天確認 No-IP 的提醒。
+- 下一步：等 HiNet 換 IP 後驗 SC-VM9 重連；API 服務加 `InaccessiblePaths=/srv/backup`；之後做 VC 空機重建。
 
 開發者偏好：
 

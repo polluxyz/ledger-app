@@ -2,7 +2,7 @@
 
 這份文件是記帳 VM 的操作手冊：安裝、部署新版、切回前一版、人工檢查、從零重建。規格見 [部署 spec](../specs/r5-vm-deploy.md)，步驟與參數的理由見 [部署 plan](../../tasks/r5-vm-deploy-plan.md)。備份與還原見 [備份與還原](backup-restore.md)。
 
-> 狀態：A、B0 兩段的指令還沒在 VM 上跑過。VA、VB0 驗收時照實際結果修正，修正記在 plan §7。B 段（Web、nginx、HTTPS）等網域租好後另開 PR 補上。
+> 狀態：A、B0、B 段的指令都在正式 VM 上跑過，2026-12-13 照實際結果修正，紀錄在 plan §7。C 段空機重建還沒做，做完再修正一次。
 
 ## 0. 總覽
 
@@ -439,6 +439,10 @@ sudo df -h / /srv/backup/ledger
 
 網域租好後才做這一章（決策 539 (f)）。內容照 plan §2.4。照下面的順序做：先取憑證，nginx 設定要讀憑證檔。
 
+`<網域>` 指記帳服務用的完整名稱，也就是中性子網域，不是主網域（決策 539 (g)）。
+
+先做 §6.4 第 1 步裝 nginx，再取憑證。nginx 沒裝時，第 1 次取憑證的 deploy hook 會報 `Unit nginx.service not found`。憑證照樣存下，不用重來。
+
 這一章在 VM 上新增的檔案：
 
 | 路徑                                   | 擁有者與權限           | 用途                                     |
@@ -451,12 +455,12 @@ sudo df -h / /srv/backup/ledger
 
 ### 6.1 網域與 DNS token
 
-1. 網域與 DNS 服務照 plan §2.6 選，首選 deSEC。網域與子網域不用真名、專案名，因為憑證會公開記在 CT log（決策 539 (g)）。
-2. 在 DNS 服務建 1 個憑證驗證專用的 token，只能改 `_acme-challenge.<網域>` 的 TXT 紀錄（決策 539 (i)）。
-   - deSEC：用 token 的權限政策限定子網域名稱與紀錄類型。預設規則不給寫入，例外規則只給 `_acme-challenge` 的 TXT。建立、刪除網域與管理 token 的權限都關閉。
+1. 網域與 DNS 服務照 plan §2.6 選，首選 deSEC。網域與子網域不用真名、專案名，因為憑證會公開記在 CT log（決策 539 (g)）。主網域留給以後的首頁。記帳用 1 個中性子網域，公開 DNS 不加這個子網域的紀錄。
+2. 在 DNS 服務建 1 個憑證驗證專用的 token，只能改 `_acme-challenge.<網域>` 的 TXT 紀錄（決策 539 (i)）。每個服務各用 1 個 token，不共用。
+   - deSEC：用 token 的權限政策限定子網域名稱與紀錄類型。預設規則不給寫入，例外規則的 Subname 填 `_acme-challenge.<子網域名稱>`，類型 TXT。建立、刪除網域與管理 token 的權限都關閉。
    - deSEC 的閒置期限（Maximum unused period）要大於續期間隔 60 天。VM 停用超過閒置期限時，token 會失效，要重建。
    - Cloudflare：另開 1 個專用 zone，原網域的 `_acme-challenge` 用 CNAME 指過去，token 只給專用 zone。Debian 13 的 Cloudflare 外掛不會跟著 CNAME 改專用 zone（plan §2.6），要用這個做法得換工具，所以本案選 deSEC。
-3. token 存進密碼管理器（決策 540 (b)）。DDNS 另用 1 個 token，不和這個共用（決策 539 (h)）。
+3. token 存進密碼管理器（決策 540 (b)）。WireGuard 端點的 DDNS 不用這個 token，改用 No-IP 的 DDNS Key（決策 539 (h)、plan §2.7）。
 
 ### 6.2 憑證（決策 539）
 
@@ -474,10 +478,10 @@ sudo df -h / /srv/backup/ledger
    sudoedit /etc/letsencrypt/dns-<服務商>.ini
    ```
 
-3. 取憑證。第 1 次執行會問 email 與服務條款。續期成功後，deploy hook 重新載入 nginx（決策 539 (e)）。先加 `--dry-run` 跑 1 次：它向 Let's Encrypt 的測試環境申請，不存憑證，也不占正式環境的申請次數上限。成功後拿掉 `--dry-run` 再跑：
+3. 取憑證。第 1 次執行會問 email 與服務條款。續期成功後，deploy hook 重新載入 nginx（決策 539 (e)）。先加 `--dry-run` 跑 1 次：它向 Let's Encrypt 的測試環境申請，不存憑證，也不占正式環境的申請次數上限。成功後拿掉 `--dry-run` 再跑。deSEC 外掛預設只等 80 秒讓紀錄傳播，實測會失敗，要加 `--dns-desec-propagation-seconds 180`：
 
    ```sh
-   sudo certbot certonly --authenticator dns-<服務商> --dns-<服務商>-credentials /etc/letsencrypt/dns-<服務商>.ini -d <網域> --deploy-hook "systemctl reload nginx"
+   sudo certbot certonly --authenticator dns-<服務商> --dns-<服務商>-credentials /etc/letsencrypt/dns-<服務商>.ini -d <網域> --dns-desec-propagation-seconds 180 --deploy-hook "systemctl reload nginx"
    ```
 
 4. 確認憑證、續期排程與 hook：
@@ -485,7 +489,7 @@ sudo df -h / /srv/backup/ledger
    ```sh
    sudo certbot certificates
    systemctl list-timers certbot.timer --no-pager
-   sudo grep renew_hook /etc/letsencrypt/renewal/<網域>.conf   # renew_hook = systemctl reload nginx
+   sudo grep -E 'renew_hook|propagation' /etc/letsencrypt/renewal/<網域>.conf   # systemctl reload nginx、180
    ```
 
 ### 6.3 Web 建置（決策 536 (d)）
@@ -543,6 +547,7 @@ sudo df -h / /srv/backup/ledger
 2. 把 `WEB_NETS` 的網段遮蔽後記到 plan §7。開發者確認這些網段只有信任的裝置（SC-VM9 第 4 項）。
 3. 在家中路由器的 DNS 加 1 筆紀錄，把 `<網域>` 指到 VM 的區網位址。VM 的區網位址先在路由器做 DHCP 保留，位址才不會變。公開的 DNS 不加指向 VM 的紀錄。
 4. WireGuard 的用戶端設定把 DNS 指到家中路由器，連上時才查得到 `<網域>`。路由器位址要在用戶端的 `AllowedIPs` 範圍內，否則 DNS 查詢不會走 WireGuard。
+   - 用戶端的 Endpoint 填 DDNS 名稱，不填 IP（決策 538 (d)、plan §2.7）。家中 IP 改變後，關掉再開 WireGuard 就會重新解析。
 5. 路由器不設任何轉送到 VM 的規則（SC-VM12）。
 
 ### 6.6 B 段驗收（SC-VM9～SC-VM13）
@@ -552,10 +557,11 @@ sudo df -h / /srv/backup/ledger
 ```sh
 sudo nginx -T 2>/dev/null | grep -E 'X-Forwarded-For|proxy_read_timeout'   # $remote_addr、90s
 sudo stat -c '%U %a %n' /etc/letsencrypt/dns-<服務商>.ini                  # root 600
-sudo certbot renew --dry-run
+sudo certbot renew --dry-run --run-deploy-hooks
+sudo journalctl -u nginx --since '-10 min' --no-pager | grep -i reload   # 剛才有 Reloaded
 ```
 
-`certbot renew --dry-run` 預設不跑 deploy hook。先查 VM 上的 certbot 有沒有 `--run-deploy-hooks`：`certbot --help renew | grep -- --run-deploy-hooks`。有就加上這個選項重跑，確認 nginx 有重新載入；沒有就只看 §6.2 第 4 步的 `renew_hook`。
+`certbot renew --dry-run` 預設不跑 deploy hook，`--run-deploy-hooks` 讓它跑，才驗得到 nginx 會重新載入。Debian 13 的 certbot 4.0.0 支援這個選項。
 
 在家中區網的電腦上（Git Bash）：
 
@@ -568,9 +574,31 @@ curl -sI "https://<網域>/" | grep -iE 'content-security-policy|x-frame-options
 curl -sI "https://<網域>/api/no-such-path" | grep -iE 'referrer-policy|x-content-type-options'
 ```
 
+同樣的檢查，PowerShell 版。PowerShell 的 `curl` 是別的指令，要寫 `curl.exe`：
+
+```powershell
+curl.exe -sI http://<網域>/ | Select-String '^location'
+foreach ($p in '/docs','/docs/','/docs-json','/docs-yaml') { curl.exe -s -o NUL -w "$p %{http_code}`n" "https://<網域>$p" }
+foreach ($p in '/api','/api/','/api/no-such-path') { curl.exe -s "https://<網域>$p"; '' }
+(curl.exe -s "https://<網域>/transactions" | Out-String).Substring(0, 100)
+curl.exe -sI "https://<網域>/" | Select-String 'content-security-policy|x-frame-options'
+curl.exe -sI "https://<網域>/api/no-such-path" | Select-String 'referrer-policy|x-content-type-options'
+```
+
+回應標頭的 CSP 只有 `frame-ancestors 'none'`。`connect-src` 等其他 CSP 規則在建置時寫進 `index.html` 的 `<meta>`，要看 HTML 才找得到。
+
 - SC-VM9：家中區網的電腦與手機用瀏覽器開 `https://<網域>`，沒有憑證警告。手機改用行動網路並連上 WireGuard，登入後新增 1 筆交易。斷開 WireGuard 後連不上。
 - SC-VM10：上面的 `curl` 結果。深層網址再用瀏覽器開 1 次，確認前端顯示該頁。
 - SC-VM12：從家外、不連 WireGuard 的裝置掃家中公網 IP，記帳 VM 沒有任何埠可連。路由器沒有轉送到 VM 的規則。
+  - 2026-12-13 的做法：在 Google Cloud Shell 裝 nmap，對 DDNS 名稱先掃常用的埠，再掃全部 TCP 埠。DDNS 名稱解析到家中公網 IP。Cloud Shell 閒置會斷線，用 `nohup` 在背景跑，`-oN` 把結果寫檔。看完刪掉結果檔。
+
+    ```sh
+    sudo apt-get install -y nmap
+    nmap -Pn -p 22,80,443,3000,5173,5432,8006 -oN ~/scan-key.txt <DDNS 名稱>
+    nohup nmap -Pn -p- --open --min-rate 2000 --max-retries 1 -oN ~/scan-full.txt <DDNS 名稱> >/dev/null 2>&1 &
+    ```
+
+  - 不掃 UDP。WireGuard 的 UDP 埠由路由器接收，不會轉到 VM。
 - 結果遮蔽網域、IP 後記到 plan §7。
 
 ## 7. 從零重建
