@@ -123,10 +123,11 @@ async function readPages(directory: string, count: number): Promise<DecodedImpor
 export async function decodeImportFile(
   input: unknown,
   timeout = 30_000,
+  workRoot = tmpdir(),
 ): Promise<DecodedImportFile | undefined> {
   if (!Buffer.isBuffer(input) || input.length === 0 || input.length > MAX_INPUT) return;
   const bytes = Buffer.from(input);
-  const directory = await mkdtemp(join(tmpdir(), 'ledger-import-'));
+  const directory = await mkdtemp(join(workRoot, 'ledger-import-'));
   try {
     const result = JSON.parse(await runWorker(bytes, directory, timeout)) as {
       pageCount?: unknown;
