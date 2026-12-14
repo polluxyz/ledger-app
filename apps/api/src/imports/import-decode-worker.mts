@@ -7,6 +7,9 @@ import tls from 'node:tls';
 import dgram from 'node:dgram';
 import dns from 'node:dns';
 import type { Canvas, SKRSContext2D } from '@napi-rs/canvas';
+import type { PDFPageProxy } from 'pdfjs-dist';
+import type { OperationsFilter, PDFOperatorList } from 'pdfjs-dist/types/src/display/api.js';
+import type { OptionalContentConfig } from 'pdfjs-dist/types/src/display/optional_content_config.js';
 
 const MAX_PIXELS = (32 * 1024 * 1024) / 4;
 const MAX_INPUT = 16 * 1024 * 1024;
@@ -55,10 +58,178 @@ async function readInput(): Promise<Buffer> {
 type SavePage = (index: number, png: Buffer) => Promise<void>;
 type CanvasSurface = { canvas: Canvas; context: SKRSContext2D };
 
+type PdfJs = typeof import('pdfjs-dist');
+type PdfRect = [number, number, number, number];
+
+// getAnnotations 的公開回傳值未區分各註解的型別。此處只使用外觀欄位。
+interface PdfAnnotation {
+  id: string;
+  subtype: string;
+  annotationFlags: number;
+  rect: PdfRect | null;
+  hasAppearance: boolean;
+  noRotate: boolean;
+  rotation: number;
+  oc?: unknown;
+  fieldType?: string;
+  quadPoints?: Float32Array | null;
+  borderColor: Uint8ClampedArray | null;
+  borderStyle: {
+    width: number;
+    style: number;
+    horizontalCornerRadius: number;
+    verticalCornerRadius: number;
+  };
+}
+
+interface LinkBorder {
+  rect: PdfRect;
+  width: number;
+  color: Uint8ClampedArray;
+  underline: boolean;
+}
+
+const SCREEN_HIDDEN = 0x01 | 0x02 | 0x20; // Invisible、Hidden、NoView
+
+function filterAnnotations(
+  ops: PdfJs['OPS'],
+  include: (id: string | undefined) => boolean,
+): OperationsFilter {
+  let id: string | undefined;
+  return (position, list) => {
+    const op = list.fnArray[position];
+    if (op === ops.beginAnnotation) {
+      const value: unknown = list.argsArray[position]?.[0];
+      if (typeof value !== 'string') throw new Error('註解指令不符');
+      id = value;
+    }
+    const allowed = include(id);
+    if (op === ops.endAnnotation) id = undefined;
+    return allowed;
+  };
+}
+
+function getLinkBorder(annotation: PdfAnnotation, rect: PdfRect): LinkBorder | undefined {
+  const { width, style, horizontalCornerRadius, verticalCornerRadius } = annotation.borderStyle;
+  const { borderColor, quadPoints, rotation } = annotation;
+  if (width === 0 || borderColor === null) return;
+  // 網頁層的複雜框線含裁切或樣式規則。試做只重製可精確定位的框線。
+  if (
+    !Number.isFinite(width) ||
+    width < 0 ||
+    width * 2 > Math.min(rect[2] - rect[0], rect[3] - rect[1]) ||
+    rotation !== 0 ||
+    (style !== 1 && style !== 5) || // Solid、Underline
+    horizontalCornerRadius !== 0 ||
+    verticalCornerRadius !== 0 ||
+    quadPoints
+  ) {
+    throw new Error('無法重製 PDF 連結邊框');
+  }
+  return { rect, width, color: borderColor, underline: style === 5 };
+}
+
+function paintLinkBorder(context: SKRSContext2D, border: LinkBorder): void {
+  const {
+    rect: [left, bottom, right, top],
+    width,
+    color,
+    underline,
+  } = border;
+  context.fillStyle = `rgb(${[...color].join(',')})`;
+  context.fillRect(left, bottom, right - left, width);
+  if (underline) return;
+  context.fillRect(left, top - width, right - left, width);
+  context.fillRect(left, bottom + width, width, top - bottom - 2 * width);
+  context.fillRect(right - width, bottom + width, width, top - bottom - 2 * width);
+}
+
+function inspectAnnotationOperations(
+  list: PDFOperatorList,
+  required: ReadonlyMap<string, PdfRect>,
+  hidden: ReadonlySet<string>,
+  ops: PdfJs['OPS'],
+): void {
+  const verified = new Set<string>();
+  let id: string | undefined;
+  for (const [index, operation] of list.fnArray.entries()) {
+    const args = list.argsArray[index] as unknown[] | undefined;
+    if (operation === ops.beginAnnotation) {
+      const [annotationId, , transform, matrix] = args ?? [];
+      if (id !== undefined || typeof annotationId !== 'string') throw new Error('註解指令不符');
+      id = annotationId;
+      if (hidden.has(id)) continue;
+      if (!required.has(id) || verified.has(id)) throw new Error('註解外觀不符');
+      for (const values of [transform, matrix]) {
+        if (
+          !Array.isArray(values) ||
+          values.length !== 6 ||
+          !values.every(Number.isFinite) ||
+          values[0] * values[3] - values[1] * values[2] === 0
+        ) {
+          throw new Error('註解外觀座標不符');
+        }
+      }
+    } else if (operation === ops.endAnnotation) {
+      if (id === undefined) throw new Error('註解指令不符');
+      if (required.has(id)) verified.add(id);
+      id = undefined;
+    }
+  }
+  if (id !== undefined || verified.size !== required.size) throw new Error('缺少註解外觀');
+}
+
+async function prepareAnnotations(
+  page: PDFPageProxy,
+  optionalContent: OptionalContentConfig,
+  { OPS, AnnotationMode }: PdfJs,
+): Promise<{ borders: LinkBorder[]; hidden: Set<string>; required: Map<string, PdfRect> }> {
+  const annotations = (await page.getAnnotations({ intent: 'any' })) as PdfAnnotation[];
+  const required = new Map<string, PdfRect>();
+  const hidden = new Set<string>();
+  const borders: LinkBorder[] = [];
+  for (const annotation of annotations) {
+    const { id, subtype, annotationFlags, rect, hasAppearance, oc } = annotation;
+    if (
+      subtype === 'Popup' ||
+      (annotationFlags & SCREEN_HIDDEN) !== 0 ||
+      (oc !== undefined && !optionalContent.isVisible(oc))
+    ) {
+      hidden.add(id);
+      continue;
+    }
+    if (!rect || !rect.every(Number.isFinite) || rect[0] >= rect[2] || rect[1] >= rect[3]) {
+      throw new Error('註解範圍不符');
+    }
+    // PDF.js 會替缺少來源外觀的圖形生成指令。以指令存在判斷會放行補畫的遮罩。
+    // 無外觀的連結由頁面內容及連結邊框構成。其餘缺少來源外觀時拒收。
+    let border: LinkBorder | undefined;
+    if (subtype === 'Link') {
+      border = getLinkBorder(annotation, rect);
+      if (!hasAppearance && !border) continue;
+    }
+    if (annotation.noRotate && page.rotate !== 0) throw new Error('無法重製不隨頁面旋轉的註解');
+    if (border) borders.push(border);
+    if (subtype === 'Link' && !hasAppearance) continue;
+    if (!hasAppearance || (subtype === 'Widget' && annotation.fieldType !== 'Sig')) {
+      throw new Error('無法確認 PDF 註解外觀');
+    }
+    required.set(id, rect);
+  }
+  if (annotations.length > 0) {
+    const list = await page.getOperatorList({
+      intent: 'display',
+      annotationMode: AnnotationMode.ENABLE,
+    });
+    inspectAnnotationOperations(list, required, hidden, OPS);
+  }
+  return { borders, hidden, required };
+}
+
 async function decodePdf(input: Buffer, save: SavePage): Promise<number> {
   const { createCanvas } = await import('@napi-rs/canvas');
-  const { getDocument, AnnotationMode, VerbosityLevel } =
-    await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const { getDocument, AnnotationMode, OPS, VerbosityLevel } = pdfjs;
 
   // 合計主畫布與 PDF.js 暫用畫布的像素。清除快取後才處理下一頁。
   class BoundedCanvasFactory {
@@ -87,6 +258,18 @@ async function decodePdf(input: Buffer, save: SavePage): Promise<number> {
 
     getNoAlphaContext(canvas: Canvas): SKRSContext2D {
       return canvas.getContext('2d', { alpha: false });
+    }
+
+    hasPaint(surface: CanvasSurface): boolean {
+      const { width, height } = surface.canvas;
+      this.checkBudget(width, 1);
+      for (let y = 0; y < height; y += 1) {
+        const { data } = surface.context.getImageData(0, y, width, 1);
+        for (let offset = 3; offset < data.length; offset += 4) {
+          if (data[offset] !== 0) return true;
+        }
+      }
+      return false;
     }
 
     private checkBudget(width: number, height: number, previous = 0): void {
@@ -131,22 +314,71 @@ async function decodePdf(input: Buffer, save: SavePage): Promise<number> {
       throw new Error('頁數超限');
     }
     const factory = document.canvasFactory as BoundedCanvasFactory;
+    const optionalContentConfigPromise = document.getOptionalContentConfig({ intent: 'display' });
+    const optionalContent = await optionalContentConfigPromise;
     for (let index = 0; index < document.numPages; index += 1) {
       const page = await document.getPage(index + 1);
-      // 停用註解繪製會露出註解遮住的內容。無法保留外觀時拒絕整份文件。
-      if ((await page.getAnnotations({ intent: 'any' })).length > 0) {
-        throw new Error('無法安全重製 PDF 註解');
-      }
       const viewport = page.getViewport({ scale: 1 });
-      const surface = factory.create(Math.ceil(viewport.width), Math.ceil(viewport.height), true);
+      const { borders, hidden, required } = await prepareAnnotations(page, optionalContent, pdfjs);
+      if (hadWarning) throw new Error('PDF 無法完整解碼');
+      const width = Math.ceil(viewport.width);
+      const height = Math.ceil(viewport.height);
+      checkSize(width, height);
+      const renderOptions = {
+        viewport,
+        intent: 'display',
+        annotationMode: AnnotationMode.ENABLE,
+        optionalContentConfigPromise,
+      };
+      // 在透明畫布確認來源外觀確實留下像素。純裁切或透明的繪圖指令可能無聲失敗。
+      // 驗證畫布不進入輸出。正式渲染仍由 PDF.js 將外觀與底頁一起合成。
+      for (const [id, rect] of required) {
+        const [x1, y1] = viewport.convertToViewportPoint(rect[0], rect[1]) as [number, number];
+        const [x2, y2] = viewport.convertToViewportPoint(rect[2], rect[3]) as [number, number];
+        const left = Math.max(0, Math.floor(Math.min(x1, x2)));
+        const top = Math.max(0, Math.floor(Math.min(y1, y2)));
+        const right = Math.min(width, Math.ceil(Math.max(x1, x2)));
+        const bottom = Math.min(height, Math.ceil(Math.max(y1, y2)));
+        if (left >= right || top >= bottom) continue;
+        const probe = factory.create(right - left, bottom - top);
+        try {
+          await page.render({
+            ...renderOptions,
+            canvas: null,
+            canvasContext: probe.context as unknown as CanvasRenderingContext2D,
+            transform: [1, 0, 0, 1, -left, -top],
+            background: '#00000000',
+            operationsFilter: filterAnnotations(OPS, (annotationId) => annotationId === id),
+          }).promise;
+          if (hadWarning || !factory.hasPaint(probe)) throw new Error('註解未留下可見像素');
+        } finally {
+          factory.destroy(probe);
+        }
+      }
+      const surface = factory.create(width, height, true);
       try {
         await page.render({
+          ...renderOptions,
           // PDF.js 的型別採瀏覽器畫布。此處使用套件支援的 Node 畫布。
           canvas: surface.canvas as unknown as HTMLCanvasElement,
-          viewport,
           background: '#ffffff',
-          annotationMode: AnnotationMode.DISABLE,
+          // Popup 的內容只屬於互動層。即使檔案附上外觀也不把它畫進圖中。
+          operationsFilter:
+            hidden.size === 0
+              ? undefined
+              : filterAnnotations(OPS, (id) => id === undefined || !hidden.has(id)),
         }).promise;
+        // PDF.js 的連結邊框屬於 HTML 層。只畫色塊，不建立可點的元素。
+        const [a, b, c, d, e, f] = viewport.transform as [
+          number,
+          number,
+          number,
+          number,
+          number,
+          number,
+        ];
+        surface.context.setTransform(a, b, c, d, e, f);
+        for (const border of borders) paintLinkBorder(surface.context, border);
         await save(index, surface.canvas.toBuffer('image/png'));
       } finally {
         factory.destroy(surface);

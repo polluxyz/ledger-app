@@ -59,6 +59,12 @@ function makePdf(
   return Buffer.from(pdf);
 }
 
+const RED = [255, 0, 0, 255];
+const BLACK = [0, 0, 0, 255];
+
+function appearance(paint: string, resources = ''): string {
+  return `<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] /Resources << ${resources} >> /Length ${paint.length} >>\nstream\n${paint}\nendstream`;
+}
 /** 以編碼器寫出的區塊長度核對預覽與交付副本。 */
 function pngChunks(png: Buffer): string[] {
   const chunks: string[] = [];
@@ -84,6 +90,8 @@ async function checkedPreview(bytes: Buffer, count: number) {
   const before = await preview.preview(SCOPE);
   if (!before?.pages[0]) throw new Error('缺少預覽');
   expect(before.pages).toHaveLength(count);
+  const reviewed = Array.from({ length: count }, (_, i) => i);
+  expect(preview.confirm(SCOPE, before.version, reviewed, true)).toBe(true);
   expect(preview.setRedactions(SCOPE, 0, [{ left: 0, top: 0, right: 3, bottom: 2 }])).toBe(true);
   const after = await preview.preview(SCOPE);
   if (!after?.pages[0]) throw new Error('缺少遮蔽後的預覽');
@@ -91,14 +99,7 @@ async function checkedPreview(bytes: Buffer, count: number) {
   expect(await preview.simulateSend(SCOPE, before, accept)).toBe(false);
   expect(await preview.simulateSend(SCOPE, after, accept)).toBe(false);
   expect(accept).not.toHaveBeenCalled();
-  expect(
-    preview.confirm(
-      SCOPE,
-      after.version,
-      Array.from({ length: count }, (_, i) => i),
-      true,
-    ),
-  ).toBe(true);
+  expect(preview.confirm(SCOPE, after.version, reviewed, true)).toBe(true);
   expect(await preview.simulateSend(SCOPE, after, accept)).toBe(true);
   expect(accept).toHaveBeenCalledTimes(1);
   const [delivered] = accept.mock.calls[0]!;
@@ -194,43 +195,206 @@ describe('匯入檔案解碼', () => {
     expect(first!.includes('DEMO_SCRIPT')).toBe(false);
   });
 
-  it.each([1, 2])('第 %i 頁有黑色註解遮罩時，拒絕整份文件', async (count) => {
+  it.each([1, 2])('第 %i 頁的遮罩在框選及復原後仍完整', async (count) => {
     const cover = '0 0 0 rg 0 0 20 20 re f';
     const annotId = 3 + 2 * count;
     const bytes = makePdf(
-      [
-        ...Array.from({ length: count - 1 }, () => ({})),
-        { extra: `/Annots [${annotId} 0 R]`, paint: '1 0 0 rg 0 0 20 20 re f' },
-      ],
+      Array.from({ length: count }, (_, i) => ({
+        extra: i === 0 || i === count - 1 ? `/Annots [${annotId} 0 R]` : '',
+        paint: '1 0 0 rg 0 0 20 20 re f',
+      })),
       '',
       '',
       [
-        `<< /Type /Annot /Subtype /Square /Rect [0 0 20 20] /F 4 /AP << /N ${annotId + 1} 0 R >> /Contents (DEMO_ANNOTATION) >>`,
-        `<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] /Resources << >> /Length ${cover.length} >>\nstream\n${cover}\nendstream`,
+        `<< /Type /Annot /Subtype /Square /Rect [0 10 10 20] /F 4 /AP << /N ${annotId + 1} 0 R >> /Contents (DEMO_ANNOTATION) >>`,
+        appearance(cover),
       ],
     );
     const preview = createPreview();
-    const loaded = await preview.replace(SCOPE, bytes);
-    const copy = await preview.preview(SCOPE);
+    expect(await preview.replace(SCOPE, bytes)).toBe(true);
+    const original = (await preview.preview(SCOPE))!;
+    const reviewed = Array.from({ length: count }, (_, i) => i);
+    expect(preview.confirm(SCOPE, original.version, reviewed, true)).toBe(true);
     const accept = jest.fn<undefined, [readonly Buffer[]]>(() => undefined);
-    if (copy) {
-      preview.confirm(
-        SCOPE,
-        copy.version,
-        Array.from({ length: count }, (_, i) => i),
-        true,
-      );
-      await preview.simulateSend(SCOPE, copy, accept);
+    expect(
+      preview.setRedactions(SCOPE, count - 1, [{ left: 5, top: 0, right: 15, bottom: 5 }]),
+    ).toBe(true);
+    const masked = (await preview.preview(SCOPE))!;
+    expect((await rgba(masked.pages[count - 1]!)).at(12, 2)).toEqual(BLACK);
+    expect(await preview.simulateSend(SCOPE, original, accept)).toBe(false);
+    expect(preview.setRedactions(SCOPE, count - 1, [])).toBe(true);
+    const restored = (await preview.preview(SCOPE))!;
+    expect(restored.pages).toEqual(original.pages);
+    expect(await preview.simulateSend(SCOPE, restored, accept)).toBe(false);
+    for (const page of restored.pages) {
+      const pixels = await rgba(page);
+      for (let y = 0; y < 20; y += 1) {
+        for (let x = 0; x < 20; x += 1) {
+          expect(pixels.at(x, y)).toEqual(x < 10 && y < 10 ? BLACK : RED);
+        }
+      }
     }
-    const delivered = accept.mock.calls[0]?.[0][count - 1];
-    expect({
-      loaded,
-      previewPages: copy?.pages.length ?? 0,
-      deliveries: accept.mock.calls.length,
-      underlyingPixel: delivered && (await rgba(delivered)).at(1, 1),
-    }).toEqual({ loaded: false, previewPages: 0, deliveries: 0, underlyingPixel: undefined });
+    expect(preview.confirm(SCOPE, restored.version, reviewed, true)).toBe(true);
+    expect(await preview.simulateSend(SCOPE, restored, accept)).toBe(true);
+    expect(accept).toHaveBeenCalledTimes(1);
+    expect(accept.mock.calls[0]![0]).toEqual(restored.pages);
   });
 
+  it.each([
+    ['內部連結', '/Dest [3 0 R /Fit] /F 16', ''],
+    ['外部連結', '/A << /S /URI /URI (https://example.invalid/private-target) >>', ''],
+    ['連結動作', '/A << /S /JavaScript /JS (this.closeDoc(true)) >>', ''],
+    ['有邊框的連結', '/Dest [3 0 R /Fit] /C [0 1 0]', '/Border [0 0 2]'],
+  ])('保留%s的頁面像素，移除動作及目的地', async (_label, action, border) => {
+    const source = makePdf(
+      [
+        {
+          extra: action.includes('/F 16') ? '/Annots [5 0 R] /Rotate 90' : '/Annots [5 0 R]',
+          paint: '1 0 0 rg 0 0 20 20 re f',
+        },
+      ],
+      '',
+      '',
+      [
+        `<< /Type /Annot /Subtype /Link /Rect [4 4 16 16] ${border || '/Border [0 0 0]'} ${action} >>`,
+      ],
+    );
+    const [page] = await checkedPreview(source, 1);
+    const pixels = await rgba(page!);
+    for (let y = 0; y < 20; y += 1) {
+      for (let x = 0; x < 20; x += 1) {
+        const inside = x >= 4 && x < 16 && y >= 4 && y < 16;
+        const center = x >= 6 && x < 14 && y >= 6 && y < 14;
+        expect(pixels.at(x, y)).toEqual(border && inside && !center ? [0, 255, 0, 255] : RED);
+      }
+    }
+    expect([...new Set(pngChunks(page!))]).toEqual(['IHDR', 'IDAT', 'IEND']);
+  });
+
+  it.each([
+    ['Link', '', '0 0 1 rg 0 0 20 20 re f', [0, 0, 255, 255]],
+    [
+      'Highlight',
+      '/QuadPoints [4 16 14 16 4 6 14 6]',
+      '1 1 0 rg 0 0 20 20 re f',
+      [255, 255, 0, 255],
+    ],
+    ['Ink', '/InkList [[4 10 16 10]]', '0 0 1 RG 4 w 0 10 m 20 10 l S', [0, 0, 255, 255]],
+    ['Stamp', '', '0 1 0 rg 0 0 20 20 re f', [0, 255, 0, 255]],
+    ['Widget', '/FT /Sig /T (DEMO_SIGNATURE)', '1 0 1 rg 0 0 20 20 re f', [255, 0, 255, 255]],
+  ] as const)('重製 %s 的來源外觀，保留裁切及旋轉', async (subtype, fields, paint, pixel) => {
+    const source = makePdf(
+      [
+        {
+          extra: '/Annots [7 0 R] /CropBox [2 2 18 18] /Rotate 90',
+          paint: '1 0 0 rg 0 0 20 20 re f',
+        },
+        { paint: '0 0 1 rg 0 0 20 20 re f' },
+      ],
+      subtype === 'Widget' ? '/AcroForm << /Fields [7 0 R] >>' : '',
+      '',
+      [
+        `<< /Type /Annot /Subtype /${subtype} ${fields} /Rect [4 6 14 16] /F 4 /AP << /N 8 0 R >> >>`,
+        appearance(paint),
+      ],
+    );
+    const [page, last] = await checkedPreview(source, 2);
+    const pixels = await rgba(page!);
+    expect(pixels.size).toEqual([16, 16]);
+    expect(pixels.at(8, 6)).toEqual(pixel);
+    expect(pixels.at(13, 11)).toEqual(subtype === 'Ink' ? RED : pixel);
+    expect(pixels.at(2, 6)).toEqual(RED);
+    expect(pixels.at(8, 12)).toEqual(RED);
+    expect((await rgba(last!)).at(6, 8)).toEqual([0, 0, 255, 255]);
+  });
+
+  it('保留連結外觀上的可見文字', async () => {
+    const source = makePdf([{ extra: '/Annots [5 0 R]', paint: '' }], '', '', [
+      '<< /Type /Annot /Subtype /Link /Rect [0 0 20 20] /AP << /N 6 0 R >> /Dest [3 0 R /Fit] >>',
+      appearance('0 g BT /F1 12 Tf 5 5 Td (X) Tj ET', '/Font << /F1 7 0 R >>'),
+      '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    ]);
+    const [page] = await checkedPreview(source, 1);
+    const pixels = await rgba(page!);
+    let glyphPixels = 0;
+    for (let y = 0; y < 20; y += 1) {
+      for (let x = 0; x < 20; x += 1) {
+        if (x >= 5 && x < 14 && y >= 5 && y < 15) {
+          if (pixels.at(x, y)[0]! < 128) glyphPixels += 1;
+        } else {
+          expect(pixels.at(x, y)).toEqual([255, 255, 255, 255]);
+        }
+      }
+    }
+    expect(glyphPixels).toBeGreaterThan(5);
+  });
+
+  it('保留螢幕外觀，排除隱藏註解、僅列印註解與彈窗', async () => {
+    const source = makePdf(
+      [{ extra: '/Annots [5 0 R 6 0 R 7 0 R 8 0 R]', paint: '1 0 0 rg 0 0 20 20 re f' }],
+      '/OpenAction << /S /JavaScript /JS (this.closeDoc(true)) >>',
+      '',
+      [
+        '<< /Type /Annot /Subtype /Square /Rect [0 0 20 20] /F 2 /AP << /N 9 0 R >> >>',
+        '<< /Type /Annot /Subtype /Square /Rect [0 0 20 20] /F 36 /AP << /N 9 0 R >> >>',
+        '<< /Type /Annot /Subtype /Square /Rect [4 4 8 8] /F 0 /AP << /N 9 0 R >> /Popup 8 0 R /T (DEMO_AUTHOR) /Contents (DEMO_HIDDEN_NOTE) >>',
+        '<< /Type /Annot /Subtype /Popup /Rect [0 0 20 20] /Open true /Parent 7 0 R /AP << /N 9 0 R >> >>',
+        appearance('0 0 0 rg 0 0 20 20 re f'),
+      ],
+    );
+    const [page] = await checkedPreview(source, 1);
+    const pixels = await rgba(page!);
+    for (let y = 0; y < 20; y += 1) {
+      for (let x = 0; x < 20; x += 1) {
+        expect(pixels.at(x, y)).toEqual(x >= 4 && x < 8 && y >= 12 && y < 16 ? BLACK : RED);
+      }
+    }
+    expect([...new Set(pngChunks(page!))]).toEqual(['IHDR', 'IDAT', 'IEND']);
+  });
+
+  it.each([
+    ['缺少外觀', '/Border [0 0 0]', appearance('0 0 0 rg 0 0 20 20 re f')],
+    ['PDF.js 可自行補畫', '/IC [0 0 0]', appearance('0 0 0 rg 0 0 20 20 re f')],
+    [
+      '找不到指定的外觀狀態',
+      '/AP << /N << /Off 8 0 R >> >> /AS /On /IC [0 0 0]',
+      appearance('0 0 0 rg 0 0 20 20 re f'),
+    ],
+    ['空白外觀', '/AP << /N 8 0 R >>', appearance('0 0 0 rg 0 0 20 20 re n')],
+    ['被裁掉的外觀', '/AP << /N 8 0 R >>', appearance('0 0 0 rg 30 30 10 10 re f')],
+    [
+      '完全透明的遮罩',
+      '/AP << /N 8 0 R >>',
+      appearance('/Fade gs 0 0 0 rg 0 0 20 20 re f', '/ExtGState << /Fade << /ca 0 >> >>'),
+    ],
+    ['外觀解碼警告', '/AP << /N 8 0 R >>', appearance('/Missing Do')],
+  ])('末頁%s時拒絕整份並撤銷舊確認', async (_label, details, form) => {
+    const preview = createPreview();
+    const accept = jest.fn();
+    expect(await preview.replace(SCOPE, makePdf([{}]))).toBe(true);
+    const previous = (await preview.preview(SCOPE))!;
+    expect(preview.confirm(SCOPE, previous.version, [0], true)).toBe(true);
+    const allocations = jest.spyOn(disk, 'mkdtemp');
+    expect(
+      await preview.replace(
+        SCOPE,
+        makePdf([{}, { extra: '/Annots [7 0 R]' }], '', '', [
+          `<< /Type /Annot /Subtype /Square /Rect [0 0 20 20] ${details} >>`,
+          form,
+        ]),
+      ),
+    ).toBe(false);
+    expect(await preview.preview(SCOPE)).toBeUndefined();
+    expect(preview.confirm(SCOPE, previous.version, [0], true)).toBe(false);
+    expect(await preview.simulateSend(SCOPE, previous, accept)).toBe(false);
+    expect(accept).toHaveBeenCalledTimes(0);
+    expect(allocations).toHaveBeenCalledTimes(1);
+    const directory: unknown = await allocations.mock.results[0]!.value;
+    if (typeof directory !== 'string') throw new Error('缺少暫存路徑');
+    await expect(disk.stat(directory)).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+  });
   it.each(['PDF', 'JPEG', 'PNG'] as const)('%s 未遮與框選的副本只保留必要區塊', async (format) => {
     const input = sharp({
       create: { width: 20, height: 20, channels: 3, background: 'red' },
