@@ -91,6 +91,46 @@ interface LinkBorder {
 
 const SCREEN_HIDDEN = 0x01 | 0x02 | 0x20; // Invisible、Hidden、NoView
 
+const APPEARANCE_OR_OBJECT_STREAM_NAMES = new Set(['AP', 'ObjStm', 'XRef', 'XRefStm', 'W']);
+const MAX_CHECKED_NAME_LENGTH = Math.max(
+  ...Array.from(APPEARANCE_OR_OBJECT_STREAM_NAMES, (name) => name.length),
+);
+const PDF_NAME_DELIMITERS = '\0\t\n\f\r ()<>[]{}/%';
+
+function hexDigit(byte: number | undefined): number {
+  if (byte === undefined) return -1;
+  if (byte >= 0x30 && byte <= 0x39) return byte - 0x30;
+  const lowercase = byte | 0x20;
+  return lowercase >= 0x61 && lowercase <= 0x66 ? lowercase - 0x61 + 10 : -1;
+}
+
+function hasPossibleAppearanceDeclaration(input: Buffer): boolean {
+  // 全檔的保守否決檢查。逐一檢查斜線後的短名稱，不跳過字串、註解或資料流。
+  // 即使缺少 Type，PDF.js 仍能從含 W 的交叉參照流找到壓縮物件。
+  // 因此連結缺少已辨識外觀時，遇到任一線索都不能排除有宣告。
+  for (let offset = 0; offset < input.length; offset += 1) {
+    if (input[offset] !== 0x2f) continue;
+    let name = '';
+    for (let index = offset + 1; name.length <= MAX_CHECKED_NAME_LENGTH; index += 1) {
+      const byte = input[index];
+      if (byte === undefined || PDF_NAME_DELIMITERS.includes(String.fromCharCode(byte))) {
+        if (APPEARANCE_OR_OBJECT_STREAM_NAMES.has(name)) return true;
+        break;
+      }
+      if (byte !== 0x23) {
+        name += String.fromCharCode(byte);
+        continue;
+      }
+      const high = hexDigit(input[index + 1]);
+      const low = hexDigit(input[index + 2]);
+      if (high < 0 || low < 0) break;
+      name += String.fromCharCode(high * 16 + low);
+      index += 2;
+    }
+  }
+  return false;
+}
+
 function filterAnnotations(
   ops: PdfJs['OPS'],
   include: (id: string | undefined) => boolean,
@@ -183,6 +223,7 @@ async function prepareAnnotations(
   page: PDFPageProxy,
   optionalContent: OptionalContentConfig,
   { OPS, AnnotationMode }: PdfJs,
+  checkMissingLinkAppearance: () => void,
 ): Promise<{ borders: LinkBorder[]; hidden: Set<string>; required: Map<string, PdfRect> }> {
   const annotations = (await page.getAnnotations({ intent: 'any' })) as PdfAnnotation[];
   const required = new Map<string, PdfRect>();
@@ -205,6 +246,7 @@ async function prepareAnnotations(
     // 無外觀的連結由頁面內容及連結邊框構成。其餘缺少來源外觀時拒收。
     let border: LinkBorder | undefined;
     if (subtype === 'Link') {
+      if (!hasAppearance) checkMissingLinkAppearance();
       border = getLinkBorder(annotation, rect);
       if (!hasAppearance && !border) continue;
     }
@@ -230,6 +272,12 @@ async function decodePdf(input: Buffer, save: SavePage): Promise<number> {
   const { createCanvas } = await import('@napi-rs/canvas');
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
   const { getDocument, AnnotationMode, OPS, VerbosityLevel } = pdfjs;
+  let possibleAppearanceDeclaration: boolean | undefined;
+  const checkMissingLinkAppearance = (): void => {
+    // 一份文件只需掃描一次，且只在 PDF.js 無法提供可見連結外觀時掃描。
+    possibleAppearanceDeclaration ??= hasPossibleAppearanceDeclaration(input);
+    if (possibleAppearanceDeclaration) throw new Error('無法排除 PDF 連結外觀遺失');
+  };
 
   // 合計主畫布與 PDF.js 暫用畫布的像素。清除快取後才處理下一頁。
   class BoundedCanvasFactory {
@@ -319,7 +367,12 @@ async function decodePdf(input: Buffer, save: SavePage): Promise<number> {
     for (let index = 0; index < document.numPages; index += 1) {
       const page = await document.getPage(index + 1);
       const viewport = page.getViewport({ scale: 1 });
-      const { borders, hidden, required } = await prepareAnnotations(page, optionalContent, pdfjs);
+      const { borders, hidden, required } = await prepareAnnotations(
+        page,
+        optionalContent,
+        pdfjs,
+        checkMissingLinkAppearance,
+      );
       if (hadWarning) throw new Error('PDF 無法完整解碼');
       const width = Math.ceil(viewport.width);
       const height = Math.ceil(viewport.height);

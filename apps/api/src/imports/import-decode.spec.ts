@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import disk from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { deflateSync } from 'node:zlib';
 import sharp from 'sharp';
 import * as decoder from './import-decode';
 import { ImportPreview } from './import-preview';
@@ -72,6 +73,56 @@ function pngChunks(png: Buffer): string[] {
     chunks.push(png.toString('ascii', offset + 4, offset + 8));
   }
   return chunks;
+}
+
+/** 建立 2 頁測試檔。末頁連結存於壓縮物件，交叉參照以更新區段指定位置。 */
+function pdfWithCompressedLink(includeTypeNames: boolean): Buffer {
+  const base = makePdf([{}, { extra: '/Annots [9 0 R]' }]);
+  const previous = base.lastIndexOf('\nxref\n') + 1;
+  const compressed = deflateSync(
+    '9 0 << /Subtype /Link /Rect [0 0 20 20] /Dest [3 0 R /Fit] /AP << /N 9 >> >>',
+  );
+  const objectHead = Buffer.from(
+    `7 0 obj\n<< ${includeTypeNames ? '/Type /ObjStm' : ''} /N 1 /First 4 /Filter /FlateDecode /Length ${compressed.length} >>\nstream\n`,
+  );
+  const objectEnd = Buffer.from('\nendstream\nendobj\n');
+  const start = base.length + objectHead.length + compressed.length + objectEnd.length;
+  const entries = Buffer.alloc(21);
+  entries.writeUInt8(1, 0);
+  entries.writeUInt32BE(base.length, 1);
+  entries.writeUInt8(1, 7);
+  entries.writeUInt32BE(start, 8);
+  entries.writeUInt8(2, 14);
+  entries.writeUInt32BE(7, 15);
+  return Buffer.concat([
+    base,
+    objectHead,
+    compressed,
+    objectEnd,
+    Buffer.from(
+      `8 0 obj\n<< ${includeTypeNames ? '/Type /XRef' : ''} /Size 10 /#57 [1 4 2] /Index [7 3] /Prev ${previous} /Root 1 0 R /Length ${entries.length} >>\nstream\n`,
+    ),
+    entries,
+    Buffer.from(`\nendstream\nendobj\nstartxref\n${start}\n%%EOF\n`),
+  ]);
+}
+
+async function expectRejectedReplacement(bytes: Buffer): Promise<void> {
+  const preview = createPreview();
+  const accept = jest.fn();
+  expect(await preview.replace(SCOPE, makePdf([{}]))).toBe(true);
+  const previous = (await preview.preview(SCOPE))!;
+  expect(preview.confirm(SCOPE, previous.version, [0], true)).toBe(true);
+  const allocations = jest.spyOn(disk, 'mkdtemp');
+  expect(await preview.replace(SCOPE, bytes)).toBe(false);
+  expect(await preview.preview(SCOPE)).toBeUndefined();
+  expect(preview.confirm(SCOPE, previous.version, [0], true)).toBe(false);
+  expect(await preview.simulateSend(SCOPE, previous, accept)).toBe(false);
+  expect(accept).toHaveBeenCalledTimes(0);
+  expect(allocations).toHaveBeenCalledTimes(1);
+  const directory: unknown = await allocations.mock.results[0]!.value;
+  if (typeof directory !== 'string') throw new Error('缺少暫存路徑');
+  await expect(disk.stat(directory)).rejects.toMatchObject({ code: 'ENOENT' });
 }
 
 async function rgba(png: Buffer) {
@@ -253,7 +304,7 @@ describe('匯入檔案解碼', () => {
           paint: '1 0 0 rg 0 0 20 20 re f',
         },
       ],
-      '',
+      '/App << /Width 20 /First 1 /A#50Extra 3 /XRefStmInfo 4 >>',
       '',
       [
         `<< /Type /Annot /Subtype /Link /Rect [4 4 16 16] ${border || '/Border [0 0 0]'} ${action} >>`,
@@ -329,6 +380,53 @@ describe('匯入檔案解碼', () => {
     expect(glyphPixels).toBeGreaterThan(5);
   });
 
+  it('連結的有效黑色來源外觀確實遮住紅底', async () => {
+    const [page] = await checkedPreview(
+      makePdf([{ extra: '/Annots [5 0 R]', paint: '1 0 0 rg 0 0 20 20 re f' }], '', '', [
+        '<< /Subtype /Link /Rect [4 4 16 16] /AP << /N 6 0 R >> /Dest [3 0 R /Fit] >>',
+        appearance('0 0 0 rg 0 0 20 20 re f'),
+      ]),
+      1,
+    );
+    const pixels = await rgba(page!);
+    expect(pixels.at(5, 5)).toEqual(BLACK);
+    expect(pixels.at(3, 5)).toEqual(RED);
+  });
+
+  it.each([
+    ['數字外觀', '/Dest [3 0 R /Fit] /AP << /N 9 >>'],
+    ['轉義外觀名稱', '/Dest [3 0 R /Fit] /A#50 << /N 9 >>'],
+    ['全部轉義外觀名稱', '/Dest [3 0 R /Fit] /#41#50<< /N 9 >>'],
+    ['外觀狀態缺失', '/Dest [3 0 R /Fit] /AP << /N << /Off 9 0 R >> >> /AS /On'],
+    ['找不到間接外觀', '/Dest [3 0 R /Fit] /AP << /N 99 0 R >>'],
+    ['無目的地且外觀無效', '/AP << /N 9 >>'],
+    ['間接外觀字典', '/Dest [3 0 R /Fit] /AP 8 0 R'],
+  ])('拒絕末頁連結的%s', async (_label, details) => {
+    await expectRejectedReplacement(
+      makePdf([{}, { extra: '/Annots [7 0 R]' }], '', '', [
+        `<< /Subtype /Link /Rect [0 0 20 20] /Border [0 0 0] ${details} >>`,
+        '<< /N 9 >>',
+        appearance('0 0 0 rg 0 0 20 20 re f'),
+      ]),
+    );
+  });
+
+  it.each([true, false])('拒絕壓縮物件內的壞連結外觀，含類型名稱 %s', async (includeTypeNames) => {
+    const bytes = pdfWithCompressedLink(includeTypeNames);
+    expect(bytes.includes('/AP')).toBe(false);
+    await expectRejectedReplacement(bytes);
+  });
+
+  it('同份文件有有效遮罩時，拒絕無法確認的透明連結', async () => {
+    await expectRejectedReplacement(
+      makePdf([{ extra: '/Annots [7 0 R]' }, { extra: '/Annots [9 0 R]' }], '', '', [
+        '<< /Subtype /Square /Rect [0 0 20 20] /AP << /N 8 0 R >> >>',
+        appearance('0 0 0 rg 0 0 20 20 re f'),
+        '<< /Subtype /Link /Rect [0 0 20 20] /Dest [3 0 R /Fit] /Border [0 0 0] >>',
+      ]),
+    );
+  });
+
   it('保留螢幕外觀，排除隱藏註解、僅列印註解與彈窗', async () => {
     const source = makePdf(
       [{ extra: '/Annots [5 0 R 6 0 R 7 0 R 8 0 R]', paint: '1 0 0 rg 0 0 20 20 re f' }],
@@ -369,31 +467,12 @@ describe('匯入檔案解碼', () => {
     ],
     ['外觀解碼警告', '/AP << /N 8 0 R >>', appearance('/Missing Do')],
   ])('末頁%s時拒絕整份並撤銷舊確認', async (_label, details, form) => {
-    const preview = createPreview();
-    const accept = jest.fn();
-    expect(await preview.replace(SCOPE, makePdf([{}]))).toBe(true);
-    const previous = (await preview.preview(SCOPE))!;
-    expect(preview.confirm(SCOPE, previous.version, [0], true)).toBe(true);
-    const allocations = jest.spyOn(disk, 'mkdtemp');
-    expect(
-      await preview.replace(
-        SCOPE,
-        makePdf([{}, { extra: '/Annots [7 0 R]' }], '', '', [
-          `<< /Type /Annot /Subtype /Square /Rect [0 0 20 20] ${details} >>`,
-          form,
-        ]),
-      ),
-    ).toBe(false);
-    expect(await preview.preview(SCOPE)).toBeUndefined();
-    expect(preview.confirm(SCOPE, previous.version, [0], true)).toBe(false);
-    expect(await preview.simulateSend(SCOPE, previous, accept)).toBe(false);
-    expect(accept).toHaveBeenCalledTimes(0);
-    expect(allocations).toHaveBeenCalledTimes(1);
-    const directory: unknown = await allocations.mock.results[0]!.value;
-    if (typeof directory !== 'string') throw new Error('缺少暫存路徑');
-    await expect(disk.stat(directory)).rejects.toMatchObject({
-      code: 'ENOENT',
-    });
+    await expectRejectedReplacement(
+      makePdf([{}, { extra: '/Annots [7 0 R]' }], '', '', [
+        `<< /Type /Annot /Subtype /Square /Rect [0 0 20 20] ${details} >>`,
+        form,
+      ]),
+    );
   });
   it.each(['PDF', 'JPEG', 'PNG'] as const)('%s 未遮與框選的副本只保留必要區塊', async (format) => {
     const input = sharp({
