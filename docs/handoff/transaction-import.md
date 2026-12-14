@@ -1,8 +1,8 @@
 # 交易資料匯入中心交接
 
-## 2026-12-14 已核可並啟動 S1
+## 2026-12-14 第 1 批已合併，第 2 批設計待核可
 
-工作區 `transaction-import` 直屬 main。分支 `docs/transaction-import` 由 `75a2aa0` 建立。沿用此工作區至功能完成。語音驗收仍由 ai-4a 負責。
+工作區 `transaction-import` 直屬 main。第 1 批 [PR #281](https://github.com/polluxyz/ledger-app/pull/281) 已合併為 `6a699a8`。第 2 批從該提交建立 `feature/transaction-import-batches`。沿用此工作區至功能完成。語音驗收仍由 ai-4a 負責。
 
 - 開發者核可[產品規格](../specs/phase-4d-transaction-import.md)、[實作計畫](../../tasks/phase-4d-transaction-import-plan.md)與[任務清單](../../tasks/phase-4d-transaction-import-todo.md)，同意依備份 A 與人工預覽開始實作。
 - 歷史 PDF、網銀截圖優先。本機讀表同步。原檔及副本從上傳起最多 24 小時。未完成草稿自建立起 30 天，剩 3 天提醒。暫存資料不進備份。第一版不要求本機 OCR。
@@ -11,7 +11,11 @@
 
 ## 執行位置
 
-第 1 批已在本分支整合 T01 與 T02 離線試做。T02 已能從虛構 PDF、PNG、JPEG 取得頁面與像素。以下紀錄依執行順序排列。正式階段、共用編號與專屬測試庫仍待 main 協調。
+[T03 設計附錄](../../tasks/phase-4d-transaction-import-batches-design.md)已合入本分支。建議先用虛構檔試做 SQLite 暫存及 11 個測試用介面。依計畫 §7 等待開發者核可。主機、正式庫、真實還原及外傳另審。正式階段、共用編號與專屬測試庫仍待 main 協調。派工紀錄見計畫 §8。
+
+後端設計工作區已移除，保留分支 `polluxyz/import-batches-design`。提交 `e4155c8` 已合入。顧問與後端工作階段均已結束。協調者保留本工作區，核可後繼續 S2。
+
+### 第 1 批執行紀錄
 
 - T02 離線核心已整合至 `88aaa61`。26 項測試及 15,730 組頁碼檢查通過。實際檔案解碼與網頁整合待驗。已釋放工作者並移除 `import-preview` 子工作區。保留已整合的本機分支供第 1 批追溯。
 - T01 已統一整數分。整合至 `13e96c7` 後，匯入測試 62 項、全專案測試 2,992 項通過。已釋放工作者並移除 `import-fixtures` 子工作區，保留已整合的本機分支。派工與驗收數字見計畫 §8。
