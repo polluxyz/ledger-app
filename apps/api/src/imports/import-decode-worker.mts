@@ -91,9 +91,13 @@ interface LinkBorder {
 
 const SCREEN_HIDDEN = 0x01 | 0x02 | 0x20; // Invisible、Hidden、NoView
 
-const APPEARANCE_OR_OBJECT_STREAM_NAMES = new Set(['AP', 'ObjStm', 'XRef', 'XRefStm', 'W']);
+const DIRECT_APPEARANCE_OR_STREAM_NAMES = new Set(['AP', 'ObjStm', 'XRef', 'XRefStm']);
+const COMPRESSED_OBJECT_KEYS = new Set(['W', 'First', 'N']);
 const MAX_CHECKED_NAME_LENGTH = Math.max(
-  ...Array.from(APPEARANCE_OR_OBJECT_STREAM_NAMES, (name) => name.length),
+  ...Array.from(
+    [...DIRECT_APPEARANCE_OR_STREAM_NAMES, ...COMPRESSED_OBJECT_KEYS],
+    (name) => name.length,
+  ),
 );
 const PDF_NAME_DELIMITERS = '\0\t\n\f\r ()<>[]{}/%';
 
@@ -106,15 +110,20 @@ function hexDigit(byte: number | undefined): number {
 
 function hasPossibleAppearanceDeclaration(input: Buffer): boolean {
   // 全檔的保守否決檢查。逐一檢查斜線後的短名稱，不跳過字串、註解或資料流。
-  // 即使缺少 Type，PDF.js 仍能從含 W 的交叉參照流找到壓縮物件。
-  // 因此連結缺少已辨識外觀時，遇到任一線索都不能排除有宣告。
+  // W 也用於字型與邊框。即使省略 Type，PDF.js 也需要交叉參照流的 W，
+  // 以及物件流的 First 和 N，才能找到壓縮物件。三個名稱同時出現才保守否決。
+  const seenCompressedObjectKeys = new Set<string>();
   for (let offset = 0; offset < input.length; offset += 1) {
     if (input[offset] !== 0x2f) continue;
     let name = '';
     for (let index = offset + 1; name.length <= MAX_CHECKED_NAME_LENGTH; index += 1) {
       const byte = input[index];
       if (byte === undefined || PDF_NAME_DELIMITERS.includes(String.fromCharCode(byte))) {
-        if (APPEARANCE_OR_OBJECT_STREAM_NAMES.has(name)) return true;
+        if (DIRECT_APPEARANCE_OR_STREAM_NAMES.has(name)) return true;
+        if (COMPRESSED_OBJECT_KEYS.has(name)) {
+          seenCompressedObjectKeys.add(name);
+          if (seenCompressedObjectKeys.size === COMPRESSED_OBJECT_KEYS.size) return true;
+        }
         break;
       }
       if (byte !== 0x23) {

@@ -83,7 +83,7 @@ function pdfWithCompressedLink(includeTypeNames: boolean): Buffer {
     '9 0 << /Subtype /Link /Rect [0 0 20 20] /Dest [3 0 R /Fit] /AP << /N 9 >> >>',
   );
   const objectHead = Buffer.from(
-    `7 0 obj\n<< ${includeTypeNames ? '/Type /ObjStm' : ''} /N 1 /First 4 /Filter /FlateDecode /Length ${compressed.length} >>\nstream\n`,
+    `7 0 obj\n<< ${includeTypeNames ? '/Type /ObjStm /N 1 /First 4' : '/#4e 1 /#46irst 4'} /Filter /FlateDecode /Length ${compressed.length} >>\nstream\n`,
   );
   const objectEnd = Buffer.from('\nendstream\nendobj\n');
   const start = base.length + objectHead.length + compressed.length + objectEnd.length;
@@ -394,7 +394,28 @@ describe('匯入檔案解碼', () => {
   });
 
   it.each([
-    ['數字外觀', '/Dest [3 0 R /Fit] /AP << /N 9 >>'],
+    ['字型寬度 /W', '/Resources << /Font << /F1 6 0 R >> >>', ''],
+    ['連結邊框 /W', '', '/BS << /S /S /W 0 >>'],
+    ['轉義連結邊框 /#57', '', '/BS << /S /S /#57 0 >>'],
+  ])('%s 不影響透明連結的頁面像素', async (_label, resources, border) => {
+    const paint = '1 0 0 rg 0 0 20 20 re f';
+    const fonts = resources
+      ? [
+          '<< /Type /Font /Subtype /Type0 /BaseFont /DemoFont /Encoding /Identity-H /DescendantFonts [7 0 R] >>',
+          '<< /Type /Font /Subtype /CIDFontType2 /BaseFont /DemoFont /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /W [1 [500]] >>',
+        ]
+      : [];
+    const source = makePdf([{ extra: `/Annots [5 0 R] ${resources}`, paint }], '', '', [
+      `<< /Subtype /Link /Rect [4 4 16 16] /Border [0 0 0] ${border} /A << /S /URI /URI (https://example.invalid/) >> >>`,
+      ...fonts,
+    ]);
+    const [page] = await checkedPreview(source, 1);
+    const baseline = await decoder.decodeImportFile(makePdf([{ paint }]));
+    expect(page).toEqual(baseline?.pages[0]?.png);
+  });
+
+  it.each([
+    ['數字外觀', '/Dest [3 0 R /Fit] /BS << /S /S /W 0 >> /AP << /N 9 >>'],
     ['轉義外觀名稱', '/Dest [3 0 R /Fit] /A#50 << /N 9 >>'],
     ['全部轉義外觀名稱', '/Dest [3 0 R /Fit] /#41#50<< /N 9 >>'],
     ['外觀狀態缺失', '/Dest [3 0 R /Fit] /AP << /N << /Off 9 0 R >> >> /AS /On'],
