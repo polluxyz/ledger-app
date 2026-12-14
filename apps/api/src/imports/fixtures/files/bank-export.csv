@@ -1,0 +1,4 @@
+"Ref","Date","Details","CCY","Debit","Credit"
+"E01","2023-02-01","Transfer, incoming","TWD","","380"
+"E02","2023-02-02","Service charge","USD","1.25",""
+"E03","2023-02-03","Bookshop","TWD","75",""

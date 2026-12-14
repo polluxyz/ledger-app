@@ -19,14 +19,14 @@ Read by operation: [部署手冊](operations/dev-deployment.md), [測試環境](
 
 ## 開發階段
 
-| 階段 | 內容                                     | 狀態                             |
-| ---- | ---------------------------------------- | -------------------------------- |
-| 零   | Repo、monorepo scaffolding、CI、分支保護 | 完成                             |
-| 一   | 核心記帳：帳本、交易 CRUD、認證授權      | 完成                             |
-| 二   | Web 前端                                 | 完成                             |
-| 三   | 好友 + 借還帳（雙邊連動交易 + 債務物件） | 完成至 3l                        |
-| 四   | AI 文字版（`AiModule` + `LLMProvider`）  | 文字版完成；語音待真實驗收       |
-| 五   | 語音（STT）+ 本地模型 provider           | 桌機 Chrome 語音先行；其餘未開始 |
+| 階段 | 內容                                       | 狀態                               |
+| ---- | ------------------------------------------ | ---------------------------------- |
+| 零   | Repo、monorepo scaffolding、CI、分支保護   | 完成                               |
+| 一   | 核心記帳：帳本、交易 CRUD、認證授權        | 完成                               |
+| 二   | Web 前端                                   | 完成                               |
+| 三   | 好友 + 借還帳（雙邊連動交易 + 債務物件）   | 完成至 3l                          |
+| 四   | AI 文字記帳、語音與交易資料匯入（4d 暫編） | 文字版完成。語音待驗收。匯入開發中 |
+| 五   | 語音（STT）+ 本地模型 provider             | 桌機 Chrome 語音先行；其餘未開始   |
 
 階段二中途插入五個小步：**2c 帳戶與餘額**（取代已廢止的 2a 付款方式）、**2d 帳本類型**、**2e 端對端測試**、**2f 版面重整**、**2g 收尾**，各有自己的 spec。階段二結束後再追加 **2h 視覺改版**（黑金主題）與 **2i 版面第二輪**；兩者都已完成。**2j 統計**原屬階段二，在階段三之後補做，已完成。
 
@@ -70,6 +70,7 @@ Do not implement later phases or create files for them early.
 | [`phase-4a-ai-vertex.md`](specs/phase-4a-ai-vertex.md)                             | 4a 補充：換模型到 Vertex AI 的 DeepSeek V4.1 Flash         | 已完成                   |
 | [`phase-4a-voice.md`](specs/phase-4a-voice.md)                                     | 4a 補充：語音記帳（桌機 Chrome 先試）                      | 已實作，待真實驗收       |
 | [`phase-4a-ai-haiku.md`](specs/phase-4a-ai-haiku.md)                               | 4a 補充：換模型到 Vertex AI 的 Claude Haiku 5.5            | 已完成                   |
+| [交易資料匯入中心](specs/phase-4d-transaction-import.md)                           | 4d 暫編，歷史明細、文件辨識與集中配對                      | 規格及計畫核可，開發中   |
 | [`phase-2k-home-redesign.md`](specs/phase-2k-home-redesign.md)                     | 2k 首頁改版：卡片版面、資產卡、借還卡、分類條配色          | 已完成                   |
 | [`phase-2l-home-layout.md`](specs/phase-2l-home-layout.md)                         | 2l 首頁 A+ 版面與可編輯版面（拖卡片、調寬高、存伺服器）    | 已完成                   |
 | [`phase-2m-home-visual-refresh.md`](specs/phase-2m-home-visual-refresh.md)         | 2m 首頁風格、借還圖卡與雙指標柱狀圖動畫                    | 已完成                   |

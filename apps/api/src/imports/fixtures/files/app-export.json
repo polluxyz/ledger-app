@@ -1,0 +1,29 @@
+[
+  {
+    "id": "A01",
+    "date": "2023-03-01",
+    "category": "Food",
+    "currency": "TWD",
+    "signedAmount": "-85",
+    "account": "Cash",
+    "toAccount": ""
+  },
+  {
+    "id": "A02",
+    "date": "2023-03-02",
+    "category": "Transfer",
+    "currency": "TWD",
+    "signedAmount": "-300",
+    "account": "Cash",
+    "toAccount": "Savings"
+  },
+  {
+    "id": "A03",
+    "date": "2023-03-03",
+    "category": "Refund",
+    "currency": "USD",
+    "signedAmount": "2.05",
+    "account": "Travel card",
+    "toAccount": ""
+  }
+]
