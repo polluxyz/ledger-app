@@ -64,3 +64,4 @@ Verify that the removed instance is absent from the project-scoped list and that
 - 2026-12-03: the developer no longer uses GLM. The Pi GLM tier and the separate `planner` role are removed (spec `workflow-migration`, assumption 3). This supersedes the earlier four-tier fallback order.
 - Antigravity workers have reported green while type errors and test timeouts remained. Always rerun the checks under “Acceptance” above.
 - Codex accounts managed by Orca still set `project_doc_fallback_filenames = ["CLAUDE.md"]` (decision 520). It has no effect in this repo after the migration. Remove it only after every other workspace and project on the machine has left `CLAUDE.md`.
+- 2026-12-15: 「幫我把claude主持時的 codex 改成 astra 6.3 推理強度改成 high」. This supersedes the previous model and effort for the first `advisor` in Claude workspaces only.
