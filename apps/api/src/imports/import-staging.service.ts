@@ -292,7 +292,14 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     return this.authorized(scope, { operation: 'claim', scope });
   }
 
-  /** 替身逐頁回傳結果。呼叫者可用相同入口逐件排空離線佇列。 */
+  /** 按佇列順序逐件處理，每次領件都重新驗權。 */
+  async drain(processor: OfflineProcessor): Promise<number> {
+    let handled = 0;
+    while (await this.processNext(processor)) handled += 1;
+    return handled;
+  }
+
+  /** 替身逐頁回傳結果。回傳值表示此次是否處理了佇列項目。 */
   async processNext(processor: OfflineProcessor): Promise<boolean> {
     if (!this.ready || this.failed || this.closing) throw unavailable();
     if (this.processing) return false;
@@ -306,8 +313,9 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
         job = await this.send<ImportJob>({ operation: 'claim', scope });
       } catch (error) {
         if (!(error instanceof AppException)) throw error;
-        if (['IMPORT_VERSION_CONFLICT', 'IMPORT_DOCUMENT_REQUIRED'].includes(error.errorCode))
-          return false;
+        if (error.errorCode === 'IMPORT_DOCUMENT_REQUIRED' || error.errorCode === 'NOT_FOUND')
+          return true;
+        if (error.errorCode === 'IMPORT_VERSION_CONFLICT') return false;
         throw error;
       }
       const stop = new AbortController();
@@ -367,7 +375,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
 
   async readOriginal(job: ImportJob): Promise<Buffer> {
     const bytes = await this.authorized<Uint8Array>(job, { operation: 'read', job });
-    await this.checkJobAccess(job);
+    await this.authorized(job, { operation: 'verify', job });
     return Buffer.from(bytes);
   }
 

@@ -145,6 +145,7 @@ export interface StagingCapacity {
   batch: number;
   uploader: number;
   total: number;
+  document?: number;
 }
 
 export interface StagingWorkerOptions {

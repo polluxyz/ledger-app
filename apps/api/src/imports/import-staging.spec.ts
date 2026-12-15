@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { PassThrough } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
 import type { Server } from 'node:http';
 import {
   type ExecutionContext,
@@ -28,6 +28,7 @@ import {
   MAX_IMPORT_BYTES,
   type DraftInput,
   type DraftMatch,
+  type ImportJob,
   type SourcePosition,
   type SourceType,
   type StagingCapacity,
@@ -534,6 +535,20 @@ describe('離線匯入批次', () => {
     expect(await readdir(join(root, 'work'))).toEqual([]);
   });
 
+  it.each([-1, 0, 1])('單件原檔及工作副本預留在上限差 %i 位元組', async (delta) => {
+    await stopApp();
+    const document = 80 * 1024 * 1024 + delta;
+    await start('t04-original', {
+      batch: 256 * 1024 * 1024,
+      uploader: 512 * 1024 * 1024,
+      total: 1024 * 1024 * 1024,
+      document,
+    });
+    const { id } = await create();
+    await upload(id, 1).expect(delta < 0 ? 413 : 201);
+    expect(await readdir(join(root, 'work'))).toEqual([]);
+  });
+
   it('重啟核對檔案摘要，保留已提交頁次並要求補件', async () => {
     const { id } = await create();
     const added = await upload(id, 1).expect(201);
@@ -572,6 +587,157 @@ describe('離線匯入批次', () => {
     ).expect(201);
     const next = await app!.get(ImportStagingService).claim(scope);
     expect(next.pagesDone).toBe(1);
+  });
+
+  it('工作中缺檔會釋放名額，排隊可續辦及補件', async () => {
+    const { id } = await create();
+    const content = Buffer.from('name,amount\nsynthetic,50\n');
+    const firstDoc = await uploadSynthetic(id, content, 'CSV').expect(201);
+    const [firstFile] = await readdir(join(root, 'files'));
+    now += 1;
+    const secondDoc = await uploadSynthetic(id, content, 'CSV', 2).expect(201);
+    const service = app!.get(ImportStagingService);
+    const processed: string[] = [];
+    let oldJob: ImportJob | undefined;
+    const processor = async function* ({ job }: { job: ImportJob }) {
+      processed.push(job.documentId);
+      if (job.documentId === payload(firstDoc).documentId) {
+        oldJob = job;
+        await rm(join(root, 'files', firstFile!));
+      }
+      yield { page: 1, rows: [] };
+    };
+    expect(await service.drain(processor)).toBe(2);
+    expect(processed).toEqual([payload(firstDoc).documentId, payload(secondDoc).documentId]);
+    const path = base + '/' + id + '/documents';
+    const docs = await http().get(path).set(authorization()).expect(200);
+    expect(payload(docs).items).toMatchObject([
+      { status: 'PAUSED', failureCode: 'IMPORT_DOCUMENT_REQUIRED' },
+      { status: 'REVIEW_READY' },
+    ]);
+    await uploadSynthetic(id, content, 'CSV', payload(docs).version, {
+      id: payload(firstDoc).documentId,
+      version: 1,
+    }).expect(201);
+    await expect(service.publishPage(oldJob!, { page: 1, rows: [] })).rejects.toMatchObject({
+      errorCode: 'IMPORT_VERSION_CONFLICT',
+    });
+    expect(
+      await service.processNext(function* ({ job }) {
+        expect(job).toMatchObject({ documentId: payload(firstDoc).documentId, contentVersion: 2 });
+        yield { page: 1, rows: [] };
+      }),
+    ).toBe(true);
+  });
+
+  it('排空略過缺檔首件，且每份都複查當下權限', async () => {
+    const firstBatch = await create();
+    const content = Buffer.from('name,amount\nsynthetic,50\n');
+    await uploadSynthetic(firstBatch.id, content, 'CSV').expect(201);
+    const [firstFile] = await readdir(join(root, 'files'));
+    now += 1;
+    const valid = await uploadSynthetic(firstBatch.id, content, 'CSV', 2).expect(201);
+    now += 1;
+    const secondBatch = await create(other, second);
+    await upload(secondBatch.id, 1, bankFile, second, undefined, headers(1), other).expect(201);
+    await rm(join(root, 'files', firstFile!));
+    const visited: string[] = [];
+    const service = app!.get(ImportStagingService);
+    expect(
+      await service.drain(function* ({ job }) {
+        visited.push(job.documentId);
+        members.delete(otherLedger + second);
+        yield { page: 1, rows: [] };
+      }),
+    ).toBe(3);
+    expect(visited).toEqual([payload(valid).documentId]);
+    expect(await readdir(join(root, 'files'))).toHaveLength(1);
+    members.set(otherLedger + second, 'OWNER');
+    const result = await http()
+      .get(other + '/' + secondBatch.id + '/documents')
+      .set(authorization(second))
+      .expect(200);
+    expect(payload(result).items).toMatchObject([{ status: 'PAUSED' }]);
+  });
+
+  it('101 次建立空批次期間，資料庫與日誌合計從未超過 1 MiB', async () => {
+    await stopApp();
+    const total = 1_048_576;
+    await start('t04-original', { batch: 262_144, uploader: 524_288, total });
+    const original = await create();
+    const attemptCreates = async () => {
+      let peak = 0;
+      let accepted = 0;
+      for (let index = 0; index < 101; index += 1) {
+        const result = await http().post(base).set(authorization()).set(headers()).send({});
+        if (result.status === 201) accepted += 1;
+        else expect(result.status).toBe(413);
+        let bytes = 0;
+        for (const entry of await readdir(root, { withFileTypes: true })) {
+          if (entry.isFile()) bytes += (await stat(join(root, entry.name))).size;
+        }
+        peak = Math.max(peak, bytes);
+      }
+      return { accepted, peak };
+    };
+    const ordinary = await attemptCreates();
+    expect(ordinary.accepted).toBe(101);
+    expect(ordinary.peak).toBeLessThanOrEqual(total);
+    const reader = new (process.getBuiltinModule('node:sqlite').DatabaseSync)(
+      join(root, 'staging.sqlite'),
+    );
+    let held;
+    try {
+      reader.exec('BEGIN');
+      reader.prepare('SELECT * FROM batches').get();
+      held = await attemptCreates();
+      expect(held.accepted).toBeGreaterThan(0);
+      expect(held.accepted).toBeLessThan(101);
+      expect(held.peak).toBeLessThanOrEqual(total);
+    } finally {
+      reader.close();
+    }
+    await http()
+      .delete(base + '/' + original.id)
+      .set(authorization())
+      .set(headers(1))
+      .expect(204);
+    await create();
+    console.info('T04 SQLite 容量', { ordinary, held });
+  });
+
+  it.each([-1, 0, 1])('並行上傳可用額度與每人上限差 %i 位元組', async (delta) => {
+    await stopApp();
+    await start('t04-original', {
+      batch: MAX_IMPORT_BYTES,
+      uploader: 2 * MAX_IMPORT_BYTES + delta,
+      total: 1024 * 1024 * 1024,
+    });
+    const firstBatch = await create();
+    const secondBatch = await create();
+    const otherBatch = await create(base, second);
+    const service = app!.get(ImportStagingService);
+    const reserve = (batchId: string, uploaderId = first) =>
+      service.receive(
+        { ledgerId: ledger, uploaderId, batchId },
+        Readable.from([Buffer.from('synthetic')]),
+      );
+    const accepted = await reserve(firstBatch.id);
+    const results = await Promise.allSettled([
+      reserve(firstBatch.id),
+      reserve(secondBatch.id),
+      reserve(otherBatch.id, second),
+    ]);
+    expect(results[0]).toMatchObject({
+      status: 'rejected',
+      reason: { errorCode: 'IMPORT_CAPACITY' },
+    });
+    expect(results[1]?.status).toBe(delta < 0 ? 'rejected' : 'fulfilled');
+    expect(results[2]?.status).toBe('fulfilled');
+    await service.discard(accepted.fileId);
+    for (const result of results)
+      if (result.status === 'fulfilled') await service.discard(result.value.fileId);
+    expect(await readdir(join(root, 'work'))).toEqual([]);
   });
 
   it('量測 2,000 筆虛構資料與單件原檔上限', async () => {
@@ -1382,111 +1548,148 @@ describe('離線匯入批次', () => {
     expect(items.some((item) => item.amountMinor === '2147483648')).toBe(true);
   });
 
-  it('跨補件及重啟保留草稿期限、日期、修正及配對選擇', async () => {
-    const { id } = await create();
-    const added = await upload(id, 1).expect(201);
-    const scope = {
-      ledgerId: ledger,
-      uploaderId: first,
-      batchId: id,
-      documentId: payload(added).documentId,
-    };
-    let service = app!.get(ImportStagingService);
-    const job = await service.claim(scope);
-    const localAccount = randomUUID();
-    const group: DraftMatch = {
-      role: 'ACCOUNT',
-      candidates: [
-        { target: { proposalIndex: 0 }, reason: '新帳戶提案' },
-        { target: { kind: 'ACCOUNT', id: localAccount, ownerId: first }, reason: '同一帳戶' },
-      ],
-      selection: { candidateIndex: 1, reason: '人工選擇' },
-    };
-    const draft: DraftInput = {
-      rowOrdinals: [1],
-      purchaseDate: '2026-12-14',
-      postingDate: '2026-12-15',
-      dateBasis: 'POSTING',
-      currency: 'TWD',
-      amountMinor: '50',
-      issueCodes: [],
-    };
-    const rows = [
-      {
-        ordinal: 1,
-        reference: 'B01',
-        disposition: 'keep',
-        positions: [{ page: 1, row: 3 }],
+  it.each(['same', 'reordered', 'missing', 'unavailable'])(
+    '候選更新 %s 後保留人工修正與有效選擇',
+    async (change) => {
+      const { id } = await create();
+      const added = await upload(id, 1).expect(201);
+      const scope = {
+        ledgerId: ledger,
+        uploaderId: first,
+        batchId: id,
+        documentId: payload(added).documentId,
+      };
+      let service = app!.get(ImportStagingService);
+      const job = await service.claim(scope);
+      const localAccount = randomUUID();
+      const group: DraftMatch = {
+        role: 'ACCOUNT',
+        candidates: [
+          { target: { proposalIndex: 0 }, reason: '新帳戶提案' },
+          { target: { kind: 'ACCOUNT', id: localAccount, ownerId: first }, reason: '同一帳戶' },
+        ],
+        selection: { candidateIndex: 1, reason: '人工選擇' },
+      };
+      const draft: DraftInput = {
+        rowOrdinals: [1],
+        purchaseDate: '2026-12-14',
+        postingDate: '2026-12-15',
+        dateBasis: 'POSTING',
         currency: 'TWD',
         amountMinor: '50',
-      },
-    ];
-    const proposals = [{ kind: 'ACCOUNT' as const, name: '測試帳戶' }];
-    const foreignGroup: DraftMatch = {
-      role: 'CATEGORY',
-      candidates: [
+        issueCodes: [],
+      };
+      const rows = [
         {
-          target: { kind: 'CATEGORY', id: randomUUID(), ledgerId: otherLedger },
-          reason: '別本帳本',
+          ordinal: 1,
+          reference: 'B01',
+          disposition: 'keep',
+          positions: [{ page: 1, row: 3 }],
+          currency: 'TWD',
+          amountMinor: '50',
         },
-      ],
-    };
-    for (const candidateGroups of [
-      [group, group],
-      [group, foreignGroup],
-    ]) {
-      await expect(
-        service.publishPage(job, {
-          page: 1,
-          rows,
-          proposals,
-          drafts: [{ ...draft, candidateGroups }],
-        }),
-      ).rejects.toMatchObject({ errorCode: 'VALIDATION_FAILED' });
-    }
-    await service.publishPage(job, {
-      page: 1,
-      rows,
-      proposals,
-      drafts: [{ ...draft, candidateGroups: [group] }],
-    });
-    const drafts = base + '/' + id + '/drafts';
-    const before = await http().get(drafts).set(authorization()).expect(200);
-    const draftId = payload<{ id: string }>(before).items[0]!.id;
-    await service.correctDraft(job, draftId, { dateBasis: 'PURCHASE', amountMinor: '55' });
-    now += day;
-    await upload(id, 6, bankFile, first, scope.documentId, headers(6, 1)).expect(201);
-    await app!.close();
-    app = undefined;
-    await start();
-    service = app!.get(ImportStagingService);
-    const next = await service.claim(scope);
-    await service.publishPage(next, {
-      page: 2,
-      rows: [],
-      drafts: [{ ...draft, draftId, amountMinor: '60' }],
-    });
-    const after = await http().get(drafts).set(authorization()).expect(200);
-    const [item] = payload<{
-      matches: { selected: boolean; targetId: string; selectionReason: string | null }[];
-    }>(after).items;
-    expect(item).toMatchObject({
-      id: draftId,
-      date: '2026-12-14',
-      purchaseDate: '2026-12-14',
-      postingDate: '2026-12-15',
-      amountMinor: '55',
-      createdAt: initial,
-      expiresAt: initial + 30 * day,
-      issueCodes: ['RECOGNITION_CHANGED'],
-      recognized: { amountMinor: '60', dateBasis: 'POSTING' },
-      correction: { amountMinor: '55', dateBasis: 'PURCHASE' },
-    });
-    expect(item?.matches).toHaveLength(2);
-    expect(item?.matches.filter((candidate) => candidate.selected)).toMatchObject([
-      { targetId: localAccount, selectionReason: '人工選擇' },
-    ]);
-  });
+      ];
+      const proposals = [{ kind: 'ACCOUNT' as const, name: '測試帳戶' }];
+      const foreignGroup: DraftMatch = {
+        role: 'CATEGORY',
+        candidates: [
+          {
+            target: { kind: 'CATEGORY', id: randomUUID(), ledgerId: otherLedger },
+            reason: '別本帳本',
+          },
+        ],
+      };
+      for (const candidateGroups of [
+        [group, group],
+        [group, foreignGroup],
+      ]) {
+        await expect(
+          service.publishPage(job, {
+            page: 1,
+            rows,
+            proposals,
+            drafts: [{ ...draft, candidateGroups }],
+          }),
+        ).rejects.toMatchObject({ errorCode: 'VALIDATION_FAILED' });
+      }
+      await service.publishPage(job, {
+        page: 1,
+        rows,
+        proposals,
+        drafts: [{ ...draft, candidateGroups: [group] }],
+      });
+      const drafts = base + '/' + id + '/drafts';
+      const before = await http().get(drafts).set(authorization()).expect(200);
+      const draftId = payload<{ id: string }>(before).items[0]!.id;
+      await service.correctDraft(job, draftId, { dateBasis: 'PURCHASE', amountMinor: '55' });
+      now += day;
+      await upload(id, 6, bankFile, first, scope.documentId, headers(6, 1)).expect(201);
+      await app!.close();
+      app = undefined;
+      await start();
+      service = app!.get(ImportStagingService);
+      const next = await service.claim(scope);
+      const otherAccount = randomUUID();
+      const newCandidate = {
+        target: { kind: 'ACCOUNT' as const, id: otherAccount, ownerId: first },
+        reason: '新增候選',
+      };
+      const candidates =
+        change === 'same'
+          ? [group.candidates[1]!]
+          : change === 'reordered'
+            ? [newCandidate, group.candidates[1]!]
+            : [newCandidate];
+      const needsReview = change === 'missing' || change === 'unavailable';
+      if (change === 'unavailable')
+        candidates.push({
+          target: { kind: 'ACCOUNT', id: localAccount, ownerId: second },
+          reason: '已失去帳戶權限',
+        });
+      await service.publishPage(next, {
+        page: 2,
+        rows: [],
+        drafts: [
+          {
+            ...draft,
+            draftId,
+            candidateGroups: [
+              {
+                role: 'ACCOUNT',
+                candidates,
+                selection:
+                  change === 'same' ? undefined : { candidateIndex: 0, reason: '重辨識建議' },
+              },
+            ],
+          },
+        ],
+      });
+      const after = await http().get(drafts).set(authorization()).expect(200);
+      const [item] = payload<{
+        matches: { selected: boolean; targetId: string; selectionReason: string | null }[];
+      }>(after).items;
+      expect(item).toMatchObject({
+        id: draftId,
+        date: '2026-12-14',
+        purchaseDate: '2026-12-14',
+        postingDate: '2026-12-15',
+        amountMinor: '55',
+        createdAt: initial,
+        expiresAt: initial + 30 * day,
+        issueCodes: needsReview ? ['MATCH_SELECTION_CHANGED'] : [],
+        status: needsReview ? 'NEEDS_REVIEW' : 'READY',
+        recognized: { amountMinor: '50', dateBasis: 'POSTING' },
+        correction: { amountMinor: '55', dateBasis: 'PURCHASE' },
+      });
+      expect(item?.matches).toHaveLength(candidates.length - (change === 'unavailable' ? 1 : 0));
+      expect(item?.matches.filter((candidate) => candidate.selected)).toMatchObject([
+        ...(!needsReview ? [{ targetId: localAccount, selectionReason: '人工選擇' }] : []),
+      ]);
+      expect(item?.matches.filter((candidate) => candidate.selected)).toHaveLength(
+        needsReview ? 0 : 1,
+      );
+    },
+  );
 
   it.each([
     {

@@ -36,6 +36,8 @@ const mib = 1024 * 1024;
 const uploadReservation = 16 * mib;
 const decodeReservation = 64 * mib;
 const limits = capacity ?? { batch: 256 * mib, uploader: 512 * mib, total: 1024 * mib };
+// 解碼器在寫頁前限制累計輸出。單次上傳持有一份原檔及這組工作頁。
+const documentLimit = Math.min(limits.document ?? Infinity, 128 * mib);
 const scopeColumns = 'ledgerId, uploaderId, batchId';
 const scoped = 'ledgerId = ? AND uploaderId = ? AND batchId = ?';
 const owned = 'ledgerId = ? AND uploaderId = ?';
@@ -97,6 +99,10 @@ db.exec(`
   PRAGMA foreign_keys = ON;
   PRAGMA secure_delete = ON;
   PRAGMA temp_store = MEMORY;
+  PRAGMA cache_spill = OFF;
+  PRAGMA wal_autocheckpoint = 1;
+`);
+const schema = `
   CREATE TABLE IF NOT EXISTS batches (
     ${scopedColumns}, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL, version INTEGER NOT NULL,
     PRIMARY KEY (${scopeColumns})
@@ -165,7 +171,7 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS request_scope ON requests (${scopeColumns}, documentId);
   CREATE INDEX IF NOT EXISTS request_expiry ON requests (expiresAt);
-`);
+`;
 if (db.prepare('PRAGMA secure_delete').get()?.secure_delete !== 1) {
   throw new Error('暫存資料庫保護無效');
 }
@@ -284,9 +290,9 @@ function hasFile(path: string): boolean {
 function requireFile(scope: DocumentScope, current: Document, now: number): string {
   const file = getFile(scope);
   if (!file || file.expiresAt <= now || file.contentVersion !== current.contentVersion)
-    throw needed();
+    throw new MissingOriginal(scope, current);
   const path = objectPath('files', file.fileId);
-  if (!hasFile(path)) throw needed();
+  if (!hasFile(path)) throw new MissingOriginal(scope, current);
   return path;
 }
 
@@ -301,10 +307,19 @@ function reserved(where: string, args: SQLInputValue[]): number {
 }
 
 function databaseSize(): number {
-  return [databasePath, databasePath + '-wal', databasePath + '-shm', leasePath].reduce(
-    (total, path) => total + (lstatSync(path, { throwIfNoEntry: false })?.size ?? 0),
-    0,
-  );
+  return [
+    databasePath,
+    databasePath + '-wal',
+    databasePath + '-shm',
+    leasePath,
+    leasePath + '-journal',
+    databasePath + '-journal',
+    marker,
+  ].reduce((total, path) => total + fileSize(path), 0);
+}
+
+function fileSize(path: string): number {
+  return lstatSync(path, { throwIfNoEntry: false })?.size ?? 0;
 }
 
 function payloadSize(where: string, args: SQLInputValue[]): number {
@@ -328,9 +343,7 @@ function payloadSize(where: string, args: SQLInputValue[]): number {
   return bytes;
 }
 
-function reserveCapacity(scope: BatchScope, bytes: number, databaseGrowth = 0): void {
-  const disk = statfsSync(root);
-  const global = reserved('', []);
+function reserveCapacity(scope: BatchScope, bytes: number): void {
   const batchWhere = scoped;
   const uploaderWhere = 'uploaderId = ?';
   const uploader = [scope.uploaderId];
@@ -338,9 +351,7 @@ function reserveCapacity(scope: BatchScope, bytes: number, databaseGrowth = 0): 
     reserved(`WHERE ${batchWhere}`, batch(scope)) + payloadSize(batchWhere, batch(scope)) + bytes >
       limits.batch ||
     reserved(`WHERE ${uploaderWhere}`, uploader) + payloadSize(uploaderWhere, uploader) + bytes >
-      limits.uploader ||
-    global + databaseSize() + databaseGrowth + bytes > limits.total ||
-    global + databaseGrowth + bytes > disk.bavail * disk.bsize
+      limits.uploader
   )
     throw capacityExceeded();
 }
@@ -348,9 +359,7 @@ function reserveCapacity(scope: BatchScope, bytes: number, databaseGrowth = 0): 
 function reservePage(scope: BatchScope, value: object): void {
   const bytes = Buffer.byteLength(JSON.stringify(value));
   if (bytes > decodeReservation) throw capacityExceeded();
-  // 同時保留 SQLite 資料頁、索引與 WAL 改寫的空間。
-  const pageGrowth = 4 * bytes + mib;
-  reserveCapacity(scope, bytes, pageGrowth);
+  reserveCapacity(scope, bytes);
 }
 
 // 在交易內改名，回滾時移回原路徑。提交後才刪除退役檔。
@@ -399,12 +408,37 @@ class FileChanges {
 }
 
 let disabled = false;
-function transaction<T>(action: (changes: FileChanges) => T): T {
+let schemaReady = false;
+
+// 禁用快取溢寫後，提交前只會在記憶體修改頁面。每頁至多寫一筆 WAL。
+// 一般寫入另外留一輪完整 WAL，供取消、清除及重啟使用。
+function reserveCommit(filesBefore: number, pagesBefore: number, recovery: boolean): void {
+  const pageSize = Number(get('PRAGMA page_size')?.page_size);
+  const after = Number(get('PRAGMA page_count')?.page_count);
+  const frames = Math.max(pagesBefore, after);
+  const wal = fileSize(databasePath + '-wal');
+  const shm = fileSize(databasePath + '-shm');
+  const main = fileSize(databasePath);
+  const walGrowth = (recovery ? 1 : 2) * frames * (pageSize + 24) + 32;
+  const shmSize = Math.max(shm, Math.ceil((wal + walGrowth) / ((pageSize + 24) * 4000)) * 32768);
+  const growth = Math.max(0, frames * pageSize - main) + walGrowth + shmSize - shm;
+  const files = Math.max(filesBefore, reserved('', []));
+  const disk = statfsSync(root);
+  if (databaseSize() + growth + files > limits.total || growth + files > disk.bavail * disk.bsize)
+    throw capacityExceeded();
+}
+
+function transaction<T>(action: (changes: FileChanges) => T, recovery = false): T {
   db.exec('BEGIN IMMEDIATE');
   const changes = new FileChanges();
   let result: T;
   try {
+    const filesBefore = schemaReady ? reserved('', []) : 0;
+    const pagesBefore = Number(get('PRAGMA page_count')?.page_count);
+    const changesBefore = get('SELECT total_changes() AS count')?.count;
     result = action(changes);
+    if (!schemaReady || changesBefore !== get('SELECT total_changes() AS count')?.count)
+      reserveCommit(filesBefore, pagesBefore, recovery);
     db.exec('COMMIT');
   } catch (error) {
     try {
@@ -591,7 +625,28 @@ function retireFile(scope: DocumentScope, changes: FileChanges): void {
   run(`DELETE FROM files WHERE ${documentScoped}`, ...document(scope));
 }
 
-function requireReplacement(scope: DocumentScope, now: number): never {
+class MissingOriginal extends Error {
+  readonly scope: DocumentScope;
+  readonly expected: Document;
+
+  constructor(scope: DocumentScope, expected: Document) {
+    super('原檔需要補件');
+    this.scope = scope;
+    this.expected = expected;
+  }
+}
+
+// 等原操作回滾後才寫入待補狀態，並只更新當次確認缺檔的版本。
+function recordMissingOriginal({ scope, expected }: MissingOriginal, now: number): void {
+  const current = getDocument(scope);
+  if (
+    current.contentVersion !== expected.contentVersion ||
+    current.executionId !== expected.executionId ||
+    current.status !== expected.status ||
+    current.status === 'REVIEW_READY' ||
+    current.failureCode === 'IMPORT_DOCUMENT_REQUIRED'
+  )
+    return;
   transaction((changes) => {
     retireFile(scope, changes);
     run(`DELETE FROM requests WHERE ${documentScoped}`, ...document(scope));
@@ -601,9 +656,22 @@ function requireReplacement(scope: DocumentScope, now: number): never {
       ...document(scope),
     );
     increment(scope, now);
-  });
+  }, true);
   checkpoint();
-  throw needed();
+}
+
+function reconcileMissingFiles(now: number): void {
+  const pending = all<Document & DocumentScope>(`SELECT * FROM documents
+    WHERE status IN ('QUEUED', 'PROCESSING', 'PAUSED', 'FAILED')
+      AND failureCode IS NOT 'IMPORT_DOCUMENT_REQUIRED'`);
+  for (const current of pending) {
+    try {
+      requireFile(current, current, now);
+    } catch (error) {
+      if (!(error instanceof MissingOriginal)) throw error;
+      recordMissingOriginal(error, now);
+    }
+  }
 }
 
 function removeOrphan(path: string, directory: boolean): void {
@@ -728,6 +796,7 @@ function clean(now: number, startup = false): void {
       }
 
       for (const table of ['drafts', 'proposals', 'source_rows']) {
+        if (table === 'proposals') markExpiredSelections(now);
         const predicate =
           table === 'source_rows' ? `expiresAt <= ? AND ${unreferencedSource}` : 'expiresAt <= ?';
         for (const scope of all<BatchScope & Row>(
@@ -748,7 +817,7 @@ function clean(now: number, startup = false): void {
       run(`DELETE FROM documents WHERE ${expiredEmptyDocument}`, 30 * day, now);
       run(`DELETE FROM batches WHERE NOT ${visible} AND ${noIncoming}`, day, now);
       for (const scope of affected.values()) increment(scope, now);
-    });
+    }, true);
     checkpoint();
   } catch {
     disabled = true;
@@ -779,181 +848,184 @@ function update(request: Extract<WorkerRequest, { operation: 'mutate' }>) {
   const { mutation, key, digest, now } = request;
   const { scope } = mutation;
   let cleaned = false;
-  const output = transaction((changes) => {
-    const prior = replay(scope, key, digest, now);
-    if (prior) return prior.value;
-    run('DELETE FROM requests WHERE uploaderId = ? AND key = ?', scope.uploaderId, key);
-    let result: object | null = null;
-    let expiresAt = now + day;
-    let documentId: string | null = null;
-    let batchId: string;
-    if (mutation.action === 'create') {
-      batchId = randomUUID();
-      run('INSERT INTO batches VALUES (?, ?, ?, ?, ?, 1)', ...owner(scope), batchId, now, now);
-      result = summary(getBatch({ ...scope, batchId }, now));
-    } else {
-      const target = mutation.scope;
-      batchId = target.batchId;
-      const before = getBatch(target, now);
-      if (mutation.action === 'upload' && mutation.document) {
-        getDocument({ ...target, documentId: mutation.document.id });
-      } else if (mutation.action === 'cancel' || mutation.action === 'retry') {
-        getDocument(mutation.scope);
-      }
-      if (before.version !== mutation.version) throw conflict(before.version);
-      switch (mutation.action) {
-        case 'removeBatch':
-          if (get(`SELECT fileId FROM incoming WHERE ${scoped} LIMIT 1`, ...batch(target))) {
-            throw unavailable();
-          }
-          for (const file of all(`SELECT fileId FROM files WHERE ${scoped}`, ...batch(target))) {
-            changes.retire(file.fileId as string);
-          }
-          run(`DELETE FROM requests WHERE ${scoped}`, ...batch(target));
-          run(`DELETE FROM batches WHERE ${scoped}`, ...batch(target));
-          cleaned = true;
-          break;
-        case 'upload': {
-          const { upload, document: replacement } = mutation;
-          documentId = replacement?.id ?? randomUUID();
-          const fileScope = { ...target, documentId };
-          const expires = upload.receivedAt + day;
-          if (expires <= now) throw needed();
-          if (
-            !get(
-              `SELECT fileId FROM incoming WHERE ${scoped} AND fileId = ? AND receivedAt = ?`,
-              ...batch(target),
-              upload.fileId,
-              upload.receivedAt,
-            )
-          )
-            throw unavailable();
-          if (replacement) {
-            const previous = getDocument(fileScope);
-            if (previous.contentVersion !== replacement.version) throw conflict(before.version);
-            const remaining = previous.pageCount - previous.pagesDone;
-            const entireFile = upload.contentDigest === previous.contentDigest;
-            const originalPages = JSON.parse(previous.pageDigests) as string[];
-            const sameRemainingPages =
-              previous.pagesDone > 0 &&
-              upload.pageCount === remaining &&
-              upload.pageDigests.every(
-                (digest, index) => digest === originalPages[previous.pagesDone + index],
-              );
-            if (
-              upload.sourceType !== previous.sourceType ||
-              remaining < 1 ||
-              (!entireFile && !sameRemainingPages)
-            ) {
-              throw new ImportError(
-                409,
-                'IMPORT_DOCUMENT_REQUIRED',
-                'Upload the matching original document or remaining pages.',
-              );
+  const output = transaction(
+    (changes) => {
+      const prior = replay(scope, key, digest, now);
+      if (prior) return prior.value;
+      run('DELETE FROM requests WHERE uploaderId = ? AND key = ?', scope.uploaderId, key);
+      let result: object | null = null;
+      let expiresAt = now + day;
+      let documentId: string | null = null;
+      let batchId: string;
+      if (mutation.action === 'create') {
+        batchId = randomUUID();
+        run('INSERT INTO batches VALUES (?, ?, ?, ?, ?, 1)', ...owner(scope), batchId, now, now);
+        result = summary(getBatch({ ...scope, batchId }, now));
+      } else {
+        const target = mutation.scope;
+        batchId = target.batchId;
+        const before = getBatch(target, now);
+        if (mutation.action === 'upload' && mutation.document) {
+          getDocument({ ...target, documentId: mutation.document.id });
+        } else if (mutation.action === 'cancel' || mutation.action === 'retry') {
+          getDocument(mutation.scope);
+        }
+        if (before.version !== mutation.version) throw conflict(before.version);
+        switch (mutation.action) {
+          case 'removeBatch':
+            if (get(`SELECT fileId FROM incoming WHERE ${scoped} LIMIT 1`, ...batch(target))) {
+              throw unavailable();
             }
-            const originalPageOffset = entireFile ? 0 : previous.pagesDone;
+            for (const file of all(`SELECT fileId FROM files WHERE ${scoped}`, ...batch(target))) {
+              changes.retire(file.fileId as string);
+            }
+            run(`DELETE FROM requests WHERE ${scoped}`, ...batch(target));
+            run(`DELETE FROM batches WHERE ${scoped}`, ...batch(target));
+            cleaned = true;
+            break;
+          case 'upload': {
+            const { upload, document: replacement } = mutation;
+            documentId = replacement?.id ?? randomUUID();
+            const fileScope = { ...target, documentId };
+            const expires = upload.receivedAt + day;
+            if (expires <= now) throw needed();
             if (
-              get(
-                `SELECT 1 AS expired FROM drafts WHERE ${documentScoped} AND expiresAt <= ?`,
-                ...document(fileScope),
-                now,
+              !get(
+                `SELECT fileId FROM incoming WHERE ${scoped} AND fileId = ? AND receivedAt = ?`,
+                ...batch(target),
+                upload.fileId,
+                upload.receivedAt,
               )
             )
-              throw needed();
-            cleaned = true;
-            retireFile(fileScope, changes);
-            run(`DELETE FROM requests WHERE ${documentScoped}`, ...document(fileScope));
-            run(
-              `UPDATE documents SET sourceType = ?, uploadedAt = ?, expiresAt = ?,
+              throw unavailable();
+            if (replacement) {
+              const previous = getDocument(fileScope);
+              if (previous.contentVersion !== replacement.version) throw conflict(before.version);
+              const remaining = previous.pageCount - previous.pagesDone;
+              const entireFile = upload.contentDigest === previous.contentDigest;
+              const originalPages = JSON.parse(previous.pageDigests) as string[];
+              const sameRemainingPages =
+                previous.pagesDone > 0 &&
+                upload.pageCount === remaining &&
+                upload.pageDigests.every(
+                  (digest, index) => digest === originalPages[previous.pagesDone + index],
+                );
+              if (
+                upload.sourceType !== previous.sourceType ||
+                remaining < 1 ||
+                (!entireFile && !sameRemainingPages)
+              ) {
+                throw new ImportError(
+                  409,
+                  'IMPORT_DOCUMENT_REQUIRED',
+                  'Upload the matching original document or remaining pages.',
+                );
+              }
+              const originalPageOffset = entireFile ? 0 : previous.pagesDone;
+              if (
+                get(
+                  `SELECT 1 AS expired FROM drafts WHERE ${documentScoped} AND expiresAt <= ?`,
+                  ...document(fileScope),
+                  now,
+                )
+              )
+                throw needed();
+              cleaned = true;
+              retireFile(fileScope, changes);
+              run(`DELETE FROM requests WHERE ${documentScoped}`, ...document(fileScope));
+              run(
+                `UPDATE documents SET sourceType = ?, uploadedAt = ?, expiresAt = ?,
               contentVersion = contentVersion + 1, previewVersion = previewVersion + 1, status = 'QUEUED',
               pageCount = ?, originalPageOffset = ?, failureCode = NULL, executionId = NULL WHERE ${documentScoped}`,
-              upload.sourceType,
-              upload.receivedAt,
-              expires,
-              originalPageOffset + upload.pageCount,
-              originalPageOffset,
-              ...document(fileScope),
-            );
-          } else {
+                upload.sourceType,
+                upload.receivedAt,
+                expires,
+                originalPageOffset + upload.pageCount,
+                originalPageOffset,
+                ...document(fileScope),
+              );
+            } else {
+              run(
+                `INSERT INTO documents VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, 'QUEUED', ?, 0, 0, NULL, NULL, 0, ?, ?, 0)`,
+                ...document(fileScope),
+                upload.sourceType,
+                upload.receivedAt,
+                expires,
+                upload.pageCount,
+                upload.contentDigest,
+                JSON.stringify(upload.pageDigests),
+              );
+            }
+            changes.publish(upload);
+            run('DELETE FROM incoming WHERE fileId = ?', upload.fileId);
+            const current = getDocument(fileScope);
             run(
-              `INSERT INTO documents VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, 'QUEUED', ?, 0, 0, NULL, NULL, 0, ?, ?, 0)`,
+              'INSERT INTO files VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
               ...document(fileScope),
-              upload.sourceType,
-              upload.receivedAt,
+              upload.fileId,
+              upload.bytes,
+              current.contentVersion,
               expires,
-              upload.pageCount,
               upload.contentDigest,
-              JSON.stringify(upload.pageDigests),
             );
-          }
-          changes.publish(upload);
-          run('DELETE FROM incoming WHERE fileId = ?', upload.fileId);
-          const current = getDocument(fileScope);
-          run(
-            'INSERT INTO files VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-            ...document(fileScope),
-            upload.fileId,
-            upload.bytes,
-            current.contentVersion,
-            expires,
-            upload.contentDigest,
-          );
-          increment(target, now);
-          const { status, contentVersion, uploadedAt } = current;
-          result = {
-            documentId,
-            status,
-            contentVersion,
-            uploadedAt,
-            expiresAt: expires,
-            version: before.version + 1,
-          };
-          expiresAt = expires;
-          break;
-        }
-        case 'retry':
-        case 'cancel': {
-          const fileScope = mutation.scope;
-          documentId = fileScope.documentId;
-          const current = getDocument(fileScope);
-          if (current.contentVersion !== mutation.documentVersion) throw conflict(before.version);
-          if (mutation.action === 'retry') {
-            requireFile(fileScope, current, now);
-            if (current.status === 'PROCESSING') throw conflict(before.version);
-            run(
-              `UPDATE documents SET status = 'QUEUED', failureCode = NULL, executionId = NULL WHERE ${documentScoped}`,
-              ...document(fileScope),
-            );
+            increment(target, now);
+            const { status, contentVersion, uploadedAt } = current;
             result = {
               documentId,
-              status: 'QUEUED',
-              contentVersion: current.contentVersion,
+              status,
+              contentVersion,
+              uploadedAt,
+              expiresAt: expires,
               version: before.version + 1,
             };
-            expiresAt = Math.min(expiresAt, current.expiresAt);
-          } else {
-            retireFile(fileScope, changes);
-            run(`DELETE FROM requests WHERE ${documentScoped}`, ...document(fileScope));
-            run(`DELETE FROM documents WHERE ${documentScoped}`, ...document(fileScope));
-            cleaned = true;
+            expiresAt = expires;
+            break;
           }
-          increment(target, now);
-          break;
+          case 'retry':
+          case 'cancel': {
+            const fileScope = mutation.scope;
+            documentId = fileScope.documentId;
+            const current = getDocument(fileScope);
+            if (current.contentVersion !== mutation.documentVersion) throw conflict(before.version);
+            if (mutation.action === 'retry') {
+              requireFile(fileScope, current, now);
+              if (current.status === 'PROCESSING') throw conflict(before.version);
+              run(
+                `UPDATE documents SET status = 'QUEUED', failureCode = NULL, executionId = NULL WHERE ${documentScoped}`,
+                ...document(fileScope),
+              );
+              result = {
+                documentId,
+                status: 'QUEUED',
+                contentVersion: current.contentVersion,
+                version: before.version + 1,
+              };
+              expiresAt = Math.min(expiresAt, current.expiresAt);
+            } else {
+              retireFile(fileScope, changes);
+              run(`DELETE FROM requests WHERE ${documentScoped}`, ...document(fileScope));
+              run(`DELETE FROM documents WHERE ${documentScoped}`, ...document(fileScope));
+              cleaned = true;
+            }
+            increment(target, now);
+            break;
+          }
         }
       }
-    }
-    run(
-      'INSERT INTO requests VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      ...owner(scope),
-      batchId,
-      documentId,
-      key,
-      digest,
-      JSON.stringify(result),
-      expiresAt,
-    );
-    return result;
-  });
+      run(
+        'INSERT INTO requests VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        ...owner(scope),
+        batchId,
+        documentId,
+        key,
+        digest,
+        JSON.stringify(result),
+        expiresAt,
+      );
+      return result;
+    },
+    mutation.action === 'removeBatch' || mutation.action === 'cancel',
+  );
   if (cleaned) checkpoint();
   return output;
 }
@@ -1080,6 +1152,7 @@ function amountOutOfRange(value?: string): boolean {
 }
 
 interface StoredDraft {
+  unresolvedMatchRoles?: string[];
   recognized: DraftValues;
   correction: DraftValues;
   reportedIssues: string[];
@@ -1119,10 +1192,11 @@ function draftPayload(
   )
     issueCodes.add('AMOUNT_OUT_OF_RANGE');
   if (draft.recognitionChanged) issueCodes.add('RECOGNITION_CHANGED');
+  if (draft.unresolvedMatchRoles?.length) issueCodes.add('MATCH_SELECTION_CHANGED');
   return { ...draft, values: { ...values, date, minorUnitDigits }, issueCodes: [...issueCodes] };
 }
 
-function draftSources(job: ImportJob, rowOrdinals: number[], now: number) {
+function draftSources(job: DocumentScope, rowOrdinals: number[], now: number) {
   if (
     !Array.isArray(rowOrdinals) ||
     !rowOrdinals.length ||
@@ -1146,7 +1220,7 @@ function draftSources(job: ImportJob, rowOrdinals: number[], now: number) {
   });
 }
 
-function getDraft(job: ImportJob, draftId: string, now: number) {
+function getDraft(job: DocumentScope, draftId: string, now: number) {
   const row = get(
     `SELECT * FROM drafts WHERE ${documentScoped} AND id = ? AND expiresAt > ?`,
     ...document(job),
@@ -1157,7 +1231,7 @@ function getDraft(job: ImportJob, draftId: string, now: number) {
   return row;
 }
 
-function linkedOrdinals(job: ImportJob, draftId: string): number[] {
+function linkedOrdinals(job: DocumentScope, draftId: string): number[] {
   return all(
     `SELECT ordinal FROM draft_sources WHERE ${documentScoped} AND draftId = ? ORDER BY ordinal`,
     ...document(job),
@@ -1166,7 +1240,7 @@ function linkedOrdinals(job: ImportJob, draftId: string): number[] {
 }
 
 function writeDraft(
-  job: ImportJob,
+  job: DocumentScope,
   draftId: string,
   draft: StoredDraft,
   rowOrdinals: number[],
@@ -1200,13 +1274,52 @@ function writeDraft(
   }
 }
 
+function markExpiredSelections(now: number): void {
+  const affected = all<DocumentScope & Row>(
+    `SELECT d.*, m.role FROM drafts d
+    JOIN matches m ON d.ledgerId = m.ledgerId AND d.uploaderId = m.uploaderId
+      AND d.batchId = m.batchId AND d.id = m.draftId
+    JOIN proposals p ON m.ledgerId = p.ledgerId AND m.uploaderId = p.uploaderId
+      AND m.batchId = p.batchId AND m.proposalId = p.id
+    WHERE m.selectionReason IS NOT NULL AND p.expiresAt <= ?`,
+    now,
+  );
+  for (const scope of affected) {
+    const id = String(scope.id);
+    const draft = getDraft(scope, id, now);
+    const stored = JSON.parse(String(draft.payload)) as StoredDraft;
+    stored.unresolvedMatchRoles = [
+      ...new Set([...(stored.unresolvedMatchRoles ?? []), String(scope.role)]),
+    ];
+    writeDraft(scope, id, stored, linkedOrdinals(scope, id), now, true);
+  }
+}
+
+interface SavedSelection extends Row {
+  role: string;
+  targetKind: string;
+  targetId: string;
+  selectionReason: string;
+}
+
 function putMatches(
   job: ImportJob,
   draftId: string,
   groups: DraftMatch[],
   proposals: { id: string; kind: 'ACCOUNT' | 'CATEGORY' }[],
   now: number,
+  unresolved: Set<string>,
 ): void {
+  const selections = new Map(
+    all<SavedSelection>(
+      `SELECT role, targetKind, targetId, selectionReason FROM matches
+        WHERE ${scoped} AND draftId = ? AND selectionReason IS NOT NULL AND selectionReason <> 'PROPOSED'`,
+      ...batch(job),
+      draftId,
+    ).map((pick) => [pick.role, pick]),
+  );
+  const retained = new Set<string>();
+  run(`DELETE FROM matches WHERE ${scoped} AND draftId = ?`, ...batch(job), draftId);
   const validReason = (reason: unknown) =>
     typeof reason === 'string' && reason.trim().length > 0 && reason.length <= 500;
   const seen = new Set<string>();
@@ -1227,6 +1340,7 @@ function putMatches(
       throw invalidPage();
     seen.add(role);
     const expected = role === 'TRANSFER_ACCOUNT' ? 'ACCOUNT' : role;
+    const prior = selections.get(role);
     const targetKeys = new Set<string>();
     for (const [index, candidate] of candidates.entries()) {
       if (!candidate || typeof candidate !== 'object') throw invalidPage();
@@ -1253,8 +1367,10 @@ function putMatches(
         if (
           !proposal ||
           (JSON.parse(String(proposal.payload)) as { kind: string }).kind !== expected
-        )
+        ) {
+          if (prior?.targetKind === 'PROPOSAL' && prior.targetId === target.proposalId) continue;
           throw invalidPage();
+        }
         targetKind = 'PROPOSAL';
         targetId = target.proposalId;
         proposalId = target.proposalId;
@@ -1262,19 +1378,33 @@ function putMatches(
         if (
           target.kind !== expected ||
           typeof target.id !== 'string' ||
-          !/^[0-9a-f-]{36}$/i.test(target.id) ||
+          !/^[0-9a-f-]{36}$/i.test(target.id)
+        )
+          throw invalidPage();
+        if (
           (target.kind === 'ACCOUNT'
             ? target.ownerId !== job.uploaderId
             : target.ledgerId !== job.ledgerId) ||
           (target.kind === 'TRANSACTION' && target.visibleTo !== job.uploaderId)
-        )
+        ) {
+          // 只有已選目標失效時可繼續發布，且不寫入失效目標。
+          if (prior?.targetKind === target.kind && prior.targetId === target.id) continue;
           throw invalidPage();
+        }
         targetKind = target.kind;
         targetId = target.id;
       }
       const key = targetKind + ':' + targetId;
       if (targetKeys.has(key)) throw invalidPage();
       targetKeys.add(key);
+      const selectionReason = prior
+        ? prior.targetKind === targetKind && prior.targetId === targetId
+          ? prior.selectionReason
+          : null
+        : !unresolved.has(role) && index === selection?.candidateIndex
+          ? selection.reason
+          : null;
+      if (prior && selectionReason !== null) retained.add(role);
       run(
         'INSERT INTO matches VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         ...batch(job),
@@ -1284,10 +1414,11 @@ function putMatches(
         targetId,
         proposalId,
         reason,
-        index === selection?.candidateIndex ? selection.reason : null,
+        selectionReason,
       );
     }
   }
+  for (const role of selections.keys()) if (!retained.has(role)) unresolved.add(role);
 }
 
 function putDraft(
@@ -1310,6 +1441,7 @@ function putDraft(
   const id = draftId ?? randomUUID();
   let correction: DraftValues = {};
   let recognitionChanged = false;
+  let unresolvedMatchRoles: string[] | undefined;
   if (draftId !== undefined) {
     if (typeof draftId !== 'string' || !Array.isArray(rowOrdinals)) throw invalidPage();
     const prior = getDraft(job, draftId, now);
@@ -1320,6 +1452,7 @@ function putDraft(
     )
       throw invalidPage();
     correction = stored.correction;
+    unresolvedMatchRoles = stored.unresolvedMatchRoles;
     recognitionChanged =
       stored.recognitionChanged ||
       (Object.keys(correction).length > 0 &&
@@ -1329,16 +1462,16 @@ function putDraft(
             stored.recognized[field as keyof DraftValues],
         ));
   }
-  writeDraft(
-    job,
-    id,
-    { recognized, correction, reportedIssues: issueCodes, recognitionChanged },
-    rowOrdinals,
-    now,
-    draftId !== undefined,
-  );
+  const draft: StoredDraft = {
+    recognized,
+    correction,
+    reportedIssues: issueCodes,
+    recognitionChanged,
+    unresolvedMatchRoles,
+  };
+  writeDraft(job, id, draft, rowOrdinals, now, draftId !== undefined);
   if (matches || candidateGroups) {
-    run(`DELETE FROM matches WHERE ${scoped} AND draftId = ?`, ...batch(job), id);
+    const unresolved = new Set(unresolvedMatchRoles);
     putMatches(
       job,
       id,
@@ -1352,7 +1485,12 @@ function putDraft(
       ],
       proposals,
       now,
+      unresolved,
     );
+    if (unresolved.size !== (unresolvedMatchRoles?.length ?? 0)) {
+      draft.unresolvedMatchRoles = [...unresolved];
+      writeDraft(job, id, draft, rowOrdinals, now, true);
+    }
   }
 }
 
@@ -1466,12 +1604,18 @@ function handle(request: WorkerRequest): unknown {
   if (disabled) throw unavailable();
   const { now } = request;
   if (request.operation === 'initialize') {
+    checkpoint();
+    if (!get("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'batches'"))
+      transaction(() => db.exec(schema));
+    schemaReady = true;
     clean(now, true);
+    reconcileMissingFiles(now);
     return null;
   }
   clean(now);
   switch (request.operation) {
     case 'sweep':
+      reconcileMissingFiles(now);
       return null;
     case 'queued':
       return all(
@@ -1499,6 +1643,7 @@ function handle(request: WorkerRequest): unknown {
     case 'reserveUpload':
       return transaction(() => {
         getBatch(request.scope, now);
+        if (uploadReservation > documentLimit) throw capacityExceeded();
         reserveCapacity(request.scope, uploadReservation);
         run(
           'INSERT INTO incoming (ledgerId, uploaderId, batchId, fileId, receivedAt) VALUES (?, ?, ?, ?, ?)',
@@ -1520,6 +1665,7 @@ function handle(request: WorkerRequest): unknown {
           )
         )
           throw needed();
+        if (uploadReservation + decodeReservation > documentLimit) throw capacityExceeded();
         reserveCapacity(request.scope, decodeReservation);
         run(
           'UPDATE incoming SET decodeBytes = ? WHERE fileId = ?',
@@ -1532,7 +1678,7 @@ function handle(request: WorkerRequest): unknown {
       return transaction(() => {
         run('DELETE FROM incoming WHERE fileId = ?', request.fileId);
         return null;
-      });
+      }, true);
     case 'checkUpload': {
       const prior = replay(request.scope, request.key, request.digest, now);
       if (prior) return prior;
@@ -1557,7 +1703,7 @@ function handle(request: WorkerRequest): unknown {
           .run(...document(job), job.contentVersion, job.executionId);
         if (changed.changes) increment(job, now);
         return null;
-      });
+      }, true);
     case 'correct':
       return transaction(() => {
         const { job, draftId, correction } = request;
@@ -1624,13 +1770,6 @@ function handle(request: WorkerRequest): unknown {
     case 'collection':
       return collection(request);
     case 'claim':
-      getBatch(request.scope, now);
-      getDocument(request.scope);
-      {
-        const file = getFile(request.scope);
-        if (file && !hasFile(objectPath('files', file.fileId)))
-          requireReplacement(request.scope, now);
-      }
       return transaction(() => {
         const entry = getBatch(request.scope, now);
         const current = getDocument(request.scope);
@@ -1668,7 +1807,7 @@ function handle(request: WorkerRequest): unknown {
         );
         increment(request.job, now);
         return null;
-      });
+      }, true);
     case 'verify':
       verifyJob(request.job, now);
       return null;
@@ -1676,10 +1815,16 @@ function handle(request: WorkerRequest): unknown {
       const current = verifyJob(request.job, now);
       const file = getFile(request.job)!;
       const path = requireFile(request.job, current, now);
-      if (lstatSync(path).size !== file.bytes) requireReplacement(request.job, now);
-      const bytes = readFileSync(path);
-      if (!matchesFile(file, bytes)) requireReplacement(request.job, now);
-      return bytes;
+      try {
+        if (lstatSync(path).size !== file.bytes) throw new MissingOriginal(request.job, current);
+        const bytes = readFileSync(path);
+        if (!matchesFile(file, bytes)) throw new MissingOriginal(request.job, current);
+        return bytes;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+          throw new MissingOriginal(request.job, current);
+        throw error;
+      }
     }
     case 'publish':
       putPage(request.job, request.page, now);
@@ -1699,7 +1844,15 @@ parentPort?.on('message', ({ id, request }: { id: number; request: WorkerRequest
     const value = handle(request);
     parentPort?.postMessage({ id, value, nextExpiry: nextExpiry() });
   } catch (error) {
-    const safe = error instanceof ImportError ? error : unavailable();
+    let safe = error instanceof ImportError ? error : unavailable();
+    if (error instanceof MissingOriginal) {
+      try {
+        recordMissingOriginal(error, request.now);
+        safe = needed();
+      } catch {
+        disabled = true;
+      }
+    }
     parentPort?.postMessage({
       id,
       disabled,
