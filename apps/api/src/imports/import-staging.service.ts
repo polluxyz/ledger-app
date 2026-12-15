@@ -80,6 +80,10 @@ const expiredFile = () =>
   new AppException(409, 'IMPORT_DOCUMENT_REQUIRED', 'Upload the original document.');
 
 interface IncomingUpload {
+  fileId: string;
+  path: string;
+  scope: BatchScope;
+  created: boolean;
   expiresAt: number;
   stop: AbortController;
   settled: Promise<unknown>;
@@ -193,7 +197,6 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     for (const [fileId, upload] of this.incoming) {
       if (upload.expiresAt <= this.options.clock()) {
         upload.stop.abort();
-        await upload.settled.catch(() => undefined);
         await this.discard(fileId);
       }
     }
@@ -449,19 +452,27 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
       },
     });
     const stop = new AbortController();
-    const settled = pipeline(
-      stream,
-      measure,
-      createWriteStream(path, { flags: 'wx', mode: 0o600 }),
-      { signal: stop.signal },
-    );
-    this.incoming.set(fileId, { stop, settled, expiresAt: receivedAt + DAY });
+    const destination = createWriteStream(path, { flags: 'wx', mode: 0o600 });
+    const incoming: IncomingUpload = {
+      fileId,
+      path,
+      scope: { ...scope },
+      created: false,
+      stop,
+      settled: pipeline(stream, measure, destination, { signal: stop.signal }),
+      expiresAt: receivedAt + DAY,
+    };
+    // 只有成功建立的工作檔可清除。若遇到同名檔，仍須釋放容量預留。
+    destination.once('open', () => {
+      incoming.created = true;
+    });
+    this.incoming.set(fileId, incoming);
     this.schedule();
     try {
-      await settled;
+      await incoming.settled;
       return { fileId, bytes, digest: hash.digest('hex'), receivedAt };
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') await this.discard(fileId);
+      await this.discard(fileId);
       if (stop.signal.aborted) throw expiredFile();
       if (error instanceof AppException) throw error;
       throw unavailable();
@@ -469,25 +480,31 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   }
 
   async discard(fileId: string): Promise<void> {
+    const incoming = this.incoming.get(fileId);
+    if (!incoming) return;
+    await incoming.settled.catch(() => undefined);
     try {
-      await rm(this.workPath(fileId), { force: true });
+      if (incoming.created) await rm(incoming.path, { force: true });
     } catch {
       this.failed = true;
       throw unavailable();
     }
-    await this.send({ operation: 'releaseUpload', fileId });
-    this.incoming.delete(fileId);
+    await this.send({ operation: 'releaseUpload', fileId: incoming.fileId });
+    this.incoming.delete(incoming.fileId);
     this.schedule();
   }
 
   private async validate(
     file: ReceivedFile,
     sourceType: SourceType,
-    signal: AbortSignal,
+    incoming: IncomingUpload,
   ): Promise<string[]> {
+    const {
+      path,
+      stop: { signal },
+    } = incoming;
     let bytes: Buffer;
     try {
-      const path = this.workPath(file.fileId);
       const info = await lstat(path);
       if (!info.isFile() || info.nlink !== 1 || info.size !== file.bytes) throw unavailable();
       bytes = await readFile(path, { signal });
@@ -562,13 +579,21 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
       digest,
     });
     if (prior) return prior.value;
-    if (sourceType === 'PDF' || sourceType === 'IMAGE') {
-      await this.authorized(scope, { operation: 'reserveDecode', scope, fileId: file.fileId });
-    }
+    // 上傳物件只提供查詢識別碼。讀檔前核對接收時登記的範圍。
     const incoming = this.incoming.get(file.fileId);
-    if (!incoming || incoming.expiresAt <= this.options.clock() || incoming.stop.signal.aborted)
+    if (
+      !incoming ||
+      incoming.scope.ledgerId !== scope.ledgerId ||
+      incoming.scope.uploaderId !== scope.uploaderId ||
+      incoming.scope.batchId !== scope.batchId
+    )
       throw expiredFile();
-    const validation = this.validate(file, sourceType, incoming.stop.signal);
+    if (sourceType === 'PDF' || sourceType === 'IMAGE') {
+      await this.authorized(scope, { operation: 'reserveDecode', scope, fileId: incoming.fileId });
+    }
+    if (incoming.expiresAt <= this.options.clock() || incoming.stop.signal.aborted)
+      throw expiredFile();
+    const validation = this.validate(file, sourceType, incoming);
     incoming.settled = validation;
     const pageDigests = await validation;
     const mutation: Mutation = {
@@ -577,7 +602,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
       version,
       document,
       upload: {
-        fileId: file.fileId,
+        fileId: incoming.fileId,
         bytes: file.bytes,
         receivedAt: file.receivedAt,
         sourceType,

@@ -1195,6 +1195,7 @@ describe('離線匯入批次', () => {
     const firstUpload = await upload(id, 1, bankFile, first, undefined, key).expect(201);
     await upload(id, 1, bankFile, first, undefined, key).expect(201, firstUpload.body);
     await upload(id, 1, cardFile, first, undefined, key).expect(409);
+    expect(await readdir(join(root, 'work'))).toEqual([]);
     const docId = payload(firstUpload).documentId;
     const doc = path + '/documents/' + docId;
     const retryKey = headers(2, 1);
@@ -1239,6 +1240,7 @@ describe('離線匯入批次', () => {
     await http().delete(doc).set(authorization()).set(cancel).expect(204);
     await http().delete(doc).set(authorization()).set(cancel).expect(204);
     expect(await readdir(join(root, 'files'))).toEqual([]);
+    expect(await readdir(join(root, 'work'))).toEqual([]);
     const empty = await create();
     const emptyPath = base + '/' + empty.id;
     const remove = headers(1);
@@ -1246,6 +1248,39 @@ describe('離線匯入批次', () => {
     await http().delete(emptyPath).set(authorization()).set(remove).expect(204);
     now += day;
     await http().delete(emptyPath).set(authorization()).set(remove).expect(404);
+  });
+
+  it('只讀取服務登記的工作檔，且清除操作略過未登記的檔案', async () => {
+    const { id } = await create();
+    const service = app!.get(ImportStagingService);
+    const scope = { ledgerId: ledger, uploaderId: first, batchId: id };
+    const work = join(root, 'work');
+    const file = await service.receive(scope, Readable.from([Buffer.from('{}')]));
+    const unregisteredId = randomUUID();
+    const unregistered = join(work, unregisteredId);
+    await writeFile(unregistered, '[]');
+
+    // 只允許用識別碼查詢登記一次，後續處理必須沿用登記的檔案。
+    const fileId = jest.fn().mockReturnValueOnce(file.fileId).mockReturnValue(unregisteredId);
+    const uploaded = await service.upload(
+      scope,
+      1,
+      'JSON',
+      {
+        ...file,
+        get fileId() {
+          return fileId() as string;
+        },
+      },
+      randomUUID(),
+    );
+    expect(uploaded).toHaveProperty('documentId');
+    expect(fileId).toHaveBeenCalledTimes(1);
+
+    await service.discard(file.fileId);
+    await service.discard(unregisteredId);
+    expect(await readdir(work)).toEqual([unregisteredId]);
+    expect(await readFile(unregistered, 'utf8')).toBe('[]');
   });
 
   it('拒絕錯誤標頭、未知欄位、錯誤格式與超量串流，且清除工作檔', async () => {
