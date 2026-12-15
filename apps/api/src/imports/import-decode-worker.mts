@@ -1,4 +1,5 @@
 /** 離線解碼入口。只處理標準輸入，逐頁寫入新 PNG。 */
+import { createHash } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
@@ -55,7 +56,8 @@ async function readInput(): Promise<Buffer> {
   return Buffer.concat(chunks, size);
 }
 
-type SavePage = (index: number, png: Buffer) => Promise<void>;
+type SavePage = (index: number, png: Buffer, textProof?: string) => Promise<void>;
+const includePageProof = process.argv.includes('--page-proof');
 type CanvasSurface = { canvas: Canvas; context: SKRSContext2D };
 
 type PdfJs = typeof import('pdfjs-dist');
@@ -441,7 +443,17 @@ async function decodePdf(input: Buffer, save: SavePage): Promise<number> {
         ];
         surface.context.setTransform(a, b, c, d, e, f);
         for (const border of borders) paintLinkBorder(surface.context, border);
-        await save(index, surface.canvas.toBuffer('image/png'));
+        // 補件比對同時涵蓋像素及 PDF 可擷取的文字。只有摘要可以離開解碼程序。
+        const textProof = includePageProof
+          ? JSON.stringify(
+              (await page.getTextContent()).items.flatMap((item) => {
+                if (!('str' in item)) return [];
+                const { str, transform, width, height, dir, hasEOL } = item;
+                return [{ str, transform, width, height, dir, hasEOL }];
+              }),
+            )
+          : undefined;
+        await save(index, surface.canvas.toBuffer('image/png'), textProof);
       } finally {
         factory.destroy(surface);
         page.cleanup();
@@ -484,10 +496,18 @@ async function decodeImage(input: Buffer, save: SavePage): Promise<number> {
 async function run(): Promise<void> {
   const input = await readInput();
   let written = 0;
-  const save: SavePage = async (index, png) => {
+  const pageDigests: string[] = [];
+  const save: SavePage = async (index, png, textProof) => {
     written += png.length;
     if (written > MAX_OUTPUT) throw new Error('輸出超限');
     await writeFile(join(process.cwd(), `${index}.png`), png, { flag: 'wx', mode: 0o600 });
+    if (includePageProof) {
+      pageDigests[index] = createHash('sha256')
+        .update(png)
+        .update('\0')
+        .update(textProof ?? '')
+        .digest('hex');
+    }
   };
 
   let pageCount: number;
@@ -516,7 +536,13 @@ async function run(): Promise<void> {
   } else {
     throw new Error('格式不符');
   }
-  process.stdout.write(JSON.stringify({ pageCount, peakRssKiB: process.resourceUsage().maxRSS }));
+  process.stdout.write(
+    JSON.stringify({
+      pageCount,
+      peakRssKiB: process.resourceUsage().maxRSS,
+      ...(includePageProof ? { pageDigests } : {}),
+    }),
+  );
 }
 
 // 錯誤細節及原始檔內容不離開解碼器。
