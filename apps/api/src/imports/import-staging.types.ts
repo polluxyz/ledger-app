@@ -13,6 +13,7 @@ export interface DocumentScope extends BatchScope {
 }
 
 export interface ImportJob extends DocumentScope {
+  generation: string;
   executionId: string;
   contentVersion: number;
   pageCount: number;
@@ -111,8 +112,11 @@ export type Mutation =
   | { action: 'retry' | 'cancel'; scope: DocumentScope; version: number; documentVersion: number };
 
 export type Operation =
+  | { operation: 'initialize' | 'sweep' | 'next' | 'queued' }
+  | { operation: 'skip'; scope: DocumentScope }
   | { operation: 'mutate'; mutation: Mutation; key: string; digest: string }
   | { operation: 'reserveUpload'; scope: BatchScope; fileId: string }
+  | { operation: 'reserveDecode'; scope: BatchScope; fileId: string }
   | { operation: 'releaseUpload'; fileId: string }
   | {
       operation: 'checkUpload';
@@ -126,7 +130,7 @@ export type Operation =
   | { operation: 'batch'; scope: BatchScope }
   | { operation: 'collection'; scope: BatchScope; collection: Collection; query: PageQuery }
   | { operation: 'claim'; scope: DocumentScope }
-  | { operation: 'read' | 'pause'; job: ImportJob }
+  | { operation: 'read' | 'pause' | 'verify'; job: ImportJob }
   | { operation: 'invalidate'; job: ImportJob }
   | { operation: 'correct'; job: ImportJob; draftId: string; correction: DraftValues }
   | {
@@ -137,5 +141,17 @@ export type Operation =
   | { operation: 'publish'; job: ImportJob; page: ImportPage };
 
 export type WorkerRequest = Operation & { now: number };
+export interface StagingCapacity {
+  batch: number;
+  uploader: number;
+  total: number;
+}
+
+export interface StagingWorkerOptions {
+  root: string;
+  generation: string;
+  capacity?: StagingCapacity;
+}
+
 export const DAY = 86_400_000;
 export const MAX_IMPORT_BYTES = 16 * 1024 * 1024;

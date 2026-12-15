@@ -1,8 +1,10 @@
 ﻿/** 以本機 HTTP、虛構資料與獨立暫存驗證離線介面。 */
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { PassThrough } from 'node:stream';
 import type { Server } from 'node:http';
 import {
   type ExecutionContext,
@@ -22,7 +24,14 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ImportStagingTestModule } from './import-staging-test.module';
 import { ImportStagingService } from './import-staging.service';
 import { makePdf } from './import-test-pdf.fixture-spec';
-import type { DraftInput, DraftMatch, SourcePosition, SourceType } from './import-staging.types';
+import {
+  MAX_IMPORT_BYTES,
+  type DraftInput,
+  type DraftMatch,
+  type SourcePosition,
+  type SourceType,
+  type StagingCapacity,
+} from './import-staging.types';
 import {
   historicalCardAnswer,
   shortAnswers,
@@ -79,24 +88,34 @@ describe('離線匯入批次', () => {
   let members: Map<string, string>;
   const http = () => request(app!.getHttpServer() as Server);
   const authorization = (user = first) => ({ Authorization: 'Bearer ' + user });
+  const stopApp = async (): Promise<void> => {
+    await app?.close();
+    app = undefined;
+  };
 
-  async function start(): Promise<void> {
+  async function start(generation = 't04-original', capacity?: StagingCapacity): Promise<void> {
     const module = await Test.createTestingModule({
       imports: [
-        ImportStagingTestModule.register(root, () => now, {
-          ledgerMember: {
-            findUnique: ({
-              where,
-            }: {
-              where: { ledgerId_userId: { userId: string; ledgerId: string } };
-            }) => {
-              const { userId, ledgerId } = where.ledgerId_userId;
-              const role = members.get(ledgerId + userId);
-              return role ? { role } : null;
+        ImportStagingTestModule.register(
+          root,
+          () => now,
+          {
+            ledgerMember: {
+              findUnique: ({
+                where,
+              }: {
+                where: { ledgerId_userId: { userId: string; ledgerId: string } };
+              }) => {
+                const { userId, ledgerId } = where.ledgerId_userId;
+                const role = members.get(ledgerId + userId);
+                return role ? { role } : null;
+              },
             },
+            ledger: { findUnique: () => ({ archivedAt: archived ? new Date(now) : null }) },
           },
-          ledger: { findUnique: () => ({ archivedAt: archived ? new Date(now) : null }) },
-        }),
+          generation,
+          capacity,
+        ),
       ],
     })
       .overrideGuard(JwtAuthGuard)
@@ -134,8 +153,7 @@ describe('離線匯入批次', () => {
   });
 
   afterEach(async () => {
-    await app?.close();
-    app = undefined;
+    await stopApp();
     await rm(root, { recursive: true, force: true });
   });
 
@@ -184,6 +202,439 @@ describe('離線匯入批次', () => {
       ? form.attach('file', content, 'synthetic.pdf')
       : form.attach('file', content);
   }
+
+  it('重啟先清除孤立檔及到期原檔，並釋放全區處理名額', async () => {
+    const { id } = await create();
+    const added = await upload(id, 1).expect(201);
+    const { id: secondBatch } = await create(base, second);
+    const next = await upload(secondBatch, 1, bankFile, second).expect(201);
+    const scope = {
+      ledgerId: ledger,
+      uploaderId: first,
+      batchId: id,
+      documentId: payload(added).documentId,
+    };
+    const otherScope = {
+      ledgerId: ledger,
+      uploaderId: second,
+      batchId: secondBatch,
+      documentId: payload(next).documentId,
+    };
+    const service = app!.get(ImportStagingService);
+    const jobs = await Promise.allSettled([service.claim(scope), service.claim(otherScope)]);
+    expect(jobs.filter((job) => job.status === 'fulfilled')).toHaveLength(1);
+    await app!.close();
+    app = undefined;
+    await writeFile(join(root, 'work', randomUUID()), 'SYNTHETIC_ORPHAN_T04');
+    now += day;
+    await start();
+    expect(await readdir(join(root, 'files'))).toEqual([]);
+    expect(await readdir(join(root, 'work'))).toEqual([]);
+  });
+
+  it.each([10, 31])('模擬第 %i 天還原，拒用且不改寫舊世代', async (restoreDay) => {
+    const { id } = await create();
+    const added = await upload(id, 1).expect(201);
+    const service = app!.get(ImportStagingService);
+    const job = await service.claim({
+      ledgerId: ledger,
+      uploaderId: first,
+      batchId: id,
+      documentId: payload(added).documentId,
+    });
+    const marker = Buffer.from('SYNTHETIC_RESTORE_T04');
+    await service.publishPage(job, {
+      page: 1,
+      rows: [
+        {
+          ordinal: 1,
+          reference: marker.toString(),
+          disposition: 'keep',
+          positions: [{ page: 1, row: 1 }],
+        },
+      ],
+    });
+    const formalFixture = Buffer.from(
+      JSON.stringify({ amountMinor: '50', source: 'confirmed', undo: false }),
+    );
+    const restoredFixture = JSON.parse(formalFixture.toString()) as object;
+    await app!.close();
+    app = undefined;
+    const before = await readFile(join(root, 'staging.sqlite'));
+    expect(before.includes(marker)).toBe(true);
+    now += restoreDay * day;
+    await expect(start('t04-restored')).rejects.toMatchObject({
+      errorCode: 'IMPORT_STORAGE_UNAVAILABLE',
+    });
+    expect(await readFile(join(root, 'staging.sqlite'))).toEqual(before);
+    await app!.close();
+    app = undefined;
+    const oldRoot = root;
+    const freshRoot = await mkdtemp(join(tmpdir(), 'ledger-t04-restore-'));
+    try {
+      root = freshRoot;
+      await start('t04-restored');
+      await http()
+        .get(base + '/' + id)
+        .set(authorization())
+        .expect(404);
+      await expect(
+        app!.get(ImportStagingService).publishPage(job, { page: 2, rows: [] }),
+      ).rejects.toMatchObject({ errorCode: 'NOT_FOUND' });
+      expect(await readdir(join(root, 'work'))).toEqual([]);
+      expect(await readdir(join(root, 'files'))).toEqual([]);
+      for (const entry of await readdir(root, { withFileTypes: true })) {
+        if (entry.isFile())
+          expect((await readFile(join(root, entry.name))).includes(marker)).toBe(false);
+      }
+      expect(formalFixture.includes(marker)).toBe(false);
+      expect(restoredFixture).toEqual({ amountMinor: '50', source: 'confirmed', undo: false });
+    } finally {
+      await stopApp();
+      root = oldRoot;
+      await rm(freshRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('只執行全區最早的文件，失權時丟棄晚到結果', async () => {
+    const { id } = await create();
+    const firstFile = await upload(id, 1).expect(201);
+    now += 1;
+    const { id: secondBatch } = await create(other, second);
+    const secondFile = await upload(
+      secondBatch,
+      1,
+      bankFile,
+      second,
+      undefined,
+      headers(1),
+      other,
+    ).expect(201);
+    const service = app!.get(ImportStagingService);
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    let resume!: () => void;
+    const resumed = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const firstRun = service.processNext(async function* ({ job, signal }) {
+      expect(job.documentId).toBe(payload(firstFile).documentId);
+      markStarted();
+      await resumed;
+      expect(signal.aborted).toBe(true);
+      yield {
+        page: 1,
+        rows: [
+          {
+            ordinal: 1,
+            reference: 'SYNTHETIC_LATE_T04',
+            disposition: 'keep',
+            positions: [{ page: 1, row: 1 }],
+          },
+        ],
+      };
+    });
+    const processor = function* () {
+      yield { page: 1, rows: [] };
+      yield { page: 2, rows: [] };
+    };
+    await started;
+    try {
+      expect(await service.processNext(processor)).toBe(false);
+      members.delete(ledger + first);
+      await service.sweep();
+    } finally {
+      resume();
+    }
+    expect(await firstRun).toBe(true);
+    expect(
+      await service.processNext(function* ({ job }) {
+        expect(job.documentId).toBe(payload(secondFile).documentId);
+        yield* processor();
+      }),
+    ).toBe(true);
+    expect(await service.processNext(processor)).toBe(false);
+    members.set(ledger + first, 'EDITOR');
+    const rows = await http()
+      .get(base + '/' + id + '/source-rows')
+      .set(authorization())
+      .expect(200);
+    expect(payload(rows).total).toBe(0);
+    expect(await readdir(join(root, 'files'))).toHaveLength(1);
+  });
+
+  it('混合文件重啟保留成功、失敗及已接續頁次，重送不增加文件', async () => {
+    const { id } = await create();
+    const keys = [headers(1), headers(2), headers(3)];
+    const docs = [];
+    for (const [index, key] of keys.entries()) {
+      now += 1;
+      docs.push(await upload(id, index + 1, bankFile, first, undefined, key).expect(201));
+    }
+    const [complete, damaged, interrupted] = docs.map((doc) => ({
+      ledgerId: ledger,
+      uploaderId: first,
+      batchId: id,
+      documentId: payload(doc).documentId,
+    }));
+    const service = app!.get(ImportStagingService);
+    const completedJob = await service.claim(complete!);
+    await service.publishPage(completedJob, { page: 1, rows: [] });
+    await service.publishPage(completedJob, { page: 2, rows: [] });
+    await service.fail(await service.claim(damaged!), 'IMPORT_DECODE_FAILED');
+    const oldJob = await service.claim(interrupted!);
+    await service.publishPage(oldJob, { page: 1, rows: [] });
+    await stopApp();
+    await start();
+    for (const [index, key] of keys.entries()) {
+      await upload(id, index + 1, bankFile, first, undefined, key).expect(201, docs[index]!.body);
+    }
+    const path = base + '/' + id + '/documents';
+    const list = await http().get(path).set(authorization()).expect(200);
+    expect(payload(list).items).toMatchObject([
+      { status: 'REVIEW_READY', pagesDone: 2 },
+      { status: 'FAILED', failureCode: 'IMPORT_DECODE_FAILED' },
+      { status: 'QUEUED', pagesDone: 1 },
+    ]);
+    const restarted = app!.get(ImportStagingService);
+    await expect(restarted.publishPage(oldJob, { page: 2, rows: [] })).rejects.toMatchObject({
+      errorCode: 'IMPORT_VERSION_CONFLICT',
+    });
+    expect(
+      await restarted.processNext(function* ({ job }) {
+        expect(job.documentId).toBe(interrupted!.documentId);
+        yield { page: 2, rows: [] };
+      }),
+    ).toBe(true);
+    expect(await readdir(join(root, 'files'))).toHaveLength(1);
+  });
+
+  it('24 小時邊界清除排隊、失敗、暫停和重試原檔', async () => {
+    const service = app!.get(ImportStagingService);
+    const batchIds = [];
+    for (const state of ['queued', 'failed', 'paused', 'retry']) {
+      const { id } = await create();
+      batchIds.push(id);
+      const path = join(root, 'sample-' + state + '.csv');
+      await writeFile(path, 'name,amount\nSYNTHETIC_EXPIRY_T04,50\n');
+      const added = await uploadSynthetic(id, path, 'CSV').expect(201);
+      await rm(path);
+      const scope = {
+        ledgerId: ledger,
+        uploaderId: first,
+        batchId: id,
+        documentId: payload(added).documentId,
+      };
+      if (state !== 'queued') {
+        const job = await service.claim(scope);
+        if (state === 'failed') await service.fail(job, 'IMPORT_DECODE_FAILED');
+        else await service.pause(job);
+      }
+      if (state === 'retry')
+        await service.mutate(
+          { action: 'retry', scope, version: 4, documentVersion: 1 },
+          randomUUID(),
+        );
+    }
+    now += day - 1;
+    await service.sweep();
+    expect(await readdir(join(root, 'files'))).toHaveLength(4);
+    now += 1;
+    await service.sweep();
+    for (const id of batchIds) {
+      const list = await http()
+        .get(base + '/' + id + '/documents')
+        .set(authorization())
+        .expect(200);
+      expect(payload(list).items).toMatchObject([
+        { status: 'PAUSED', failureCode: 'IMPORT_DOCUMENT_REQUIRED' },
+      ]);
+    }
+    expect(await readdir(join(root, 'files'))).toEqual([]);
+    expect(await readdir(join(root, 'work'))).toEqual([]);
+  });
+
+  it('清除排程在期限終止仍開啟的上傳串流', async () => {
+    const { id } = await create();
+    const service = app!.get(ImportStagingService);
+    const stream = new PassThrough();
+    const flowing = once(stream, 'resume');
+    const reading = service.receive({ ledgerId: ledger, uploaderId: first, batchId: id }, stream);
+    const expired = expect(reading).rejects.toMatchObject({
+      errorCode: 'IMPORT_DOCUMENT_REQUIRED',
+    });
+    stream.write('SYNTHETIC_OPEN_UPLOAD_T04');
+    await flowing;
+    now += day - 1;
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'performance'] });
+    const sweep = jest.spyOn(service, 'sweep');
+    try {
+      await service.sweep();
+      now += 1;
+      await jest.advanceTimersByTimeAsync(1);
+      const scheduled = sweep.mock.results[1];
+      expect(scheduled?.type).toBe('return');
+      await scheduled?.value;
+      await expired;
+      expect(stream.destroyed).toBe(true);
+      expect(await readdir(join(root, 'work'))).toEqual([]);
+    } finally {
+      stream.destroy();
+      sweep.mockRestore();
+      jest.useRealTimers();
+      await reading.catch(() => undefined);
+    }
+  });
+
+  it('無法清空日誌時關閉入口，釋放讀取後重啟才恢復', async () => {
+    const { id } = await create();
+    await upload(id, 1).expect(201);
+    const blocker = new (process.getBuiltinModule('node:sqlite').DatabaseSync)(
+      join(root, 'staging.sqlite'),
+    );
+    blocker.exec('BEGIN');
+    blocker.prepare('SELECT * FROM files').all();
+    try {
+      now += day;
+      await expect(app!.get(ImportStagingService).sweep()).rejects.toMatchObject({
+        errorCode: 'IMPORT_STORAGE_UNAVAILABLE',
+      });
+      await http()
+        .get(base + '/' + id)
+        .set(authorization())
+        .expect(503);
+    } finally {
+      blocker.close();
+    }
+    await app!.close();
+    app = undefined;
+    await start();
+    expect(await readdir(join(root, 'files'))).toEqual([]);
+    expect((await stat(join(root, 'staging.sqlite-wal'))).size).toBe(0);
+    await http()
+      .get(base + '/' + id)
+      .set(authorization())
+      .expect(200);
+  });
+
+  it.each([-1, 0, 1])('在解碼預留上限差 %i 位元組時拒收或發布', async (delta) => {
+    await app!.close();
+    app = undefined;
+    const limit = MAX_IMPORT_BYTES + 64 * 1024 * 1024;
+    await start('t04-original', {
+      batch: limit + delta,
+      uploader: 512 * 1024 * 1024,
+      total: 1024 * 1024 * 1024,
+    });
+    const { id } = await create();
+    await upload(id, 1).expect(delta < 0 ? 413 : 201);
+    expect(await readdir(join(root, 'files'))).toHaveLength(delta < 0 ? 0 : 1);
+    expect(await readdir(join(root, 'work'))).toEqual([]);
+  });
+
+  it('重啟核對檔案摘要，保留已提交頁次並要求補件', async () => {
+    const { id } = await create();
+    const added = await upload(id, 1).expect(201);
+    const scope = {
+      ledgerId: ledger,
+      uploaderId: first,
+      batchId: id,
+      documentId: payload(added).documentId,
+    };
+    const service = app!.get(ImportStagingService);
+    const job = await service.claim(scope);
+    await service.publishPage(job, { page: 1, rows: [] });
+    await app!.close();
+    app = undefined;
+    const [fileId] = await readdir(join(root, 'files'));
+    const path = join(root, 'files', fileId!);
+    const original = await readFile(path);
+    original[0] = original[0]! ^ 1;
+    await writeFile(path, original);
+    await start();
+    expect(await readdir(join(root, 'files'))).toEqual([]);
+    const after = await http()
+      .get(base + '/' + id + '/documents')
+      .set(authorization())
+      .expect(200);
+    expect(payload(after).items).toMatchObject([
+      { status: 'PAUSED', pagesDone: 1, failureCode: 'IMPORT_DOCUMENT_REQUIRED' },
+    ]);
+    await upload(
+      id,
+      payload(after).version,
+      bankFile,
+      first,
+      scope.documentId,
+      headers(payload(after).version, 1),
+    ).expect(201);
+    const next = await app!.get(ImportStagingService).claim(scope);
+    expect(next.pagesDone).toBe(1);
+  });
+
+  it('量測 2,000 筆虛構資料與單件原檔上限', async () => {
+    const { id } = await create();
+    const marker = 'SYNTHETIC_CAPACITY_T04';
+    const input = Buffer.alloc(MAX_IMPORT_BYTES, 0x20);
+    Buffer.from('name,amount\n' + marker + ',50\n').copy(input);
+    const added = await uploadSynthetic(id, input, 'CSV').expect(201);
+    const scope = {
+      ledgerId: ledger,
+      uploaderId: first,
+      batchId: id,
+      documentId: payload(added).documentId,
+    };
+    const service = app!.get(ImportStagingService);
+    const job = await service.claim(scope);
+    const rows = Array.from({ length: 2001 }, (_, index) => ({
+      ordinal: index + 1,
+      reference: marker + index,
+      disposition: 'keep',
+      positions: [{ sheet: 'synthetic', row: index + 1 }],
+    }));
+    await expect(service.publishPage(job, { page: 1, rows })).rejects.toMatchObject({
+      errorCode: 'IMPORT_CAPACITY',
+    });
+    const directorySize = async (path: string): Promise<number> => {
+      let total = 0;
+      for (const entry of await readdir(path, { withFileTypes: true })) {
+        const name = join(path, entry.name);
+        total += entry.isDirectory() ? await directorySize(name) : (await stat(name)).size;
+      }
+      return total;
+    };
+    const before = await directorySize(root);
+    await service.publishPage(job, { page: 1, rows: rows.slice(0, 2000) });
+    const after = await directorySize(root);
+    expect(before).toBeGreaterThanOrEqual(MAX_IMPORT_BYTES);
+    expect(after).toBeLessThan(before);
+    const list = await http()
+      .get(base + '/' + id + '/source-rows?page=20&limit=100')
+      .set(authorization())
+      .expect(200);
+    expect(payload(list).total).toBe(2000);
+    expect(payload(list).items.at(-1)).toMatchObject({ reference: marker + '1999' });
+    const batchPath = base + '/' + id;
+    const snapshot = await http().get(batchPath).set(authorization()).expect(200);
+    await http()
+      .delete(batchPath)
+      .set(authorization())
+      .set(headers(payload(snapshot).version))
+      .expect(204);
+    for (const name of (await readdir(root)).filter((entry) =>
+      entry.startsWith('staging.sqlite'),
+    )) {
+      expect((await readFile(join(root, name))).includes(Buffer.from(marker))).toBe(false);
+    }
+    console.info('T04 容量樣本', {
+      rows: 2000,
+      bytesBeforePublish: before,
+      bytesAfterPublish: after,
+      testProcessPeakRssKiB: process.resourceUsage().maxRSS,
+    });
+  });
 
   it('驗證驗權、複合範圍、同鍵重送與併行版本', async () => {
     await http().get(base).expect(401);
@@ -347,13 +798,13 @@ describe('離線匯入批次', () => {
     await http()
       .post(doc + '/retries')
       .set(authorization())
-      .set(headers(3, 1))
+      .set(headers(4, 1))
       .send({})
       .expect(409)
       .expect((response) => expect(payload(response).errorCode).toBe('IMPORT_DOCUMENT_REQUIRED'));
-    const replacement = await upload(id, 3, bankFile, first, docId, headers(3, 1)).expect(201);
+    const replacement = await upload(id, 4, bankFile, first, docId, headers(4, 1)).expect(201);
     expect(payload(replacement).contentVersion).toBe(2);
-    const cancel = headers(4, 2);
+    const cancel = headers(5, 2);
     await http().delete(doc).set(authorization()).set(cancel).expect(204);
     await http().delete(doc).set(authorization()).set(cancel).expect(204);
     expect(await readdir(join(root, 'files'))).toEqual([]);
@@ -486,7 +937,7 @@ describe('離線匯入批次', () => {
       errorCode: 'IMPORT_DOCUMENT_REQUIRED',
     });
     expect(await readdir(join(root, 'files'))).toEqual([]);
-    await upload(id, 3, bankFile, first, scope.documentId, headers(3, 1)).expect(201);
+    await upload(id, 4, bankFile, first, scope.documentId, headers(4, 1)).expect(201);
     const again = await service.claim(scope);
     const createdAt = now;
     await expect(
@@ -570,25 +1021,15 @@ describe('離線匯入批次', () => {
         ],
       }),
     ]);
-    now += 1;
-    for (const path of [draftList, proposalList, jobPath + '/source-rows']) {
-      await http()
-        .get(path)
-        .set(authorization())
-        .expect(200)
-        .expect((response) => expect(payload(response).items).toEqual([]));
-    }
     const marker = Buffer.from('測試分類');
     expect(
       (await readFile(join(root, 'staging.sqlite'))).includes(marker) ||
         (await readFile(join(root, 'staging.sqlite-wal'))).includes(marker),
     ).toBe(true);
-    const snapshot = await http().get(jobPath).set(authorization()).expect(200);
-    await http()
-      .delete(jobPath)
-      .set(authorization())
-      .set(headers(payload(snapshot).version))
-      .expect(204);
+    now += 1;
+    for (const path of [draftList, proposalList, jobPath + '/source-rows']) {
+      await http().get(path).set(authorization()).expect(404);
+    }
     for (const name of await readdir(root)) {
       if (name.startsWith('staging.sqlite')) {
         expect((await readFile(join(root, name))).includes(marker)).toBe(false);
@@ -662,7 +1103,7 @@ describe('離線匯入批次', () => {
     await http()
       .post(target + '/documents')
       .set(authorization())
-      .set(headers(4, 1))
+      .set(headers(5, 1))
       .field('sourceType', 'CSV')
       .field('documentId', documentId)
       .attach('file', join(__dirname, 'fixtures/files/bank-export.csv'))
@@ -671,9 +1112,9 @@ describe('離線匯入批次', () => {
       .get(target + '/documents')
       .set(authorization())
       .expect(200);
-    expect(payload(prior).version).toBe(4);
+    expect(payload(prior).version).toBe(5);
     expect(payload(prior).items[0]).toMatchObject({ contentVersion: 1, pagesDone: 1 });
-    await upload(id, 4, bankFile, first, documentId, headers(4, 1)).expect(201);
+    await upload(id, 5, bankFile, first, documentId, headers(5, 1)).expect(201);
   });
 
   it('偵測降權後作廢舊工作，恢復權限仍需重領', async () => {
@@ -814,11 +1255,10 @@ describe('離線匯入批次', () => {
     }
     now = createdAt + 30 * day;
     for (const collection of ['source-rows', 'drafts']) {
-      const result = await http()
+      await http()
         .get(base + '/' + id + '/' + collection)
         .set(authorization())
-        .expect(200);
-      expect(payload(result).items).toHaveLength(0);
+        .expect(404);
     }
   });
 
@@ -839,13 +1279,13 @@ describe('離線匯入批次', () => {
     now += day;
     const replacement = { id: documentId, version: 1, key: randomUUID() };
     for (const wrong of [makePdf([red, red]), makePdf([red])]) {
-      await uploadSynthetic(id, wrong, 'PDF', 4, replacement).expect(409);
+      await uploadSynthetic(id, wrong, 'PDF', 5, replacement).expect(409);
     }
     expect(await readdir(join(root, 'files'))).toEqual([]);
     expect(await readdir(join(root, 'work'))).toEqual([]);
-    const success = await uploadSynthetic(id, makePdf([blue]), 'PDF', 4, replacement).expect(201);
-    await uploadSynthetic(id, makePdf([blue]), 'PDF', 4, replacement).expect(201, success.body);
-    await uploadSynthetic(id, makePdf([red]), 'PDF', 4, replacement).expect(409);
+    const success = await uploadSynthetic(id, makePdf([blue]), 'PDF', 5, replacement).expect(201);
+    await uploadSynthetic(id, makePdf([blue]), 'PDF', 5, replacement).expect(201, success.body);
+    await uploadSynthetic(id, makePdf([red]), 'PDF', 5, replacement).expect(409);
     const next = await service.claim(scope);
     expect(next).toMatchObject({
       contentVersion: 2,
@@ -1015,7 +1455,7 @@ describe('離線匯入批次', () => {
     const draftId = payload<{ id: string }>(before).items[0]!.id;
     await service.correctDraft(job, draftId, { dateBasis: 'PURCHASE', amountMinor: '55' });
     now += day;
-    await upload(id, 5, bankFile, first, scope.documentId, headers(5, 1)).expect(201);
+    await upload(id, 6, bankFile, first, scope.documentId, headers(6, 1)).expect(201);
     await app!.close();
     app = undefined;
     await start();
@@ -1097,7 +1537,9 @@ describe('離線匯入批次', () => {
           await start();
           service = app!.get(ImportStagingService);
           const oldJob = job;
-          await service.pause(oldJob);
+          await expect(service.pause(oldJob)).rejects.toMatchObject({
+            errorCode: 'IMPORT_VERSION_CONFLICT',
+          });
           job = await service.claim(scope);
           expect(job.pagesDone).toBe(1);
           await expect(service.publishPage(oldJob, { page: 2, rows: [] })).rejects.toMatchObject({

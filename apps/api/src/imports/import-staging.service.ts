@@ -1,7 +1,7 @@
 ﻿/** 驗權後轉送暫存操作。測試模組之外沒有入口。 */
 import { createHash, randomUUID } from 'node:crypto';
 import { createWriteStream, existsSync } from 'node:fs';
-import { readFile, rm } from 'node:fs/promises';
+import { lstat, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Transform, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -12,6 +12,7 @@ import { requireLedgerAccess } from '../ledgers/require-ledger-access';
 import { PrismaService } from '../prisma/prisma.service';
 import { decodeImportFile } from './import-decode';
 import {
+  DAY,
   MAX_IMPORT_BYTES,
   type BatchScope,
   type Collection,
@@ -24,13 +25,19 @@ import {
   type OwnerScope,
   type PageQuery,
   type SourceType,
+  type StagingWorkerOptions,
 } from './import-staging.types';
 
 export const IMPORT_STAGING_OPTIONS = Symbol('import-staging-options');
-export interface StagingOptions {
-  root: string;
+export interface StagingOptions extends StagingWorkerOptions {
   clock: () => number;
 }
+
+export type OfflineProcessor = (input: {
+  job: ImportJob;
+  original: Buffer;
+  signal: AbortSignal;
+}) => AsyncIterable<ImportPage> | Iterable<ImportPage>;
 export interface ReceivedFile {
   fileId: string;
   bytes: number;
@@ -42,11 +49,21 @@ interface WorkerReply {
   id: number;
   value?: unknown;
   error?: { status: number; code: string; message: string };
+  disabled?: boolean;
+  nextExpiry?: number | null;
 }
 
 const unavailable = () =>
   new AppException(503, 'IMPORT_STORAGE_UNAVAILABLE', 'Import storage unavailable.');
 const badFile = () => new AppException(400, 'VALIDATION_FAILED', 'Invalid import document.');
+const expiredFile = () =>
+  new AppException(409, 'IMPORT_DOCUMENT_REQUIRED', 'Upload the original document.');
+
+interface IncomingUpload {
+  expiresAt: number;
+  stop: AbortController;
+  settled: Promise<unknown>;
+}
 
 /** 只在測試模組初始化工作執行緒，關閉時等候資料庫釋放。 */
 @Injectable()
@@ -58,6 +75,13 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     { resolve: (value: unknown) => void; reject: (error: AppException) => void }
   >();
   private failed = false;
+  private closing = false;
+  private ready = false;
+  private timer?: NodeJS.Timeout;
+  private expiry: number | null = null;
+  private processing = false;
+  private active?: { job: ImportJob; stop: AbortController };
+  private readonly incoming = new Map<string, IncomingUpload>();
 
   constructor(
     @Inject(IMPORT_STAGING_OPTIONS) private readonly options: StagingOptions,
@@ -69,34 +93,53 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     const worker = new Worker(
       existsSync(built) ? built : join(__dirname, 'import-staging-worker.mts'),
       {
-        workerData: this.options.root,
+        workerData: {
+          root: this.options.root,
+          generation: this.options.generation,
+          capacity: this.options.capacity,
+        } satisfies StagingWorkerOptions,
         execArgv: [],
       },
     );
     this.worker = worker;
-    worker.on('message', ({ id, error, value }: WorkerReply) => {
+    worker.on('message', ({ id, error, value, disabled, nextExpiry }: WorkerReply) => {
       const pending = this.pending.get(id);
       if (!pending) return;
       this.pending.delete(id);
+      if (disabled) {
+        this.failed = true;
+        clearTimeout(this.timer);
+        this.active?.stop.abort();
+      } else if (nextExpiry !== undefined) {
+        this.expiry = nextExpiry;
+        this.schedule();
+      }
       if (error) pending.reject(new AppException(error.status, error.code, error.message));
       else pending.resolve(value);
     });
     const disconnected = () => {
       this.failed = true;
+      clearTimeout(this.timer);
+      this.active?.stop.abort();
       for (const pending of this.pending.values()) pending.reject(unavailable());
       this.pending.clear();
     };
     worker.on('error', disconnected);
     worker.on('exit', disconnected);
     // 第一個訊息也核對 SQLite 初始化結果，未就緒就停止測試入口。
-    await this.send({
-      operation: 'batches',
-      scope: { ledgerId: '', uploaderId: '' },
-      query: { page: 1, limit: 1 },
-    });
+    await this.send({ operation: 'initialize' });
+    for (const scope of await this.send<DocumentScope[]>({ operation: 'queued' })) {
+      await this.checkQueuedAccess(scope);
+    }
+    this.ready = true;
   }
 
   async onModuleDestroy(): Promise<void> {
+    this.closing = true;
+    clearTimeout(this.timer);
+    this.active?.stop.abort();
+    for (const upload of this.incoming.values()) upload.stop.abort();
+    await Promise.allSettled([...this.incoming.values()].map(({ settled }) => settled));
     if (!this.worker) return;
     try {
       if (!this.failed) await this.send(null);
@@ -105,9 +148,49 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  private schedule(): void {
+    clearTimeout(this.timer);
+    if (this.failed || this.closing) return;
+    const deadline = Math.min(
+      this.expiry ?? Infinity,
+      ...[...this.incoming.values()].map(({ expiresAt }) => expiresAt),
+    );
+    const untilExpiry = deadline - this.options.clock();
+    if (!this.active && !Number.isFinite(untilExpiry)) return;
+    const delay = Math.max(1, Math.min(untilExpiry, this.active ? 1000 : 2_147_483_647));
+    this.timer = setTimeout(() => {
+      void this.sweep().catch(() => {
+        // 清除失敗時關閉入口，等重新初始化再檢查磁碟。
+        this.failed = true;
+        this.active?.stop.abort();
+      });
+    }, delay);
+    this.timer.unref();
+  }
+
+  /** 讓離線測試用可控制時鐘觸發與清除排程相同的流程。 */
+  async sweep(): Promise<void> {
+    for (const [fileId, upload] of this.incoming) {
+      if (upload.expiresAt <= this.options.clock()) {
+        upload.stop.abort();
+        await upload.settled.catch(() => undefined);
+        await this.discard(fileId);
+      }
+    }
+    const active = this.active;
+    if (active && !active.stop.signal.aborted) {
+      try {
+        await this.authorized(active.job, { operation: 'verify', job: active.job });
+      } catch {
+        active.stop.abort();
+      }
+    }
+    await this.send({ operation: 'sweep' });
+  }
+
   private send<T>(operation: Operation | null): Promise<T> {
     const worker = this.worker;
-    if (!worker || this.failed) return Promise.reject(unavailable());
+    if (!worker || this.failed || (this.closing && operation)) return Promise.reject(unavailable());
     const id = ++this.nextId;
     return new Promise<unknown>((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
@@ -128,6 +211,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async authorized<T>(scope: OwnerScope, operation: Operation): Promise<T> {
+    if (!this.ready || this.failed || this.closing) throw unavailable();
     if ('job' in operation) await this.checkJobAccess(operation.job);
     else await this.access(scope);
     return this.send(operation);
@@ -153,9 +237,39 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  private async checkQueuedAccess(scope: DocumentScope): Promise<boolean> {
+    try {
+      await this.access(scope);
+      return true;
+    } catch (error) {
+      if (
+        !(error instanceof AppException) ||
+        !['FORBIDDEN', 'NOT_FOUND', 'LEDGER_ARCHIVED'].includes(error.errorCode)
+      )
+        throw error;
+      await this.send({ operation: 'skip', scope });
+      return false;
+    }
+  }
+
   async mutate(mutation: Exclude<Mutation, { action: 'upload' }>, key: string): Promise<unknown> {
     const digest = createHash('sha256').update(JSON.stringify(mutation)).digest('hex');
-    return this.authorized(mutation.scope, { operation: 'mutate', mutation, key, digest });
+    const result = await this.authorized(mutation.scope, {
+      operation: 'mutate',
+      mutation,
+      key,
+      digest,
+    });
+    const active = this.active;
+    if (
+      active &&
+      mutation.action !== 'create' &&
+      mutation.scope.batchId === active.job.batchId &&
+      (mutation.action === 'removeBatch' ||
+        (mutation.action === 'cancel' && mutation.scope.documentId === active.job.documentId))
+    )
+      active.stop.abort();
+    return result;
   }
 
   batch(scope: BatchScope): Promise<unknown> {
@@ -171,7 +285,73 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   }
 
   claim(scope: DocumentScope): Promise<ImportJob> {
+    if (this.active)
+      return Promise.reject(
+        new AppException(409, 'IMPORT_VERSION_CONFLICT', 'An import is already processing.'),
+      );
     return this.authorized(scope, { operation: 'claim', scope });
+  }
+
+  /** 替身逐頁回傳結果。呼叫者可用相同入口逐件排空離線佇列。 */
+  async processNext(processor: OfflineProcessor): Promise<boolean> {
+    if (!this.ready || this.failed || this.closing) throw unavailable();
+    if (this.processing) return false;
+    this.processing = true;
+    try {
+      const scope = await this.send<DocumentScope | null>({ operation: 'next' });
+      if (!scope) return false;
+      if (!(await this.checkQueuedAccess(scope))) return true;
+      let job: ImportJob;
+      try {
+        job = await this.send<ImportJob>({ operation: 'claim', scope });
+      } catch (error) {
+        if (!(error instanceof AppException)) throw error;
+        if (['IMPORT_VERSION_CONFLICT', 'IMPORT_DOCUMENT_REQUIRED'].includes(error.errorCode))
+          return false;
+        throw error;
+      }
+      const stop = new AbortController();
+      this.active = { job, stop };
+      this.schedule();
+      let pageNumber = job.pagesDone;
+      try {
+        const original = await this.readOriginal(job);
+        for await (const page of processor({ job, original, signal: stop.signal })) {
+          if (stop.signal.aborted || this.closing) break;
+          await this.publishPage(job, page);
+          pageNumber = page.page;
+          if (pageNumber === job.pageCount) break;
+        }
+        if (!stop.signal.aborted && pageNumber < job.pageCount) await this.pause(job);
+      } catch (error) {
+        if (!stop.signal.aborted && !this.closing) {
+          stop.abort();
+          if (
+            error instanceof AppException &&
+            [
+              'FORBIDDEN',
+              'NOT_FOUND',
+              'LEDGER_ARCHIVED',
+              'IMPORT_VERSION_CONFLICT',
+              'IMPORT_DOCUMENT_REQUIRED',
+            ].includes(error.errorCode)
+          )
+            return true;
+          await this.fail(job, 'IMPORT_PROCESSING_FAILED');
+          throw new AppException(
+            400,
+            'IMPORT_PROCESSING_FAILED',
+            'Offline import processing failed.',
+          );
+        }
+      } finally {
+        this.active = undefined;
+        this.schedule();
+      }
+      return true;
+    } finally {
+      this.processing = false;
+    }
   }
 
   pause(job: ImportJob): Promise<void> {
@@ -220,15 +400,29 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     const measure = new Transform({
       transform(chunk: Buffer, _encoding, callback) {
         bytes += chunk.length;
+        if (bytes > MAX_IMPORT_BYTES) {
+          callback(new AppException(413, 'IMPORT_CAPACITY', 'Import limit exceeded.'));
+          return;
+        }
         hash.update(chunk);
         callback(null, chunk);
       },
     });
+    const stop = new AbortController();
+    const settled = pipeline(
+      stream,
+      measure,
+      createWriteStream(path, { flags: 'wx', mode: 0o600 }),
+      { signal: stop.signal },
+    );
+    this.incoming.set(fileId, { stop, settled, expiresAt: receivedAt + DAY });
+    this.schedule();
     try {
-      await pipeline(stream, measure, createWriteStream(path, { flags: 'wx', mode: 0o600 }));
+      await settled;
       return { fileId, bytes, digest: hash.digest('hex'), receivedAt };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') await this.discard(fileId);
+      if (stop.signal.aborted) throw expiredFile();
       if (error instanceof AppException) throw error;
       throw unavailable();
     }
@@ -242,13 +436,23 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
       throw unavailable();
     }
     await this.send({ operation: 'releaseUpload', fileId });
+    this.incoming.delete(fileId);
+    this.schedule();
   }
 
-  private async validate(file: ReceivedFile, sourceType: SourceType): Promise<string[]> {
+  private async validate(
+    file: ReceivedFile,
+    sourceType: SourceType,
+    signal: AbortSignal,
+  ): Promise<string[]> {
     let bytes: Buffer;
     try {
-      bytes = await readFile(this.workPath(file.fileId));
+      const path = this.workPath(file.fileId);
+      const info = await lstat(path);
+      if (!info.isFile() || info.nlink !== 1 || info.size !== file.bytes) throw unavailable();
+      bytes = await readFile(path, { signal });
     } catch {
+      if (signal.aborted) throw expiredFile();
       throw unavailable();
     }
     if (
@@ -265,7 +469,9 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
         undefined,
         join(this.options.root, 'work'),
         true,
+        signal,
       );
+      if (signal.aborted) throw expiredFile();
       if (!decoded?.pageDigests) throw badFile();
       return [...decoded.pageDigests];
     }
@@ -316,7 +522,15 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
       digest,
     });
     if (prior) return prior.value;
-    const pageDigests = await this.validate(file, sourceType);
+    if (sourceType === 'PDF' || sourceType === 'IMAGE') {
+      await this.authorized(scope, { operation: 'reserveDecode', scope, fileId: file.fileId });
+    }
+    const incoming = this.incoming.get(file.fileId);
+    if (!incoming || incoming.expiresAt <= this.options.clock() || incoming.stop.signal.aborted)
+      throw expiredFile();
+    const validation = this.validate(file, sourceType, incoming.stop.signal);
+    incoming.settled = validation;
+    const pageDigests = await validation;
     const mutation: Mutation = {
       action: 'upload',
       scope,
@@ -332,6 +546,13 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
         pageDigests,
       },
     };
-    return this.authorized(scope, { operation: 'mutate', mutation, key, digest });
+    const result = await this.authorized(scope, { operation: 'mutate', mutation, key, digest });
+    if (
+      document &&
+      this.active?.job.batchId === scope.batchId &&
+      this.active.job.documentId === document.id
+    )
+      this.active.stop.abort();
+    return result;
   }
 }

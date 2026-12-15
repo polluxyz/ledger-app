@@ -1,6 +1,16 @@
 ﻿/** 單一工作執行緒持有 SQLite 連線與已發布檔案的讀寫權。 */
-import { randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmdirSync,
+  rmSync,
+  statfsSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { parentPort, workerData } from 'node:worker_threads';
@@ -16,11 +26,16 @@ import type {
   PageQuery,
   SourcePosition,
   SourceRow,
+  StagingWorkerOptions,
   WorkerRequest,
 } from './import-staging.types.js';
 
-const root = workerData as string;
+const { root, generation, capacity } = workerData as StagingWorkerOptions;
 const day = 86_400_000;
+const mib = 1024 * 1024;
+const uploadReservation = 16 * mib;
+const decodeReservation = 64 * mib;
+const limits = capacity ?? { batch: 256 * mib, uploader: 512 * mib, total: 1024 * mib };
 const scopeColumns = 'ledgerId, uploaderId, batchId';
 const scoped = 'ledgerId = ? AND uploaderId = ? AND batchId = ?';
 const owned = 'ledgerId = ? AND uploaderId = ?';
@@ -49,18 +64,33 @@ function ensureDirectory(path: string): void {
 }
 
 if (!lstatSync(root).isDirectory()) throw new Error('暫存根目錄無效');
-ensureDirectory(join(root, 'work'));
-ensureDirectory(join(root, 'files'));
+const marker = join(root, 'generation');
+if (!generation || generation.length > 128) throw new Error('缺少暫存世代');
+if (readdirSync(root).length === 0) {
+  writeFileSync(marker, generation, { flag: 'wx', mode: 0o600 });
+}
+const markerInfo = lstatSync(marker);
+if (!markerInfo.isFile() || markerInfo.nlink !== 1 || readFileSync(marker, 'utf8') !== generation)
+  throw new Error('暫存世代不符');
+
 const databasePath = join(root, 'staging.sqlite');
+const leasePath = join(root, 'owner.sqlite');
 for (const path of [
   databasePath,
   databasePath + '-wal',
   databasePath + '-shm',
   databasePath + '-journal',
+  leasePath,
+  leasePath + '-journal',
 ]) {
   const info = lstatSync(path, { throwIfNoEntry: false });
   if (info && (!info.isFile() || info.nlink !== 1)) throw new Error('暫存資料庫路徑無效');
 }
+// SQLite 在執行緒結束後釋放這把鎖，因此續辦不依賴程序自行清除鎖檔。
+const lease = new DatabaseSync(leasePath, { timeout: 1000 });
+lease.exec('BEGIN EXCLUSIVE');
+ensureDirectory(join(root, 'work'));
+ensureDirectory(join(root, 'files'));
 const db = new DatabaseSync(databasePath, { timeout: 1000 });
 db.exec(`
   PRAGMA journal_mode = WAL;
@@ -78,16 +108,20 @@ db.exec(`
     status TEXT NOT NULL, pageCount INTEGER NOT NULL, pagesDone INTEGER NOT NULL,
     progressVersion INTEGER NOT NULL, executionId TEXT, failureCode TEXT,
     originalPageOffset INTEGER NOT NULL, contentDigest TEXT NOT NULL, pageDigests TEXT NOT NULL,
+    rowsDone INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (${scopeColumns}, documentId), ${batchParent}
   );
   CREATE INDEX IF NOT EXISTS document_queue ON documents (status, uploadedAt, documentId);
+  CREATE UNIQUE INDEX IF NOT EXISTS single_processing_document ON documents (status)
+    WHERE status = 'PROCESSING';
   CREATE TABLE IF NOT EXISTS files (
     ${scopedColumns}, documentId TEXT NOT NULL, fileId TEXT NOT NULL UNIQUE,
-    bytes INTEGER NOT NULL, contentVersion INTEGER NOT NULL, expiresAt INTEGER NOT NULL,
+    bytes INTEGER NOT NULL, contentVersion INTEGER NOT NULL, expiresAt INTEGER NOT NULL, digest TEXT NOT NULL,
     PRIMARY KEY (${scopeColumns}, documentId), ${documentParent}
   );
   CREATE TABLE IF NOT EXISTS incoming (
-    ${scopedColumns}, fileId TEXT PRIMARY KEY, receivedAt INTEGER NOT NULL, ${batchParent}
+    ${scopedColumns}, fileId TEXT PRIMARY KEY, receivedAt INTEGER NOT NULL,
+    decodeBytes INTEGER NOT NULL DEFAULT 0, ${batchParent}
   );
   CREATE TABLE IF NOT EXISTS source_rows (
     ${scopedColumns}, documentId TEXT NOT NULL, ordinal INTEGER NOT NULL,
@@ -150,6 +184,7 @@ interface Document extends Row {
   failureCode: string | null;
   progressVersion: number;
   originalPageOffset: number;
+  rowsDone: number;
   contentDigest: string;
   pageDigests: string;
 }
@@ -161,6 +196,8 @@ interface Batch extends Row {
 }
 interface FileObject extends Row {
   fileId: string;
+  bytes: number;
+  digest: string;
   expiresAt: number;
   contentVersion: number;
 }
@@ -188,6 +225,7 @@ const conflict = (version: number) =>
 const invalidPage = () => new ImportError(400, 'VALIDATION_FAILED', 'Invalid import page.');
 const unavailable = () =>
   new ImportError(503, 'IMPORT_STORAGE_UNAVAILABLE', 'Import storage unavailable.');
+const capacityExceeded = () => new ImportError(413, 'IMPORT_CAPACITY', 'Import limit exceeded.');
 
 function get<T extends Row>(sql: string, ...args: SQLInputValue[]): T | undefined {
   return db.prepare(sql).get(...args) as T | undefined;
@@ -252,6 +290,69 @@ function requireFile(scope: DocumentScope, current: Document, now: number): stri
   return path;
 }
 
+function reserved(where: string, args: SQLInputValue[]): number {
+  const originals = get(`SELECT coalesce(sum(bytes), 0) AS bytes FROM files ${where}`, ...args);
+  const incoming = get(
+    `SELECT coalesce(sum(? + decodeBytes), 0) AS bytes FROM incoming ${where}`,
+    uploadReservation,
+    ...args,
+  );
+  return Number(originals?.bytes) + Number(incoming?.bytes);
+}
+
+function databaseSize(): number {
+  return [databasePath, databasePath + '-wal', databasePath + '-shm', leasePath].reduce(
+    (total, path) => total + (lstatSync(path, { throwIfNoEntry: false })?.size ?? 0),
+    0,
+  );
+}
+
+function payloadSize(where: string, args: SQLInputValue[]): number {
+  let bytes = 0;
+  for (const table of ['source_rows', 'positions', 'drafts', 'proposals']) {
+    bytes += Number(
+      get(
+        `SELECT coalesce(sum(length(CAST(payload AS BLOB))), 0) AS bytes
+      FROM ${table} WHERE ${where}`,
+        ...args,
+      )?.bytes,
+    );
+  }
+  bytes += Number(
+    get(
+      `SELECT coalesce(sum(length(CAST(reason AS BLOB)) +
+    coalesce(length(CAST(selectionReason AS BLOB)), 0)), 0) AS bytes FROM matches WHERE ${where}`,
+      ...args,
+    )?.bytes,
+  );
+  return bytes;
+}
+
+function reserveCapacity(scope: BatchScope, bytes: number, databaseGrowth = 0): void {
+  const disk = statfsSync(root);
+  const global = reserved('', []);
+  const batchWhere = scoped;
+  const uploaderWhere = 'uploaderId = ?';
+  const uploader = [scope.uploaderId];
+  if (
+    reserved(`WHERE ${batchWhere}`, batch(scope)) + payloadSize(batchWhere, batch(scope)) + bytes >
+      limits.batch ||
+    reserved(`WHERE ${uploaderWhere}`, uploader) + payloadSize(uploaderWhere, uploader) + bytes >
+      limits.uploader ||
+    global + databaseSize() + databaseGrowth + bytes > limits.total ||
+    global + databaseGrowth + bytes > disk.bavail * disk.bsize
+  )
+    throw capacityExceeded();
+}
+
+function reservePage(scope: BatchScope, value: object): void {
+  const bytes = Buffer.byteLength(JSON.stringify(value));
+  if (bytes > decodeReservation) throw capacityExceeded();
+  // 同時保留 SQLite 資料頁、索引與 WAL 改寫的空間。
+  const pageGrowth = 4 * bytes + mib;
+  reserveCapacity(scope, bytes, pageGrowth);
+}
+
 // 在交易內改名，回滾時移回原路徑。提交後才刪除退役檔。
 class FileChanges {
   private readonly moves: { from: string; to: string; remove: boolean }[] = [];
@@ -262,15 +363,25 @@ class FileChanges {
     this.moves.push({ from, to, remove });
   }
 
-  publish(id: string): void {
-    const path = objectPath('work', id);
+  publish(upload: { fileId: string; bytes: number; contentDigest: string }): void {
+    const path = objectPath('work', upload.fileId);
     if (!hasFile(path)) throw unavailable();
-    this.move(path, objectPath('files', id), false);
+    if (
+      lstatSync(path).size !== upload.bytes ||
+      createHash('sha256').update(readFileSync(path)).digest('hex') !== upload.contentDigest
+    )
+      throw unavailable();
+    this.move(path, objectPath('files', upload.fileId), false);
   }
 
   retire(id: string): void {
-    const path = objectPath('files', id);
-    if (hasFile(path)) this.move(path, objectPath('work', randomUUID()), true);
+    try {
+      const path = objectPath('files', id);
+      if (hasFile(path)) this.move(path, objectPath('work', randomUUID()), true);
+    } catch {
+      disabled = true;
+      throw unavailable();
+    }
   }
 
   rollback(): void {
@@ -297,7 +408,7 @@ function transaction<T>(action: (changes: FileChanges) => T): T {
     db.exec('COMMIT');
   } catch (error) {
     try {
-      db.exec('ROLLBACK');
+      if (db.isTransaction) db.exec('ROLLBACK');
       changes.rollback();
     } catch {
       disabled = true;
@@ -480,16 +591,169 @@ function retireFile(scope: DocumentScope, changes: FileChanges): void {
   run(`DELETE FROM files WHERE ${documentScoped}`, ...document(scope));
 }
 
-function retireExpiredOriginal(scope: DocumentScope, now: number, job?: ImportJob): void {
-  const file = getFile(scope);
-  if (!file || file.expiresAt > now) return;
-  if (job) {
-    const current = getDocument(scope);
-    if (current.executionId !== job.executionId || current.contentVersion !== job.contentVersion)
-      return;
-  }
-  transaction((changes) => retireFile(scope, changes));
+function requireReplacement(scope: DocumentScope, now: number): never {
+  transaction((changes) => {
+    retireFile(scope, changes);
+    run(`DELETE FROM requests WHERE ${documentScoped}`, ...document(scope));
+    run(
+      `UPDATE documents SET status = 'PAUSED', failureCode = 'IMPORT_DOCUMENT_REQUIRED',
+      executionId = NULL WHERE ${documentScoped}`,
+      ...document(scope),
+    );
+    increment(scope, now);
+  });
   checkpoint();
+  throw needed();
+}
+
+function removeOrphan(path: string, directory: boolean): void {
+  if (directory) {
+    if (!lstatSync(path).isDirectory()) throw unavailable();
+    for (const child of readdirSync(path)) {
+      if (!/^\d+\.png$/.test(child)) throw unavailable();
+      removeOrphan(join(path, child), false);
+    }
+    rmdirSync(path);
+  } else if (hasFile(path)) {
+    rmSync(path);
+  }
+  if (lstatSync(path, { throwIfNoEntry: false })) throw unavailable();
+}
+
+const unreferencedSource = `NOT EXISTS (
+    SELECT 1 FROM draft_sources s WHERE s.ledgerId = source_rows.ledgerId
+      AND s.uploaderId = source_rows.uploaderId AND s.batchId = source_rows.batchId
+      AND s.documentId = source_rows.documentId AND s.ordinal = source_rows.ordinal
+  )`;
+
+const noIncoming = `NOT EXISTS (
+  SELECT 1 FROM incoming i WHERE i.ledgerId = batches.ledgerId
+    AND i.uploaderId = batches.uploaderId AND i.batchId = batches.batchId
+)`;
+
+const noDocumentContent = ['files', 'source_rows', 'drafts', 'proposals']
+  .map(
+    (table) => `NOT EXISTS (
+    SELECT 1 FROM ${table} retained WHERE retained.ledgerId = documents.ledgerId
+      AND retained.uploaderId = documents.uploaderId AND retained.batchId = documents.batchId
+      AND retained.documentId = documents.documentId
+  )`,
+  )
+  .join(' AND ');
+
+const cleanupDates = `
+  SELECT expiresAt FROM files UNION ALL SELECT expiresAt FROM drafts
+  UNION ALL SELECT expiresAt FROM proposals UNION ALL SELECT expiresAt FROM requests
+  UNION ALL SELECT expiresAt FROM source_rows WHERE ${unreferencedSource}
+  UNION ALL SELECT createdAt + ${day} FROM batches WHERE NOT EXISTS (
+    SELECT 1 FROM documents d WHERE d.ledgerId = batches.ledgerId
+      AND d.uploaderId = batches.uploaderId AND d.batchId = batches.batchId AND d.status <> 'CANCELLED'
+  ) AND ${noIncoming}
+  UNION ALL SELECT uploadedAt + ${30 * day} FROM documents WHERE ${noDocumentContent}`;
+
+type ScopedFile = FileObject & DocumentScope & { status: string; documentVersion: number };
+
+function matchesFile(file: FileObject, bytes: Buffer): boolean {
+  return (
+    bytes.length === file.bytes && createHash('sha256').update(bytes).digest('hex') === file.digest
+  );
+}
+
+function nextExpiry(): number | null {
+  return get(`SELECT min(expiresAt) AS at FROM (${cleanupDates})`)?.at as number | null;
+}
+
+function clean(now: number, startup = false): void {
+  const deadline = nextExpiry();
+  if (!startup && (deadline == null || Number(deadline) > now)) return;
+  try {
+    transaction((changes) => {
+      const affected = new Map<string, BatchScope>();
+      const mark = (scope: BatchScope): void => {
+        affected.set(JSON.stringify(batch(scope)), scope);
+      };
+      if (startup) {
+        for (const name of readdirSync(join(root, 'work'))) {
+          if (/^ledger-import-[a-zA-Z0-9]{6}$/.test(name))
+            removeOrphan(join(root, 'work', name), true);
+          else removeOrphan(objectPath('work', name), false);
+        }
+        run('DELETE FROM incoming');
+      }
+      const files = all<ScopedFile>(
+        `SELECT files.*, documents.status, documents.contentVersion AS documentVersion
+        FROM files JOIN documents USING (ledgerId, uploaderId, batchId, documentId)
+        ${startup ? '' : 'WHERE files.expiresAt <= ?'}`,
+        ...(startup ? [] : [now]),
+      );
+      for (const file of files) {
+        const path = objectPath('files', file.fileId);
+        const expired = file.expiresAt <= now;
+        const terminal = ['REVIEW_READY', 'CANCELLED'].includes(file.status);
+        if (
+          !expired &&
+          !terminal &&
+          file.contentVersion === file.documentVersion &&
+          hasFile(path) &&
+          lstatSync(path).size === file.bytes &&
+          matchesFile(file, readFileSync(path))
+        )
+          continue;
+        retireFile(file, changes);
+        run(`DELETE FROM requests WHERE ${documentScoped}`, ...document(file));
+        if (!terminal) {
+          run(
+            `UPDATE documents SET status = 'PAUSED', failureCode = 'IMPORT_DOCUMENT_REQUIRED',
+            executionId = NULL WHERE ${documentScoped}`,
+            ...document(file),
+          );
+          mark(file);
+        }
+      }
+
+      if (startup) {
+        const referenced = new Set(all('SELECT fileId FROM files').map((row) => row.fileId));
+        for (const fileId of readdirSync(join(root, 'files'))) {
+          if (!referenced.has(fileId)) removeOrphan(objectPath('files', fileId), false);
+        }
+        for (const scope of all<DocumentScope & Row>(
+          "SELECT * FROM documents WHERE status = 'PROCESSING'",
+        )) {
+          run(
+            `UPDATE documents SET status = 'QUEUED', executionId = NULL WHERE ${documentScoped}`,
+            ...document(scope),
+          );
+          mark(scope);
+        }
+      }
+
+      for (const table of ['drafts', 'proposals', 'source_rows']) {
+        const predicate =
+          table === 'source_rows' ? `expiresAt <= ? AND ${unreferencedSource}` : 'expiresAt <= ?';
+        for (const scope of all<BatchScope & Row>(
+          `SELECT DISTINCT ${scopeColumns} FROM ${table} WHERE ${predicate}`,
+          now,
+        ))
+          mark(scope);
+        run(`DELETE FROM ${table} WHERE ${predicate}`, now);
+      }
+      run('DELETE FROM requests WHERE expiresAt <= ?', now);
+      const expiredEmptyDocument = `uploadedAt + ? <= ? AND ${noDocumentContent}`;
+      for (const scope of all<BatchScope & Row>(
+        `SELECT DISTINCT ${scopeColumns} FROM documents WHERE ${expiredEmptyDocument}`,
+        30 * day,
+        now,
+      ))
+        mark(scope);
+      run(`DELETE FROM documents WHERE ${expiredEmptyDocument}`, 30 * day, now);
+      run(`DELETE FROM batches WHERE NOT ${visible} AND ${noIncoming}`, day, now);
+      for (const scope of affected.values()) increment(scope, now);
+    });
+    checkpoint();
+  } catch {
+    disabled = true;
+    throw unavailable();
+  }
 }
 
 function replay(
@@ -612,7 +876,7 @@ function update(request: Extract<WorkerRequest, { operation: 'mutate' }>) {
             );
           } else {
             run(
-              `INSERT INTO documents VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, 'QUEUED', ?, 0, 0, NULL, NULL, 0, ?, ?)`,
+              `INSERT INTO documents VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, 'QUEUED', ?, 0, 0, NULL, NULL, 0, ?, ?, 0)`,
               ...document(fileScope),
               upload.sourceType,
               upload.receivedAt,
@@ -622,16 +886,17 @@ function update(request: Extract<WorkerRequest, { operation: 'mutate' }>) {
               JSON.stringify(upload.pageDigests),
             );
           }
-          changes.publish(upload.fileId);
+          changes.publish(upload);
           run('DELETE FROM incoming WHERE fileId = ?', upload.fileId);
           const current = getDocument(fileScope);
           run(
-            'INSERT INTO files VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+            'INSERT INTO files VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
             ...document(fileScope),
             upload.fileId,
             upload.bytes,
             current.contentVersion,
             expires,
+            upload.contentDigest,
           );
           increment(target, now);
           const { status, contentVersion, uploadedAt } = current;
@@ -668,13 +933,8 @@ function update(request: Extract<WorkerRequest, { operation: 'mutate' }>) {
             expiresAt = Math.min(expiresAt, current.expiresAt);
           } else {
             retireFile(fileScope, changes);
-            for (const table of ['drafts', 'proposals', 'source_rows', 'requests']) {
-              run(`DELETE FROM ${table} WHERE ${documentScoped}`, ...document(fileScope));
-            }
-            run(
-              `UPDATE documents SET status = 'CANCELLED', failureCode = NULL, executionId = NULL WHERE ${documentScoped}`,
-              ...document(fileScope),
-            );
+            run(`DELETE FROM requests WHERE ${documentScoped}`, ...document(fileScope));
+            run(`DELETE FROM documents WHERE ${documentScoped}`, ...document(fileScope));
             cleaned = true;
           }
           increment(target, now);
@@ -702,6 +962,13 @@ function verifyJob(job: ImportJob, now: number): Document {
   const entry = getBatch(job, now);
   const item = getDocument(job);
   if (
+    job.generation === generation &&
+    item.contentVersion === job.contentVersion &&
+    item.expiresAt <= now
+  )
+    throw needed();
+  if (
+    job.generation !== generation ||
     item.executionId !== job.executionId ||
     item.contentVersion !== job.contentVersion ||
     item.status !== 'PROCESSING'
@@ -1101,12 +1368,12 @@ function putPage(job: ImportJob, page: ImportPage, now: number): void {
       (page.proposals !== undefined && !Array.isArray(page.proposals))
     )
       throw invalidPage();
-    const prior = get(
-      `SELECT MAX(ordinal) AS ordinal FROM source_rows WHERE ${documentScoped}`,
-      ...document(job),
+    reservePage(job, page);
+    let next = current.rowsDone + 1;
+    const count = get(
+      `SELECT coalesce(sum(rowsDone), 0) AS count FROM documents WHERE ${scoped}`,
+      ...batch(job),
     );
-    let next = (Number(prior?.ordinal) || 0) + 1;
-    const count = get(`SELECT COUNT(*) AS count FROM source_rows WHERE ${scoped}`, ...batch(job));
     if (Number(count?.count) + page.rows.length > 2000)
       throw new ImportError(413, 'IMPORT_CAPACITY', 'Import limit exceeded.');
     const expiresAt = now + 30 * day;
@@ -1177,9 +1444,10 @@ function putPage(job: ImportJob, page: ImportPage, now: number): void {
     for (const draft of page.drafts ?? []) putDraft(job, draft, proposals, now);
     const done = page.page === current.pageCount;
     run(
-      `UPDATE documents SET pagesDone = ?, progressVersion = progressVersion + 1,
+      `UPDATE documents SET pagesDone = ?, rowsDone = ?, progressVersion = progressVersion + 1,
       status = ?, executionId = ? WHERE ${documentScoped}`,
       page.page,
+      next - 1,
       done ? 'REVIEW_READY' : 'PROCESSING',
       done ? null : job.executionId,
       ...document(job),
@@ -1197,27 +1465,68 @@ function putPage(job: ImportJob, page: ImportPage, now: number): void {
 function handle(request: WorkerRequest): unknown {
   if (disabled) throw unavailable();
   const { now } = request;
-  // 只有當次獲授權且適用的工作可在使用原檔前觸發清除。排程由 T04 接續。
-  if ('job' in request && request.operation !== 'invalidate') {
-    retireExpiredOriginal(request.job, now, request.job);
-  } else if (request.operation === 'claim') {
-    retireExpiredOriginal(request.scope, now);
-  } else if (request.operation === 'mutate' && request.mutation.action === 'retry') {
-    retireExpiredOriginal(request.mutation.scope, now);
+  if (request.operation === 'initialize') {
+    clean(now, true);
+    return null;
   }
+  clean(now);
   switch (request.operation) {
+    case 'sweep':
+      return null;
+    case 'queued':
+      return all(
+        `SELECT ${scopeColumns}, documentId FROM documents WHERE status IN ('QUEUED', 'PAUSED')`,
+      );
+    case 'next':
+      return (
+        get(`SELECT ${scopeColumns}, documentId FROM documents WHERE status = 'QUEUED'
+        AND NOT EXISTS (SELECT 1 FROM documents WHERE status = 'PROCESSING')
+        ORDER BY uploadedAt, documentId LIMIT 1`) ?? null
+      );
+    case 'skip':
+      return transaction(() => {
+        const changed = db
+          .prepare(
+            `UPDATE documents SET status = 'PAUSED'
+          WHERE ${documentScoped} AND status = 'QUEUED'`,
+          )
+          .run(...document(request.scope));
+        if (changed.changes) increment(request.scope, now);
+        return null;
+      });
     case 'mutate':
       return update(request);
     case 'reserveUpload':
       return transaction(() => {
         getBatch(request.scope, now);
+        reserveCapacity(request.scope, uploadReservation);
         run(
-          'INSERT INTO incoming VALUES (?, ?, ?, ?, ?)',
+          'INSERT INTO incoming (ledgerId, uploaderId, batchId, fileId, receivedAt) VALUES (?, ?, ?, ?, ?)',
           ...batch(request.scope),
           request.fileId,
           now,
         );
         return now;
+      });
+    case 'reserveDecode':
+      return transaction(() => {
+        if (
+          !get(
+            `SELECT fileId FROM incoming WHERE ${scoped} AND fileId = ? AND receivedAt + ? > ?`,
+            ...batch(request.scope),
+            request.fileId,
+            day,
+            now,
+          )
+        )
+          throw needed();
+        reserveCapacity(request.scope, decodeReservation);
+        run(
+          'UPDATE incoming SET decodeBytes = ? WHERE fileId = ?',
+          decodeReservation,
+          request.fileId,
+        );
+        return null;
       });
     case 'releaseUpload':
       return transaction(() => {
@@ -1232,7 +1541,6 @@ function handle(request: WorkerRequest): unknown {
         const fileScope = { ...request.scope, documentId: request.document.id };
         const target = getDocument(fileScope);
         if (request.document.version !== target.contentVersion) throw conflict(current.version);
-        retireExpiredOriginal(fileScope, now);
       }
       if (request.version !== current.version) throw conflict(current.version);
       return null;
@@ -1240,6 +1548,7 @@ function handle(request: WorkerRequest): unknown {
     case 'invalidate':
       return transaction(() => {
         const { job } = request;
+        if (job.generation !== generation) return null;
         const changed = db
           .prepare(
             `UPDATE documents SET status = 'PAUSED', executionId = NULL
@@ -1254,6 +1563,7 @@ function handle(request: WorkerRequest): unknown {
         const { job, draftId, correction } = request;
         verifyJob(job, now);
         validateValues(correction);
+        reservePage(job, correction);
         const prior = getDraft(job, draftId, now);
         const draft = JSON.parse(String(prior.payload)) as StoredDraft;
         draft.correction = { ...draft.correction, ...correction };
@@ -1314,11 +1624,20 @@ function handle(request: WorkerRequest): unknown {
     case 'collection':
       return collection(request);
     case 'claim':
+      getBatch(request.scope, now);
+      getDocument(request.scope);
+      {
+        const file = getFile(request.scope);
+        if (file && !hasFile(objectPath('files', file.fileId)))
+          requireReplacement(request.scope, now);
+      }
       return transaction(() => {
         const entry = getBatch(request.scope, now);
         const current = getDocument(request.scope);
         requireFile(request.scope, current, now);
         if (current.status !== 'QUEUED' && current.status !== 'PAUSED')
+          throw conflict(entry.version);
+        if (get("SELECT 1 AS busy FROM documents WHERE status = 'PROCESSING'"))
           throw conflict(entry.version);
         const executionId = randomUUID();
         run(
@@ -1329,6 +1648,7 @@ function handle(request: WorkerRequest): unknown {
         increment(request.scope, now);
         return {
           ...request.scope,
+          generation,
           executionId,
           contentVersion: current.contentVersion,
           pagesDone: current.pagesDone,
@@ -1349,9 +1669,17 @@ function handle(request: WorkerRequest): unknown {
         increment(request.job, now);
         return null;
       });
+    case 'verify':
+      verifyJob(request.job, now);
+      return null;
     case 'read': {
       const current = verifyJob(request.job, now);
-      return readFileSync(requireFile(request.job, current, now));
+      const file = getFile(request.job)!;
+      const path = requireFile(request.job, current, now);
+      if (lstatSync(path).size !== file.bytes) requireReplacement(request.job, now);
+      const bytes = readFileSync(path);
+      if (!matchesFile(file, bytes)) requireReplacement(request.job, now);
+      return bytes;
     }
     case 'publish':
       putPage(request.job, request.page, now);
@@ -1363,15 +1691,18 @@ parentPort?.on('message', ({ id, request }: { id: number; request: WorkerRequest
   try {
     if (request === null) {
       db.close();
+      lease.close();
       parentPort?.postMessage({ id });
       parentPort?.close();
       return;
     }
-    parentPort?.postMessage({ id, value: handle(request) });
+    const value = handle(request);
+    parentPort?.postMessage({ id, value, nextExpiry: nextExpiry() });
   } catch (error) {
     const safe = error instanceof ImportError ? error : unavailable();
     parentPort?.postMessage({
       id,
+      disabled,
       error: { status: safe.status, code: safe.code, message: safe.message },
     });
   }

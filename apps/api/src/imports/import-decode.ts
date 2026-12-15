@@ -30,11 +30,13 @@ function runWorker(
   directory: string,
   timeout: number,
   pageProof: boolean,
+  signal?: AbortSignal,
 ): Promise<string> {
   const builtEntry = join(__dirname, 'import-decode-worker.mjs');
   const entry = existsSync(builtEntry) ? builtEntry : join(__dirname, 'import-decode-worker.mts');
   const store = resolve(__dirname, '../../../../node_modules/.pnpm');
   return new Promise((resolveOutput, reject) => {
+    signal?.throwIfAborted();
     const child = execFile(
       process.execPath,
       [
@@ -61,10 +63,13 @@ function runWorker(
         maxBuffer: 8192,
       },
       (error, stdout) => {
+        signal?.removeEventListener('abort', abort);
         if (error) reject(new Error('解碼失敗'));
         else resolveOutput(stdout);
       },
     );
+    const abort = () => child.kill('SIGKILL');
+    signal?.addEventListener('abort', abort, { once: true });
     // 子程序拒絕輸入時可能提前關閉管線。由結束狀態判定成敗。
     child.stdin?.on('error', () => undefined);
     child.stdin?.end(input);
@@ -132,12 +137,13 @@ export async function decodeImportFile(
   timeout = 30_000,
   workRoot = tmpdir(),
   pageProof = false,
+  signal?: AbortSignal,
 ): Promise<DecodedImportFile | undefined> {
   if (!Buffer.isBuffer(input) || input.length === 0 || input.length > MAX_INPUT) return;
   const bytes = Buffer.from(input);
   const directory = await mkdtemp(join(workRoot, 'ledger-import-'));
   try {
-    const result = JSON.parse(await runWorker(bytes, directory, timeout, pageProof)) as {
+    const result = JSON.parse(await runWorker(bytes, directory, timeout, pageProof, signal)) as {
       pageCount?: unknown;
       peakRssKiB?: unknown;
       pageDigests?: unknown;
