@@ -16,6 +16,7 @@ import {
   type BatchScope,
   type Collection,
   type DocumentScope,
+  type DraftValues,
   type ImportJob,
   type ImportPage,
   type Mutation,
@@ -127,8 +128,29 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async authorized<T>(scope: OwnerScope, operation: Operation): Promise<T> {
-    await this.access(scope);
+    if ('job' in operation) await this.checkJobAccess(operation.job);
+    else await this.access(scope);
     return this.send(operation);
+  }
+
+  private async checkJobAccess(job: ImportJob): Promise<void> {
+    try {
+      await this.access(job);
+    } catch (error) {
+      if (
+        error instanceof AppException &&
+        ['FORBIDDEN', 'NOT_FOUND', 'LEDGER_ARCHIVED'].includes(error.errorCode)
+      ) {
+        try {
+          await this.send({ operation: 'invalidate', job });
+        } catch {
+          // 無法確認舊工作已失效時，關閉此暫存服務。
+          this.failed = true;
+          throw unavailable();
+        }
+      }
+      throw error;
+    }
   }
 
   async mutate(mutation: Exclude<Mutation, { action: 'upload' }>, key: string): Promise<unknown> {
@@ -165,12 +187,17 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
 
   async readOriginal(job: ImportJob): Promise<Buffer> {
     const bytes = await this.authorized<Uint8Array>(job, { operation: 'read', job });
-    await this.access(job);
+    await this.checkJobAccess(job);
     return Buffer.from(bytes);
   }
 
   publishPage(job: ImportJob, page: ImportPage): Promise<void> {
     return this.authorized(job, { operation: 'publish', job, page });
+  }
+
+  /** 離線替身可保存人工修正。正式編輯入口留後續階段。 */
+  correctDraft(job: ImportJob, draftId: string, correction: DraftValues): Promise<void> {
+    return this.authorized(job, { operation: 'correct', job, draftId, correction });
   }
 
   private workPath(fileId: string): string {
@@ -217,20 +244,30 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     await this.send({ operation: 'releaseUpload', fileId });
   }
 
-  private async validate(file: ReceivedFile, sourceType: SourceType): Promise<number> {
+  private async validate(file: ReceivedFile, sourceType: SourceType): Promise<string[]> {
     let bytes: Buffer;
     try {
       bytes = await readFile(this.workPath(file.fileId));
     } catch {
       throw unavailable();
     }
-    if (bytes.length === 0 || bytes.length !== file.bytes) throw badFile();
+    if (
+      bytes.length === 0 ||
+      bytes.length !== file.bytes ||
+      createHash('sha256').update(bytes).digest('hex') !== file.digest
+    )
+      throw badFile();
     if (sourceType === 'PDF' || sourceType === 'IMAGE') {
       const pdf = bytes.subarray(0, 5).toString('ascii') === '%PDF-';
       if (pdf !== (sourceType === 'PDF')) throw badFile();
-      const decoded = await decodeImportFile(bytes, undefined, join(this.options.root, 'work'));
-      if (!decoded) throw badFile();
-      return decoded.pages.length;
+      const decoded = await decodeImportFile(
+        bytes,
+        undefined,
+        join(this.options.root, 'work'),
+        true,
+      );
+      if (!decoded?.pageDigests) throw badFile();
+      return [...decoded.pageDigests];
     }
     try {
       const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
@@ -243,7 +280,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     } catch {
       throw badFile();
     }
-    return 1;
+    return [file.digest];
   }
 
   async upload(
@@ -279,7 +316,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
       digest,
     });
     if (prior) return prior.value;
-    const pageCount = await this.validate(file, sourceType);
+    const pageDigests = await this.validate(file, sourceType);
     const mutation: Mutation = {
       action: 'upload',
       scope,
@@ -290,7 +327,9 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
         bytes: file.bytes,
         receivedAt: file.receivedAt,
         sourceType,
-        pageCount,
+        pageCount: pageDigests.length,
+        contentDigest: file.digest,
+        pageDigests,
       },
     };
     return this.authorized(scope, { operation: 'mutate', mutation, key, digest });

@@ -84,22 +84,64 @@ export const sourceRow: Schema = record(
     reference: label,
     currency: label,
     amountMinor: amount,
-    positions: { type: 'array', items: record({ page: integer, row: integer }) },
+    minorUnitDigits: integer,
+    positions: {
+      type: 'array',
+      items: {
+        oneOf: [
+          record({ page: integer, row: integer }),
+          record({ sheet: label, row: integer }),
+          record({
+            page: integer,
+            region: record({ x: integer, y: integer, width: integer, height: integer }),
+          }),
+        ],
+      },
+    },
   },
-  ['currency', 'amountMinor'],
+  ['currency', 'amountMinor', 'minorUnitDigits'],
 );
 
 const stagedItem = { id: uuid, documentId: uuid, status: label, expiresAt: timestamp };
-export const transactionDraft: Schema = record({
-  ...stagedItem,
-  groupId: uuid,
-  date: { type: 'string', format: 'date' },
+const date: Schema = { type: 'string', format: 'date' };
+const draftValues = {
+  date,
+  purchaseDate: date,
+  postingDate: date,
+  dateBasis: { type: 'string', enum: ['PURCHASE', 'POSTING'] },
   currency: label,
   amountMinor: amount,
-  issueCodes: { type: 'array', items: label },
-  sourceOrdinals: { type: 'array', items: integer },
-  matches: { type: 'array', items: record({ role: label, proposalId: uuid }) },
-});
+  minorUnitDigits: integer,
+};
+const optionalValues = Object.keys(draftValues);
+export const transactionDraft: Schema = record(
+  {
+    ...stagedItem,
+    ...draftValues,
+    groupId: uuid,
+    createdAt: timestamp,
+    recognized: record(draftValues, optionalValues),
+    correction: record(draftValues, optionalValues),
+    issueCodes: { type: 'array', items: label },
+    sourceOrdinals: { type: 'array', items: integer },
+    matches: {
+      type: 'array',
+      items: record(
+        {
+          role: label,
+          targetKind: label,
+          targetId: uuid,
+          proposalId: uuid,
+          reason: label,
+          selected: { type: 'boolean' },
+          selectionReason: { ...label, nullable: true },
+        },
+        ['proposalId'],
+      ),
+    },
+  },
+  optionalValues,
+);
 export const proposal: Schema = record({
   ...stagedItem,
   kind: { type: 'string', enum: ['ACCOUNT', 'CATEGORY'] },

@@ -23,19 +23,48 @@ export interface ImportJob extends DocumentScope {
 export interface SourceRow {
   ordinal: number;
   reference: string;
-  positions: { page: number; row: number }[];
+  positions: SourcePosition[];
   disposition: string;
   currency?: string;
   amountMinor?: string;
+  minorUnitDigits?: number;
 }
 
-export interface DraftInput {
+export type SourcePosition =
+  | { page: number; row: number }
+  | { sheet: string; row: number }
+  | { page: number; region: { x: number; y: number; width: number; height: number } };
+
+export interface DraftValues {
+  date?: string;
+  purchaseDate?: string;
+  postingDate?: string;
+  dateBasis?: 'PURCHASE' | 'POSTING';
+  currency?: string;
+  amountMinor?: string;
+  minorUnitDigits?: number;
+}
+
+export type MatchRole = 'CATEGORY' | 'ACCOUNT' | 'TRANSFER_ACCOUNT' | 'TRANSACTION';
+export type MatchTarget =
+  | { proposalIndex: number }
+  | { proposalId: string }
+  | { kind: 'ACCOUNT'; id: string; ownerId: string }
+  | { kind: 'CATEGORY'; id: string; ledgerId: string }
+  | { kind: 'TRANSACTION'; id: string; ledgerId: string; visibleTo: string };
+
+export interface DraftMatch {
+  role: MatchRole;
+  candidates: { target: MatchTarget; reason: string }[];
+  selection?: { candidateIndex: number; reason: string };
+}
+
+export interface DraftInput extends DraftValues {
   rowOrdinals: number[];
-  date: string;
-  currency: string;
-  amountMinor: string;
+  draftId?: string;
   issueCodes: string[];
   matches?: { role: 'CATEGORY' | 'ACCOUNT' | 'TRANSFER_ACCOUNT'; proposalIndex: number }[];
+  candidateGroups?: DraftMatch[];
 }
 
 export interface ProposalInput {
@@ -65,6 +94,8 @@ export interface UploadInput {
   pageCount: number;
   sourceType: SourceType;
   receivedAt: number;
+  contentDigest: string;
+  pageDigests: string[];
 }
 
 export type Mutation =
@@ -96,6 +127,8 @@ export type Operation =
   | { operation: 'collection'; scope: BatchScope; collection: Collection; query: PageQuery }
   | { operation: 'claim'; scope: DocumentScope }
   | { operation: 'read' | 'pause'; job: ImportJob }
+  | { operation: 'invalidate'; job: ImportJob }
+  | { operation: 'correct'; job: ImportJob; draftId: string; correction: DraftValues }
   | {
       operation: 'fail';
       job: ImportJob;

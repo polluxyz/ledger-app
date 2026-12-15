@@ -7,10 +7,15 @@ import { parentPort, workerData } from 'node:worker_threads';
 import type {
   BatchScope,
   DocumentScope,
+  DraftInput,
+  DraftMatch,
+  DraftValues,
   ImportJob,
   ImportPage,
   OwnerScope,
   PageQuery,
+  SourcePosition,
+  SourceRow,
   WorkerRequest,
 } from './import-staging.types.js';
 
@@ -25,6 +30,14 @@ const batchParent =
   'FOREIGN KEY (ledgerId, uploaderId, batchId) REFERENCES batches ON DELETE CASCADE';
 const documentParent =
   'FOREIGN KEY (ledgerId, uploaderId, batchId, documentId) REFERENCES documents ON DELETE CASCADE';
+// 來源列仍被有效草稿引用時，保留到最後一份草稿到期。
+const visibleSource = `(source_rows.expiresAt > ? OR EXISTS (
+  SELECT 1 FROM draft_sources s JOIN drafts d
+    ON d.ledgerId = s.ledgerId AND d.uploaderId = s.uploaderId AND d.batchId = s.batchId AND d.id = s.draftId
+  WHERE s.ledgerId = source_rows.ledgerId AND s.uploaderId = source_rows.uploaderId
+    AND s.batchId = source_rows.batchId AND s.documentId = source_rows.documentId
+    AND s.ordinal = source_rows.ordinal AND d.expiresAt > ?
+))`;
 
 function ensureDirectory(path: string): void {
   try {
@@ -64,7 +77,7 @@ db.exec(`
     expiresAt INTEGER NOT NULL, contentVersion INTEGER NOT NULL, previewVersion INTEGER NOT NULL,
     status TEXT NOT NULL, pageCount INTEGER NOT NULL, pagesDone INTEGER NOT NULL,
     progressVersion INTEGER NOT NULL, executionId TEXT, failureCode TEXT,
-    originalPageOffset INTEGER NOT NULL,
+    originalPageOffset INTEGER NOT NULL, contentDigest TEXT NOT NULL, pageDigests TEXT NOT NULL,
     PRIMARY KEY (${scopeColumns}, documentId), ${batchParent}
   );
   CREATE INDEX IF NOT EXISTS document_queue ON documents (status, uploadedAt, documentId);
@@ -83,7 +96,7 @@ db.exec(`
   );
   CREATE TABLE IF NOT EXISTS positions (
     ${scopedColumns}, documentId TEXT NOT NULL, ordinal INTEGER NOT NULL, positionOrdinal INTEGER NOT NULL,
-    page INTEGER NOT NULL, row INTEGER NOT NULL,
+    payload TEXT NOT NULL,
     PRIMARY KEY (${scopeColumns}, documentId, ordinal, positionOrdinal),
     FOREIGN KEY (${scopeColumns}, documentId, ordinal) REFERENCES source_rows ON DELETE CASCADE
   );
@@ -104,11 +117,14 @@ db.exec(`
     expiresAt INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (${scopeColumns}, id), ${documentParent}
   );
   CREATE TABLE IF NOT EXISTS matches (
-    ${scopedColumns}, draftId TEXT NOT NULL, role TEXT NOT NULL, proposalId TEXT NOT NULL,
-    PRIMARY KEY (${scopeColumns}, draftId, role, proposalId),
+    ${scopedColumns}, draftId TEXT NOT NULL, role TEXT NOT NULL, targetKind TEXT NOT NULL,
+    targetId TEXT NOT NULL, proposalId TEXT, reason TEXT NOT NULL, selectionReason TEXT,
+    PRIMARY KEY (${scopeColumns}, draftId, role, targetKind, targetId),
     FOREIGN KEY (${scopeColumns}, draftId) REFERENCES drafts ON DELETE CASCADE,
     FOREIGN KEY (${scopeColumns}, proposalId) REFERENCES proposals ON DELETE CASCADE
   );
+  CREATE UNIQUE INDEX IF NOT EXISTS match_selection ON matches (${scopeColumns}, draftId, role)
+    WHERE selectionReason IS NOT NULL;
   CREATE TABLE IF NOT EXISTS requests (
     ${scopedColumns}, documentId TEXT, key TEXT NOT NULL, digest TEXT NOT NULL,
     result TEXT NOT NULL, expiresAt INTEGER NOT NULL, PRIMARY KEY (uploaderId, key)
@@ -134,6 +150,8 @@ interface Document extends Row {
   failureCode: string | null;
   progressVersion: number;
   originalPageOffset: number;
+  contentDigest: string;
+  pageDigests: string;
 }
 interface Batch extends Row {
   batchId: string;
@@ -382,7 +400,10 @@ function collection(request: Extract<WorkerRequest, { operation: 'collection' }>
   const table = collection === 'source-rows' ? 'source_rows' : collection;
   const args: SQLInputValue[] = batch(scope);
   let sql = `FROM ${table} WHERE ${scoped}`;
-  if (table !== 'documents') {
+  if (table === 'source_rows') {
+    sql += ` AND ${visibleSource}`;
+    args.push(now, now);
+  } else if (table !== 'documents') {
     sql += ' AND expiresAt > ?';
     args.push(now);
   }
@@ -406,34 +427,48 @@ function collection(request: Extract<WorkerRequest, { operation: 'collection' }>
         ordinal: record.ordinal,
         disposition: record.disposition,
         positions: all(
-          `SELECT page, row FROM positions WHERE ${documentScoped} AND ordinal = ? ORDER BY positionOrdinal`,
+          `SELECT payload FROM positions WHERE ${documentScoped} AND ordinal = ? ORDER BY positionOrdinal`,
           ...batch(scope),
           record.documentId as string,
           record.ordinal as number,
-        ),
+        ).map(({ payload }) => JSON.parse(String(payload)) as SourcePosition),
       };
     }
     const metadata = {
-      ...payload,
       id: record.id,
       documentId: record.documentId,
       status: record.status,
       expiresAt: record.expiresAt,
     };
-    if (table !== 'drafts') return metadata;
+    if (table !== 'drafts') return { ...payload, ...metadata };
+    const draft = payload as ReturnType<typeof draftPayload>;
     return {
+      ...draft.values,
       ...metadata,
+      recognized: draft.recognized,
+      correction: draft.correction,
+      issueCodes: draft.issueCodes,
       groupId: record.groupId,
+      createdAt: record.createdAt,
       sourceOrdinals: all(
         `SELECT ordinal FROM draft_sources WHERE ${scoped} AND draftId = ? ORDER BY ordinal`,
         ...batch(scope),
         record.id as string,
       ).map(({ ordinal }) => ordinal),
       matches: all(
-        `SELECT role, proposalId FROM matches WHERE ${scoped} AND draftId = ? ORDER BY role, proposalId`,
+        `SELECT role, targetKind, targetId, proposalId, reason, selectionReason FROM matches
+          WHERE ${scoped} AND draftId = ? ORDER BY role, targetKind, targetId`,
         ...batch(scope),
         record.id as string,
-      ),
+      ).map(({ role, targetKind, targetId, proposalId, reason, selectionReason }) => ({
+        role,
+        targetKind,
+        targetId,
+        ...(proposalId ? { proposalId } : {}),
+        reason,
+        selected: selectionReason !== null,
+        selectionReason,
+      })),
     };
   });
   return { version: entry.version, ...result };
@@ -443,6 +478,18 @@ function retireFile(scope: DocumentScope, changes: FileChanges): void {
   const previous = getFile(scope);
   if (previous) changes.retire(previous.fileId);
   run(`DELETE FROM files WHERE ${documentScoped}`, ...document(scope));
+}
+
+function retireExpiredOriginal(scope: DocumentScope, now: number, job?: ImportJob): void {
+  const file = getFile(scope);
+  if (!file || file.expiresAt > now) return;
+  if (job) {
+    const current = getDocument(scope);
+    if (current.executionId !== job.executionId || current.contentVersion !== job.contentVersion)
+      return;
+  }
+  transaction((changes) => retireFile(scope, changes));
+  checkpoint();
 }
 
 function replay(
@@ -520,10 +567,26 @@ function update(request: Extract<WorkerRequest, { operation: 'mutate' }>) {
           if (replacement) {
             const previous = getDocument(fileScope);
             if (previous.contentVersion !== replacement.version) throw conflict(before.version);
-            const entireFile = previous.pagesDone === 0 || upload.pageCount === previous.pageCount;
             const remaining = previous.pageCount - previous.pagesDone;
-            if (remaining < 1 || (!entireFile && upload.pageCount !== remaining))
-              throw invalidPage();
+            const entireFile = upload.contentDigest === previous.contentDigest;
+            const originalPages = JSON.parse(previous.pageDigests) as string[];
+            const sameRemainingPages =
+              previous.pagesDone > 0 &&
+              upload.pageCount === remaining &&
+              upload.pageDigests.every(
+                (digest, index) => digest === originalPages[previous.pagesDone + index],
+              );
+            if (
+              upload.sourceType !== previous.sourceType ||
+              remaining < 1 ||
+              (!entireFile && !sameRemainingPages)
+            ) {
+              throw new ImportError(
+                409,
+                'IMPORT_DOCUMENT_REQUIRED',
+                'Upload the matching original document or remaining pages.',
+              );
+            }
             const originalPageOffset = entireFile ? 0 : previous.pagesDone;
             if (
               get(
@@ -549,12 +612,14 @@ function update(request: Extract<WorkerRequest, { operation: 'mutate' }>) {
             );
           } else {
             run(
-              `INSERT INTO documents VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, 'QUEUED', ?, 0, 0, NULL, NULL, 0)`,
+              `INSERT INTO documents VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, 'QUEUED', ?, 0, 0, NULL, NULL, 0, ?, ?)`,
               ...document(fileScope),
               upload.sourceType,
               upload.receivedAt,
               expires,
               upload.pageCount,
+              upload.contentDigest,
+              JSON.stringify(upload.pageDigests),
             );
           }
           changes.publish(upload.fileId);
@@ -647,10 +712,395 @@ function verifyJob(job: ImportJob, now: number): Document {
   return item;
 }
 
+function validPosition(position: SourcePosition, current: Document): boolean {
+  if (!position || typeof position !== 'object') return false;
+  const keys = Object.keys(position).length;
+  const positive = (value: number) => Number.isSafeInteger(value) && value > 0;
+  if ('sheet' in position) {
+    return (
+      keys === 2 &&
+      (current.sourceType === 'CSV' || current.sourceType === 'JSON') &&
+      typeof position.sheet === 'string' &&
+      position.sheet.trim().length > 0 &&
+      positive(position.row)
+    );
+  }
+  if (!positive(position.page) || position.page > current.pageCount || keys !== 2) return false;
+  if ('region' in position) {
+    if (current.sourceType !== 'IMAGE' || !position.region || typeof position.region !== 'object')
+      return false;
+    const { x, y, width, height } = position.region;
+    return (
+      Object.keys(position.region).length === 4 &&
+      Number.isSafeInteger(x) &&
+      x >= 0 &&
+      Number.isSafeInteger(y) &&
+      y >= 0 &&
+      positive(width) &&
+      positive(height)
+    );
+  }
+  return current.sourceType === 'PDF' && positive(position.row);
+}
+
+const currencies = new Set(Intl.supportedValuesOf('currency'));
+const integerAmount = /^-?[0-9]{1,64}$/;
+const currencyShape = /^[A-Z]{3}$/;
+const draftFields = new Set([
+  'date',
+  'purchaseDate',
+  'postingDate',
+  'dateBasis',
+  'currency',
+  'amountMinor',
+  'minorUnitDigits',
+]);
+
+function isDate(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+function validMoneyFields(
+  value: Pick<DraftValues, 'currency' | 'amountMinor' | 'minorUnitDigits'>,
+): boolean {
+  return (
+    (value.currency === undefined ||
+      (typeof value.currency === 'string' && currencyShape.test(value.currency))) &&
+    (value.amountMinor === undefined ||
+      (typeof value.amountMinor === 'string' && integerAmount.test(value.amountMinor))) &&
+    (value.minorUnitDigits === undefined ||
+      (Number.isInteger(value.minorUnitDigits) &&
+        value.minorUnitDigits >= 0 &&
+        value.minorUnitDigits <= 9))
+  );
+}
+
+function validateValues(values: DraftValues): void {
+  if (
+    !values ||
+    typeof values !== 'object' ||
+    Array.isArray(values) ||
+    Object.keys(values).some((field) => !draftFields.has(field)) ||
+    !validMoneyFields(values) ||
+    [values.date, values.purchaseDate, values.postingDate].some(
+      (date) => date !== undefined && !isDate(date),
+    ) ||
+    (values.dateBasis !== undefined &&
+      values.dateBasis !== 'PURCHASE' &&
+      values.dateBasis !== 'POSTING')
+  )
+    throw invalidPage();
+}
+
+function adoptedDate(values: DraftValues): string | undefined {
+  if (values.dateBasis === 'PURCHASE') return values.purchaseDate;
+  if (values.dateBasis === 'POSTING') return values.postingDate;
+  return values.date ?? values.purchaseDate ?? values.postingDate;
+}
+
+function scaleFor(currency?: string): number | undefined {
+  if (!currency || !currencies.has(currency)) return;
+  return new Intl.NumberFormat('en', { style: 'currency', currency }).resolvedOptions()
+    .maximumFractionDigits;
+}
+
+function amountOutOfRange(value?: string): boolean {
+  if (value === undefined) return false;
+  const amount = BigInt(value);
+  return amount < -2147483648n || amount > 2147483647n;
+}
+
+interface StoredDraft {
+  recognized: DraftValues;
+  correction: DraftValues;
+  reportedIssues: string[];
+  recognitionChanged: boolean;
+}
+
+function draftPayload(
+  draft: StoredDraft,
+  sources: Pick<SourceRow, 'currency' | 'amountMinor' | 'minorUnitDigits'>[],
+) {
+  const values = { ...draft.recognized, ...draft.correction };
+  const date = adoptedDate(values);
+  const expectedScale = scaleFor(values.currency);
+  const minorUnitDigits = values.minorUnitDigits ?? expectedScale;
+  const issueCodes = new Set(draft.reportedIssues);
+  if (
+    !date ||
+    !values.currency ||
+    values.amountMinor === undefined ||
+    !sources.some((source) => source.currency && source.amountMinor !== undefined)
+  )
+    issueCodes.add('MISSING_DRAFT_VALUE');
+  if (expectedScale === undefined && values.currency) issueCodes.add('UNSUPPORTED_CURRENCY');
+  if (values.currency && sources.some(({ currency }) => currency && currency !== values.currency))
+    issueCodes.add('SETTLEMENT_CURRENCY_MISMATCH');
+  if (
+    (expectedScale !== undefined && minorUnitDigits !== expectedScale) ||
+    sources.some(
+      ({ currency, minorUnitDigits: digits }) =>
+        currency === values.currency && digits !== undefined && digits !== minorUnitDigits,
+    )
+  )
+    issueCodes.add('AMOUNT_PRECISION_MISMATCH');
+  if (
+    amountOutOfRange(values.amountMinor) ||
+    sources.some((row) => amountOutOfRange(row.amountMinor))
+  )
+    issueCodes.add('AMOUNT_OUT_OF_RANGE');
+  if (draft.recognitionChanged) issueCodes.add('RECOGNITION_CHANGED');
+  return { ...draft, values: { ...values, date, minorUnitDigits }, issueCodes: [...issueCodes] };
+}
+
+function draftSources(job: ImportJob, rowOrdinals: number[], now: number) {
+  if (
+    !Array.isArray(rowOrdinals) ||
+    !rowOrdinals.length ||
+    new Set(rowOrdinals).size !== rowOrdinals.length ||
+    rowOrdinals.some((ordinal) => !Number.isSafeInteger(ordinal) || ordinal < 1)
+  )
+    throw invalidPage();
+  return rowOrdinals.map((ordinal) => {
+    const row = get(
+      `SELECT payload FROM source_rows WHERE ${documentScoped} AND ordinal = ? AND ${visibleSource}`,
+      ...document(job),
+      ordinal,
+      now,
+      now,
+    );
+    if (!row) throw invalidPage();
+    return JSON.parse(String(row.payload)) as Pick<
+      SourceRow,
+      'currency' | 'amountMinor' | 'minorUnitDigits'
+    >;
+  });
+}
+
+function getDraft(job: ImportJob, draftId: string, now: number) {
+  const row = get(
+    `SELECT * FROM drafts WHERE ${documentScoped} AND id = ? AND expiresAt > ?`,
+    ...document(job),
+    draftId,
+    now,
+  );
+  if (!row) throw missing();
+  return row;
+}
+
+function linkedOrdinals(job: ImportJob, draftId: string): number[] {
+  return all(
+    `SELECT ordinal FROM draft_sources WHERE ${documentScoped} AND draftId = ? ORDER BY ordinal`,
+    ...document(job),
+    draftId,
+  ).map(({ ordinal }) => Number(ordinal));
+}
+
+function writeDraft(
+  job: ImportJob,
+  draftId: string,
+  draft: StoredDraft,
+  rowOrdinals: number[],
+  now: number,
+  exists: boolean,
+): void {
+  const payload = draftPayload(draft, draftSources(job, rowOrdinals, now));
+  const status = payload.issueCodes.length ? 'NEEDS_REVIEW' : 'READY';
+  if (exists) {
+    run(
+      `UPDATE drafts SET status = ?, payload = ? WHERE ${documentScoped} AND id = ?`,
+      status,
+      JSON.stringify(payload),
+      ...document(job),
+      draftId,
+    );
+    return;
+  }
+  run(
+    'INSERT INTO drafts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    ...document(job),
+    draftId,
+    randomUUID(),
+    status,
+    now,
+    now + 30 * day,
+    JSON.stringify(payload),
+  );
+  for (const ordinal of rowOrdinals) {
+    run('INSERT INTO draft_sources VALUES (?, ?, ?, ?, ?, ?)', ...document(job), ordinal, draftId);
+  }
+}
+
+function putMatches(
+  job: ImportJob,
+  draftId: string,
+  groups: DraftMatch[],
+  proposals: { id: string; kind: 'ACCOUNT' | 'CATEGORY' }[],
+  now: number,
+): void {
+  const validReason = (reason: unknown) =>
+    typeof reason === 'string' && reason.trim().length > 0 && reason.length <= 500;
+  const seen = new Set<string>();
+  for (const group of groups) {
+    if (!group || typeof group !== 'object') throw invalidPage();
+    const { role, candidates, selection } = group;
+    if (
+      !['CATEGORY', 'ACCOUNT', 'TRANSFER_ACCOUNT', 'TRANSACTION'].includes(role) ||
+      seen.has(role) ||
+      !Array.isArray(candidates) ||
+      !candidates.length ||
+      (selection &&
+        (!Number.isSafeInteger(selection.candidateIndex) ||
+          selection.candidateIndex < 0 ||
+          selection.candidateIndex >= candidates.length ||
+          !validReason(selection.reason)))
+    )
+      throw invalidPage();
+    seen.add(role);
+    const expected = role === 'TRANSFER_ACCOUNT' ? 'ACCOUNT' : role;
+    const targetKeys = new Set<string>();
+    for (const [index, candidate] of candidates.entries()) {
+      if (!candidate || typeof candidate !== 'object') throw invalidPage();
+      const { target, reason } = candidate;
+      if (!validReason(reason) || !target || typeof target !== 'object') throw invalidPage();
+      let targetKind: string;
+      let targetId: string;
+      let proposalId: string | null = null;
+      if ('proposalIndex' in target) {
+        const proposal = proposals[target.proposalIndex];
+        if (!Number.isSafeInteger(target.proposalIndex) || !proposal || proposal.kind !== expected)
+          throw invalidPage();
+        targetKind = 'PROPOSAL';
+        targetId = proposal.id;
+        proposalId = proposal.id;
+      } else if ('proposalId' in target) {
+        if (typeof target.proposalId !== 'string') throw invalidPage();
+        const proposal = get(
+          `SELECT payload FROM proposals WHERE ${scoped} AND id = ? AND expiresAt > ?`,
+          ...batch(job),
+          target.proposalId,
+          now,
+        );
+        if (
+          !proposal ||
+          (JSON.parse(String(proposal.payload)) as { kind: string }).kind !== expected
+        )
+          throw invalidPage();
+        targetKind = 'PROPOSAL';
+        targetId = target.proposalId;
+        proposalId = target.proposalId;
+      } else {
+        if (
+          target.kind !== expected ||
+          typeof target.id !== 'string' ||
+          !/^[0-9a-f-]{36}$/i.test(target.id) ||
+          (target.kind === 'ACCOUNT'
+            ? target.ownerId !== job.uploaderId
+            : target.ledgerId !== job.ledgerId) ||
+          (target.kind === 'TRANSACTION' && target.visibleTo !== job.uploaderId)
+        )
+          throw invalidPage();
+        targetKind = target.kind;
+        targetId = target.id;
+      }
+      const key = targetKind + ':' + targetId;
+      if (targetKeys.has(key)) throw invalidPage();
+      targetKeys.add(key);
+      run(
+        'INSERT INTO matches VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        ...batch(job),
+        draftId,
+        role,
+        targetKind,
+        targetId,
+        proposalId,
+        reason,
+        index === selection?.candidateIndex ? selection.reason : null,
+      );
+    }
+  }
+}
+
+function putDraft(
+  job: ImportJob,
+  input: DraftInput,
+  proposals: { id: string; kind: 'ACCOUNT' | 'CATEGORY' }[],
+  now: number,
+): void {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw invalidPage();
+  const { draftId, rowOrdinals, matches, candidateGroups, issueCodes, ...recognized } = input;
+  validateValues(recognized);
+  if (
+    !Array.isArray(issueCodes) ||
+    issueCodes.some((code) => typeof code !== 'string' || !/^[A-Z0-9_]{1,80}$/.test(code)) ||
+    (candidateGroups !== undefined && !Array.isArray(candidateGroups)) ||
+    (matches !== undefined &&
+      (!Array.isArray(matches) || matches.some((match) => !match || typeof match !== 'object')))
+  )
+    throw invalidPage();
+  const id = draftId ?? randomUUID();
+  let correction: DraftValues = {};
+  let recognitionChanged = false;
+  if (draftId !== undefined) {
+    if (typeof draftId !== 'string' || !Array.isArray(rowOrdinals)) throw invalidPage();
+    const prior = getDraft(job, draftId, now);
+    const stored = JSON.parse(String(prior.payload)) as StoredDraft;
+    if (
+      JSON.stringify(linkedOrdinals(job, draftId)) !==
+      JSON.stringify([...rowOrdinals].sort((a, b) => a - b))
+    )
+      throw invalidPage();
+    correction = stored.correction;
+    recognitionChanged =
+      stored.recognitionChanged ||
+      (Object.keys(correction).length > 0 &&
+        [...draftFields].some(
+          (field) =>
+            recognized[field as keyof DraftValues] !==
+            stored.recognized[field as keyof DraftValues],
+        ));
+  }
+  writeDraft(
+    job,
+    id,
+    { recognized, correction, reportedIssues: issueCodes, recognitionChanged },
+    rowOrdinals,
+    now,
+    draftId !== undefined,
+  );
+  if (matches || candidateGroups) {
+    run(`DELETE FROM matches WHERE ${scoped} AND draftId = ?`, ...batch(job), id);
+    putMatches(
+      job,
+      id,
+      [
+        ...(candidateGroups ?? []),
+        ...(matches ?? []).map(({ role, proposalIndex }) => ({
+          role,
+          candidates: [{ target: { proposalIndex }, reason: 'PROPOSED' }],
+          selection: { candidateIndex: 0, reason: 'PROPOSED' },
+        })),
+      ],
+      proposals,
+      now,
+    );
+  }
+}
+
 function putPage(job: ImportJob, page: ImportPage, now: number): void {
   const done = transaction((changes) => {
     const current = verifyJob(job, now);
-    if (page.page !== current.pagesDone + 1 || page.page > current.pageCount) throw invalidPage();
+    if (
+      !page ||
+      page.page !== current.pagesDone + 1 ||
+      page.page > current.pageCount ||
+      !Array.isArray(page.rows) ||
+      (page.drafts !== undefined && !Array.isArray(page.drafts)) ||
+      (page.proposals !== undefined && !Array.isArray(page.proposals))
+    )
+      throw invalidPage();
     const prior = get(
       `SELECT MAX(ordinal) AS ordinal FROM source_rows WHERE ${documentScoped}`,
       ...document(job),
@@ -660,19 +1110,27 @@ function putPage(job: ImportJob, page: ImportPage, now: number): void {
     if (Number(count?.count) + page.rows.length > 2000)
       throw new ImportError(413, 'IMPORT_CAPACITY', 'Import limit exceeded.');
     const expiresAt = now + 30 * day;
+    const rowFields = new Set([
+      'ordinal',
+      'reference',
+      'positions',
+      'disposition',
+      'currency',
+      'amountMinor',
+      'minorUnitDigits',
+    ]);
     for (const row of page.rows) {
       if (
+        !row ||
+        typeof row !== 'object' ||
+        Object.keys(row).some((field) => !rowFields.has(field)) ||
         row.ordinal !== next++ ||
+        typeof row.reference !== 'string' ||
+        typeof row.disposition !== 'string' ||
+        !Array.isArray(row.positions) ||
         row.positions.length === 0 ||
-        row.positions.some(
-          ({ page, row }) =>
-            !Number.isSafeInteger(page) ||
-            page < 1 ||
-            page > current.pageCount ||
-            !Number.isSafeInteger(row) ||
-            row < 1,
-        ) ||
-        (row.amountMinor !== undefined && !/^-?\d+$/.test(row.amountMinor))
+        row.positions.some((position: SourcePosition) => !validPosition(position, current)) ||
+        !validMoneyFields(row)
       )
         throw invalidPage();
       const { ordinal, positions, disposition, ...payload } = row;
@@ -684,18 +1142,27 @@ function putPage(job: ImportJob, page: ImportPage, now: number): void {
         JSON.stringify(payload),
         expiresAt,
       );
-      for (const [index, { page, row }] of positions.entries()) {
+      for (const [index, position] of positions.entries()) {
         run(
-          'INSERT INTO positions VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+          'INSERT INTO positions VALUES (?, ?, ?, ?, ?, ?, ?)',
           ...document(job),
           ordinal,
           index + 1,
-          page,
-          row,
+          JSON.stringify(position),
         );
       }
     }
     const proposals = (page.proposals ?? []).map((proposal) => {
+      if (
+        !proposal ||
+        typeof proposal !== 'object' ||
+        Object.keys(proposal).some((field) => field !== 'kind' && field !== 'name') ||
+        !['ACCOUNT', 'CATEGORY'].includes(proposal.kind) ||
+        typeof proposal.name !== 'string' ||
+        !proposal.name.trim() ||
+        proposal.name.length > 500
+      )
+        throw invalidPage();
       const id = randomUUID();
       run(
         'INSERT INTO proposals VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
@@ -707,53 +1174,7 @@ function putPage(job: ImportJob, page: ImportPage, now: number): void {
       );
       return { id, kind: proposal.kind };
     });
-    for (const { rowOrdinals, matches = [], ...draft } of page.drafts ?? []) {
-      const amount = Number(draft.amountMinor);
-      const date = new Date(draft.date);
-      if (
-        !/^\d{4}-\d{2}-\d{2}$/.test(draft.date) ||
-        !Number.isFinite(date.getTime()) ||
-        date.toISOString().slice(0, 10) !== draft.date ||
-        !/^[A-Z]{3}$/.test(draft.currency) ||
-        !/^-?\d{1,10}$/.test(draft.amountMinor) ||
-        amount < -2147483648 ||
-        amount > 2147483647 ||
-        rowOrdinals.length === 0 ||
-        new Set(rowOrdinals).size !== rowOrdinals.length
-      )
-        throw invalidPage();
-      const ids = rowOrdinals.map((ordinal) => {
-        const row = get(
-          `SELECT expiresAt FROM source_rows WHERE ${documentScoped} AND ordinal = ? AND expiresAt > ?`,
-          ...document(job),
-          ordinal,
-          now,
-        );
-        if (!row) throw invalidPage();
-        return Number(row.expiresAt);
-      });
-      const id = randomUUID();
-      const deadline = Math.min(expiresAt, ...ids);
-      run(
-        'INSERT INTO drafts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        ...document(job),
-        id,
-        randomUUID(),
-        draft.issueCodes.length ? 'NEEDS_REVIEW' : 'READY',
-        deadline - 30 * day,
-        deadline,
-        JSON.stringify(draft),
-      );
-      for (const ordinal of rowOrdinals) {
-        run('INSERT INTO draft_sources VALUES (?, ?, ?, ?, ?, ?)', ...document(job), ordinal, id);
-      }
-      for (const { role, proposalIndex } of matches) {
-        const proposal = proposals[proposalIndex];
-        if (!proposal || proposal.kind !== (role === 'CATEGORY' ? 'CATEGORY' : 'ACCOUNT'))
-          throw invalidPage();
-        run('INSERT INTO matches VALUES (?, ?, ?, ?, ?, ?)', ...batch(job), id, role, proposal.id);
-      }
-    }
+    for (const draft of page.drafts ?? []) putDraft(job, draft, proposals, now);
     const done = page.page === current.pageCount;
     run(
       `UPDATE documents SET pagesDone = ?, progressVersion = progressVersion + 1,
@@ -776,6 +1197,14 @@ function putPage(job: ImportJob, page: ImportPage, now: number): void {
 function handle(request: WorkerRequest): unknown {
   if (disabled) throw unavailable();
   const { now } = request;
+  // 只有當次獲授權且適用的工作可在使用原檔前觸發清除。排程由 T04 接續。
+  if ('job' in request && request.operation !== 'invalidate') {
+    retireExpiredOriginal(request.job, now, request.job);
+  } else if (request.operation === 'claim') {
+    retireExpiredOriginal(request.scope, now);
+  } else if (request.operation === 'mutate' && request.mutation.action === 'retry') {
+    retireExpiredOriginal(request.mutation.scope, now);
+  }
   switch (request.operation) {
     case 'mutate':
       return update(request);
@@ -800,12 +1229,39 @@ function handle(request: WorkerRequest): unknown {
       if (prior) return prior;
       const current = getBatch(request.scope, now);
       if (request.document) {
-        const target = getDocument({ ...request.scope, documentId: request.document.id });
+        const fileScope = { ...request.scope, documentId: request.document.id };
+        const target = getDocument(fileScope);
         if (request.document.version !== target.contentVersion) throw conflict(current.version);
+        retireExpiredOriginal(fileScope, now);
       }
       if (request.version !== current.version) throw conflict(current.version);
       return null;
     }
+    case 'invalidate':
+      return transaction(() => {
+        const { job } = request;
+        const changed = db
+          .prepare(
+            `UPDATE documents SET status = 'PAUSED', executionId = NULL
+          WHERE ${documentScoped} AND status = 'PROCESSING' AND contentVersion = ? AND executionId = ?`,
+          )
+          .run(...document(job), job.contentVersion, job.executionId);
+        if (changed.changes) increment(job, now);
+        return null;
+      });
+    case 'correct':
+      return transaction(() => {
+        const { job, draftId, correction } = request;
+        verifyJob(job, now);
+        validateValues(correction);
+        const prior = getDraft(job, draftId, now);
+        const draft = JSON.parse(String(prior.payload)) as StoredDraft;
+        draft.correction = { ...draft.correction, ...correction };
+        draft.recognitionChanged = false;
+        writeDraft(job, draftId, draft, linkedOrdinals(job, draftId), now, true);
+        increment(job, now);
+        return null;
+      });
     case 'batches': {
       const { scope, query } = request;
       const args: SQLInputValue[] = [...owner(scope), day, now];
@@ -833,8 +1289,9 @@ function handle(request: WorkerRequest): unknown {
         ...batch(scope),
       );
       const sourceRows = get(
-        `SELECT COUNT(*) AS count FROM source_rows WHERE ${scoped} AND expiresAt > ?`,
+        `SELECT COUNT(*) AS count FROM source_rows WHERE ${scoped} AND ${visibleSource}`,
         ...batch(scope),
+        now,
         now,
       );
       const proposals = get(
