@@ -38,6 +38,26 @@ export type OfflineProcessor = (input: {
   original: Buffer;
   signal: AbortSignal;
 }) => AsyncIterable<ImportPage> | Iterable<ImportPage>;
+
+class OfflineProcessorError extends Error {}
+
+class RecordedImportFailure extends AppException {
+  constructor() {
+    super(400, 'IMPORT_PROCESSING_FAILED', 'Offline import processing failed.');
+  }
+}
+
+async function* processorPages(
+  processor: OfflineProcessor,
+  input: Parameters<OfflineProcessor>[0],
+): AsyncIterable<ImportPage> {
+  try {
+    yield* processor(input);
+  } catch (error) {
+    if (error instanceof AppException && error.getStatus() >= 500) throw error;
+    throw new OfflineProcessorError();
+  }
+}
 export interface ReceivedFile {
   fileId: string;
   bytes: number;
@@ -295,8 +315,15 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   /** 按佇列順序逐件處理，每次領件都重新驗權。 */
   async drain(processor: OfflineProcessor): Promise<number> {
     let handled = 0;
-    while (await this.processNext(processor)) handled += 1;
-    return handled;
+    for (;;) {
+      try {
+        if (!(await this.processNext(processor))) return handled;
+      } catch (error) {
+        // 只有已提交 FAILED 的文件算完成一輪，讓下一份可以領件。
+        if (!(error instanceof RecordedImportFailure)) throw error;
+      }
+      handled += 1;
+    }
   }
 
   /** 替身逐頁回傳結果。回傳值表示此次是否處理了佇列項目。 */
@@ -324,7 +351,11 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
       let pageNumber = job.pagesDone;
       try {
         const original = await this.readOriginal(job);
-        for await (const page of processor({ job, original, signal: stop.signal })) {
+        for await (const page of processorPages(processor, {
+          job,
+          original,
+          signal: stop.signal,
+        })) {
           if (stop.signal.aborted || this.closing) break;
           await this.publishPage(job, page);
           pageNumber = page.page;
@@ -332,25 +363,26 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
         }
         if (!stop.signal.aborted && pageNumber < job.pageCount) await this.pause(job);
       } catch (error) {
-        if (!stop.signal.aborted && !this.closing) {
+        if (
+          error instanceof AppException &&
+          [
+            'FORBIDDEN',
+            'NOT_FOUND',
+            'LEDGER_ARCHIVED',
+            'IMPORT_VERSION_CONFLICT',
+            'IMPORT_DOCUMENT_REQUIRED',
+          ].includes(error.errorCode)
+        )
+          return true;
+        const documentFailure =
+          error instanceof OfflineProcessorError ||
+          (error instanceof AppException &&
+            ['VALIDATION_FAILED', 'IMPORT_CAPACITY'].includes(error.errorCode));
+        if (!documentFailure) throw error;
+        if (!stop.signal.aborted && !this.closing && pageNumber < job.pageCount) {
           stop.abort();
-          if (
-            error instanceof AppException &&
-            [
-              'FORBIDDEN',
-              'NOT_FOUND',
-              'LEDGER_ARCHIVED',
-              'IMPORT_VERSION_CONFLICT',
-              'IMPORT_DOCUMENT_REQUIRED',
-            ].includes(error.errorCode)
-          )
-            return true;
           await this.fail(job, 'IMPORT_PROCESSING_FAILED');
-          throw new AppException(
-            400,
-            'IMPORT_PROCESSING_FAILED',
-            'Offline import processing failed.',
-          );
+          throw new RecordedImportFailure();
         }
       } finally {
         this.active = undefined;

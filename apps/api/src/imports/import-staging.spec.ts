@@ -412,6 +412,271 @@ describe('離線匯入批次', () => {
     expect(await readdir(join(root, 'files'))).toHaveLength(1);
   });
 
+  it('單件辨識失敗後繼續排空，等人工重試才重新領件', async () => {
+    const { id } = await create();
+    const source = Buffer.from('name,amount\nsynthetic,50\n');
+    const damaged = payload(await uploadSynthetic(id, source, 'CSV').expect(201)).documentId;
+    now += 1;
+    const valid = payload(await uploadSynthetic(id, source, 'CSV', 2).expect(201)).documentId;
+    const path = base + '/' + id + '/documents';
+    const service = app!.get(ImportStagingService);
+    const visited: string[] = [];
+    const drain = service.drain(function* ({ job }) {
+      visited.push(job.documentId);
+      if (job.documentId === damaged) throw new Error('SYNTHETIC_PROCESSING_ERROR');
+      yield { page: 1, rows: [] };
+    });
+    const outcome = await drain.catch((error: unknown) => error);
+    const after = payload(await http().get(path).set(authorization()).expect(200));
+    expect(after.items).toMatchObject([
+      { status: 'FAILED', failureCode: 'IMPORT_PROCESSING_FAILED' },
+      { status: 'REVIEW_READY', pagesDone: 1 },
+    ]);
+    expect(outcome).toBe(2);
+    expect(visited).toEqual([damaged, valid]);
+    expect(
+      await service.drain(() => {
+        throw new Error('無可重試的工作');
+      }),
+    ).toBe(0);
+    const retry = () =>
+      http()
+        .post(path + '/' + damaged + '/retries')
+        .set(authorization())
+        .set(headers(after.version, 1))
+        .send({})
+        .expect(202);
+    await retry();
+    await expect(
+      service.processNext(() => {
+        throw new Error('SYNTHETIC_PROCESSING_ERROR');
+      }),
+    ).rejects.toMatchObject({
+      errorCode: 'IMPORT_PROCESSING_FAILED',
+      message: 'Offline import processing failed.',
+    });
+    const failedAgain = payload(await http().get(path).set(authorization()).expect(200));
+    await http()
+      .post(path + '/' + damaged + '/retries')
+      .set(authorization())
+      .set(headers(failedAgain.version, 1))
+      .send({})
+      .expect(202);
+    expect(
+      await service.drain(function* ({ job }) {
+        expect(job.documentId).toBe(damaged);
+        yield { page: 1, rows: [] };
+      }),
+    ).toBe(1);
+  });
+
+  it.each(['storage', 'permission'])('排空遇到 %s 故障時回報錯誤並停止領件', async (fault) => {
+    const { id } = await create();
+    const source = Buffer.from('name,amount\nsynthetic,50\n');
+    await uploadSynthetic(id, source, 'CSV').expect(201);
+    now += 1;
+    await uploadSynthetic(id, source, 'CSV', 2).expect(201);
+    const service = app!.get(ImportStagingService);
+    const unavailable = new Error('SYNTHETIC_AUTH_LOOKUP_FAILED');
+    const visited: string[] = [];
+    const blocker = new (process.getBuiltinModule('node:sqlite').DatabaseSync)(
+      join(root, 'staging.sqlite'),
+    );
+    const read = jest.spyOn(service, 'readOriginal');
+    if (fault === 'permission') read.mockRejectedValueOnce(unavailable);
+    const draining = service.drain(({ job }) => {
+      visited.push(job.documentId);
+      blocker.exec('BEGIN IMMEDIATE');
+      throw new Error('SYNTHETIC_PROCESSING_ERROR');
+    });
+    try {
+      if (fault === 'storage')
+        await expect(draining).rejects.toMatchObject({ errorCode: 'IMPORT_STORAGE_UNAVAILABLE' });
+      else await expect(draining).rejects.toBe(unavailable);
+    } finally {
+      blocker.close();
+      read.mockRestore();
+    }
+    expect(visited).toHaveLength(fault === 'storage' ? 1 : 0);
+    const docs = await http()
+      .get(base + '/' + id + '/documents')
+      .set(authorization())
+      .expect(200);
+    expect(payload(docs).items).toMatchObject([
+      { status: 'PROCESSING', failureCode: null },
+      { status: 'QUEUED', failureCode: null },
+    ]);
+  });
+
+  it.each(['cancel', 'expiry'])('提案 %s 時只標記實際失去選擇的存續草稿', async (action) => {
+    const { id } = await create();
+    const rootScope = { ledgerId: ledger, uploaderId: first, batchId: id };
+    const service = app!.get(ImportStagingService);
+    const marker = 'SYNTHETIC_REMOVED_PROPOSAL_T04';
+    const csv = Buffer.from('name,amount\nsynthetic,50\n');
+    const a = payload(await uploadSynthetic(id, csv, 'CSV').expect(201)).documentId;
+    await service.publishPage(await service.claim({ ...rootScope, documentId: a }), {
+      page: 1,
+      rows: [],
+      proposals: [{ kind: 'ACCOUNT', name: marker }],
+    });
+    const path = base + '/' + id;
+    const proposals = payload<{ id: string }>(
+      await http()
+        .get(path + '/proposals')
+        .set(authorization())
+        .expect(200),
+    );
+    const candidate = { target: { proposalId: proposals.items[0]!.id }, reason: '共用提案' };
+    now += day;
+    const b = payload(await upload(id, proposals.version).expect(201)).documentId;
+    const job = await service.claim({ ...rootScope, documentId: b });
+    const account = randomUUID();
+    const local = {
+      target: { kind: 'ACCOUNT' as const, id: account, ownerId: first },
+      reason: '本人帳戶',
+    };
+    const selection = { candidateIndex: 0, reason: '人工選擇' };
+    const draft = {
+      rowOrdinals: [1],
+      currency: 'TWD',
+      date: '2026-12-15',
+      amountMinor: '50',
+      issueCodes: [],
+    };
+    await service.publishPage(job, {
+      page: 1,
+      rows: [
+        {
+          ordinal: 1,
+          reference: 'B01',
+          disposition: 'keep',
+          positions: [{ page: 1, row: 1 }],
+          currency: 'TWD',
+          amountMinor: '50',
+        },
+      ],
+      drafts: [
+        {
+          ...draft,
+          candidateGroups: [
+            { role: 'ACCOUNT', candidates: [candidate, local], selection },
+            { role: 'TRANSFER_ACCOUNT', candidates: [local], selection },
+          ],
+        },
+        {
+          ...draft,
+          amountMinor: '51',
+          candidateGroups: [{ role: 'ACCOUNT', candidates: [local, candidate], selection }],
+        },
+      ],
+    });
+    const draftPath = path + '/drafts';
+    const before = payload<{ id: string; amountMinor: string }>(
+      await http().get(draftPath).set(authorization()).expect(200),
+    );
+    const affected = before.items.find((item) => item.amountMinor === '50')!.id;
+    const unaffected = before.items.find((item) => item.amountMinor === '51')!.id;
+    await service.correctDraft(job, affected, { amountMinor: '55' });
+    await service.publishPage(job, { page: 2, rows: [] });
+    const otherBatch = await create();
+    const c = payload(await uploadSynthetic(otherBatch.id, csv, 'CSV').expect(201)).documentId;
+    const unrelated = await service.claim({ ...rootScope, batchId: otherBatch.id, documentId: c });
+    const rows = [
+      {
+        ordinal: 1,
+        reference: 'C01',
+        disposition: 'keep',
+        positions: [{ sheet: 'synthetic', row: 1 }],
+        currency: 'TWD',
+        amountMinor: '50',
+      },
+    ];
+    await expect(
+      service.publishPage(unrelated, {
+        page: 1,
+        rows,
+        drafts: [
+          { ...draft, candidateGroups: [{ role: 'ACCOUNT', candidates: [candidate], selection }] },
+        ],
+      }),
+    ).rejects.toMatchObject({ errorCode: 'VALIDATION_FAILED' });
+    await service.publishPage(unrelated, {
+      page: 1,
+      rows,
+      drafts: [
+        { ...draft, candidateGroups: [{ role: 'ACCOUNT', candidates: [local], selection }] },
+      ],
+    });
+    const unrelatedPath = base + '/' + otherBatch.id + '/drafts';
+    const baseline: unknown = (await http().get(unrelatedPath).set(authorization()).expect(200))
+      .body;
+    const snapshot = payload(await http().get(path).set(authorization()).expect(200));
+    const cancellation = headers(snapshot.version, 1);
+    const remove = () =>
+      http()
+        .delete(path + '/documents/' + a)
+        .set(authorization())
+        .set(cancellation)
+        .expect(204);
+    if (action === 'cancel') {
+      await remove();
+      const afterCancel = payload<{ id: string; status: string }>(
+        await http().get(draftPath).set(authorization()).expect(200),
+      );
+      expect(afterCancel.items.find((item) => item.id === affected)?.status).toBe('NEEDS_REVIEW');
+    } else {
+      now = initial + 30 * day;
+      await service.sweep();
+    }
+    await stopApp();
+    await start();
+    if (action === 'cancel') await remove();
+    const after = await http().get(draftPath).set(authorization()).expect(200);
+    if (action === 'cancel') expect(payload(after).version).toBe(snapshot.version + 1);
+    expect(payload(after).items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: affected,
+          amountMinor: '55',
+          correction: { amountMinor: '55' },
+          status: 'NEEDS_REVIEW',
+          issueCodes: ['MATCH_SELECTION_CHANGED'],
+          matches: [
+            expect.objectContaining({ role: 'ACCOUNT', targetId: account, selected: false }),
+            expect.objectContaining({
+              role: 'TRANSFER_ACCOUNT',
+              targetId: account,
+              selected: true,
+            }),
+          ],
+        }),
+        expect.objectContaining({
+          id: unaffected,
+          status: 'READY',
+          issueCodes: [],
+          matches: [
+            expect.objectContaining({ role: 'ACCOUNT', targetId: account, selected: true }),
+          ],
+        }),
+      ]),
+    );
+    await http().get(unrelatedPath).set(authorization()).expect(200, baseline);
+    expect(
+      payload(
+        await http()
+          .get(path + '/proposals')
+          .set(authorization())
+          .expect(200),
+      ).total,
+    ).toBe(0);
+    for (const name of (await readdir(root)).filter((entry) =>
+      entry.startsWith('staging.sqlite'),
+    )) {
+      expect((await readFile(join(root, name))).includes(Buffer.from(marker))).toBe(false);
+    }
+  });
+
   it('24 小時邊界清除排隊、失敗、暫停和重試原檔', async () => {
     const service = app!.get(ImportStagingService);
     const batchIds = [];

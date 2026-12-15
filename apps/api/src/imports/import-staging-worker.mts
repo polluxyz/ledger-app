@@ -796,7 +796,7 @@ function clean(now: number, startup = false): void {
       }
 
       for (const table of ['drafts', 'proposals', 'source_rows']) {
-        if (table === 'proposals') markExpiredSelections(now);
+        if (table === 'proposals') flagLostProposalSelections(now);
         const predicate =
           table === 'source_rows' ? `expiresAt <= ? AND ${unreferencedSource}` : 'expiresAt <= ?';
         for (const scope of all<BatchScope & Row>(
@@ -1003,6 +1003,7 @@ function update(request: Extract<WorkerRequest, { operation: 'mutate' }>) {
               expiresAt = Math.min(expiresAt, current.expiresAt);
             } else {
               retireFile(fileScope, changes);
+              flagLostProposalSelections(now, fileScope);
               run(`DELETE FROM requests WHERE ${documentScoped}`, ...document(fileScope));
               run(`DELETE FROM documents WHERE ${documentScoped}`, ...document(fileScope));
               cleaned = true;
@@ -1274,15 +1275,20 @@ function writeDraft(
   }
 }
 
-function markExpiredSelections(now: number): void {
+function flagLostProposalSelections(now: number, cancelled?: DocumentScope): void {
+  // 先標記存續草稿，再讓外鍵刪除提案及配對。草稿只保留失去選擇的角色。
+  const removed = cancelled
+    ? 'p.ledgerId = ? AND p.uploaderId = ? AND p.batchId = ? AND p.documentId = ? AND d.documentId <> p.documentId'
+    : 'p.expiresAt <= ?';
   const affected = all<DocumentScope & Row>(
-    `SELECT d.*, m.role FROM drafts d
+    `SELECT d.ledgerId, d.uploaderId, d.batchId, d.documentId, d.id, m.role FROM drafts d
     JOIN matches m ON d.ledgerId = m.ledgerId AND d.uploaderId = m.uploaderId
       AND d.batchId = m.batchId AND d.id = m.draftId
     JOIN proposals p ON m.ledgerId = p.ledgerId AND m.uploaderId = p.uploaderId
       AND m.batchId = p.batchId AND m.proposalId = p.id
-    WHERE m.selectionReason IS NOT NULL AND p.expiresAt <= ?`,
+    WHERE m.selectionReason IS NOT NULL AND d.expiresAt > ? AND ${removed}`,
     now,
+    ...(cancelled ? document(cancelled) : [now]),
   );
   for (const scope of affected) {
     const id = String(scope.id);
