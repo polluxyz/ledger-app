@@ -51,6 +51,7 @@ model User {
   transactions         Transaction[]         @relation("TransactionCreator")
   transactionMarks     TransactionMark[]
   accounts             Account[]
+  importBatches        ImportBatch[]
   /// 本人退出共享帳本時留下的合併紀錄（3k）。
   ledgerMerges         LedgerMerge[]
 
@@ -112,12 +113,16 @@ enum IdempotencyOperation {
   SPLIT_CREATE
   SETTLEMENT_CREATE
   COUNTERPARTY_FORGIVE
+  IMPORT_CONFIRM
+  IMPORT_UNDO
 }
 
 enum IdempotencyResultType {
   TRANSACTION
   DEBT_ENTRY
   SPLIT
+  IMPORT_CONFIRMATION
+  IMPORT_UNDO
 }
 
 enum HomeLayoutSurface {
@@ -266,13 +271,14 @@ model Ledger {
   createdAt  DateTime   @default(now())
   updatedAt  DateTime   @updatedAt
 
-  members      LedgerMember[]
-  people       LedgerPerson[]
-  categories   Category[]
-  transactions Transaction[]
-  splits       Split[]
+  members       LedgerMember[]
+  people        LedgerPerson[]
+  categories    Category[]
+  transactions  Transaction[]
+  splits        Split[]
+  importBatches ImportBatch[]
   /// 合併到此帳本的紀錄；來源帳本刪除後仍保留（3k）。
-  merges       LedgerMerge[]
+  merges        LedgerMerge[]
 }
 
 /// 一次合併（3k）。只有本人看得到；來源帳本可能被刪掉，所以保存名稱、不設來源外鍵。
@@ -415,7 +421,9 @@ model Transaction {
   differenceOf Transaction? @relation("SettlementDifference", fields: [differenceOfId], references: [id], onDelete: Restrict)
   difference   Transaction? @relation("SettlementDifference")
 
-  transactionMarks TransactionMark[]
+  transactionMarks  TransactionMark[]
+  importSourceLinks ImportSourceTransaction[]
+  importGroupLinks  ImportGroupTransaction[]
 
   @@index([ledgerId, date])
   @@index([ledgerId, categoryId])
@@ -753,4 +761,200 @@ model AiDailyUsage {
   usageUnknownCalls Int      @default(0)
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
+}
+
+/// 第一組成功時才建立。批次及其子紀錄一律保留原帳本範圍。
+model ImportBatch {
+  id         String   @id
+  ledgerId   String
+  uploaderId String
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  ledger              Ledger                     @relation(fields: [ledgerId], references: [id], onDelete: Cascade)
+  uploader            User                       @relation(fields: [uploaderId], references: [id], onDelete: Cascade)
+  confirmations       ImportConfirmation[]
+  sourceRows          ImportSourceRow[]
+  proposalResolutions ImportProposalResolution[]
+
+  @@unique([ledgerId, id])
+  @@unique([ledgerId, uploaderId, id])
+  @@index([ledgerId, uploaderId, createdAt, id])
+  @@index([uploaderId])
+}
+
+/// 確認請求只留核可版本與成功組；防重鍵的結果指向此列。
+model ImportConfirmation {
+  id              String   @id @default(uuid())
+  ledgerId        String
+  batchId         String
+  acceptedVersion Int
+  createdAt       DateTime @default(now())
+
+  batch  ImportBatch               @relation(fields: [ledgerId, batchId], references: [ledgerId, id], onDelete: Cascade)
+  groups ImportConfirmationGroup[]
+
+  @@unique([ledgerId, batchId, id])
+}
+
+/// 穩定組鍵不隨確認請求改變。成員缺漏或已有永久保護時，不可撤銷整組。
+model ImportConfirmationGroup {
+  id                        String    @id @default(uuid())
+  ledgerId                  String
+  batchId                   String
+  confirmationId            String
+  groupId                   String
+  expectedTransactionCount Int
+  /// 移轉路徑須在同一筆資料庫交易填入此時間；交易移回也不清除。
+  protectedAt               DateTime?
+  confirmedAt               DateTime  @default(now())
+
+  confirmation ImportConfirmation       @relation(fields: [ledgerId, batchId, confirmationId], references: [ledgerId, batchId, id], onDelete: Cascade)
+  claims       ImportSourceClaim[]
+  transactions ImportGroupTransaction[]
+  undo         ImportUndo?
+
+  @@unique([ledgerId, batchId, groupId])
+  @@index([ledgerId, batchId, confirmationId])
+}
+
+enum ImportSourceType {
+  PDF
+  IMAGE
+  CSV
+  JSON
+  XLSX
+}
+
+enum ImportDateBasis {
+  PURCHASE
+  POSTING
+}
+
+/// 只存已確認來源列的日期及採用值。文件識別碼僅在同批內使用。
+model ImportSourceRow {
+  id             String           @id @default(uuid())
+  ledgerId       String
+  batchId        String
+  documentId     String
+  sourceType     ImportSourceType
+  ordinal        Int
+  purchaseDate   DateTime?        @db.Date
+  postingDate    DateTime?        @db.Date
+  dateBasis      ImportDateBasis?
+  acceptedDate   DateTime?        @db.Date
+  /// 可歸到這一來源列的結算值，單位為帳本幣別的分。
+  acceptedAmount Int?
+
+  batch        ImportBatch               @relation(fields: [ledgerId, batchId], references: [ledgerId, id], onDelete: Cascade)
+  positions    ImportSourcePosition[]
+  transactions ImportSourceTransaction[]
+
+  @@unique([ledgerId, batchId, id])
+  @@unique([ledgerId, batchId, documentId, ordinal])
+}
+
+/// PDF 用頁與列，表格用工作表序號與列，圖片用頁與區域。
+model ImportSourcePosition {
+  ledgerId     String
+  batchId      String
+  rowId        String
+  ordinal      Int
+  page         Int?
+  row          Int?
+  sheetOrdinal Int?
+  regionX      Int?
+  regionY      Int?
+  regionWidth  Int?
+  regionHeight Int?
+
+  sourceRow ImportSourceRow @relation(fields: [ledgerId, batchId, rowId], references: [ledgerId, batchId, id], onDelete: Cascade)
+
+  @@id([ledgerId, batchId, rowId, ordinal])
+}
+
+/// 同批來源單位只可占用一次。草稿改組及切換收據記法須沿用此識別碼。
+model ImportSourceClaim {
+  ledgerId     String
+  batchId      String
+  sourceUnitId String
+  groupId      String
+
+  group ImportConfirmationGroup @relation(fields: [ledgerId, batchId, groupId], references: [ledgerId, batchId, groupId], onDelete: Cascade)
+
+  @@id([ledgerId, batchId, sourceUnitId])
+  @@index([ledgerId, batchId, groupId])
+}
+
+/// 同一來源列可對應多筆交易，交易也可來自多列。
+model ImportSourceTransaction {
+  ledgerId      String
+  batchId       String
+  rowId         String
+  transactionId String
+
+  sourceRow   ImportSourceRow @relation(fields: [ledgerId, batchId, rowId], references: [ledgerId, batchId, id], onDelete: Cascade)
+  /// 保留交易移轉能力。寫入須鎖交易驗同帳本，讀取須重驗交易目前帳本。
+  transaction Transaction     @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+
+  @@id([ledgerId, batchId, rowId, transactionId])
+  @@index([transactionId, ledgerId])
+}
+
+enum ImportTransactionDisposition {
+  CREATED
+  MATCHED
+}
+
+/// 組與交易的多對多連結。移轉時原帳本及組鍵不變。
+model ImportGroupTransaction {
+  ledgerId           String
+  batchId            String
+  groupId            String
+  transactionId      String
+  disposition        ImportTransactionDisposition
+  confirmedUpdatedAt DateTime
+
+  group       ImportConfirmationGroup @relation(fields: [ledgerId, batchId, groupId], references: [ledgerId, batchId, groupId], onDelete: Cascade)
+  /// 實體刪除交易只清掉連結。組仍保留原先的預期成員數及保護時間。
+  transaction Transaction             @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+
+  @@id([ledgerId, batchId, groupId, transactionId])
+  @@index([transactionId, ledgerId])
+}
+
+enum ImportProposalTarget {
+  ACCOUNT
+  CATEGORY
+}
+
+/// 只保存已採用的提案。目標識別碼供重驗，不攔截帳戶或分類的既有刪除。
+model ImportProposalResolution {
+  ledgerId   String
+  batchId    String
+  proposalId String
+  targetType ImportProposalTarget
+  targetId   String
+
+  batch ImportBatch @relation(fields: [ledgerId, batchId], references: [ledgerId, id], onDelete: Cascade)
+
+  @@id([ledgerId, batchId, proposalId])
+}
+
+/// 每組只保存一次成功撤銷。防重鍵指向首個成功紀錄，再依 requestId 查其他成功組。
+model ImportUndo {
+  id             String   @id @default(uuid())
+  ledgerId       String
+  batchId        String
+  groupId        String
+  requestId      String
+  actorId        String
+  /// 撤銷結果保存當時的交易識別碼；日後實體刪除不影響紀錄。
+  transactionIds String[]
+  createdAt      DateTime @default(now())
+
+  group ImportConfirmationGroup @relation(fields: [ledgerId, batchId, groupId], references: [ledgerId, batchId, groupId], onDelete: Cascade)
+
+  @@unique([ledgerId, batchId, groupId])
+  @@index([ledgerId, batchId, requestId])
 }

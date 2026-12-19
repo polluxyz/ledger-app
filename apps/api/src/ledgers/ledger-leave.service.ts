@@ -11,6 +11,7 @@ import { AppException } from '../common/exceptions/app.exception';
 import { linkInfoFor } from '../debts/counterparty-links';
 import { DebtEntriesService } from '../debts/debt-entries.service';
 import { Prisma } from '../generated/prisma/client';
+import { lockImportMergeSources, protectMovedImportGroups } from '../imports/import-history-move';
 import { LedgerPeopleService } from '../ledger-people/ledger-people.service';
 import { loadEffectivePointers } from '../ledger-people/ledger-pointers';
 import { PrismaService } from '../prisma/prisma.service';
@@ -131,7 +132,7 @@ export class LedgerLeaveService {
           if (request.confirm !== member.ledger.name)
             throw bad('confirm must exactly match the ledger name.');
           const { plan } = await this.loadDeleteMovePlan(tx, member, userId, request);
-          await this.applyDeleteMovePlan(tx, userId, plan);
+          await this.applyDeleteMovePlan(tx, ledgerId, userId, plan);
           await this.ledgers.deleteLedgerRows(tx, ledgerId);
           return;
         }
@@ -157,7 +158,7 @@ export class LedgerLeaveService {
             targetLedgerId,
           },
         });
-        await this.applyPlan(tx, userId, targetLedgerId, merge.id, plan);
+        await this.applyPlan(tx, ledgerId, userId, targetLedgerId, merge.id, plan);
         // 決策 190：刻意不含 deletedAt，連已軟刪除的交易與臨時帳戶都必須清掉。
         // 兩端分開更新，不能把同筆交易上屬於別人的另一端也清掉。
         await tx.transaction.updateMany({
@@ -278,6 +279,7 @@ export class LedgerLeaveService {
 
   private async applyDeleteMovePlan(
     tx: Prisma.TransactionClient,
+    ledgerId: string,
     userId: string,
     plan: LedgerDeleteMovePlan,
   ) {
@@ -310,9 +312,14 @@ export class LedgerLeaveService {
         });
       for (const transaction of group.transactions)
         await tx.transaction.update({
-          where: { id: transaction.id },
+          where: { id: transaction.id, ledgerId },
           data: { ledgerId: group.targetLedgerId, categoryId: resolve(transaction.categoryRef) },
         });
+      await protectMovedImportGroups(
+        tx,
+        ledgerId,
+        group.transactions.map(({ id }) => id),
+      );
     }
     for (const item of plan.withdrawalsToApply) {
       if (item.kind === 'PERSONAL_SPLIT')
@@ -340,11 +347,11 @@ export class LedgerLeaveService {
   }
 
   private async lockMember(tx: Prisma.TransactionClient, ledgerId: string, userId: string) {
-    // 鎖成員列也很重要：單鎖 Ledger 不能阻止成員被刪除或降級。
-    const rows = await tx.$queryRaw<{ id: string }[]>`
-      SELECT l."id" FROM "Ledger" l JOIN "LedgerMember" m ON m."ledgerId" = l."id"
-      WHERE l."id" = ${ledgerId} AND m."userId" = ${userId} FOR UPDATE OF l, m
-    `;
+    // 與匯入同順序。單鎖帳本不能阻止成員被刪除或降級。
+    await tx.$queryRaw`SELECT id FROM "Ledger" WHERE id = ${ledgerId} FOR UPDATE`;
+    const rows = await tx.$queryRaw<{ userId: string }[]>`
+      SELECT "userId" FROM "LedgerMember"
+      WHERE "ledgerId" = ${ledgerId} AND "userId" = ${userId} FOR UPDATE`;
     if (!rows.length) throw notFound();
   }
 
@@ -529,6 +536,7 @@ export class LedgerLeaveService {
 
   private async applyPlan(
     tx: Prisma.TransactionClient,
+    ledgerId: string,
     userId: string,
     targetLedgerId: string | null,
     mergeId: string,
@@ -536,6 +544,11 @@ export class LedgerLeaveService {
   ) {
     const categoryIds = new Map<string, string>();
     if (targetLedgerId) {
+      await lockImportMergeSources(
+        tx,
+        ledgerId,
+        plan.transactions.map(({ mergedFromId }) => mergedFromId),
+      );
       for (const c of plan.categories) {
         const created = await tx.category.upsert({
           where: { ledgerId_type_name: { ledgerId: targetLedgerId, type: c.type, name: c.name } },
@@ -565,9 +578,14 @@ export class LedgerLeaveService {
           });
         for (const t of move.transactions)
           await tx.transaction.update({
-            where: { id: t.id },
+            where: { id: t.id, ledgerId },
             data: { ledgerId: targetLedgerId, categoryId: resolve(t.categoryRef) },
           });
+        await protectMovedImportGroups(
+          tx,
+          ledgerId,
+          move.transactions.map(({ id }) => id),
+        );
       }
     }
     for (const item of plan.withdrawalsToApply) {

@@ -212,6 +212,10 @@ export class LedgersService {
   ): Promise<void> {
     await this.prisma.$transaction(
       async (tx) => {
+        // 和退出及匯入使用相同順序，避免帳本刪除與交易鎖互等。
+        await tx.$queryRaw`SELECT id FROM "Ledger" WHERE id = ${ledgerId} FOR UPDATE`;
+        await tx.$queryRaw`SELECT "userId" FROM "LedgerMember"
+          WHERE "ledgerId" = ${ledgerId} AND "userId" = ${actingUserId} FOR UPDATE`;
         const ledger = await this.loadOwnedLedger(tx, ledgerId, actingUserId);
         if (confirm !== ledger.name) {
           throw new AppException(

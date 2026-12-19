@@ -66,6 +66,20 @@ describe('IdempotencyService', () => {
     expect(prisma.idempotencyKey.findUnique).not.toHaveBeenCalled();
   });
 
+  it('allows a caller to read and fill the import key inside its transaction', async () => {
+    const importParams = { ...params, operation: 'IMPORT_CONFIRM' } as const;
+    const client = { idempotencyKey: { ...tx.idempotencyKey, findUnique: jest.fn() } };
+    const transaction = client as unknown as Prisma.TransactionClient;
+    await expect(service.readResult(transaction, importParams)).resolves.toBeUndefined();
+    await expect(service.writeInTransaction(transaction, importParams, write)).resolves.toBe(
+      'result',
+    );
+    client.idempotencyKey.findUnique.mockResolvedValue({ ...importParams, resultId: 'result' });
+    await expect(service.readResult(transaction, importParams)).resolves.toBe('result');
+    expect(write).toHaveBeenCalledWith(transaction);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
   it('replays only after the transaction rejects a key conflict', async () => {
     prisma.$transaction.mockRejectedValue(keyConflict());
     expect(await service.run(params, write, replay)).toEqual({
@@ -77,6 +91,21 @@ describe('IdempotencyService', () => {
     });
     expect(replay).toHaveBeenCalledWith('result');
     expect(write).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['IMPORT_CONFIRM', 'IMPORT_CONFIRMATION'],
+    ['IMPORT_UNDO', 'IMPORT_UNDO'],
+  ] as const)('stores %s with result type %s', async (operation, resultType) => {
+    const importParams = { ...params, operation };
+    await service.run(importParams, write, replay);
+    expect(tx.idempotencyKey.create).toHaveBeenCalledWith({
+      data: { ...importParams, resultType, resultId: null },
+    });
+    expect(tx.idempotencyKey.update).toHaveBeenCalledWith({
+      where: { id: 'row' },
+      data: { resultId: 'result' },
+    });
   });
 
   it.each([

@@ -143,8 +143,23 @@ describe('LedgerLeaveService', () => {
       }),
     ).rejects.toMatchObject({ status: 400 });
     const calls = b.tx.$queryRaw.mock.calls as unknown as [TemplateStringsArray, string, string][];
-    expect(calls.map((call) => call[1])).toEqual(['aaa', 'source', 'target']);
-    for (const [strings] of calls) expect(strings.join('')).toContain('FOR UPDATE OF l, m');
+    expect(calls.map((call) => call[1])).toEqual([
+      'aaa',
+      'aaa',
+      'source',
+      'source',
+      'target',
+      'target',
+    ]);
+    expect(calls.map(([strings]) => strings.join('').match(/FROM "([^"]+)"/)?.[1])).toEqual([
+      'Ledger',
+      'LedgerMember',
+      'Ledger',
+      'LedgerMember',
+      'Ledger',
+      'LedgerMember',
+    ]);
+    for (const [strings] of calls) expect(strings.join('')).toContain('FOR UPDATE');
     b.tx.$queryRaw.mockClear();
     await b.service.leave('source', 'me', { deleteLedger: true, moves: [], confirm: '花蓮三日' });
     expect(b.ledgers.deleteLedgerRows).toHaveBeenCalledWith(b.tx, 'source');
@@ -335,10 +350,11 @@ describe('LedgerLeaveService', () => {
     expect(b.prisma.$transaction.mock.calls[1]![1]).toMatchObject({
       isolationLevel: 'Serializable',
     });
-    expect(b.tx.$queryRaw).toHaveBeenCalledTimes(2);
-    const [strings] = b.tx.$queryRaw.mock.calls[1] as [TemplateStringsArray, ...unknown[]];
-    const sql = strings.join('');
-    expect(sql).toContain('FOR UPDATE OF l, m');
+    expect(b.tx.$queryRaw).toHaveBeenCalledTimes(4);
+    const [ledger] = b.tx.$queryRaw.mock.calls[2] as [TemplateStringsArray, ...unknown[]];
+    const [member] = b.tx.$queryRaw.mock.calls[3] as [TemplateStringsArray, ...unknown[]];
+    expect(ledger.join('')).toMatch(/FROM "Ledger".+FOR UPDATE/);
+    expect(member.join('')).toMatch(/FROM "LedgerMember"[\s\S]+FOR UPDATE/);
     expect(b.tx.transaction.updateMany.mock.calls).toEqual([
       [{ where: { ledgerId: 'source', account: { userId: 'me' } }, data: { accountId: null } }],
       [{ where: { ledgerId: 'source', toAccount: { userId: 'me' } }, data: { toAccountId: null } }],

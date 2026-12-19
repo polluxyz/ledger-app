@@ -28,6 +28,7 @@ describe('Ledger removal', () => {
   });
   const setup = () => {
     const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
       ledgerMember: {
         findUnique: jest.fn().mockResolvedValue({ role: 'OWNER' }),
         count: jest.fn().mockResolvedValue(0),
@@ -75,6 +76,13 @@ describe('Ledger removal', () => {
     await expect(service.remove('ledger', 'me', 'wrong', true)).rejects.toMatchObject({
       status: 400,
     });
+    const queries = tx.$queryRaw.mock.calls.map(([query]) =>
+      (query as TemplateStringsArray).join(''),
+    );
+    expect(queries).toEqual([
+      expect.stringMatching(/FROM "Ledger".+FOR UPDATE/),
+      expect.stringMatching(/FROM "LedgerMember"[\s\S]+FOR UPDATE/),
+    ]);
     expect(tx.transaction.count).not.toHaveBeenCalled();
   });
 

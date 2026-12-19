@@ -1,9 +1,13 @@
+import { MAX_AMOUNT_CENTS } from '@ledger/shared';
 import { createIdempotencyStub } from '../idempotency/idempotency.testing';
+import { IdempotencyService } from '../idempotency/idempotency.service';
+import { Prisma } from '../generated/prisma/client';
 import { AppException } from '../common/exceptions/app.exception';
 import { PrismaService } from '../prisma/prisma.service';
 import { TransactionsService } from './transactions.service';
 import { LedgerPeopleService } from '../ledger-people/ledger-people.service';
 import { CategoriesService } from '../categories/categories.service';
+import { AccountsService } from '../accounts/accounts.service';
 
 /**
  * TransactionsService 的單元測試（Prisma 全程 mock）：分類一致性、列表的預設值／
@@ -191,6 +195,373 @@ describe('TransactionsService', () => {
       merge: null,
       marked: false,
       createdAt: joined.createdAt.toISOString(),
+    });
+  });
+
+  it('writes the transfer date and amount once when the same key is replayed', async () => {
+    allowEverything();
+    const key = '00000000-0000-0000-0000-000000000001';
+    const date = '2026-12-31T00:00:00.000Z';
+    const transfer = {
+      type: 'TRANSFER' as const,
+      date,
+      amount: MAX_AMOUNT_CENTS,
+      accountId,
+      toAccountId,
+    };
+    const storedKey = jest.fn<Promise<{ id: string }>, [{ data: object }]>().mockResolvedValue({
+      id: 'key-row',
+    });
+    const finishKey = jest.fn().mockResolvedValue({ id: 'key-row' });
+    const findKey = jest.fn().mockImplementation(() => ({
+      ...storedKey.mock.calls[0]![0].data,
+      resultId: joined.id,
+    }));
+    const root = {
+      ...prisma,
+      idempotencyKey: { findUnique: findKey },
+    } as unknown as PrismaService;
+    const tx = { ...prisma, idempotencyKey: { create: storedKey, update: finishKey } };
+    prisma.$transaction.mockImplementation((write: (client: typeof tx) => Promise<unknown>) =>
+      write(tx),
+    );
+    prisma.transaction.create.mockResolvedValue({
+      ...joined,
+      ...transfer,
+      date: new Date(date),
+      category: null,
+      toAccount: { id: toAccountId, name: '轉入帳戶', userId: creatorId },
+    });
+    prisma.transaction.findUnique.mockResolvedValue({ ledgerId, deletedAt: null });
+    prisma.ledgerMember.findUnique.mockResolvedValue({
+      role: 'EDITOR',
+      ledger: { archivedAt: null },
+    });
+    service = new TransactionsService(
+      root,
+      new IdempotencyService(root),
+      {} as LedgerPeopleService,
+      categories as unknown as CategoriesService,
+    );
+
+    const result = await service.create(ledgerId, creatorId, transfer, key);
+    const readBack = jest.spyOn(service, 'getById').mockResolvedValue(result);
+    storedKey.mockRejectedValue(
+      new Prisma.PrismaClientKnownRequestError('unique', {
+        code: 'P2002',
+        clientVersion: 'test',
+        meta: {
+          modelName: 'IdempotencyKey',
+          driverAdapterError: {
+            cause: {
+              originalCode: '23505',
+              kind: 'UniqueConstraintViolation',
+              constraint: { fields: ['"userId"', 'key'] },
+            },
+          },
+        },
+      }),
+    );
+    await expect(service.create(ledgerId, creatorId, transfer, key)).resolves.toEqual(result);
+    expect(readBack).toHaveBeenCalledWith(ledgerId, joined.id, creatorId);
+    expect(prisma.transaction.create).toHaveBeenCalledTimes(1);
+    expect(prisma.transaction.create).toHaveBeenCalledWith({
+      data: {
+        ...transfer,
+        ledgerId,
+        creatorId,
+        categoryId: null,
+        date: new Date(date),
+        title: null,
+        note: null,
+      },
+      include: expect.any(Object) as object,
+    });
+    expect(finishKey).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ id: joined.id, date, amount: MAX_AMOUNT_CENTS });
+  });
+
+  /** 以獨立交易替身比對共用步驟、寫入範圍與失敗邊界。 */
+  describe('caller-supplied transaction', () => {
+    function makeClient() {
+      return {
+        ledger: { findUnique: jest.fn().mockResolvedValue({ kind: 'PERSONAL' }) },
+        ledgerMember: {
+          findUnique: jest.fn().mockResolvedValue({ role: 'EDITOR', ledger: { archivedAt: null } }),
+        },
+        category: {
+          findUnique: jest
+            .fn()
+            .mockResolvedValue({ ...joined.category, ledgerId, type: input.type }),
+        },
+        account: {
+          findUnique: jest.fn().mockResolvedValue({ userId: creatorId, isTemporary: false }),
+        },
+        ledgerSettlement: { findUnique: jest.fn().mockResolvedValue(null) },
+        debtEntry: { findUnique: jest.fn().mockResolvedValue(null) },
+        ledgerSplit: { create: jest.fn() },
+        transaction: {
+          create: jest.fn().mockResolvedValue(joined),
+          findUnique: jest.fn().mockResolvedValue(joined),
+          update: jest.fn(),
+          updateMany: jest.fn(),
+        },
+        $queryRaw: jest.fn().mockResolvedValue([{ id: joined.id }]),
+      };
+    }
+
+    let tx: ReturnType<typeof makeClient>;
+    let client: Prisma.TransactionClient;
+
+    beforeEach(() => {
+      tx = makeClient();
+      client = tx as unknown as Prisma.TransactionClient;
+    });
+
+    it('writes the same integer amount, date and transfer accounts as public create', async () => {
+      allowEverything();
+      const transfer = {
+        type: 'TRANSFER' as const,
+        amount: MAX_AMOUNT_CENTS,
+        date: '2027-01-01T00:00:00.000Z',
+        accountId,
+        toAccountId,
+      };
+      await service.create(ledgerId, creatorId, transfer, 'key');
+      prisma.$transaction.mockClear();
+
+      await expect(
+        service.createInTransaction(client, ledgerId, creatorId, transfer),
+      ).resolves.toBe(joined.id);
+      expect(tx.transaction.create).toHaveBeenCalledTimes(1);
+      expect(tx.transaction.create.mock.calls).toEqual(prisma.transaction.create.mock.calls);
+      expect(tx.account.findUnique).toHaveBeenCalledTimes(2);
+      expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(prisma.transaction.create).toHaveBeenCalledTimes(1);
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [null, 'NOT_FOUND'],
+      [{ role: 'VIEWER', ledger: { archivedAt: null } }, 'FORBIDDEN'],
+      [{ role: 'EDITOR', ledger: { archivedAt: new Date() } }, 'LEDGER_ARCHIVED'],
+    ])('blocks creation and deletion without write access (%j)', async (membership, errorCode) => {
+      tx.ledgerMember.findUnique.mockResolvedValue(membership);
+
+      await expect(
+        service.createInTransaction(client, ledgerId, otherUserId, input),
+      ).rejects.toMatchObject({ errorCode });
+      await expect(
+        service.removeInTransaction(client, ledgerId, otherUserId, joined.id),
+      ).rejects.toMatchObject({ errorCode });
+      expect(tx.ledgerMember.findUnique).toHaveBeenCalledWith({
+        where: { ledgerId_userId: { ledgerId, userId: otherUserId } },
+        select: { role: true, ledger: { select: { archivedAt: true } } },
+      });
+      expect(tx.transaction.create).not.toHaveBeenCalled();
+      expect(tx.$queryRaw).not.toHaveBeenCalled();
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('rejects a category from another ledger and an account from another user', async () => {
+      tx.category.findUnique.mockResolvedValueOnce({ ledgerId: 'other-ledger', type: input.type });
+      await expect(
+        service.createInTransaction(client, ledgerId, creatorId, input),
+      ).rejects.toMatchObject({ status: 404 });
+      tx.account.findUnique.mockResolvedValueOnce({ userId: otherUserId, isTemporary: false });
+      await expect(
+        service.createInTransaction(client, ledgerId, creatorId, input),
+      ).rejects.toMatchObject({ status: 404 });
+      expect(tx.transaction.create).not.toHaveBeenCalled();
+      expect(prisma.transaction.create).not.toHaveBeenCalled();
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('rejects an unreviewed category name even if it survives narrowing the input type', async () => {
+      const formInput = { ...input, categoryId: undefined, newCategoryName: '待配對分類' };
+      const draft: Omit<typeof formInput, 'newCategoryName'> = formInput;
+
+      await expect(
+        service.createInTransaction(client, ledgerId, creatorId, draft),
+      ).rejects.toMatchObject({ status: 400, errorCode: 'VALIDATION_FAILED' });
+      expect(categories.findOrCreateByName).not.toHaveBeenCalled();
+      expect(tx.transaction.create).not.toHaveBeenCalled();
+    });
+
+    it('propagates a split write error after the group has written an account and a category', async () => {
+      tx.ledger.findUnique.mockResolvedValue({ kind: 'SHARED' });
+      const groupAccount = {
+        id: accountId,
+        userId: creatorId,
+        name: '虛構帳戶',
+        initialBalance: 0,
+        type: 'CASH' as const,
+        isTemporary: false,
+        createdAt: joined.createdAt,
+      };
+      const groupCategory = {
+        ...joined.category,
+        ledgerId,
+        type: input.type,
+        sortOrder: 0,
+        createdAt: joined.createdAt,
+      };
+      const groupClient = {
+        ...tx,
+        account: { ...tx.account, create: jest.fn().mockResolvedValue(groupAccount) },
+        category: {
+          ...tx.category,
+          findFirst: jest.fn().mockResolvedValue(null),
+          create: jest.fn().mockResolvedValue(groupCategory),
+        },
+      };
+      const root = prisma as unknown as PrismaService;
+      const accountsService = new AccountsService(root);
+      const categoriesService = new CategoriesService(root);
+      const payerId = 'payer';
+      const participantId = 'participant';
+      const people = {
+        findCallerPerson: jest.fn().mockResolvedValue({ id: payerId }),
+        lockPeople: jest.fn().mockResolvedValue(
+          new Map([
+            [payerId, { userId: creatorId, status: 'MEMBER' }],
+            [participantId, { userId: otherUserId, status: 'MEMBER' }],
+          ]),
+        ),
+      };
+      service = new TransactionsService(
+        root,
+        createIdempotencyStub(root),
+        people as unknown as LedgerPeopleService,
+        categoriesService,
+      );
+      const error = new Error('split write failed');
+      tx.ledgerSplit.create.mockRejectedValue(error);
+      const commit = jest.fn();
+      prisma.$transaction.mockImplementation(
+        async (write: (tx: Prisma.TransactionClient) => Promise<void>) => {
+          await write(groupClient as unknown as Prisma.TransactionClient);
+          commit();
+        },
+      );
+
+      const group = prisma.$transaction(async (groupTx: Prisma.TransactionClient) => {
+        const account = await accountsService.createInTransaction(groupTx, creatorId, {
+          name: groupAccount.name,
+          type: groupAccount.type,
+        });
+        const category = await categoriesService.createInTransaction(
+          groupTx,
+          ledgerId,
+          creatorId,
+          groupCategory.name,
+          groupCategory.type,
+        );
+        await service.createInTransaction(groupTx, ledgerId, creatorId, {
+          ...input,
+          accountId: account.id,
+          categoryId: category.id,
+          ledgerSplit: {
+            method: 'EQUAL',
+            shares: [{ personId: payerId }, { personId: participantId }],
+          },
+        });
+      }) as Promise<void>;
+      await expect(group).rejects.toBe(error);
+      expect(people.lockPeople).toHaveBeenCalledWith(
+        groupClient,
+        ledgerId,
+        [payerId, payerId, participantId],
+        { allowLeft: true },
+      );
+      expect(tx.transaction.create).toHaveBeenCalledWith({
+        data: {
+          ...input,
+          ledgerId,
+          creatorId,
+          payerPersonId: payerId,
+          toAccountId: null,
+          title: null,
+          date: new Date(input.date),
+        },
+        select: { id: true },
+      });
+      expect(tx.ledgerSplit.create).toHaveBeenCalledWith({
+        data: {
+          transactionId: joined.id,
+          method: 'EQUAL',
+          precision: 'CENT',
+          shares: {
+            create: [
+              { personId: payerId, share: 60, ratio: null, sortOrder: 0 },
+              { personId: participantId, share: 60, ratio: null, sortOrder: 1 },
+            ],
+          },
+        },
+      });
+      expect(commit).not.toHaveBeenCalled();
+      expect(groupClient.account.create).toHaveBeenCalledTimes(1);
+      expect(groupClient.category.create).toHaveBeenCalledTimes(1);
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(prisma.transaction.create).not.toHaveBeenCalled();
+    });
+
+    it('uses the provided client to lock and soft-delete only the active transaction in scope', async () => {
+      await service.removeInTransaction(client, ledgerId, creatorId, joined.id);
+      expect(tx.$queryRaw).toHaveBeenCalledWith(
+        expect.any(Array),
+        ledgerId,
+        joined.id,
+        joined.id,
+        ledgerId,
+      );
+      expect(tx.transaction.update).toHaveBeenCalledWith({
+        where: { id: joined.id },
+        data: { deletedAt: expect.any(Date) as Date },
+      });
+
+      tx.$queryRaw.mockResolvedValueOnce([]);
+      await expect(
+        service.removeInTransaction(client, 'other-ledger', creatorId, joined.id),
+      ).rejects.toMatchObject({ status: 404 });
+      expect(tx.transaction.update).toHaveBeenCalledTimes(1);
+      expect(prisma.transaction.update).not.toHaveBeenCalled();
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('soft-deletes both rows of an existing merge on the provided client', async () => {
+      tx.transaction.findUnique.mockResolvedValue({
+        ...joined,
+        mergeId: 'merge-1',
+        mergedFromId: 'original',
+      });
+
+      await service.removeInTransaction(client, ledgerId, creatorId, joined.id);
+      expect(tx.transaction.updateMany).toHaveBeenCalledWith({
+        where: { ledgerId, mergeId: 'merge-1', mergedFromId: 'original', deletedAt: null },
+        data: { deletedAt: expect.any(Date) as Date },
+      });
+      expect(tx.transaction.update).not.toHaveBeenCalled();
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['settlement', 'SETTLEMENT_TRANSACTION_READ_ONLY'],
+      ['split', 'SPLIT_TRANSACTION_READ_ONLY'],
+      ['debt difference', 'DEBT_TRANSACTION_READ_ONLY'],
+    ])('preserves the %s deletion guard on the supplied client', async (source, errorCode) => {
+      if (source === 'settlement')
+        tx.ledgerSettlement.findUnique.mockResolvedValue({ id: 'settlement' });
+      if (source === 'split')
+        tx.transaction.findUnique.mockResolvedValue({ ...joined, splitId: 'split' });
+      if (source === 'debt difference')
+        tx.transaction.findUnique.mockResolvedValue({ ...joined, differenceOfId: 'original' });
+      await expect(
+        service.removeInTransaction(client, ledgerId, creatorId, joined.id),
+      ).rejects.toMatchObject({ errorCode });
+      expect(tx.transaction.update).not.toHaveBeenCalled();
+      expect(tx.transaction.updateMany).not.toHaveBeenCalled();
+      expect(prisma.$transaction).not.toHaveBeenCalled();
     });
   });
 
@@ -779,6 +1150,7 @@ describe('TransactionsService', () => {
     });
   });
 
+  /** 用獨立交易替身驗證鎖、讀取與保護規則。 */
   describe('remove (soft delete)', () => {
     it('sets deletedAt for an active transaction', async () => {
       prisma.$queryRaw.mockResolvedValue([{ id: 'txn-1' }]);
@@ -803,6 +1175,34 @@ describe('TransactionsService', () => {
         errorCode: 'NOT_FOUND',
       });
       expect(prisma.transaction.update).not.toHaveBeenCalled();
+    });
+
+    it('checks debt references on the client holding the lock', async () => {
+      const tx = {
+        ...prisma,
+        $queryRaw: jest.fn().mockResolvedValue([{ id: joined.id }]),
+        debtEntry: { findUnique: jest.fn().mockResolvedValue({ id: 'debt-1' }) },
+        transaction: {
+          findUnique: jest
+            .fn()
+            .mockResolvedValueOnce({ ...joined, ledgerId })
+            .mockResolvedValueOnce({ differenceOfId: null }),
+          update: jest.fn(),
+        },
+      };
+      prisma.$transaction.mockImplementation((write: (client: typeof tx) => Promise<unknown>) =>
+        write(tx),
+      );
+
+      await expect(service.remove(ledgerId, joined.id)).rejects.toMatchObject({
+        errorCode: 'DEBT_TRANSACTION_READ_ONLY',
+      });
+      expect(tx.debtEntry.findUnique).toHaveBeenCalledWith({
+        where: { transactionId: joined.id },
+        select: { id: true },
+      });
+      expect(prisma.debtEntry.findUnique).not.toHaveBeenCalled();
+      expect(tx.transaction.update).not.toHaveBeenCalled();
     });
   });
 

@@ -8,6 +8,7 @@ import {
   UpdateCategoryRequest,
 } from '@ledger/shared';
 import { AppException } from '../common/exceptions/app.exception';
+import { assertLedgerWritable } from '../debts/debt-ledger-access';
 import { Prisma } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -50,13 +51,36 @@ export class CategoriesService {
     type: CategoryType,
     icon?: CategoryIcon | null,
   ): Promise<Category> {
+    return this.writeCategory(this.prisma, ledgerId, name, type, icon);
+  }
+
+  /** 在呼叫端鎖定帳本與成員後建立分類。若同名則回滾整組並退回配對。 */
+  async createInTransaction(
+    tx: Prisma.TransactionClient,
+    ledgerId: string,
+    userId: string,
+    name: string,
+    type: CategoryType,
+    icon?: CategoryIcon | null,
+  ): Promise<Category> {
+    await assertLedgerWritable(tx, userId, ledgerId);
+    return this.writeCategory(tx, ledgerId, name, type, icon);
+  }
+
+  private async writeCategory(
+    client: Prisma.TransactionClient,
+    ledgerId: string,
+    name: string,
+    type: CategoryType,
+    icon?: CategoryIcon | null,
+  ): Promise<Category> {
     // 排到同型別的最後。少了這一步，新分類會拿到 `sortOrder` 的預設值 0，
     // 於是和「餐飲」並列第一，靠名稱插進預設分類中間——使用者剛加的東西
     // 出現在清單中央，看起來像亂跳。
-    const sortOrder = await this.nextSortOrder(ledgerId, type);
+    const sortOrder = await this.nextSortOrder(ledgerId, type, client);
 
     try {
-      const category = await this.prisma.category.create({
+      const category = await client.category.create({
         data: { ledgerId, name, type, sortOrder, icon: icon ?? null },
       });
       return this.toCategory(category);
@@ -163,7 +187,7 @@ export class CategoriesService {
   private async nextSortOrder(
     ledgerId: string,
     type: CategoryType,
-    client: Prisma.TransactionClient = this.prisma,
+    client: Prisma.TransactionClient,
   ): Promise<number> {
     const last = await client.category.findFirst({
       where: { ledgerId, type },

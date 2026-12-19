@@ -1,0 +1,272 @@
+/** 收據核對只呈現服務提供的來源、金額及判定。 */
+import { useState, type ReactNode } from 'react';
+import { Dialog } from '../../components/Dialog';
+import { showAmount } from './review-amount';
+import type { ReceiptMode, ReceiptSource, ReviewAction, ReviewReceipt } from './review-service';
+import styles from './ImportReview.module.css';
+
+const modes: { mode: ReceiptMode; label: string }[] = [
+  { mode: 'TOTAL', label: '總額' },
+  { mode: 'ITEMS', label: '逐項' },
+  { mode: 'CATEGORY', label: '分類' },
+];
+
+export function ReceiptReview({
+  receipt,
+  version,
+  draftId,
+  documentName,
+  booked,
+  busy,
+  onAction,
+  onCorrect,
+}: {
+  receipt: ReviewReceipt;
+  version: string;
+  draftId: string | undefined;
+  documentName: string | undefined;
+  booked: boolean;
+  busy: boolean;
+  onAction: (action: ReviewAction) => void;
+  onCorrect: (draftId: string, item: ReceiptSource) => void;
+}) {
+  const { paid, items, adjustments, categories } = receipt;
+  const editableId = receipt.canEdit && !booked ? draftId : undefined;
+  const categoriesById = new Map(categories.map(({ id, name }) => [id, name]));
+  const [pending, setPending] = useState<{ version: string; items: Record<string, string> }>();
+  const choices = pending?.version === version ? pending.items : {};
+  const assigned = adjustments.flatMap(({ id, itemId, kind }) => {
+    const chosen = itemId ?? choices[id];
+    return items.some((item) => item.id === chosen) && chosen ? [{ id, itemId: chosen, kind }] : [];
+  });
+  const assignmentsComplete = assigned.length === adjustments.length;
+
+  function save(mode: ReceiptMode, category?: { itemId: string; categoryId: string | null }) {
+    if (busy || !editableId || !paid || !assignmentsComplete) return;
+    onAction({
+      kind: 'receipt',
+      id: editableId,
+      mode,
+      paid: paid.id,
+      items: items.map(({ id, categoryId }) => ({
+        id,
+        categoryId: category?.itemId === id ? category.categoryId : categoryId,
+      })),
+      adjustments: assigned,
+    });
+  }
+
+  return (
+    <section className={styles.receipt} aria-label="收據核對">
+      <h4>收據核對</h4>
+      {documentName && <p className={styles.muted}>{documentName}</p>}
+      <dl className={styles.details} aria-live="polite">
+        <dt>收據實付</dt>
+        <dd>{paid ? <SourceDetails source={paid} /> : '待核對'}</dd>
+        <dt>差額</dt>
+        <dd>{receipt.difference === null ? '待核對' : showAmount(receipt.difference)}</dd>
+        <dt>預計入帳</dt>
+        <dd>{receipt.plannedEntries} 筆</dd>
+      </dl>
+      <div className={styles.filters} role="group" aria-label="收據記法">
+        {modes.map(({ mode, label }) => (
+          <button
+            type="button"
+            key={mode}
+            aria-pressed={receipt.mode === mode}
+            disabled={busy || !editableId || !paid || !assignmentsComplete || receipt.mode === mode}
+            onClick={() => save(mode)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {!draftId && !booked && <p className={styles.warning}>收據草稿待核對，暫時無法更正。</p>}
+      {editableId && paid && receipt.mode === null && (
+        <p className={styles.muted}>選擇記法後可變更品項分類。</p>
+      )}
+      {receipt.issues.length > 0 && (
+        <ul className={styles.reasons} aria-label="收據核對事項">
+          {receipt.issues.map((issue, index) => (
+            <li key={index}>{issue}</li>
+          ))}
+        </ul>
+      )}
+      {items.length > 0 && (
+        <ul className={styles.receiptSources} aria-label="收據品項">
+          {items.map((item) => (
+            <li key={item.id}>
+              <SourceDetails source={item} />
+              <div className={styles.actions}>
+                {editableId && paid && receipt.mode !== null && categories.length > 0 ? (
+                  <select
+                    aria-label={`${item.title}分類`}
+                    value={
+                      item.categoryId && categoriesById.has(item.categoryId) ? item.categoryId : ''
+                    }
+                    disabled={busy || !assignmentsComplete}
+                    onChange={(event) => {
+                      if (receipt.mode !== null) {
+                        save(receipt.mode, {
+                          itemId: item.id,
+                          categoryId: event.target.value || null,
+                        });
+                      }
+                    }}
+                  >
+                    <option value="">未分類</option>
+                    {categories.map(({ id, name }) => (
+                      <option key={id} value={id}>
+                        {name}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <span>{categoriesById.get(item.categoryId ?? '') ?? '未分類'}</span>
+                )}
+                {editableId && (
+                  <button
+                    type="button"
+                    aria-label={`更正 ${item.title} 金額`}
+                    disabled={busy}
+                    onClick={() => onCorrect(editableId, item)}
+                  >
+                    更正金額
+                  </button>
+                )}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {adjustments.length > 0 && (
+        <ul className={styles.receiptSources} aria-label="折扣與稅額">
+          {adjustments.map((adjustment) => (
+            <li key={adjustment.id}>
+              <SourceDetails
+                source={adjustment}
+                label={adjustment.kind === 'DISCOUNT' ? '折扣' : '稅額'}
+              />
+              {editableId && paid && adjustment.itemId === null ? (
+                <label>
+                  歸屬品項
+                  <select
+                    aria-label={`${adjustment.title}所屬品項`}
+                    value={choices[adjustment.id] ?? ''}
+                    disabled={busy}
+                    onChange={(event) =>
+                      setPending({
+                        version,
+                        items: { ...choices, [adjustment.id]: event.target.value },
+                      })
+                    }
+                  >
+                    <option value="">待核對</option>
+                    {items.map(({ id, title, positions }) => (
+                      <option key={id} value={id}>
+                        {[title, ...positions].join(' · ')}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : (
+                <small>
+                  歸屬品項 {items.find(({ id }) => id === adjustment.itemId)?.title ?? '待核對'}
+                </small>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {editableId && paid && receipt.mode && adjustments.some(({ itemId }) => itemId === null) && (
+        <button
+          type="button"
+          disabled={busy || !assignmentsComplete}
+          onClick={() => {
+            if (receipt.mode) save(receipt.mode);
+          }}
+        >
+          儲存調整歸屬
+        </button>
+      )}
+    </section>
+  );
+}
+
+function SourceDetails({ source, label }: { source: ReceiptSource; label?: string }) {
+  return (
+    <div>
+      <div className={styles.spread}>
+        <strong>{label ? `${label} · ${source.title}` : source.title}</strong>
+        <span>{showAmount(source.money)}</span>
+      </div>
+      {source.positions.length > 0 && <small>{source.positions.join('、')}</small>}
+    </div>
+  );
+}
+
+export function ReceiptCorrectionDialog({
+  draftId,
+  item,
+  busy,
+  error,
+  onClose,
+  onApply,
+}: {
+  draftId: string;
+  item: ReceiptSource;
+  busy: boolean;
+  error: ReactNode;
+  onClose: () => void;
+  onApply: (action: ReviewAction) => void;
+}) {
+  const [amount, setAmount] = useState('');
+  const [reason, setReason] = useState('');
+  const canSubmit = !busy && /^-?\d+(?:\.\d+)?$/.test(amount.trim()) && Boolean(reason.trim());
+
+  return (
+    <Dialog open title="更正品項金額" className={styles.dialog} onClose={onClose}>
+      <form
+        className={styles.dialogBody}
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (canSubmit) {
+            onApply({
+              kind: 'correctRow',
+              id: draftId,
+              itemId: item.id,
+              amount: amount.trim(),
+              reason: reason.trim(),
+            });
+          }
+        }}
+      >
+        <SourceDetails source={item} />
+        <fieldset className={styles.formGrid} disabled={busy}>
+          <label>
+            更正金額
+            <input
+              inputMode="decimal"
+              required
+              value={amount}
+              onChange={(event) => setAmount(event.target.value)}
+            />
+          </label>
+          <label>
+            更正理由
+            <input required value={reason} onChange={(event) => setReason(event.target.value)} />
+          </label>
+        </fieldset>
+        {error}
+        <div className={styles.dialogActions}>
+          <button type="button" onClick={onClose} disabled={busy}>
+            取消
+          </button>
+          <button type="submit" className={styles.primary} disabled={!canSubmit}>
+            儲存更正
+          </button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}

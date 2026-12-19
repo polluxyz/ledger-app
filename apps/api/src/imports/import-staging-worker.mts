@@ -1,4 +1,4 @@
-﻿/** 單一工作執行緒持有 SQLite 連線與已發布檔案的讀寫權。 */
+/** 單一工作執行緒持有 SQLite 連線與已發布檔案的讀寫權。 */
 import { createHash, randomUUID } from 'node:crypto';
 import {
   lstatSync,
@@ -30,6 +30,14 @@ import type {
   WorkerRequest,
 } from './import-staging.types.js';
 
+// 測試直接啟動 TypeScript，建置後則使用 JavaScript。
+const reviewModule = import.meta.url.endsWith('.mts')
+  ? './import-review-store.mts'
+  : './import-review-store.mjs';
+const { ReviewStore, ReviewStoreError, reviewDeadlines, reviewSchema } = (await import(
+  reviewModule
+)) as typeof import('./import-review-store.mjs');
+
 const { root, generation, capacity } = workerData as StagingWorkerOptions;
 const day = 86_400_000;
 const mib = 1024 * 1024;
@@ -48,12 +56,13 @@ const batchParent =
 const documentParent =
   'FOREIGN KEY (ledgerId, uploaderId, batchId, documentId) REFERENCES documents ON DELETE CASCADE';
 // 來源列仍被有效草稿引用時，保留到最後一份草稿到期。
-const visibleSource = `(source_rows.expiresAt > ? OR EXISTS (
-  SELECT 1 FROM draft_sources s JOIN drafts d
+const linkedSourceDrafts = `FROM draft_sources s JOIN drafts d
     ON d.ledgerId = s.ledgerId AND d.uploaderId = s.uploaderId AND d.batchId = s.batchId AND d.id = s.draftId
   WHERE s.ledgerId = source_rows.ledgerId AND s.uploaderId = source_rows.uploaderId
     AND s.batchId = source_rows.batchId AND s.documentId = source_rows.documentId
-    AND s.ordinal = source_rows.ordinal AND d.expiresAt > ?
+    AND s.ordinal = source_rows.ordinal`;
+const visibleSource = `(source_rows.expiresAt > ? OR EXISTS (
+  SELECT 1 ${linkedSourceDrafts} AND d.expiresAt > ?
 ))`;
 
 function ensureDirectory(path: string): void {
@@ -94,6 +103,20 @@ lease.exec('BEGIN EXCLUSIVE');
 ensureDirectory(join(root, 'work'));
 ensureDirectory(join(root, 'files'));
 const db = new DatabaseSync(databasePath, { timeout: 1000 });
+const reviewStore = new ReviewStore(db, generation, validateValues);
+const postingLocks = new Map<string, string>();
+const postingSchema = `
+  CREATE TABLE IF NOT EXISTS posting_progress (
+    ${scopedColumns}, groupId TEXT NOT NULL,
+    PRIMARY KEY (${scopeColumns}, groupId), ${batchParent}
+  );`;
+const postingFailureSchema = `
+  CREATE TABLE IF NOT EXISTS posting_failures (
+    ${scopedColumns}, previewId TEXT NOT NULL, groupId TEXT NOT NULL,
+    code TEXT NOT NULL, expiresAt INTEGER NOT NULL,
+    PRIMARY KEY (${scopeColumns}, previewId, groupId), ${batchParent}
+  );
+  CREATE INDEX IF NOT EXISTS posting_failure_expiry ON posting_failures (expiresAt);`;
 db.exec(`
   PRAGMA journal_mode = WAL;
   PRAGMA foreign_keys = ON;
@@ -340,6 +363,19 @@ function payloadSize(where: string, args: SQLInputValue[]): number {
       ...args,
     )?.bytes,
   );
+  for (const [table, columns] of [
+    ['posting_progress', 'groupId'],
+    ['posting_failures', 'previewId || groupId || code'],
+    ['review_decisions', 'value || documentId || subjectId || decisionKind || role || basisDigest'],
+    ['review_selections', "draftId || groupId || mode || coalesce(filter, '') || basisDigest"],
+  ] as const) {
+    bytes += Number(
+      get(
+        `SELECT coalesce(sum(length(CAST(${columns} AS BLOB))), 0) AS bytes FROM ${table} WHERE ${where}`,
+        ...args,
+      )?.bytes,
+    );
+  }
   return bytes;
 }
 
@@ -428,7 +464,11 @@ function reserveCommit(filesBefore: number, pagesBefore: number, recovery: boole
     throw capacityExceeded();
 }
 
-function transaction<T>(action: (changes: FileChanges) => T, recovery = false): T {
+function transaction<T>(
+  action: (changes: FileChanges) => T,
+  recovery = false,
+  schemaChange = false,
+): T {
   db.exec('BEGIN IMMEDIATE');
   const changes = new FileChanges();
   let result: T;
@@ -437,7 +477,11 @@ function transaction<T>(action: (changes: FileChanges) => T, recovery = false): 
     const pagesBefore = Number(get('PRAGMA page_count')?.page_count);
     const changesBefore = get('SELECT total_changes() AS count')?.count;
     result = action(changes);
-    if (!schemaReady || changesBefore !== get('SELECT total_changes() AS count')?.count)
+    if (
+      !schemaReady ||
+      schemaChange ||
+      changesBefore !== get('SELECT total_changes() AS count')?.count
+    )
       reserveCommit(filesBefore, pagesBefore, recovery);
     db.exec('COMMIT');
   } catch (error) {
@@ -474,6 +518,8 @@ function increment(scope: BatchScope, now: number): void {
     now,
     ...batch(scope),
   );
+  reviewStore.sourceChanged(scope, now);
+  run(`DELETE FROM posting_failures WHERE ${scoped}`, ...batch(scope));
 }
 
 function summary(record: Batch) {
@@ -527,11 +573,12 @@ function list<T>(
   order: string,
   query: PageQuery,
   map: (record: Row) => T,
+  fields = '*',
 ) {
   const { page, limit } = query;
   const total = get(`SELECT COUNT(*) AS total ${sql}`, ...args)?.total;
   const items = all(
-    `SELECT * ${sql} ORDER BY ${order} LIMIT ? OFFSET ?`,
+    `SELECT ${fields} ${sql} ORDER BY ${order} LIMIT ? OFFSET ?`,
     ...args,
     limit,
     (page - 1) * limit,
@@ -540,7 +587,7 @@ function list<T>(
 }
 
 function collection(request: Extract<WorkerRequest, { operation: 'collection' }>) {
-  const { now, scope, query, collection } = request;
+  const { now, scope, query, collection, includeReviewExpiry } = request;
   const entry = getBatch(scope, now);
   const table = collection === 'source-rows' ? 'source_rows' : collection;
   const args: SQLInputValue[] = batch(scope);
@@ -562,7 +609,13 @@ function collection(request: Extract<WorkerRequest, { operation: 'collection' }>
       : table === 'source_rows'
         ? 'documentId, ordinal'
         : 'id';
-  const result = list(sql, args, order, query, (record) => {
+  const sourceExpiry = table === 'source_rows' && includeReviewExpiry;
+  const fields = sourceExpiry
+    ? `source_rows.*, max(expiresAt, coalesce((
+    SELECT max(d.expiresAt) ${linkedSourceDrafts}
+  ), 0)) AS reviewExpiresAt`
+    : '*';
+  const mapRecord = (record: Row) => {
     if (table === 'documents') return documentSummary(record as Document);
     const payload = JSON.parse(record.payload as string) as object;
     if (table === 'source_rows') {
@@ -571,12 +624,19 @@ function collection(request: Extract<WorkerRequest, { operation: 'collection' }>
         documentId: record.documentId,
         ordinal: record.ordinal,
         disposition: record.disposition,
+        ...(sourceExpiry ? { reviewExpiresAt: Number(record.reviewExpiresAt) } : {}),
         positions: all(
           `SELECT payload FROM positions WHERE ${documentScoped} AND ordinal = ? ORDER BY positionOrdinal`,
           ...batch(scope),
           record.documentId as string,
           record.ordinal as number,
-        ).map(({ payload }) => JSON.parse(String(payload)) as SourcePosition),
+        ).map(({ payload }) => {
+          const position = JSON.parse(String(payload)) as SourcePosition;
+          // 保持既有清單形狀。正式來源定位只經審核讀取。
+          if (!includeReviewExpiry && 'sheet' in position)
+            return { sheet: position.sheet, row: position.row };
+          return position;
+        }),
       };
     }
     const metadata = {
@@ -602,7 +662,7 @@ function collection(request: Extract<WorkerRequest, { operation: 'collection' }>
       ).map(({ ordinal }) => ordinal),
       matches: all(
         `SELECT role, targetKind, targetId, proposalId, reason, selectionReason FROM matches
-          WHERE ${scoped} AND draftId = ? ORDER BY role, targetKind, targetId`,
+        WHERE ${scoped} AND draftId = ? ORDER BY role, targetKind, targetId`,
         ...batch(scope),
         record.id as string,
       ).map(({ role, targetKind, targetId, proposalId, reason, selectionReason }) => ({
@@ -615,7 +675,8 @@ function collection(request: Extract<WorkerRequest, { operation: 'collection' }>
         selectionReason,
       })),
     };
-  });
+  };
+  const result = list(sql, args, order, query, mapRecord, fields);
   return { version: entry.version, ...result };
 }
 
@@ -712,12 +773,14 @@ const noDocumentContent = ['files', 'source_rows', 'drafts', 'proposals']
 const cleanupDates = `
   SELECT expiresAt FROM files UNION ALL SELECT expiresAt FROM drafts
   UNION ALL SELECT expiresAt FROM proposals UNION ALL SELECT expiresAt FROM requests
+  UNION ALL SELECT expiresAt FROM posting_failures
   UNION ALL SELECT expiresAt FROM source_rows WHERE ${unreferencedSource}
   UNION ALL SELECT createdAt + ${day} FROM batches WHERE NOT EXISTS (
     SELECT 1 FROM documents d WHERE d.ledgerId = batches.ledgerId
       AND d.uploaderId = batches.uploaderId AND d.batchId = batches.batchId AND d.status <> 'CANCELLED'
   ) AND ${noIncoming}
-  UNION ALL SELECT uploadedAt + ${30 * day} FROM documents WHERE ${noDocumentContent}`;
+   UNION ALL SELECT uploadedAt + ${30 * day} FROM documents WHERE ${noDocumentContent}
+   UNION ALL ${reviewDeadlines}`;
 
 type ScopedFile = FileObject & DocumentScope & { status: string; documentVersion: number };
 
@@ -807,6 +870,7 @@ function clean(now: number, startup = false): void {
         run(`DELETE FROM ${table} WHERE ${predicate}`, now);
       }
       run('DELETE FROM requests WHERE expiresAt <= ?', now);
+      run('DELETE FROM posting_failures WHERE expiresAt <= ?', now);
       const expiredEmptyDocument = `uploadedAt + ? <= ? AND ${noDocumentContent}`;
       for (const scope of all<BatchScope & Row>(
         `SELECT DISTINCT ${scopeColumns} FROM documents WHERE ${expiredEmptyDocument}`,
@@ -815,6 +879,12 @@ function clean(now: number, startup = false): void {
       ))
         mark(scope);
       run(`DELETE FROM documents WHERE ${expiredEmptyDocument}`, 30 * day, now);
+      const reviewScopes = new Map(affected);
+      for (const scope of reviewStore.expired(now)) {
+        reviewScopes.set(JSON.stringify(batch(scope)), scope);
+      }
+      for (const scope of reviewScopes.values()) reviewStore.prune(scope, now);
+      for (const scope of reviewStore.removeExpiredState(now)) mark(scope);
       run(`DELETE FROM batches WHERE NOT ${visible} AND ${noIncoming}`, day, now);
       for (const scope of affected.values()) increment(scope, now);
     }, true);
@@ -1003,9 +1073,11 @@ function update(request: Extract<WorkerRequest, { operation: 'mutate' }>) {
               expiresAt = Math.min(expiresAt, current.expiresAt);
             } else {
               retireFile(fileScope, changes);
+              reviewStore.retainStagedProposals(fileScope, now);
               flagLostProposalSelections(now, fileScope);
               run(`DELETE FROM requests WHERE ${documentScoped}`, ...document(fileScope));
               run(`DELETE FROM documents WHERE ${documentScoped}`, ...document(fileScope));
+              reviewStore.prune(fileScope, now);
               cleaned = true;
             }
             increment(target, now);
@@ -1058,11 +1130,22 @@ function validPosition(position: SourcePosition, current: Document): boolean {
   const positive = (value: number) => Number.isSafeInteger(value) && value > 0;
   if ('sheet' in position) {
     return (
-      keys === 2 &&
-      (current.sourceType === 'CSV' || current.sourceType === 'JSON') &&
+      (position.sheetOrdinal === undefined
+        ? keys === 2
+        : keys === 3 &&
+          current.sourceType === 'XLSX' &&
+          positive(position.sheetOrdinal) &&
+          position.sheetOrdinal <= 2147483647) &&
+      (current.sourceType === 'CSV' ||
+        current.sourceType === 'JSON' ||
+        current.sourceType === 'XLSX') &&
       typeof position.sheet === 'string' &&
       position.sheet.trim().length > 0 &&
-      positive(position.row)
+      positive(position.row) &&
+      (current.sourceType !== 'XLSX' ||
+        (position.sheet.length <= 31 &&
+          !/[\\/?*[\]:\p{Cc}]/u.test(position.sheet) &&
+          position.row <= 1_048_576))
     );
   }
   if (!positive(position.page) || position.page > current.pageCount || keys !== 2) return false;
@@ -1606,19 +1689,62 @@ function putPage(job: ImportJob, page: ImportPage, now: number): void {
   if (done) checkpoint();
 }
 
+/** 鎖定期間允許讀取及清除到期資料，來源和人工決定不可改寫。 */
+function checkPostingMutation(request: WorkerRequest): void {
+  let scope: BatchScope;
+  switch (request.operation) {
+    case 'mutate':
+      if (request.mutation.action === 'create') return;
+      scope = request.mutation.scope;
+      break;
+    case 'saveReviewState':
+    case 'claim':
+    case 'skip':
+      scope = request.scope;
+      break;
+    case 'correct':
+    case 'fail':
+    case 'invalidate':
+    case 'pause':
+    case 'publish':
+      scope = request.job;
+      break;
+    default:
+      return;
+  }
+  if (postingLocks.has(JSON.stringify(batch(scope))))
+    throw new ReviewStoreError(409, 'IMPORT_POSTING_LOCKED', 'Import confirmation is active.');
+}
+
 function handle(request: WorkerRequest): unknown {
   if (disabled) throw unavailable();
   const { now } = request;
   if (request.operation === 'initialize') {
     checkpoint();
-    if (!get("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'batches'"))
-      transaction(() => db.exec(schema));
+    if (!get("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'batches'")) {
+      transaction(() => db.exec(schema + reviewSchema + postingSchema + postingFailureSchema));
+    } else if (
+      !get("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'review_state'")
+    ) {
+      // 舊暫存可直接續辦。建表時把現有原檔計入容量。
+      schemaReady = true;
+      transaction(() => db.exec(reviewSchema + postingSchema + postingFailureSchema), false, true);
+    } else if (
+      !get("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'posting_progress'")
+    ) {
+      transaction(() => db.exec(postingSchema + postingFailureSchema));
+    } else if (
+      !get("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'posting_failures'")
+    ) {
+      transaction(() => db.exec(postingFailureSchema));
+    }
     schemaReady = true;
     clean(now, true);
     reconcileMissingFiles(now);
     return null;
   }
   clean(now);
+  checkPostingMutation(request);
   switch (request.operation) {
     case 'sweep':
       reconcileMissingFiles(now);
@@ -1629,9 +1755,13 @@ function handle(request: WorkerRequest): unknown {
       );
     case 'next':
       return (
-        get(`SELECT ${scopeColumns}, documentId FROM documents WHERE status = 'QUEUED'
+        all<
+          DocumentScope & Row
+        >(`SELECT ${scopeColumns}, documentId FROM documents WHERE status = 'QUEUED'
         AND NOT EXISTS (SELECT 1 FROM documents WHERE status = 'PROCESSING')
-        ORDER BY uploadedAt, documentId LIMIT 1`) ?? null
+        ORDER BY uploadedAt, documentId`).find(
+          (scope) => !postingLocks.has(JSON.stringify(batch(scope))),
+        ) ?? null
       );
     case 'skip':
       return transaction(() => {
@@ -1646,6 +1776,122 @@ function handle(request: WorkerRequest): unknown {
       });
     case 'mutate':
       return update(request);
+    case 'lockPosting':
+    case 'unlockPosting': {
+      const key = JSON.stringify(batch(request.scope));
+      const held = postingLocks.get(key);
+      if (request.operation === 'unlockPosting') {
+        if (held === request.token) postingLocks.delete(key);
+      } else {
+        getBatch(request.scope, now);
+        if (held)
+          throw new ReviewStoreError(
+            409,
+            'IMPORT_POSTING_LOCKED',
+            'Import confirmation is active.',
+          );
+        postingLocks.set(key, request.token);
+      }
+      return null;
+    }
+    case 'verifyPosting': {
+      const { scope, token, basis } = request;
+      const entry = getBatch(scope, now);
+      const state = get(
+        `SELECT decisionVersion FROM review_state WHERE ${scoped}`,
+        ...batch(scope),
+      );
+      if (
+        postingLocks.get(JSON.stringify(batch(scope))) !== token ||
+        basis.generation !== generation ||
+        basis.sourceVersion !== entry.version ||
+        basis.decisionVersion !== Number(state?.decisionVersion ?? 0) ||
+        now >= basis.validUntil
+      )
+        throw new ReviewStoreError(409, 'IMPORT_SNAPSHOT_CHANGED', 'Import review data changed.');
+      return null;
+    }
+    case 'readPostingFailures':
+      return all(
+        `SELECT groupId, code FROM posting_failures
+        WHERE ${scoped} AND previewId = ? AND expiresAt > ?`,
+        ...batch(request.scope),
+        request.previewId,
+        now,
+      );
+    case 'recordPostingFailure':
+      return transaction(() => {
+        const { scope, groupId, previewId, code, expiresAt } = request;
+        if (
+          expiresAt <= now ||
+          !get(`SELECT batchId FROM batches WHERE ${scoped}`, ...batch(scope))
+        )
+          return null;
+        run(
+          `INSERT INTO posting_failures VALUES (?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT DO UPDATE SET code = excluded.code, expiresAt = excluded.expiresAt`,
+          ...batch(scope),
+          previewId,
+          groupId,
+          code,
+          expiresAt,
+        );
+        reserveCapacity(scope, 0);
+        return null;
+      });
+    case 'readPostingProgress':
+      getBatch(request.scope, now);
+      return all(
+        `SELECT groupId FROM posting_progress WHERE ${scoped} ORDER BY groupId`,
+        ...batch(request.scope),
+      ).map(({ groupId }) => groupId);
+    case 'syncPostingProgress':
+      return transaction(() => {
+        // 正式結果可在草稿期限後重送。暫存批次已清除時無須重建。
+        if (!get(`SELECT batchId FROM batches WHERE ${scoped}`, ...batch(request.scope)))
+          return null;
+        for (const groupId of request.groups) {
+          run(
+            'INSERT INTO posting_progress VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING',
+            ...batch(request.scope),
+            groupId,
+          );
+          run(
+            `DELETE FROM posting_failures WHERE ${scoped} AND groupId = ?`,
+            ...batch(request.scope),
+            groupId,
+          );
+        }
+        reserveCapacity(request.scope, 0);
+        return null;
+      });
+    case 'readReviewState': {
+      const entry = getBatch(request.scope, now);
+      return reviewStore.read(request.scope, entry.version, now);
+    }
+    case 'saveReviewState': {
+      const { scope, update } = request;
+      return transaction(() => {
+        const entry = getBatch(scope, now);
+        const deadlines = get(
+          `SELECT max(expiresAt) AS at FROM (
+             SELECT uploadedAt + ${30 * day} AS expiresAt FROM documents WHERE ${scoped}
+             UNION ALL SELECT expiresAt FROM drafts WHERE ${scoped}
+             UNION ALL SELECT expiresAt FROM source_rows WHERE ${scoped}
+             UNION ALL SELECT expiresAt FROM proposals WHERE ${scoped}
+           )`,
+          ...batch(scope),
+          ...batch(scope),
+          ...batch(scope),
+          ...batch(scope),
+        );
+        const horizon = Math.max(entry.createdAt + day, Number(deadlines?.at ?? 0));
+        const result = reviewStore.save(scope, entry.version, now, update, horizon);
+        run(`DELETE FROM posting_failures WHERE ${scoped}`, ...batch(scope));
+        reserveCapacity(scope, 0);
+        return result;
+      });
+    }
     case 'reserveUpload':
       return transaction(() => {
         getBatch(request.scope, now);
@@ -1850,7 +2096,8 @@ parentPort?.on('message', ({ id, request }: { id: number; request: WorkerRequest
     const value = handle(request);
     parentPort?.postMessage({ id, value, nextExpiry: nextExpiry() });
   } catch (error) {
-    let safe = error instanceof ImportError ? error : unavailable();
+    let safe =
+      error instanceof ImportError || error instanceof ReviewStoreError ? error : unavailable();
     if (error instanceof MissingOriginal) {
       try {
         recordMissingOriginal(error, request.now);

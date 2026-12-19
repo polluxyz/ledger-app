@@ -1,7 +1,9 @@
 ﻿/** 描述測試介面的回應欄位，與公開 API 無接線。 */
 import type { ApiResponseSchemaHost } from '@nestjs/swagger';
+import { IMPORT_SOURCE_TYPES } from './import-staging.types';
 
-type Schema = ApiResponseSchemaHost['schema'];
+export type ImportResponseSchema = ApiResponseSchemaHost['schema'];
+type Schema = ImportResponseSchema;
 const uuid: Schema = { type: 'string', format: 'uuid' };
 const integer: Schema = { type: 'integer' };
 const timestamp: Schema = {
@@ -16,7 +18,7 @@ const amount: Schema = {
   description: 'Integer minor units',
 };
 
-function record(properties: Record<string, Schema>, optional: string[] = []): Schema {
+export function record(properties: Record<string, Schema>, optional: string[] = []): Schema {
   return {
     type: 'object',
     properties,
@@ -68,7 +70,7 @@ export const uploadedDocument: Schema = record({
 });
 export const documentProgress: Schema = record({
   ...documentState,
-  sourceType: { type: 'string', enum: ['PDF', 'IMAGE', 'CSV', 'JSON'] },
+  sourceType: { type: 'string', enum: [...IMPORT_SOURCE_TYPES] },
   uploadedAt: timestamp,
   expiresAt: timestamp,
   pageCount: integer,

@@ -117,6 +117,74 @@ describe('CategoriesService', () => {
     });
   });
 
+  /** 分類提案查權限、排序及寫入用同一個交易，同名時不得讀回既有分類。 */
+  describe('createInTransaction', () => {
+    const userId = 'user-1';
+    let tx: {
+      ledgerMember: { findUnique: jest.Mock };
+      category: { findFirst: jest.Mock; create: jest.Mock; findUnique: jest.Mock };
+    };
+    let client: Prisma.TransactionClient;
+
+    beforeEach(() => {
+      tx = {
+        ledgerMember: {
+          findUnique: jest.fn().mockResolvedValue({ role: 'EDITOR', ledger: { archivedAt: null } }),
+        },
+        category: {
+          findFirst: jest.fn().mockResolvedValue({ sortOrder: 7 }),
+          create: jest.fn().mockResolvedValue({ ...row, sortOrder: 8 }),
+          findUnique: jest.fn(),
+        },
+      };
+      client = tx as unknown as Prisma.TransactionClient;
+    });
+
+    it('appends to the same ledger and category type as public create', async () => {
+      prisma.category.findFirst.mockResolvedValue({ sortOrder: 7 });
+      prisma.category.create.mockResolvedValue({ ...row, sortOrder: 8 });
+      const publicResult = await service.create(ledgerId, row.name, row.type);
+
+      await expect(
+        service.createInTransaction(client, ledgerId, userId, row.name, row.type),
+      ).resolves.toEqual(publicResult);
+      expect(tx.category.findFirst).toHaveBeenCalledWith({
+        where: { ledgerId, type: row.type },
+        orderBy: { sortOrder: 'desc' },
+        select: { sortOrder: true },
+      });
+      expect(tx.category.create).toHaveBeenCalledWith({
+        data: { ledgerId, name: row.name, type: row.type, icon: null, sortOrder: 8 },
+      });
+      expect(prisma.category.create).toHaveBeenCalledTimes(1);
+      expect(prisma.category.findFirst).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects a name taken before the write without substituting the candidate', async () => {
+      tx.category.create.mockRejectedValue(p2002);
+      await expect(
+        service.createInTransaction(client, ledgerId, userId, row.name, row.type),
+      ).rejects.toMatchObject({ status: 409, errorCode: 'CATEGORY_NAME_TAKEN' });
+      expect(tx.category.create).toHaveBeenCalledTimes(1);
+      expect(tx.category.findUnique).not.toHaveBeenCalled();
+      expect(prisma.category.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a ledger where the caller has no membership', async () => {
+      tx.ledgerMember.findUnique.mockResolvedValue(null);
+      await expect(
+        service.createInTransaction(client, 'other-ledger', userId, row.name, row.type),
+      ).rejects.toMatchObject({ status: 404, errorCode: 'NOT_FOUND' });
+      expect(tx.ledgerMember.findUnique).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { ledgerId_userId: { ledgerId: 'other-ledger', userId } },
+        }),
+      );
+      expect(tx.category.findFirst).not.toHaveBeenCalled();
+      expect(tx.category.create).not.toHaveBeenCalled();
+    });
+  });
+
   it('404s when renaming a category from another ledger', async () => {
     prisma.category.findUnique.mockResolvedValue({
       ...row,

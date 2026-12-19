@@ -6,6 +6,12 @@ import { ImportStagingController } from './import-staging.controller';
 import { ImportStagingUploadInterceptor } from './import-staging-upload.interceptor';
 import { IMPORT_STAGING_OPTIONS, ImportStagingService } from './import-staging.service';
 import type { StagingCapacity } from './import-staging.types';
+import { ImportDesktopTestController } from './import-desktop-test.controller';
+import {
+  DESKTOP_TEST_OPTIONS,
+  ImportDesktopTestService,
+  type DesktopTestOptions,
+} from './import-desktop-test.service';
 
 type MembershipLookup = {
   ledgerMember: {
@@ -25,16 +31,21 @@ export class ImportStagingTestModule {
     membership: MembershipLookup,
     generation: string,
     capacity?: StagingCapacity,
+    desktop?: DesktopTestOptions,
   ): DynamicModule {
+    if (process.env.NODE_ENV === 'production') throw new Error('匯入桌機測試不能在正式環境啟用');
     return {
       module: ImportStagingTestModule,
-      controllers: [ImportStagingController],
+      controllers: [ImportStagingController, ...(desktop ? [ImportDesktopTestController] : [])],
       providers: [
         { provide: PrismaService, useValue: membership },
         { provide: IMPORT_STAGING_OPTIONS, useValue: { root, clock, generation, capacity } },
         LedgerAccessGuard,
         ImportStagingUploadInterceptor,
         ImportStagingService,
+        ...(desktop
+          ? [{ provide: DESKTOP_TEST_OPTIONS, useValue: desktop }, ImportDesktopTestService]
+          : []),
       ],
       exports: [ImportStagingService],
     };
