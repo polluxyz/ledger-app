@@ -212,11 +212,20 @@ export class AccountsService {
    * 初始餘額可為負——信用卡在導入本系統前就已經有欠款是很正常的事。
    */
   async create(userId: string, input: CreateAccountRequest): Promise<Account> {
+    return this.createInTransaction(this.prisma, userId, input);
+  }
+
+  /** 建立呼叫者自己的帳戶。逐組匯入時與該組的其他寫入共用交易。 */
+  async createInTransaction(
+    client: Prisma.TransactionClient,
+    userId: string,
+    input: CreateAccountRequest,
+  ): Promise<Account> {
     this.validateDetails(input.type, input);
     this.validateInstitutionChange(input.institutionId, null);
     this.validateInstitutionRequired(input.type, input.institutionId);
     try {
-      const account = await this.prisma.account.create({
+      const account = await client.account.create({
         data: {
           userId,
           name: input.name,

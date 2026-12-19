@@ -64,6 +64,7 @@ export class ImportPreview {
     private readonly uploadedAt: number,
     private readonly canAccess: (scope: Readonly<ImportPreviewScope>) => boolean,
     private readonly now: () => number = Date.now,
+    private readonly decode?: typeof decodeImportFile,
   ) {
     this.#scope = Object.freeze({ ...scope });
   }
@@ -76,7 +77,7 @@ export class ImportPreview {
     this.#pages = undefined;
     const revision = ++this.#revision;
     try {
-      const decoded = await decodeImportFile(input);
+      const decoded = await (this.decode ?? decodeImportFile)(input);
       if (!decoded || !this.isAllowed(scope) || revision !== this.#revision) return false;
       this.#pages = decoded.pages;
       this.#hasInvalidRedactionPage = false;

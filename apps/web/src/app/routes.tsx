@@ -17,6 +17,10 @@ const LedgersPage = lazy(() => import('../pages/LedgersPage'));
 const ProfilePage = lazy(() => import('../pages/ProfilePage'));
 const StatsPage = lazy(() => import('../pages/StatsPage'));
 const TransactionsPage = lazy(() => import('../pages/TransactionsPage'));
+const ImportPage = lazy(() => import('../features/import-review/ImportPage'));
+const ImportedTransactionPage = lazy(
+  () => import('../features/import-review/ImportedTransactionPage'),
+);
 
 /**
  * 路由表。
@@ -45,6 +49,8 @@ export function AppRoutes() {
         <Route element={<ProtectedRoute />}>
           {/* 交易表格從 2h 的首頁搬過來（spec 2i SC-34.2）；首頁改成 dashboard。 */}
           <Route path="/transactions" element={<TransactionsPage />} />
+          <Route path="/transactions/:transactionId" element={<ImportedTransactionPage />} />
+          <Route path="/imports" element={<ImportPage />} />
           <Route path="/stats" element={<StatsPage />} />
           <Route path="/counterparties" element={<CounterpartiesPage />} />
           <Route path="/accounts" element={<AccountsPage />} />

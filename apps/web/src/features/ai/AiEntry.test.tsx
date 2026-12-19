@@ -1,14 +1,22 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { ComponentProps } from 'react';
+import { useLayoutEffect, useState, type ComponentProps } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ParseTransactionResponse } from '@ledger/shared';
 import { AI_TEXT_MAX_LENGTH, ErrorCode } from '@ledger/shared';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { ApiError } from '../../lib/api-client';
 import { usePageToolbarSlot } from '../../app/PageToolbarSlotContext';
 import { PageToolbarSlotProvider } from '../../app/PageToolbarSlotProvider';
 import { AiEntry } from './AiEntry';
 import { AiSessionProvider } from './ai-session';
+import { AuthContext } from '../auth/auth-context';
+import {
+  discardImportIntake,
+  importIntakeId,
+  readImportIntake,
+} from '../import-review/import-intake';
+import * as production from '../import-review/production-review-service';
 
 const mocks = vi.hoisted(() => ({
   token: 'token-a',
@@ -82,6 +90,66 @@ describe('AI entry', () => {
     mocks.parse.mockReset();
     mocks.mutateAsync.mockReset().mockResolvedValue(undefined);
   });
+
+  it.each(['paste', 'drop'] as const)(
+    '助手保留文字貼上，並將 %s 圖片交給匯入入口',
+    async (kind) => {
+      const user = userEvent.setup();
+      const probe = vi.spyOn(production, 'probeImport').mockResolvedValue(true);
+      const image = new File(['fake image'], '虛構截圖.png', { type: 'image/png' });
+      function Destination() {
+        const id = importIntakeId(useLocation().state);
+        const [intake] = useState(() => readImportIntake(id, ledger.id, 'token-a'));
+        useLayoutEffect(() => discardImportIntake(id), [id]);
+        return <h1>{intake?.map((file) => file.name).join('、')}</h1>;
+      }
+      try {
+        render(
+          <MemoryRouter>
+            <AuthContext.Provider
+              value={{
+                token: 'token-a',
+                isAuthenticated: true,
+                login: vi.fn(),
+                register: vi.fn(),
+                logout: vi.fn(),
+              }}
+            >
+              <AiSessionProvider>
+                <PageToolbarSlotProvider>
+                  <ToolbarSlot />
+                  <Routes>
+                    <Route path="/" element={<AiEntry ledger={ledger} />} />
+                    <Route path="/imports" element={<Destination />} />
+                  </Routes>
+                </PageToolbarSlotProvider>
+              </AiSessionProvider>
+            </AuthContext.Provider>
+          </MemoryRouter>,
+        );
+        await user.click(screen.getByRole('button', { name: 'AI 記帳' }));
+        await screen.findByRole('link', { name: '交易匯入' });
+        const input = screen.getByRole('textbox', { name: '用一句話記帳' });
+        await user.click(input);
+        await user.paste('早餐 60 現金');
+        expect(input).toHaveValue('早餐 60 現金');
+        if (kind === 'paste') {
+          fireEvent.paste(input, { clipboardData: { files: [image] } });
+        } else {
+          fireEvent.drop(input, { dataTransfer: { files: [image] } });
+        }
+        const dialog = screen.getByRole('dialog', { name: '上傳交易附件' });
+        expect(within(dialog).getByText(image.name)).toBeInTheDocument();
+        expect(input).toHaveValue('早餐 60 現金');
+        await user.click(within(dialog).getByRole('button', { name: '前往交易匯入' }));
+        expect(await screen.findByRole('heading', { name: image.name })).toBeInTheDocument();
+        expect(mocks.parse).not.toHaveBeenCalled();
+        expect(mocks.mutateAsync).not.toHaveBeenCalled();
+      } finally {
+        probe.mockRestore();
+      }
+    },
+  );
 
   it.each([
     ['沒有帳本', { ledger: undefined }],

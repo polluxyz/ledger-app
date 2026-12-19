@@ -1,0 +1,246 @@
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
+import { ImportReviewApp } from './ImportReviewApp';
+import { createFixtureReviewService } from './fixture-review-service';
+import type { ColumnPreview, ImportReviewService } from './review-service';
+
+const user = userEvent.setup();
+
+function openApp() {
+  const props = { identity: '虛構使用者甲', createService: createFixtureReviewService };
+  return { ...render(<ImportReviewApp {...props} />), props };
+}
+
+async function openExample() {
+  await user.click(screen.getByRole('button', { name: '開啟 36 筆示範' }));
+  return screen.findByRole('heading', { name: '11 月信用卡帳單' });
+}
+
+function uploadFiles(...names: string[]) {
+  fireEvent.change(screen.getByLabelText('選擇附件'), {
+    target: { files: names.map((name) => new File(['fictional'], name)) },
+  });
+}
+
+/** 用固定回應核對桌機互動及每次確認的範圍。 */
+describe('隔離匯入審核', () => {
+  it('共用附件入口，逐頁確認與遮蔽後才允許模擬外傳', async () => {
+    openApp();
+    await user.click(screen.getByRole('button', { name: '上傳附件' }));
+    expect(screen.getByText(/磁碟損壞可能使未確認進度遺失/)).toBeInTheDocument();
+    uploadFiles('虛構帳單.pdf', '虛構截圖.png', '虛構匯出.csv', '損壞範例.pdf');
+    await user.click(screen.getByRole('button', { name: '建立匯入批次' }));
+
+    const sources = await screen.findByRole('region', { name: '來源文件' });
+    expect(within(sources).getByText('虛構截圖.png')).toBeInTheDocument();
+    expect(within(sources).getByText('虛構匯出.csv')).toBeInTheDocument();
+    expect(within(sources).getByText('損壞範例.pdf')).toBeInTheDocument();
+    expect(within(sources).getByText('無法讀取文件格式。')).toBeInTheDocument();
+    await user.click(within(sources).getByRole('button', { name: '預覽 虛構帳單.pdf' }));
+    const dialog = await screen.findByRole('dialog', { name: '逐頁預覽' });
+    expect(within(dialog).getByText('第 1 頁，共 2 頁')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: '查看外傳說明' })).toBeDisabled();
+
+    await user.click(within(dialog).getByRole('checkbox', { name: '已檢查這一頁' }));
+    await user.click(within(dialog).getByRole('button', { name: '復原遮蔽' }));
+    expect(await within(dialog).findByText('虛構帳號 0000-1234')).toBeInTheDocument();
+    expect(within(dialog).getByRole('checkbox', { name: '已檢查這一頁' })).not.toBeChecked();
+    await user.click(within(dialog).getByRole('button', { name: '遮蔽帳號' }));
+    expect(await within(dialog).findByText('帳號已遮蔽')).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('checkbox', { name: '已檢查這一頁' }));
+    await user.click(within(dialog).getByRole('button', { name: '下一頁' }));
+    expect(await within(dialog).findByText('第 2 頁，共 2 頁')).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('checkbox', { name: '已檢查這一頁' }));
+    await user.click(within(dialog).getByRole('button', { name: '查看外傳說明' }));
+
+    const consent = screen.getByRole('dialog', { name: '外傳說明與同意' });
+    expect(within(consent).getByRole('button', { name: '同意模擬外傳' })).toBeDisabled();
+    await user.click(within(consent).getByRole('button', { name: '暫不外傳' }));
+    expect(within(sources).getByText('未同意外傳')).toBeInTheDocument();
+    await user.click(within(sources).getByRole('button', { name: '預覽 虛構帳單.pdf' }));
+    await user.click(await screen.findByRole('button', { name: '查看外傳說明' }));
+    await user.click(screen.getByRole('checkbox', { name: '同意送出這份遮蔽副本' }));
+    await user.click(screen.getByRole('button', { name: '同意模擬外傳' }));
+    expect(await within(sources).findByText('待核對')).toBeInTheDocument();
+  });
+
+  it('獨立核可表格樣本，並將修正後的欄位交給服務套用', async () => {
+    openApp();
+    await user.click(screen.getByRole('button', { name: '上傳附件' }));
+    uploadFiles('虛構匯出.xlsx');
+    await user.click(screen.getByRole('button', { name: '建立匯入批次' }));
+    await user.click(await screen.findByRole('button', { name: '檢查欄位 虛構匯出.xlsx' }));
+    expect(screen.getByText('遮蔽樣本')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '取得模擬建議' })).toBeDisabled();
+    await user.click(screen.getByRole('checkbox', { name: '同意送出表頭與遮蔽樣本' }));
+    await user.click(screen.getByRole('button', { name: '取得模擬建議' }));
+    expect(await screen.findByText('已取得欄位建議')).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText('摘要欄'), '交易說明');
+    await user.click(screen.getByRole('button', { name: '套用欄位' }));
+    expect(await screen.findByRole('button', { name: '核對 服務收入' })).toBeInTheDocument();
+  });
+
+  it('核對 7 種篩選，跨 3 頁選 30 留 6，並顯示服務提供的分幣摘要', async () => {
+    openApp();
+    await openExample();
+    const selection = screen.getByRole('region', { name: '本次選取' });
+    expect(within(selection).getByText('預計入帳 0 筆')).toBeInTheDocument();
+    expect(within(screen.getByLabelText('全批摘要')).getByText('36 筆')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '集中配對' }));
+    expect(await screen.findByText('保留 2 筆例外')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '套用至 30 筆' }));
+    const filters = screen.getByRole('group', { name: '依狀態篩選' });
+    for (const name of [
+      '可確認 30',
+      '待補資料 1',
+      '疑似重複 1',
+      '待配對 2',
+      '核對異常 1',
+      '已略過 1',
+      '已入帳 0',
+    ]) {
+      await user.click(within(filters).getByRole('button', { name }));
+      expect(within(filters).getByRole('button', { name })).toHaveAttribute('aria-pressed', 'true');
+    }
+    await user.click(within(filters).getByRole('button', { name: '可確認 30' }));
+    await user.click(screen.getByRole('button', { name: '選取目前篩選的 30 筆可確認草稿' }));
+    expect(await within(selection).findByText('已選 30 筆 · 留待續辦 6 筆')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '下一頁' }));
+    await user.click(screen.getByRole('button', { name: '下一頁' }));
+    expect(screen.getByText('第 3 頁，共 3 頁')).toBeInTheDocument();
+    expect(screen.getAllByRole('checkbox', { name: /^選取 /, checked: true })).toHaveLength(6);
+    await user.click(screen.getByRole('button', { name: '查看確認前摘要' }));
+    const summary = await screen.findByRole('dialog', { name: '確認前摘要' });
+    expect(within(summary).getByText('可確認 · 全部文件')).toBeInTheDocument();
+    expect(within(summary).getByRole('row', { name: /TWD/ })).toHaveTextContent('14,081');
+    expect(within(summary).getByRole('row', { name: /USD/ })).toHaveTextContent('104.90');
+    expect(within(summary).queryByRole('button', { name: /確認入帳/ })).toBeNull();
+    await user.click(within(summary).getByRole('button', { name: '關閉' }));
+
+    await user.selectOptions(screen.getByLabelText('來源文件篩選'), 'card-b');
+    expect(await within(selection).findByText('已選 12 筆 · 留待續辦 24 筆')).toBeInTheDocument();
+    await user.click(within(filters).getByRole('button', { name: '待配對 2' }));
+    expect(await within(selection).findByText('已選 0 筆 · 留待續辦 36 筆')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '查看確認前摘要' })).toBeDisabled();
+    expect(screen.getAllByRole('checkbox', { name: /^選取 /, checked: false })).toHaveLength(2);
+  });
+
+  it('整組提示不自動勾選另一筆，並顯示跨頁來源位置', async () => {
+    openApp();
+    await openExample();
+    await user.click(screen.getByRole('button', { name: '集中配對' }));
+    await user.click(await screen.findByRole('button', { name: '套用至 30 筆' }));
+    await user.click(await screen.findByRole('checkbox', { name: '選取 山丘旅店' }));
+    expect(await screen.findByText('請整組核對，仍有 1 筆未選。')).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: '選取 島線車票' })).not.toBeChecked();
+    expect(screen.getByRole('button', { name: '查看確認前摘要' })).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: '核對 山丘旅店' }));
+    const inspection = screen.getByRole('region', { name: '逐列核對' });
+    expect(within(inspection).getByText('第 2 頁・第 1 列')).toBeInTheDocument();
+    await user.click(screen.getByRole('checkbox', { name: '選取 島線車票' }));
+    expect(await screen.findByRole('button', { name: '查看確認前摘要' })).toBeEnabled();
+  });
+
+  it('離頁續辦保留配對與修正，切換身分及登出清空', async () => {
+    const { props, rerender } = openApp();
+    await openExample();
+    await user.click(screen.getByRole('button', { name: '集中配對' }));
+    await user.click(await screen.findByRole('button', { name: '套用至 30 筆' }));
+    await user.click(screen.getByRole('button', { name: '核對 山丘旅店' }));
+    await user.click(screen.getByRole('button', { name: '修正草稿' }));
+    await user.clear(screen.getByLabelText('摘要'));
+    await user.type(screen.getByLabelText('摘要'), '改名後旅店');
+    await user.click(screen.getByRole('button', { name: '儲存修正' }));
+    expect(await screen.findByRole('button', { name: '核對 改名後旅店' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '略過這筆' }));
+    expect(await screen.findByRole('button', { name: '復原略過' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '復原略過' }));
+    await user.click(await screen.findByRole('button', { name: '選取目前篩選的 30 筆可確認草稿' }));
+    await user.click(screen.getByRole('button', { name: '離開審核' }));
+    await user.click(await screen.findByRole('button', { name: '續辦 11 月信用卡帳單' }));
+    expect(await screen.findByRole('button', { name: '核對 改名後旅店' })).toBeInTheDocument();
+    expect(screen.getByText('已選 30 筆 · 留待續辦 6 筆')).toBeInTheDocument();
+    expect(screen.getAllByText('霧峰銀行・遠行卡').length).toBeGreaterThan(0);
+
+    rerender(<ImportReviewApp {...props} identity="虛構使用者乙" />);
+    expect(await screen.findByText('目前沒有可續辦的批次。')).toBeInTheDocument();
+    expect(screen.queryByText('改名後旅店')).toBeNull();
+    rerender(<ImportReviewApp {...props} identity={null} />);
+    expect(screen.getByText('請選擇測試身分。')).toBeInTheDocument();
+    rerender(<ImportReviewApp {...props} />);
+    expect(await screen.findByText('目前沒有可續辦的批次。')).toBeInTheDocument();
+    expect(localStorage).toHaveLength(0);
+    expect(sessionStorage).toHaveLength(0);
+  });
+
+  it('來源無總額時，須逐筆複核後再明選', async () => {
+    openApp();
+    await user.click(screen.getByRole('button', { name: '上傳附件' }));
+    uploadFiles('虛構截圖.png');
+    await user.click(screen.getByRole('button', { name: '建立匯入批次' }));
+    await user.click(await screen.findByRole('button', { name: '預覽 虛構截圖.png' }));
+    await user.click(screen.getByRole('checkbox', { name: '已檢查這一頁' }));
+    await user.click(screen.getByRole('button', { name: '查看外傳說明' }));
+    await user.click(screen.getByRole('checkbox', { name: '同意送出這份遮蔽副本' }));
+    await user.click(screen.getByRole('button', { name: '同意模擬外傳' }));
+
+    const bulk = await screen.findByRole('button', { name: '選取目前篩選的 0 筆可確認草稿' });
+    expect(bulk).toBeDisabled();
+    const row = screen.getByRole('checkbox', { name: '選取 午後商行' });
+    expect(row).toBeDisabled();
+    expect(screen.getByText('預計入帳 0 筆')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '核對 午後商行' }));
+    await user.click(screen.getByRole('button', { name: '逐筆複核' }));
+    expect(row).toBeEnabled();
+    expect(row).not.toBeChecked();
+    expect(bulk).toBeDisabled();
+    await user.click(row);
+    expect(await screen.findByText('預計入帳 1 筆')).toBeInTheDocument();
+  });
+
+  it('保留供應商錯誤原文，換身分時中止舊請求', async () => {
+    const identity = '甲';
+    const service = createFixtureReviewService(identity);
+    const vendorError = 'Provider temporarily unavailable (code V42).';
+    const suggest = vi.fn<ImportReviewService['columns']>((request, revision) =>
+      revision ? Promise.reject(new Error(vendorError)) : service.columns(request),
+    );
+    const createService = (nextIdentity: string): ImportReviewService =>
+      nextIdentity === identity
+        ? { ...service, columns: suggest }
+        : createFixtureReviewService(nextIdentity);
+    const { rerender } = render(
+      <ImportReviewApp identity={identity} createService={createService} />,
+    );
+    await user.click(screen.getByRole('button', { name: '上傳附件' }));
+    uploadFiles('虛構匯出.json');
+    await user.click(screen.getByRole('button', { name: '建立匯入批次' }));
+    await user.click(await screen.findByRole('button', { name: '檢查欄位 虛構匯出.json' }));
+    await user.click(screen.getByRole('checkbox', { name: '同意送出表頭與遮蔽樣本' }));
+    await user.click(screen.getByRole('button', { name: '取得模擬建議' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(vendorError);
+    expect(suggest.mock.calls.filter(([, revision]) => revision !== undefined)).toHaveLength(1);
+
+    await user.click(screen.getByRole('button', { name: '關閉' }));
+    let pendingSignal: AbortSignal | undefined;
+    let finishRequest: (() => Promise<void>) | undefined;
+    suggest.mockImplementationOnce((request) => {
+      pendingSignal = request.signal;
+      return new Promise<ColumnPreview>((resolve, reject) => {
+        finishRequest = () =>
+          service
+            .columns({ ...request, signal: new AbortController().signal })
+            .then(resolve, reject);
+      });
+    });
+    await user.click(screen.getByRole('button', { name: '檢查欄位 虛構匯出.json' }));
+    expect(pendingSignal?.aborted).toBe(false);
+    rerender(<ImportReviewApp identity="乙" createService={createService} />);
+    expect(pendingSignal?.aborted).toBe(true);
+    await act(() => finishRequest?.() ?? Promise.resolve());
+    expect(await screen.findByText('目前沒有可續辦的批次。')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByText(vendorError)).toBeNull();
+  });
+});

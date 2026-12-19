@@ -1,0 +1,507 @@
+/** 將 T09 核對與選取轉成畫面資料。所有決定交由共用審核服務保存。 */
+import type { StagedReviewDocument } from './import-document-review';
+import type { ApplyMatching } from './import-matching.service';
+import { currencyDigits, exactTransactionAmount } from './import-reconciliation-amounts';
+import { postedSourceConflict } from './import-reconciliation.service';
+import type { ReviewDecision, SessionReviewRow } from './import-review-session.types';
+import type { ImportReviewSession } from './import-review-session';
+import type { ImportStagingService } from './import-staging.service';
+import type { BatchScope, DocumentScope } from './import-staging.types';
+import type {
+  CorrectRowAction,
+  DraftFields,
+  ReceiptAction,
+  ReviewViewAction,
+  ReviewViewScope,
+} from './import-review-view.types';
+import {
+  batchLabel,
+  decimalAmount,
+  reviewRowView,
+  filterCounts,
+  filters,
+  invalidDesktop,
+  PAGE_SIZE,
+  reviewPage,
+  rowId,
+  sourceTitle,
+  staleDesktop,
+  summaryView,
+  type DesktopReview,
+} from './import-review-view';
+
+type Scope = ReviewViewScope;
+type Match = Extract<ReviewViewAction, { kind: 'match' }>;
+
+export function matchingView(review: DesktopReview) {
+  const { matching } = review;
+  const groups = matching.groups.filter(({ role }) => role === 'ACCOUNT');
+  const selected = groups.find(({ recommendedId }) => recommendedId !== undefined) ?? groups[0];
+  const account =
+    matching.accountOptions.find(({ id }) => id === selected?.recommendedId) ??
+    matching.accountOptions[0];
+  const primary = matching.groups.find(
+    ({ role, recommendedId }) => role === 'CATEGORY' && recommendedId,
+  );
+  const category =
+    matching.categoryOptions.find(({ id }) => id === primary?.recommendedId) ??
+    matching.categoryOptions[0];
+  const candidates = groups.flatMap((group) =>
+    group.drafts.map((draft) => {
+      const source = draft.sources[0];
+      const transfer = matching.groups.some(
+        ({ role, drafts }) =>
+          role === 'TRANSFER_ACCOUNT' && drafts.some(({ draftId }) => draftId === draft.draftId),
+      );
+      return {
+        id: draft.draftId,
+        title: source ? sourceTitle(source) : '待核對草稿',
+        source: source ? desktopRowPosition(source.positions[0]) : '',
+        exception: transfer ? '轉帳須核對兩端帳戶' : draft.issue ? '配對衝突，請另外核對' : null,
+      };
+    }),
+  );
+  return {
+    revision: matching.version,
+    account: {
+      name: account?.name ?? '',
+      kind: account?.type ?? '',
+      institution: account?.institutionId ?? '',
+    },
+    category: category?.name ?? '',
+    candidates,
+    suggestedIds: candidates.filter(({ exception }) => !exception).map(({ id }) => id),
+  };
+}
+
+function desktopRowPosition(position: SessionReviewRow['source']['positions'][number] | undefined) {
+  if (!position) return '';
+  if ('sheet' in position) return `${position.sheet}・第 ${position.row} 列`;
+  return `第 ${position.page} 頁`;
+}
+
+function uniqueNamedOption(
+  options: readonly { id: string; name: string }[],
+  name: string,
+): { id: string; name: string } | undefined {
+  const matches = options.filter((option) => option.name === name);
+  if (matches.length === 1) return matches[0];
+}
+
+function choices(review: DesktopReview, action: Match): ApplyMatching['selections'] {
+  const { matching } = review;
+  if (action.revision !== matching.version) throw staleDesktop();
+  const account = uniqueNamedOption(matching.accountOptions, action.account);
+  const category = uniqueNamedOption(matching.categoryOptions, action.category);
+  const ids = new Set(action.ids);
+  const allowed = new Set(
+    matchingView(review)
+      .candidates.filter(({ exception }) => !exception)
+      .map(({ id }) => id),
+  );
+  if (
+    !account ||
+    !category ||
+    ids.size !== action.ids.length ||
+    action.ids.some((id) => !allowed.has(id))
+  )
+    throw invalidDesktop('請選擇可配對的草稿、帳戶與分類');
+  return matching.groups.flatMap(({ id, role, drafts }) => {
+    const draftIds = drafts.filter(({ draftId }) => ids.has(draftId)).map(({ draftId }) => draftId);
+    if (draftIds.length === 0 || role === 'TRANSFER_ACCOUNT') return [];
+    return [
+      {
+        groupId: id,
+        draftIds,
+        choice: { kind: 'EXISTING', id: role === 'CATEGORY' ? category.id : account.id },
+      },
+    ];
+  });
+}
+
+function editDecisions(
+  row: SessionReviewRow,
+  review: DesktopReview,
+  fields: DraftFields,
+): ReviewDecision[] {
+  const draft = row.drafts[0]!;
+  const base = { documentId: row.documentId, draftId: draft.id };
+  const currency = draft.currency ?? row.source.currency ?? review.ledgerCurrency;
+  const negative =
+    fields.direction === '支出' ||
+    (fields.direction === '轉帳' && draft.amountMinor?.startsWith('-') === true);
+  const amountMinor = fields.amount
+    ? decimalAmount(currency, fields.amount, negative)
+    : draft.amountMinor;
+  const decisions: ReviewDecision[] = [];
+  if (draft.amountMinor !== amountMinor || draft.date !== (fields.date || undefined)) {
+    decisions.push({
+      ...base,
+      kind: 'CORRECTION',
+      values: {
+        date: fields.date || undefined,
+        currency,
+        amountMinor,
+        minorUnitDigits: currencyDigits(currency),
+      },
+    });
+  }
+  const title = fields.title.trim();
+  if (fields.settlement || title !== (draft.merchant ?? sourceTitle(row.source))) {
+    const settlementCurrency = review.ledgerCurrency;
+    decisions.push({
+      ...base,
+      kind: 'DETAIL',
+      detail: {
+        merchant: title,
+        kind: draft.kind,
+        installment: draft.installment,
+        original: draft.original,
+        fee: draft.fee,
+        settlement: fields.settlement
+          ? {
+              currency: settlementCurrency,
+              amountMinor: decimalAmount(settlementCurrency, fields.settlement, negative),
+              minorUnitDigits: currencyDigits(settlementCurrency),
+            }
+          : draft.settlement,
+      },
+    });
+  }
+  if (fields.statementTotal) {
+    const reason = fields.statementReason?.trim();
+    if (!reason) throw invalidDesktop('請填寫帳單總額的更正原因');
+    const isNegative = fields.statementTotal.startsWith('-');
+    decisions.push({
+      documentId: row.documentId,
+      kind: 'CONTROL',
+      origin: 'MANUAL',
+      reason,
+      control: {
+        kind: 'NET',
+        currency,
+        expectedMinor: decimalAmount(currency, fields.statementTotal.replace(/^-/, ''), isNegative),
+      },
+    });
+  }
+  if (fields.keepDuplicate) decisions.push({ ...base, kind: 'DUPLICATE', keep: true });
+  return decisions;
+}
+
+function editMatching(
+  review: DesktopReview,
+  row: SessionReviewRow,
+  fields: DraftFields,
+): ApplyMatching['selections'] {
+  const { account, category } = reviewRowView(review, row);
+  const { matching } = review;
+  const draftId = row.drafts[0]!.id;
+  return matching.groups.flatMap((group) => {
+    if (
+      group.role === 'TRANSFER_ACCOUNT' ||
+      !group.drafts.some((draft) => draft.draftId === draftId)
+    )
+      return [];
+    const isAccount = group.role === 'ACCOUNT';
+    const requested = isAccount ? fields.account : fields.category;
+    if (requested === (isAccount ? account : category)) return [];
+    const options = isAccount
+      ? matching.accountOptions
+      : matching.categoryOptions.filter(({ type }) => group.evidence.type === type);
+    const target = uniqueNamedOption(options, requested);
+    if (requested && !target) throw invalidDesktop('請從目前的清單選擇配對項目');
+    return [
+      {
+        groupId: group.id,
+        draftIds: [draftId],
+        choice: target ? { kind: 'EXISTING' as const, id: target.id } : { kind: 'DEFER' as const },
+      },
+    ];
+  });
+}
+
+function receiptDecision(
+  review: DesktopReview,
+  action: ReceiptAction | CorrectRowAction,
+): ReviewDecision {
+  const row = review.rows.find(({ documentId, ordinal }) => {
+    const receipt = review.receipts.get(documentId);
+    return receipt?.draftId === action.id && receipt.anchor === ordinal;
+  });
+  if (!row) throw invalidDesktop('請選擇目前頁面的收據草稿');
+  const { documentId } = row;
+  const receipt = review.receipts.get(documentId)!;
+  if (receipt.posted) throw postedSourceConflict();
+  if (!receipt.canEdit || !receipt.paid) throw invalidDesktop('請先核對收據來源');
+  const sourceId = (ordinal: number) => rowId({ documentId, ordinal });
+  const items = new Map(receipt.items.map((item) => [sourceId(item.ordinal), item]));
+  if (action.kind === 'correctRow') {
+    const item = items.get(action.itemId);
+    const currency = item?.currency;
+    if (!item || !currency || currency !== receipt.paid.currency)
+      throw invalidDesktop('請選擇幣別可確認的同張收據品項');
+    const amountMinor = decimalAmount(currency, action.amount, false);
+    if (!exactTransactionAmount(BigInt(amountMinor), currency))
+      throw invalidDesktop('請輸入可入帳的品項金額');
+    return {
+      documentId,
+      kind: 'ROW_CORRECTION',
+      ordinal: item.ordinal,
+      values: { amountMinor, currency, minorUnitDigits: currencyDigits(currency) },
+      reason: action.reason,
+    };
+  }
+  const adjustments = new Map(receipt.adjustments.map((row) => [sourceId(row.ordinal), row]));
+  if (
+    action.paid !== sourceId(receipt.paid.ordinal) ||
+    action.items.length !== items.size ||
+    new Set(action.items.map(({ id }) => id)).size !== items.size ||
+    action.adjustments.length !== adjustments.size ||
+    new Set(action.adjustments.map(({ id }) => id)).size !== adjustments.size
+  )
+    throw invalidDesktop('實付、品項與調整須完整且各列只出現一次');
+  const categories = new Set(
+    review.matching.categoryOptions.filter(({ type }) => type === 'EXPENSE').map(({ id }) => id),
+  );
+  return {
+    documentId,
+    kind: 'RECEIPT',
+    receipt: {
+      draftId: action.id,
+      mode: action.mode,
+      paidOrdinal: receipt.paid.ordinal,
+      items: action.items
+        .map(({ id, categoryId }) => {
+          const item = items.get(id);
+          if (!item || (categoryId !== null && !categories.has(categoryId)))
+            throw invalidDesktop('請使用同張收據的品項及此帳本的支出分類');
+          return { ordinal: item.ordinal, categoryId: categoryId ?? undefined };
+        })
+        .sort((left, right) => left.ordinal - right.ordinal),
+      adjustments: action.adjustments
+        .flatMap(({ id, itemId, kind }) => {
+          const adjustment = adjustments.get(id);
+          const item = itemId === null ? undefined : items.get(itemId);
+          if (
+            !adjustment ||
+            adjustment.kind !== kind ||
+            (itemId !== null && !item) ||
+            (adjustment.sourceItemOrdinal !== undefined &&
+              adjustment.sourceItemOrdinal !== item?.ordinal)
+          )
+            throw invalidDesktop('請核對同張收據的折扣、稅額與所屬品項');
+          // 無歸屬的調整保留原始列。既有核對會在所有來源列都納入後才允許入帳。
+          return item ? [{ ordinal: adjustment.ordinal, itemOrdinal: item.ordinal, kind }] : [];
+        })
+        .sort((left, right) => left.ordinal - right.ordinal),
+    },
+  };
+}
+
+/** 取得目前的版本和資料，並限定修改範圍在有效的審核頁。 */
+export class ImportReviewViewService {
+  constructor(
+    private readonly staging: ImportStagingService,
+    readonly review: ImportReviewSession,
+    private readonly declined: (scope: DocumentScope) => boolean,
+  ) {}
+
+  async documents(scope: BatchScope, expectedVersion?: number) {
+    const query = { limit: 100, page: 1 };
+    const read = (page: number) =>
+      this.staging.collection(scope, 'documents', { ...query, page }) as Promise<{
+        version: number;
+        total: number;
+        items: StagedReviewDocument[];
+      }>;
+    const first = await read(1);
+    if (expectedVersion !== undefined && first.version !== expectedVersion) throw staleDesktop();
+    const items = [...first.items];
+    for (let page = 2; items.length < first.total; page++) {
+      const next = await read(page);
+      if (next.version !== first.version || !next.items.length) throw staleDesktop();
+      items.push(...next.items);
+    }
+    return items;
+  }
+
+  async view(scope: BatchScope, requested: Scope, provided?: DesktopReview) {
+    let current = provided ?? (await this.review.preview(scope, reviewPage(requested)));
+    const pages = Math.max(1, Math.ceil(current.total / PAGE_SIZE));
+    const query = { ...requested, page: Math.min(requested.page, pages) };
+    if (query.page !== requested.page)
+      current = await this.review.preview(scope, reviewPage(query));
+    const docs = await this.documents(scope, current.sourceVersion);
+    const summary = summaryView(current.selection, query);
+    const documents = docs
+      .filter(({ status }) => status !== 'CANCELLED')
+      .map((doc, index) => {
+        const table = doc.sourceType !== 'PDF' && doc.sourceType !== 'IMAGE';
+        const count = current.matching.groups
+          .filter(({ role }) => role === 'ACCOUNT')
+          .flatMap(({ drafts }) => drafts)
+          .filter(({ documentId }) => documentId === doc.documentId).length;
+        const state =
+          doc.status === 'REVIEW_READY'
+            ? 'ready'
+            : doc.status === 'FAILED'
+              ? 'failed'
+              : doc.status === 'PROCESSING'
+                ? 'reading'
+                : doc.failureCode === 'IMPORT_DOCUMENT_REQUIRED'
+                  ? 'paused'
+                  : doc.status === 'QUEUED'
+                    ? 'queued'
+                    : table
+                      ? 'columns'
+                      : this.declined({ ...scope, documentId: doc.documentId })
+                        ? 'declined'
+                        : 'preview';
+        return {
+          id: doc.documentId,
+          name: `${doc.sourceType === 'IMAGE' ? '圖片' : doc.sourceType} 文件 ${index + 1}`,
+          state,
+          pageCount: doc.pageCount,
+          pagesDone: doc.pagesDone,
+          contentVersion: doc.contentVersion,
+          draftCount: count,
+          exclusion: null,
+          error: doc.failureCode ?? null,
+        };
+      });
+    const rows = current.rows.map((row) => ({
+      ...reviewRowView(current, row),
+      canSelectGroup: this.visibleGroup(current, row).length > 0,
+    }));
+    return {
+      batch: {
+        id: scope.batchId,
+        title: batchLabel(scope.batchId),
+        pending: current.batch.drafts,
+        expiryNotice: null,
+      },
+      version: current.version,
+      reviewVersion: {
+        filter: filters[query.filter],
+        version: current.version,
+        ...(query.documentId ? { documentId: query.documentId } : {}),
+      },
+      scope: query,
+      pages,
+      documents,
+      rows,
+      counts: filterCounts(current),
+      statusCounts: current.statusCounts,
+      batchTotals: { ...current.batch, booked: current.statusCounts.POSTED },
+      bulkCount: current.bulkCount,
+      canMatch: current.matching.groups.length > 0,
+      accounts: current.matching.accountOptions.map(({ name }) => name),
+      categories: current.matching.categoryOptions.map(({ name }) => name),
+      selection: { ...summary, notices: [], canSummarize: summary.expected + summary.links > 0 },
+    };
+  }
+
+  private visibleGroup(review: DesktopReview, row: SessionReviewRow) {
+    if (!row.groupId || (row.groupSize ?? 0) < 2) return [];
+    const members = review.rows.filter((item) => item.groupId === row.groupId);
+    if (members.length !== row.groupSize || members.some((item) => !item.selectable.explicit))
+      return [];
+    return members;
+  }
+
+  async current(scope: BatchScope, query: Scope, version: string) {
+    const snapshot = await this.review.preview(scope, reviewPage(query));
+    if (version !== snapshot.version) throw staleDesktop();
+    return snapshot;
+  }
+
+  async apply(scope: BatchScope, query: Scope, version: string, action: ReviewViewAction) {
+    const current = await this.current(scope, query, version);
+    const request = { ...reviewPage(query), version: current.version };
+    switch (action.kind) {
+      case 'selectScope':
+        await this.review.select(scope, { ...request, mode: 'ALL_FILTERED' });
+        break;
+      case 'clearScope':
+        await this.review.select(scope, { ...request, mode: 'EXPLICIT', rows: [] });
+        break;
+      case 'select':
+      case 'selectGroup':
+      case 'selectPage': {
+        const visibleRows =
+          action.kind === 'selectPage'
+            ? current.rows.filter((row) => row.selectable.allFiltered)
+            : current.rows.filter((row) => rowId(row) === action.id);
+        const targets =
+          action.kind === 'selectGroup'
+            ? visibleRows.flatMap((row) => this.visibleGroup(current, row))
+            : visibleRows;
+        if (!targets.length) throw invalidDesktop('請選取目前頁面的草稿');
+        const selected = new Map(current.selectedRows.map((row) => [rowId(row), row]));
+        for (const row of targets) {
+          if (action.selected)
+            selected.set(rowId(row), { documentId: row.documentId, ordinal: row.ordinal });
+          else selected.delete(rowId(row));
+        }
+        await this.review.select(scope, {
+          ...request,
+          mode: 'EXPLICIT',
+          rows: [...selected.values()],
+        });
+        break;
+      }
+      case 'match':
+        await this.review.applyMatching(scope, {
+          ...request,
+          selections: choices(current, action),
+        });
+        break;
+      case 'receipt':
+      case 'correctRow':
+        await this.review.setDecision(scope, {
+          ...request,
+          decision: receiptDecision(current, action),
+        });
+        break;
+      case 'edit':
+      case 'skip':
+      case 'reviewIndividually': {
+        const row = current.rows.find((item) => rowId(item) === action.id);
+        const receipt = row && current.receipts.get(row.documentId);
+        if (receipt && action.kind !== 'skip') throw invalidDesktop('請使用收據核對方式更正品項');
+        const receiptSkip =
+          receipt &&
+          receipt.anchor === row?.ordinal &&
+          receipt.draftId === row.drafts[0]?.id &&
+          !receipt.posted;
+        if (
+          !row ||
+          row.drafts.length !== 1 ||
+          (row.exclusion && !receiptSkip) ||
+          row.status === 'POSTED' ||
+          (receipt && !receiptSkip)
+        )
+          throw invalidDesktop('請選擇目前頁面可修正的草稿');
+        const base = { documentId: row.documentId, draftId: row.drafts[0]!.id };
+        const matching = action.kind === 'edit' ? editMatching(current, row, action.fields) : [];
+        const decisions: ReviewDecision[] =
+          action.kind === 'edit'
+            ? editDecisions(row, current, action.fields)
+            : action.kind === 'skip'
+              ? [{ ...base, kind: 'SKIP', skipped: action.skipped }]
+              : [{ ...base, kind: 'REVIEWED' }];
+        if (!decisions.length && !matching.length) throw invalidDesktop('請填寫至少一項修正');
+        await this.review.setDecisions(
+          scope,
+          request,
+          decisions.map((decision) => ({ decision })),
+          matching,
+        );
+        break;
+      }
+      default:
+        throw invalidDesktop('無法辨識匯入操作');
+    }
+    return this.view(scope, query);
+  }
+}

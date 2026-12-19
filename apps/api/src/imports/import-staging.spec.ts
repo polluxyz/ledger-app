@@ -24,6 +24,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ImportStagingTestModule } from './import-staging-test.module';
 import { ImportStagingService } from './import-staging.service';
 import { makePdf } from './import-test-pdf.fixture-spec';
+import { xlsxAppRows, xlsxFixtureParts, zipFixture } from './import-xlsx.fixture-spec';
 import {
   MAX_IMPORT_BYTES,
   type DraftInput,
@@ -1761,18 +1762,22 @@ describe('離線匯入批次', () => {
     });
   });
 
-  it.each<{ type: SourceType; file: string; position: SourcePosition }>([
+  it.each<{ type: SourceType; file: string | Buffer; position: SourcePosition }>([
     { type: 'CSV', file: 'bank-export.csv', position: { sheet: '測試工作表', row: 4 } },
     {
       type: 'IMAGE',
       file: 'receipt.png',
       position: { page: 1, region: { x: 2, y: 3, width: 4, height: 5 } },
     },
+    {
+      type: 'XLSX',
+      file: zipFixture(xlsxFixtureParts([{ name: '測試工作表', rows: xlsxAppRows(1) }])),
+      position: { sheet: '測試工作表', row: 4 },
+    },
   ])('保存 $type 的來源位置並拒絕無效座標', async ({ type, file, position }) => {
     const { id } = await create();
-    const added = await uploadSynthetic(id, join(__dirname, 'fixtures/files', file), type).expect(
-      201,
-    );
+    const content = typeof file === 'string' ? join(__dirname, 'fixtures/files', file) : file;
+    const added = await uploadSynthetic(id, content, type).expect(201);
     const service = app!.get(ImportStagingService);
     const job = await service.claim({
       ledgerId: ledger,
@@ -1784,6 +1789,14 @@ describe('離線匯入批次', () => {
     await expect(
       service.publishPage(job, { page: 1, rows: [{ ...row, positions: [{ page: 1, row: 0 }] }] }),
     ).rejects.toMatchObject({ errorCode: 'VALIDATION_FAILED' });
+    if (type === 'XLSX') {
+      await expect(
+        service.publishPage(job, {
+          page: 1,
+          rows: [{ ...row, positions: [{ sheet: '測試工作表', row: 1_048_577 }] }],
+        }),
+      ).rejects.toMatchObject({ errorCode: 'VALIDATION_FAILED' });
+    }
     await service.publishPage(job, { page: 1, rows: [row] });
     const list = await http()
       .get(base + '/' + id + '/source-rows')

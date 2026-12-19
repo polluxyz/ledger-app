@@ -1,6 +1,7 @@
 import type { LedgerSummary, Transaction } from '@ledger/shared';
 import { Dialog } from '../../components/Dialog';
 import { FormError } from '../../components/FormError';
+import { TransactionImportSources } from '../import-review/TransactionImportSources';
 import { TransactionForm } from './TransactionForm';
 import { useSplit } from './use-splits';
 
@@ -38,6 +39,7 @@ export function TransactionDialog({
 
   return (
     <Dialog open={transaction !== null} title="編輯交易" variant="panel" onClose={onClose}>
+      {transaction && <TransactionImportSources ledger={ledger} transactionId={transaction.id} />}
       {transaction && splitId && split.isLoading && <p>載入中…</p>}
       {transaction && splitId && split.error && <FormError error={split.error} />}
       {transaction && splitId && split.data && (

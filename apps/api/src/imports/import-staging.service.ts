@@ -1,4 +1,4 @@
-﻿/** 驗權後轉送暫存操作。測試模組之外沒有入口。 */
+/** 驗權後將匯入操作送到隔離暫存。 */
 import { createHash, randomUUID } from 'node:crypto';
 import { createWriteStream, existsSync } from 'node:fs';
 import { lstat, readFile, rm } from 'node:fs/promises';
@@ -24,6 +24,9 @@ import {
   type Operation,
   type OwnerScope,
   type PageQuery,
+  type PostingBasis,
+  type ReviewState,
+  type SaveReviewState,
   type SourceType,
   type StagingWorkerOptions,
 } from './import-staging.types';
@@ -76,6 +79,8 @@ interface WorkerReply {
 const unavailable = () =>
   new AppException(503, 'IMPORT_STORAGE_UNAVAILABLE', 'Import storage unavailable.');
 const badFile = () => new AppException(400, 'VALIDATION_FAILED', 'Invalid import document.');
+const postingScopeKey = (scope: BatchScope): string =>
+  JSON.stringify([scope.ledgerId, scope.uploaderId, scope.batchId]);
 const expiredFile = () =>
   new AppException(409, 'IMPORT_DOCUMENT_REQUIRED', 'Upload the original document.');
 
@@ -89,7 +94,7 @@ interface IncomingUpload {
   settled: Promise<unknown>;
 }
 
-/** 只在測試模組初始化工作執行緒，關閉時等候資料庫釋放。 */
+/** 由組合模組初始化工作執行緒，關閉時等候資料庫釋放。 */
 @Injectable()
 export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   private worker?: Worker;
@@ -106,6 +111,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   private processing = false;
   private active?: { job: ImportJob; stop: AbortController };
   private readonly incoming = new Map<string, IncomingUpload>();
+  private readonly posting = new Map<string, Promise<void>>();
 
   constructor(
     @Inject(IMPORT_STAGING_OPTIONS) private readonly options: StagingOptions,
@@ -235,8 +241,12 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
 
   private async authorized<T>(scope: OwnerScope, operation: Operation): Promise<T> {
     if (!this.ready || this.failed || this.closing) throw unavailable();
-    if ('job' in operation) await this.checkJobAccess(operation.job);
-    else await this.access(scope);
+    if ('job' in operation) {
+      // 進行中的離線工作可在本次確認後繼續發布，不必重新領件。
+      if (operation.operation !== 'read' && operation.operation !== 'verify')
+        await this.posting.get(postingScopeKey(operation.job));
+      await this.checkJobAccess(operation.job);
+    } else await this.access(scope);
     return this.send(operation);
   }
 
@@ -299,12 +309,105 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     return this.authorized(scope, { operation: 'batch', scope });
   }
 
+  /** 上傳者身分由呼叫端從登入資料取得。每次讀寫重新查編輯權。 */
+  readReviewState(scope: BatchScope): Promise<ReviewState> {
+    return this.authorized(scope, { operation: 'readReviewState', scope });
+  }
+
+  saveReviewState(scope: BatchScope, update: SaveReviewState): Promise<ReviewState> {
+    return this.authorized(scope, { operation: 'saveReviewState', scope, update });
+  }
+
+  /** 同批確認依序進入 SQLite 工作執行緒，鎖由原暫存程序獨佔。 */
+  withPostingLock<T>(scope: BatchScope, run: (token: string) => Promise<T>): Promise<T> {
+    return this.serializeWithPosting(scope, async () => {
+      const token = randomUUID();
+      await this.authorized(scope, { operation: 'lockPosting', scope, token });
+      try {
+        return await run(token);
+      } finally {
+        // 撤權也要釋放。token 僅留在後端，SQLite 核對持有者。
+        await this.send({ operation: 'unlockPosting', scope, token }).catch(() => {
+          this.failed = true;
+          clearTimeout(this.timer);
+          this.active?.stop.abort();
+        });
+      }
+    });
+  }
+
+  /** 收據更改與確認共用同批順序。更改期間仍可保存審核決定。 */
+  async serializeWithPosting<T>(scope: BatchScope, run: () => Promise<T>): Promise<T> {
+    const key = postingScopeKey(scope);
+    const previous = this.posting.get(key);
+    let release!: () => void;
+    const done = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.posting.set(key, done);
+    await previous;
+    try {
+      return await run();
+    } finally {
+      release();
+      if (this.posting.get(key) === done) this.posting.delete(key);
+    }
+  }
+
+  verifyPosting(scope: BatchScope, token: string, basis: PostingBasis): Promise<void> {
+    // 呼叫者已在 PostgreSQL 鎖定成員。避免另占一條正式庫連線。
+    return this.send({ operation: 'verifyPosting', scope, token, basis });
+  }
+
+  readPostingProgress(scope: BatchScope): Promise<string[]> {
+    return this.authorized(scope, { operation: 'readPostingProgress', scope });
+  }
+
+  readPostingFailures(
+    scope: BatchScope,
+    previewId: string,
+  ): Promise<{ groupId: string; code: string }[]> {
+    return this.authorized(scope, { operation: 'readPostingFailures', scope, previewId });
+  }
+
+  recordPostingFailure(
+    scope: BatchScope,
+    previewId: string,
+    groupId: string,
+    code: string,
+    expiresAt: number,
+  ): Promise<void> {
+    return this.authorized(scope, {
+      operation: 'recordPostingFailure',
+      scope,
+      previewId,
+      groupId,
+      code,
+      expiresAt,
+    });
+  }
+
+  syncPostingProgress(scope: BatchScope, groups: readonly string[]): Promise<void> {
+    return this.authorized(scope, { operation: 'syncPostingProgress', scope, groups });
+  }
+
   batches(scope: OwnerScope, query: PageQuery): Promise<unknown> {
     return this.authorized(scope, { operation: 'batches', scope, query });
   }
 
   collection(scope: BatchScope, collection: Collection, query: PageQuery): Promise<unknown> {
     return this.authorized(scope, { operation: 'collection', scope, collection, query });
+  }
+
+  /** 審核另需來源的保留期限。測試介面仍使用原清單形狀。 */
+  reviewCollection(scope: BatchScope, collection: Collection, query: PageQuery): Promise<unknown> {
+    return this.authorized(scope, {
+      operation: 'collection',
+      scope,
+      collection,
+      query,
+      includeReviewExpiry: true,
+    });
   }
 
   claim(scope: DocumentScope): Promise<ImportJob> {
@@ -345,7 +448,8 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
         if (!(error instanceof AppException)) throw error;
         if (error.errorCode === 'IMPORT_DOCUMENT_REQUIRED' || error.errorCode === 'NOT_FOUND')
           return true;
-        if (error.errorCode === 'IMPORT_VERSION_CONFLICT') return false;
+        if (['IMPORT_VERSION_CONFLICT', 'IMPORT_POSTING_LOCKED'].includes(error.errorCode))
+          return false;
         throw error;
       }
       const stop = new AbortController();
@@ -532,6 +636,11 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
       if (!decoded?.pageDigests) throw badFile();
       return [...decoded.pageDigests];
     }
+    if (sourceType === 'XLSX') {
+      // 先核對 ZIP 檔頭。完整驗證留到單件排隊領取後執行。
+      if (bytes.length < 4 || bytes.readUInt32LE() !== 0x04034b50) throw badFile();
+      return [file.digest];
+    }
     try {
       const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
       if (sourceType === 'JSON') {
@@ -619,5 +728,10 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     )
       this.active.stop.abort();
     return result;
+  }
+
+  /** 預覽的解碼工作檔也限於暫存磁碟。 */
+  decodePreview(input: unknown) {
+    return decodeImportFile(input, undefined, join(this.options.root, 'work'));
   }
 }

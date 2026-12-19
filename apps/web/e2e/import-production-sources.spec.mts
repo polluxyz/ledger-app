@@ -1,0 +1,451 @@
+/** ?????????????????????????? */
+import { randomUUID } from 'node:crypto';
+import { expect, test, type Page } from '@playwright/test';
+import type { Transaction } from '@ledger/shared';
+import type { ImportSource } from '../src/features/import-review/import-accounting';
+import type { ReviewView } from '../src/features/import-review/review-service';
+import { book, login, observe, startProductionImport } from './import-production-harness.mjs';
+
+type Position = ImportSource['source']['positions'][number];
+type ExpectedDraft = { amount: number; positions: Position[]; currency?: string };
+
+const pageRow = (page: number, row: number): Position => ({ page, row });
+const sheetRow = (sheet: string, row: number): Position => ({ sheet, row });
+const imageRow = (row: number, passbook = false): Position => ({
+  page: 1,
+  region: passbook
+    ? { x: 40, y: 118 + (row - 1) * 24, width: 54, height: 20 }
+    : { x: 24, y: 96 + (row - 1) * 24, width: 200, height: 24 },
+});
+
+// 這份人工答案獨立於辨識替身。只計入有草稿的來源列。
+const sourceCases = [
+  {
+    file: 'bank-export.csv',
+    name: 'CSV 文件 1',
+    sourceRows: 3,
+    drafts: [
+      { amount: 38000, positions: [sheetRow('1', 2)] },
+      { amount: -125, currency: 'USD', positions: [sheetRow('1', 3)] },
+      { amount: -7500, positions: [sheetRow('1', 4)] },
+    ],
+  },
+  {
+    file: 'app-export.json',
+    name: 'JSON 文件 1',
+    sourceRows: 3,
+    drafts: [
+      { amount: -8500, positions: [sheetRow('1', 2)] },
+      { amount: -30000, positions: [sheetRow('1', 3)] },
+      { amount: 205, currency: 'USD', positions: [sheetRow('1', 4)] },
+    ],
+  },
+  {
+    file: 'app-export.xlsx',
+    name: 'XLSX 文件 1',
+    sourceRows: 3,
+    drafts: [-125, -225, -325].map((amount, index) => ({
+      amount,
+      positions: [sheetRow('虛構明細', 4 + index * 2)],
+    })),
+  },
+  {
+    file: 'historical-bank-scan.pdf',
+    name: 'PDF 文件 1',
+    sourceRows: 17,
+    drafts: [
+      ...[250000, -30000, -12345678901200, 1500, -4000].map((amount, index) => ({
+        amount,
+        positions: [pageRow(1, index + 3)],
+      })),
+      { amount: -80000, positions: [pageRow(1, 8), pageRow(2, 2)] },
+      ...[120000, -7500, 6000, -300000, -2500].map((amount, index) => ({
+        amount,
+        positions: [pageRow(2, index + 3)],
+      })),
+    ],
+  },
+  {
+    file: 'selection-0007.pdf',
+    name: 'PDF 文件 1',
+    sourceRows: 31,
+    drafts: Array.from({ length: 30 }, (_, index) => ({
+      amount: -20100 - 100 * index,
+      positions: [pageRow(1, index + 2)],
+    })),
+  },
+  {
+    file: 'online-top.png',
+    name: '圖片 文件 1',
+    sourceRows: 4,
+    drafts: [-12500, -12500, 4000].map((amount, index) => ({
+      amount,
+      positions: [imageRow(index + 2)],
+    })),
+  },
+  {
+    file: 'passbook-scan.jpg',
+    name: '圖片 文件 1',
+    sourceRows: 4,
+    drafts: [20000, -5000].map((amount, index) => ({
+      amount,
+      positions: [imageRow(index + 3, true)],
+    })),
+  },
+  {
+    file: 'receipt.png',
+    name: '圖片 文件 1',
+    sourceRows: 8,
+    drafts: [{ amount: -50000, positions: [2, 3, 4, 5, 6, 7, 8].map((row) => imageRow(row)) }],
+  },
+] satisfies { file: string; name: string; sourceRows: number; drafts: ExpectedDraft[] }[];
+
+function displayPosition(position: Position): string {
+  if ('sheet' in position) return `${position.sheet}・第 ${position.row} 列`;
+  if ('row' in position) return `第 ${position.page} 頁・第 ${position.row} 列`;
+  return `第 ${position.page} 頁・影像標記區`;
+}
+
+async function prepareConsent(page: Page, name: string, pages: number) {
+  await page.getByRole('button', { name: `預覽 ${name}`, exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  const disclosure = dialog.getByRole('button', { name: '查看外傳說明' });
+  for (let number = 1; number <= pages; number++) {
+    await expect(dialog.getByRole('img', { name: `第 ${number} 頁預覽副本` })).toBeVisible();
+    await expect(disclosure).toBeDisabled();
+    const checked = dialog.getByLabel('已檢查這一頁');
+    const saved = observe(page, '/redactions');
+    await checked.click();
+    expect((await saved).status()).toBe(200);
+    await expect(checked).toBeChecked();
+    if (number < pages) await dialog.getByRole('button', { name: '下一頁' }).click();
+  }
+  await disclosure.click();
+  const consent = dialog.getByRole('button', { name: '同意外傳', exact: true });
+  await expect(consent).toBeDisabled();
+  await dialog.getByLabel('同意送出這份遮蔽副本').check();
+  return async () => {
+    const sent = page.waitForRequest(
+      (request) =>
+        new URL(request.url()).pathname.endsWith('/consents') && request.method() === 'POST',
+    );
+    await consent.click();
+    const request = await sent;
+    expect(request.postDataJSON()).toMatchObject({
+      purpose: 'PAGE_RECOGNITION',
+      consent: true,
+      reviewedPages: Array.from({ length: pages }, (_, index) => index + 1),
+    });
+    return async () => {
+      const response = await request.response();
+      expect(response?.status()).toBe(200);
+      await expect(dialog).toBeHidden();
+    };
+  };
+}
+
+test('桌機逐筆核對 7 類來源，辨識排隊時仍可記帳', async ({ page, context, request }, info) => {
+  const harness = await startProductionImport('sources');
+  const outside: string[] = [];
+  const suggestions: string[] = [];
+  const uploadConflicts: { file: string; errorCode: string }[] = [];
+  const base = `${harness.url}/api/ledgers/${harness.ledgerId}`;
+  const batches = `${base}/import-batches`;
+  try {
+    await context.route('**/*', (route) => {
+      const url = new URL(route.request().url());
+      if (url.origin === harness.url) return route.continue();
+      outside.push(url.origin);
+      return route.abort();
+    });
+    page.on('request', (outgoing) => {
+      if (
+        outgoing.method() === 'POST' &&
+        new URL(outgoing.url()).pathname.endsWith('/columns') &&
+        outgoing.postDataJSON()?.action?.kind === 'suggest'
+      ) {
+        suggestions.push(outgoing.url());
+      }
+    });
+    await page.goto(harness.url);
+    const headers = await login(page, harness.actors[0]!);
+    await book(page, /虛構共享帳本/);
+    await page.goto(`${harness.url}/imports`);
+    const batchIds = new Map<string, string>();
+    const batchUrl = (file: string) => `${batches}/${batchIds.get(file)!}`;
+    const batchTitle = (file: string) => `匯入批次 ${batchIds.get(file)!.slice(0, 8)}`;
+    const leave = page.getByRole('button', { name: '離開審核' });
+    const refresh = page.getByRole('button', { name: '重新讀取進度' });
+    async function upload(sample: (typeof sourceCases)[number]) {
+      await page.getByRole('button', { name: '上傳附件' }).click();
+      await page.getByLabel('選擇附件').setInputFiles(harness.sourceFiles[sample.file]!);
+      await expect(page.getByRole('button', { name: `移除 ${sample.file}` })).toBeVisible();
+      const created = observe(page, '/import-batches');
+      // 上傳回應會等檔案解碼。PDF 解碼本身最多可用 30 秒。
+      const uploaded = observe(page, '/documents', 'POST', 35_000);
+      const opened = observe(page, '/reviews', 'GET', 40_000);
+      await page.getByRole('button', { name: '建立匯入批次' }).click();
+      const response = await created;
+      expect(response.status()).toBe(201);
+      batchIds.set(sample.file, ((await response.json()) as { id: string }).id);
+      const document = await uploaded;
+      expect(document.status(), `${sample.file} 上傳狀態`).toBe(201);
+      const review = await opened;
+      if (review.status() === 409) {
+        const { errorCode } = (await review.json()) as { errorCode: string };
+        expect(['IMPORT_SNAPSHOT_CHANGED', 'IMPORT_VERSION_CONFLICT']).toContain(errorCode);
+        uploadConflicts.push({ file: sample.file, errorCode });
+        await expect(page.getByRole('alert')).toContainText('請重新讀取後再確認');
+        // 合法的背景進度會改版。等文件離開處理中，再走畫面提供的重新讀取。
+        await expect
+          .poll(async () => {
+            const progress = await collection<{ status: string }>(sample.file, 'documents');
+            return progress[0]?.status;
+          })
+          .toMatch(/^(PAUSED|REVIEW_READY)$/);
+        await refresh.click();
+        await resume(sample.file);
+      } else {
+        expect(review.status(), `${sample.file} 上傳後的首個審核`).toBe(200);
+        await expect(page.getByRole('heading', { name: batchTitle(sample.file) })).toBeVisible();
+      }
+    }
+    async function resume(file: string, target = page) {
+      const title = batchTitle(file);
+      await target.getByRole('button', { name: `續辦 ${title}` }).click();
+      await expect(target.getByRole('heading', { name: title })).toBeVisible();
+    }
+    const collection = async <T,>(file: string, name: string) => {
+      const response = await request.get(`${batchUrl(file)}/${name}?page=1&limit=100`, { headers });
+      expect(response.status()).toBe(200);
+      const { items, total } = (await response.json()) as { items: T[]; total: number };
+      expect(items).toHaveLength(total);
+      return items;
+    };
+    const readReview = async (file: string) => {
+      const response = await request.get(`${batchUrl(file)}/reviews`, { headers });
+      expect(response.status()).toBe(200);
+      return (await response.json()) as ReviewView;
+    };
+    expect(await harness.stagedFiles()).toContain('staging.sqlite');
+
+    const dialog = page.getByRole('dialog');
+    const documents = page.getByRole('region', { name: '來源文件' });
+    const document = (name: string) =>
+      documents.getByRole('listitem').filter({ has: page.getByText(name, { exact: true }) });
+    async function ready(name: string, count: number) {
+      await expect(async () => {
+        await refresh.click();
+        await expect(document(name)).toContainText(`${count} 筆草稿`, { timeout: 750 });
+      }).toPass({ timeout: 10_000 });
+    }
+    const idle = {
+      active: 0,
+      peak: 0,
+      started: 0,
+      finished: 0,
+      tableSuggestions: 0,
+      consentsInFlight: 0,
+      held: false,
+    };
+    for (const sample of sourceCases.slice(0, 3)) {
+      await upload(sample);
+      if (sample.file.endsWith('.xlsx')) {
+        await page.getByRole('button', { name: `檢查欄位 ${sample.name}` }).click();
+        await dialog.getByLabel('工作表').selectOption('虛構明細');
+        await dialog.getByLabel('表頭列').fill('2');
+        await dialog.getByRole('button', { name: '讀取工作表' }).click();
+        await expect(dialog.getByLabel('金額欄')).toHaveValue('signedAmount');
+        await expect(dialog.getByRole('button', { name: '同意外傳並取得建議' })).toHaveCount(0);
+        const apply = observe(page, '/columns');
+        await dialog.getByRole('button', { name: '套用欄位' }).click();
+        expect((await apply).status()).toBe(200);
+        await expect(dialog).toBeHidden();
+      }
+      await ready(sample.name, sample.drafts.length);
+      expect(await harness.recognitionState()).toEqual(idle);
+      await leave.click();
+    }
+    expect(suggestions).toEqual([]);
+
+    const recognitionCases = sourceCases.slice(3);
+    for (const sample of recognitionCases) {
+      await upload(sample);
+      await leave.click();
+    }
+    const bank = recognitionCases[0]!;
+    const card = recognitionCases[1]!;
+    const otherPage = await context.newPage();
+    await otherPage.goto(`${harness.url}/imports`);
+    await resume(card.file, otherPage);
+    const sendCard = await prepareConsent(otherPage, card.name, 1);
+    await resume(bank.file);
+    const sendBank = await prepareConsent(page, bank.name, 2);
+    expect(await harness.recognitionState()).toEqual(idle);
+    await harness.holdRecognition();
+    const finishBank = await sendBank();
+    const held = { ...idle, active: 1, peak: 1, started: 1, consentsInFlight: 1, held: true };
+    await expect.poll(harness.recognitionState).toEqual(held);
+    const finishCard = await sendCard();
+    const overlap = { ...held, consentsInFlight: 2 };
+    await expect.poll(harness.recognitionState).toEqual(overlap);
+    expect((await readReview(bank.file)).documents[0]!.state).toBe('reading');
+
+    const transactions = `${base}/transactions`;
+    const balance = async () => {
+      const response = await request.get(`${harness.url}/api/accounts`, { headers });
+      expect(response.status()).toBe(200);
+      const accounts = (await response.json()) as { id: string; balance: number }[];
+      return accounts.find(({ id }) => id === harness.accountId)?.balance;
+    };
+    const transactionCount = async () => {
+      const response = await request.get(transactions, { headers });
+      expect(response.status()).toBe(200);
+      return ((await response.json()) as { total: number }).total;
+    };
+    expect(await harness.recognitionState()).toEqual(overlap);
+    expect(await transactionCount()).toBe(0);
+    expect(await balance()).toBe(10000);
+    const data = {
+      type: 'EXPENSE',
+      title: '虛構一般記帳',
+      amount: 2300,
+      date: '2026-10-01',
+      newCategoryName: '虛構支出',
+      accountId: harness.accountId,
+    };
+    const posted = await request.post(transactions, {
+      headers: { ...headers, 'Idempotency-Key': randomUUID() },
+      data,
+    });
+    expect(posted.status()).toBe(201);
+    const { id } = (await posted.json()) as Transaction;
+    const read = await request.get(`${transactions}/${id}`, { headers });
+    expect(read.status()).toBe(200);
+    expect(await read.json()).toMatchObject({
+      id,
+      title: data.title,
+      amount: 2300,
+      type: 'EXPENSE',
+    });
+    expect(await transactionCount()).toBe(1);
+    expect(await balance()).toBe(7700);
+    expect(await harness.recognitionState()).toEqual(overlap);
+    await harness.releaseRecognition();
+    await finishBank();
+    await finishCard();
+    await otherPage.close();
+    await leave.click();
+    for (const sample of recognitionCases.slice(2)) {
+      await resume(sample.file);
+      const send = await prepareConsent(page, sample.name, 1);
+      const finish = await send();
+      await finish();
+      await leave.click();
+    }
+
+    const completed = { ...idle, started: 6, finished: 6, peak: 1 };
+    await expect.poll(harness.recognitionState).toEqual(completed);
+    const evidence = [];
+    for (const sample of sourceCases) {
+      await resume(sample.file);
+      await ready(sample.name, sample.drafts.length);
+      const { documents: reviewDocuments, batchTotals } = await readReview(sample.file);
+      expect(reviewDocuments).toHaveLength(1);
+      expect(reviewDocuments[0]).toMatchObject({ name: sample.name, state: 'ready' });
+      expect(batchTotals).toMatchObject({
+        sourceRows: sample.sourceRows,
+        drafts: sample.drafts.length,
+        booked: 0,
+      });
+      const sources = await collection<{ ordinal: number; positions: Position[] }>(
+        sample.file,
+        'source-rows',
+      );
+      expect(sources).toHaveLength(sample.sourceRows);
+      const drafts = await collection<{
+        sourceOrdinals: number[];
+        currency: string;
+        amountMinor: string;
+      }>(sample.file, 'drafts');
+      const actual = drafts.map(({ amountMinor, currency, sourceOrdinals }) => ({
+        amount: Number(amountMinor),
+        currency,
+        positions: Array.from(
+          new Set(
+            sourceOrdinals.flatMap((ordinal) =>
+              sources
+                .find((source) => source.ordinal === ordinal)!
+                .positions.map((position) => JSON.stringify(position)),
+            ),
+          ),
+          (position) => JSON.parse(position) as Position,
+        ),
+      }));
+      expect(actual).toHaveLength(sample.drafts.length);
+      expect(actual).toEqual(
+        expect.arrayContaining(
+          sample.drafts.map(({ amount, currency, positions }: ExpectedDraft) => ({
+            amount,
+            currency: currency ?? 'TWD',
+            positions,
+          })),
+        ),
+      );
+
+      await document(sample.name).getByRole('button', { name: '查看來源草稿' }).click();
+      const draftList = page.getByRole('region', { name: '交易草稿' });
+      await expect(draftList.getByLabel('來源文件篩選')).toHaveValue(reviewDocuments[0]!.id);
+      const opened = new Set<string>();
+      let currentPage = 1;
+      while (true) {
+        await expect(draftList.getByText(new RegExp(`^第 ${currentPage} 頁，共`))).toBeVisible();
+        for (const item of await draftList.getByRole('button', { name: /^核對 / }).all()) {
+          const title = await item.getAttribute('aria-label');
+          expect(title).toBeTruthy();
+          await item.click();
+          const inspector = page.getByRole('region', { name: '逐列核對' });
+          await expect(
+            inspector.getByRole('heading', { name: title!.slice(3), exact: true }),
+          ).toBeVisible();
+          const positions = await inspector
+            .locator('dt')
+            .filter({ hasText: '來源位置' })
+            .locator('+ dd > div')
+            .allTextContents();
+          expect(positions.length).toBeGreaterThan(0);
+          positions.forEach((position) => opened.add(position));
+          await inspector.getByRole('button', { name: '返回來源文件' }).click();
+        }
+        const next = draftList.getByRole('button', { name: '下一頁' });
+        if (await next.isDisabled()) break;
+        await next.click();
+        currentPage++;
+      }
+      for (const { positions } of sample.drafts)
+        expect([...opened]).toEqual(expect.arrayContaining(positions.map(displayPosition)));
+      evidence.push({ file: sample.file, sourceRows: sources.length, drafts: actual });
+      await leave.click();
+    }
+    expect(await transactionCount()).toBe(1);
+    expect(await balance()).toBe(7700);
+    expect(suggestions).toEqual([]);
+    expect(outside).toEqual([]);
+    await info.attach('逐檔來源與並行記帳', {
+      contentType: 'application/json',
+      body: JSON.stringify(
+        {
+          sources: evidence,
+          recognition: completed,
+          consentRequestsWaiting: 1,
+          balances: [10000, 7700],
+          uploadConflicts,
+        },
+        null,
+        2,
+      ),
+    });
+  } finally {
+    await harness.close();
+  }
+});

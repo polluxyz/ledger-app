@@ -1,0 +1,194 @@
+/** 以 HTTP 測試替身驗證正式匯入路徑及操作鍵。 */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearToken, writeToken } from '../../lib/token-storage';
+import { createProductionReviewService, probeImport } from './production-review-service';
+
+const signal = new AbortController().signal;
+const scope = { filter: 'ready', documentId: 'document', page: 2 } as const;
+const request = { batchId: 'batch', scope, version: 'review-token', signal };
+const batch = { id: 'batch', createdAt: 1797552000000, version: 7 };
+
+function json(value: unknown, status = 200) {
+  return new Response(JSON.stringify(value), { status });
+}
+
+/** 用登入狀態、真帳本參數及虛構回應核對請求內容。 */
+describe('正式匯入 HTTP 用戶端', () => {
+  const serve = vi.fn<(url: string, init: RequestInit) => Promise<Response>>();
+  beforeEach(() => {
+    serve.mockReset();
+    vi.stubGlobal('fetch', serve);
+    writeToken('offline-session');
+  });
+  afterEach(() => {
+    clearToken();
+    vi.unstubAllGlobals();
+  });
+
+  it('只在帳本的暫存與歷史端點可用時開放入口', async () => {
+    serve.mockResolvedValueOnce(json({}, 404));
+    expect(await probeImport('ledger-a', signal)).toBe(false);
+    serve.mockImplementation(() =>
+      Promise.resolve(json({ items: [], total: 0, page: 1, limit: 1 })),
+    );
+    expect(await probeImport('ledger-b', signal)).toBe(true);
+    expect(serve.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+      '/api/ledgers/ledger-a/import-batches',
+      '/api/ledgers/ledger-b/import-batches',
+      '/api/ledgers/ledger-b/import-confirmations',
+    ]);
+    expect(new Headers(serve.mock.lastCall?.[1].headers).get('Authorization')).toBe(
+      'Bearer offline-session',
+    );
+  });
+
+  it('分多次上傳原檔且遺失回應時保留同一批及同一個防重鍵', async () => {
+    serve.mockResolvedValueOnce(json(batch, 201));
+    serve.mockResolvedValueOnce(json({ version: 8 }, 201));
+    serve.mockRejectedValueOnce(new TypeError('offline interruption'));
+    serve.mockResolvedValueOnce(json({ version: 9 }, 201));
+    const service = createProductionReviewService('ledger-a');
+    const files = [new File(['csv'], 'rows.csv'), new File(['image'], 'image.png')];
+    await expect(service.upload(files, signal)).rejects.toThrow('offline interruption');
+    await expect(service.upload(files, signal)).resolves.toMatchObject({ id: 'batch' });
+    const calls = serve.mock.calls.map(([url, init]) => ({
+      url,
+      init,
+      headers: new Headers(init.headers),
+    }));
+    expect(calls.map(({ url }) => new URL(url).pathname)).toEqual([
+      '/api/ledgers/ledger-a/import-batches',
+      '/api/ledgers/ledger-a/import-batches/batch/documents',
+      '/api/ledgers/ledger-a/import-batches/batch/documents',
+      '/api/ledgers/ledger-a/import-batches/batch/documents',
+    ]);
+    expect((calls[1]?.init.body as FormData).get('file')).toBe(files[0]);
+    expect((calls[3]?.init.body as FormData).get('sourceType')).toBe('IMAGE');
+    expect(calls[2]?.headers.get('Import-Batch-Version')).toBe('8');
+    expect(calls[3]?.headers.get('Content-Type')).toBeNull();
+    expect(calls[3]?.headers.get('Idempotency-Key')).toBe(calls[2]?.headers.get('Idempotency-Key'));
+    expect(calls[2]?.headers.get('Idempotency-Key')).not.toBe(
+      calls[1]?.headers.get('Idempotency-Key'),
+    );
+  });
+
+  it('由伺服器套用頁面選取，確認與續辦送回原核可及同鍵', async () => {
+    const approval = {
+      review: { filter: 'READY', version: 'server-version' },
+      previewId: 'preview',
+      groupIds: ['group'],
+    };
+    const serverView = { batch: { id: 'batch' }, version: request.version, scope };
+    serve.mockResolvedValueOnce(json(serverView));
+    serve.mockResolvedValueOnce(
+      json({
+        approval,
+        summary: {
+          counts: { sourceRows: 1, drafts: 1, remainingDrafts: 0, plannedEntries: 1, linkOnly: 0 },
+          totals: [],
+          settlementTotals: [],
+          entries: [],
+          links: [],
+          proposals: [],
+        },
+      }),
+    );
+    serve.mockRejectedValueOnce(new TypeError('offline interruption'));
+    serve.mockResolvedValueOnce(
+      json({ confirmationId: 'confirmation', groups: [{ groupId: 'group', status: 'PENDING' }] }),
+    );
+    serve.mockResolvedValueOnce(
+      json({
+        confirmationId: 'confirmation',
+        groups: [{ groupId: 'group', status: 'POSTED', transactionIds: ['transaction'] }],
+      }),
+    );
+    const service = createProductionReviewService('ledger-a');
+    await service.apply(request, { kind: 'selectPage', selected: true });
+    expect(JSON.parse(serve.mock.lastCall?.[1].body as string)).toMatchObject({
+      scope,
+      version: request.version,
+      action: { kind: 'selectPage', selected: true },
+    });
+    await expect(service.confirmation(request)).rejects.toMatchObject({ statusCode: 409 });
+    const preview = await service.confirmation({ ...request, coreVersion: approval.review });
+    expect(new URL(serve.mock.lastCall![0]).pathname).toMatch(/\/confirmation-previews$/);
+    expect(preview.approval).toEqual(approval);
+    expect(preview.expected).toBe(1);
+    await expect(
+      service.post('batch', preview.approval!, 'original-key', false, signal),
+    ).rejects.toThrow();
+    await service.post('batch', preview.approval!, 'original-key', false, signal);
+    await service.post('batch', preview.approval!, 'original-key', true, signal);
+    for (const [url, init] of serve.mock.calls.slice(2)) {
+      expect(new URL(url).pathname).toMatch(/\/confirmations$/);
+      expect(new Headers(init.headers).get('Idempotency-Key')).toBe('original-key');
+      expect(JSON.parse(init.body as string)).toMatchObject({ ...approval, confirmed: true });
+    }
+    expect(JSON.parse(serve.mock.lastCall?.[1].body as string)).toMatchObject({ resume: true });
+  });
+
+  it('逐頁預覽與遮蔽用途分開，外傳只提交已確認的版本及頁次', async () => {
+    const service = createProductionReviewService('ledger-a');
+    const document = { ...request, documentId: 'document' };
+    serve.mockResolvedValueOnce(json({ page: 2, revision: 'old' }));
+    serve.mockResolvedValueOnce(json({ page: 2, revision: 'masked' }));
+    serve.mockResolvedValueOnce(json({ consent: true }));
+    serve.mockResolvedValueOnce(json({ batch: { id: 'batch' }, documents: [] }));
+    await service.preview(document, 2);
+    expect(new URL(serve.mock.lastCall![0]).search).toBe('?page=2');
+    expect(serve.mock.lastCall?.[1].method).toBe('GET');
+    const change = {
+      kind: 'mask',
+      value: true,
+      revision: 'old',
+      rectangle: { left: 1, top: 1, right: 3, bottom: 3 },
+    } as const;
+    await service.preview(document, 2, change);
+    expect(JSON.parse(serve.mock.lastCall?.[1].body as string)).toEqual({ page: 2, change });
+    expect(new URL(serve.mock.lastCall![0]).pathname).toMatch(/\/redactions$/);
+    await service.apply(request, {
+      kind: 'consent',
+      documentId: 'document',
+      revision: 'masked',
+      reviewedPages: [1, 2],
+    });
+    const [url, init] = serve.mock.calls[2]!;
+    expect(new URL(url).pathname).toMatch(/\/consents$/);
+    expect(JSON.parse(init.body as string)).toEqual({
+      purpose: 'PAGE_RECOGNITION',
+      revision: 'masked',
+      consent: true,
+      reviewedPages: [1, 2],
+    });
+    expect(new URL(serve.mock.lastCall![0]).pathname).toMatch(/\/reviews$/);
+  });
+
+  it('補件的回應遺失時沿用原批次版本、文件版本與防重鍵', async () => {
+    const service = createProductionReviewService('ledger-a');
+    const doc = {
+      id: 'document',
+      name: '帳單',
+      state: 'paused',
+      pageCount: 1,
+      draftCount: 0,
+      exclusion: null,
+      error: 'IMPORT_DOCUMENT_REQUIRED',
+      contentVersion: 5,
+    } as const;
+    const file = new File(['offline'], 'rows.csv');
+    serve.mockResolvedValueOnce(json(batch));
+    serve.mockRejectedValueOnce(new TypeError('offline interruption'));
+    serve.mockResolvedValueOnce(json({ version: 8 }));
+    serve.mockResolvedValueOnce(json({ batch: { id: 'batch' }, documents: [] }));
+    await expect(service.replace(request, doc, file)).rejects.toThrow();
+    await service.replace(request, doc, file);
+    const retry = new Headers(serve.mock.calls[2]?.[1].headers);
+    expect(retry.get('Import-Document-Version')).toBe('5');
+    expect(retry.get('Import-Batch-Version')).toBe('7');
+    expect(retry.get('Idempotency-Key')).toBe(
+      new Headers(serve.mock.calls[1]?.[1].headers).get('Idempotency-Key'),
+    );
+    expect((serve.mock.calls[2]?.[1].body as FormData).get('documentId')).toBe('document');
+  });
+});

@@ -1,22 +1,30 @@
-﻿/** S2 的 11 個測試操作。每次請求都經帳本守衛與服務層驗權。 */
+﻿/** S2 的 11 個暫存操作。每次請求都經帳本守衛與服務層驗權。 */
 import {
   applyDecorators,
   Body,
   Controller,
   Delete,
   Get,
-  Header,
   Headers,
   HttpCode,
+  Optional,
   Param,
   Post,
   Query,
   Req,
   UploadedFile,
+  UseFilters,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
-import { ApiBody, ApiConsumes, ApiHeader, ApiResponse, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiBody,
+  ApiConsumes,
+  ApiHeader,
+  ApiResponse,
+  ApiTags,
+} from '@nestjs/swagger';
 import type { JwtPayload } from '@ledger/shared';
 import type { Request } from 'express';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -26,6 +34,11 @@ import { AppException } from '../common/exceptions/app.exception';
 import { IdempotencyKeyHeader } from '../idempotency/idempotency-key-header.decorator';
 import { parseIdempotencyKey } from '../idempotency/idempotency.service';
 import { LedgerAccessGuard } from '../ledgers/guards/ledger-access.guard';
+import {
+  ImportIntakeCacheInterceptor,
+  ImportIntakeExceptionsFilter,
+} from './import-intake-cache.interceptor';
+import { ImportIntakeService } from './import-intake.service';
 import {
   EmptyImportBody,
   ImportBatchParams,
@@ -109,9 +122,21 @@ function paging(input: ImportFilteredPagination) {
   return { page: Number(input.page ?? 1), limit: Number(input.limit ?? 20), status: input.status };
 }
 
-@ApiTags('Import staging (offline test)')
+function emptyBody(request: Request): void {
+  const body: unknown = request.body;
+  if (
+    body !== undefined &&
+    (body === null || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length)
+  )
+    throw new AppException(400, 'VALIDATION_FAILED', 'An empty object is required.');
+}
+
+@ApiTags('Import staging')
+@ApiBearerAuth('jwt')
 @UseGuards(JwtAuthGuard, LedgerAccessGuard)
 @RequireLedgerRole('EDITOR')
+@UseInterceptors(ImportIntakeCacheInterceptor)
+@UseFilters(ImportIntakeExceptionsFilter)
 @ApiResponse({ status: 400, description: 'Invalid request', schema: importErrorResponse })
 @ApiResponse({ status: 401, description: 'Authentication required', schema: importErrorResponse })
 @ApiResponse({
@@ -132,7 +157,10 @@ function paging(input: ImportFilteredPagination) {
 })
 @Controller('ledgers/:ledgerId/import-batches')
 export class ImportStagingController {
-  constructor(private readonly staging: ImportStagingService) {}
+  constructor(
+    private readonly staging: ImportStagingService,
+    @Optional() private readonly intake?: ImportIntakeService,
+  ) {}
 
   @Post()
   @writeHeaders(false)
@@ -146,15 +174,7 @@ export class ImportStagingController {
     @Headers('import-batch-version') batchVersion: RawHeader,
     @Headers('import-document-version') docVersion: RawHeader,
   ) {
-    const body: unknown = request.body;
-    if (
-      body === null ||
-      typeof body !== 'object' ||
-      Array.isArray(body) ||
-      Object.keys(body).length
-    ) {
-      throw new AppException(400, 'VALIDATION_FAILED', 'An empty object is required.');
-    }
+    emptyBody(request);
     omitVersion(batchVersion);
     omitVersion(docVersion);
     return this.staging.mutate(
@@ -164,7 +184,6 @@ export class ImportStagingController {
   }
 
   @Get()
-  @Header('Cache-Control', 'private, no-store')
   @ApiResponse({
     status: 200,
     description: 'Batch summaries with pagination',
@@ -179,7 +198,6 @@ export class ImportStagingController {
   }
 
   @Get(':id')
-  @Header('Cache-Control', 'private, no-store')
   @ApiResponse({
     status: 200,
     description: 'Batch summary, counts and draft expiration',
@@ -193,17 +211,21 @@ export class ImportStagingController {
   @HttpCode(204)
   @writeHeaders()
   @ApiResponse({ status: 204, description: 'Batch staging removed' })
-  remove(
+  async remove(
     @Param() params: ImportBatchParams,
     @CurrentUser() user: JwtPayload,
+    @Req() request: Request,
     @Body() _body: EmptyImportBody,
     @IdempotencyKeyHeader() rawKey: RawHeader,
     @Headers('import-batch-version') rawVersion: RawHeader,
   ) {
-    return this.staging.mutate(
-      { action: 'removeBatch', scope: batch(params, user), version: version(rawVersion) },
+    emptyBody(request);
+    const scope = batch(params, user);
+    await this.staging.mutate(
+      { action: 'removeBatch', scope, version: version(rawVersion) },
       parseIdempotencyKey(rawKey),
     );
+    this.intake?.removeBatch(scope);
   }
 
   @Post(':id/documents')
@@ -221,7 +243,7 @@ export class ImportStagingController {
     description: 'Upload size limit exceeded',
     schema: importErrorResponse,
   })
-  upload(
+  async upload(
     @Param() params: ImportBatchParams,
     @CurrentUser() user: JwtPayload,
     @Body() body: ImportUploadBody,
@@ -235,7 +257,7 @@ export class ImportStagingController {
       ? { id: body.documentId, version: version(rawDocumentVersion) }
       : undefined;
     if (!replacement) omitVersion(rawDocumentVersion);
-    return this.staging.upload(
+    const result = await this.staging.upload(
       batch(params, user),
       version(rawVersion),
       body.sourceType,
@@ -243,10 +265,11 @@ export class ImportStagingController {
       parseIdempotencyKey(rawKey),
       replacement,
     );
+    this.intake?.processQueued();
+    return result;
   }
 
   @Get(':id/documents')
-  @Header('Cache-Control', 'private, no-store')
   @ApiResponse({
     status: 200,
     description: 'Document progress with pagination',
@@ -264,15 +287,17 @@ export class ImportStagingController {
   @HttpCode(202)
   @writeHeaders(true, 'required')
   @ApiResponse({ status: 202, description: 'Document queued for retry', schema: queuedDocument })
-  retry(
+  async retry(
     @Param() params: ImportDocumentParams,
     @CurrentUser() user: JwtPayload,
+    @Req() request: Request,
     @Body() _body: EmptyImportBody,
     @IdempotencyKeyHeader() rawKey: RawHeader,
     @Headers('import-batch-version') rawVersion: RawHeader,
     @Headers('import-document-version') rawDocumentVersion: RawHeader,
   ) {
-    return this.staging.mutate(
+    emptyBody(request);
+    const result = await this.staging.mutate(
       {
         action: 'retry',
         scope: document(params, user),
@@ -281,33 +306,38 @@ export class ImportStagingController {
       },
       parseIdempotencyKey(rawKey),
     );
+    this.intake?.processQueued();
+    return result;
   }
 
   @Delete(':id/documents/:documentId')
   @HttpCode(204)
   @writeHeaders(true, 'required')
   @ApiResponse({ status: 204, description: 'Document cancelled and staging removed' })
-  cancel(
+  async cancel(
     @Param() params: ImportDocumentParams,
     @CurrentUser() user: JwtPayload,
+    @Req() request: Request,
     @Body() _body: EmptyImportBody,
     @IdempotencyKeyHeader() rawKey: RawHeader,
     @Headers('import-batch-version') rawVersion: RawHeader,
     @Headers('import-document-version') rawDocumentVersion: RawHeader,
   ) {
-    return this.staging.mutate(
+    emptyBody(request);
+    const scope = document(params, user);
+    await this.staging.mutate(
       {
         action: 'cancel',
-        scope: document(params, user),
+        scope,
         version: version(rawVersion),
         documentVersion: version(rawDocumentVersion),
       },
       parseIdempotencyKey(rawKey),
     );
+    this.intake?.cancelDocument(scope);
   }
 
   @Get(':id/source-rows')
-  @Header('Cache-Control', 'private, no-store')
   @ApiResponse({
     status: 200,
     description: 'Source rows and positions with pagination',
@@ -322,7 +352,6 @@ export class ImportStagingController {
   }
 
   @Get(':id/drafts')
-  @Header('Cache-Control', 'private, no-store')
   @ApiResponse({
     status: 200,
     description: 'Transaction drafts with pagination',
@@ -337,7 +366,6 @@ export class ImportStagingController {
   }
 
   @Get(':id/proposals')
-  @Header('Cache-Control', 'private, no-store')
   @ApiResponse({
     status: 200,
     description: 'Matching proposals with pagination',

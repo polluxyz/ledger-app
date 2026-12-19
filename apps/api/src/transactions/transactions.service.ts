@@ -35,9 +35,8 @@ import { isAccountPending, resolvePayerAccount } from '../ledger-people/payer-ac
 import { assertSelectableAccount, temporaryAccountIdOf } from '../accounts/account-selection';
 
 /**
- * 交易的業務邏輯——整個記帳系統的核心。呼叫進來之前，controller 已完成身分驗證
- * 與帳本角色授權，因此這裡每個方法拿到的 `ledgerId` 都是呼叫者有權使用的，且所有
- * 查詢都限定在該帳本內；交易絕不會被跨帳本讀寫。
+ * 交易的業務邏輯。公開路徑由 controller 驗證身分與帳本角色。
+ * 匯入步驟在呼叫端提供的資料庫交易內重驗帳本權限。
  *
  * 以下貫穿全檔的規則：
  *   - 金額為正整數（在 DTO 驗證），絕不用浮點數。
@@ -393,95 +392,6 @@ export class TransactionsService {
     key: string,
   ): Promise<Transaction> {
     let createdTransaction: TransactionRow | undefined;
-    const write = async (tx: Prisma.TransactionClient): Promise<string> => {
-      const ledger = await this.getLedger(ledgerId, tx);
-      this.assertSplitAllowed(input, ledger.kind, input.type);
-      if (ledger.kind === 'SHARED' && this.isIncomeExpense(input.type)) {
-        if (input.toAccountId !== undefined) {
-          throw new AppException(
-            HttpStatus.BAD_REQUEST,
-            ErrorCode.VALIDATION_FAILED,
-            'toAccountId is only valid for a transfer.',
-          );
-        }
-
-        const caller = await this.people.findCallerPerson(tx, ledgerId, creatorId);
-        if (!caller) throw this.notFound('Person');
-        const payerId = input.payerPersonId ?? caller.id;
-        // 表單可預設勾選全部人；API 省略名單仍表示不分帳。
-        const split = input.ledgerSplit ?? null;
-        const records = await this.people.lockPeople(
-          tx,
-          ledgerId,
-          [payerId, ...(split?.shares.map((share) => share.personId) ?? [])],
-          // 已離開的成員跟非成員一樣可以被選（3e spec 修訂 2、決策 134）；已刪除的非成員照擋。
-          { allowLeft: true },
-        );
-        const payer = records.get(payerId)!;
-        const accountId = await this.resolveAccount(tx, {
-          payer,
-          callerUserId: creatorId,
-          requestedAccountId: input.accountId,
-          mode: 'CREATE',
-          payerChanged: true,
-          currentAccountId: null,
-        });
-        const categoryId = await this.assertCategoryRules(
-          tx,
-          ledgerId,
-          input.type,
-          input.categoryId,
-          input.newCategoryName,
-        );
-        const shares = split ? this.computeShares(split, input.amount, payerId) : null;
-        const created = await tx.transaction.create({
-          data: {
-            ledgerId,
-            creatorId,
-            payerPersonId: payerId,
-            categoryId,
-            accountId,
-            toAccountId: null,
-            type: input.type,
-            amount: input.amount,
-            date: new Date(input.date),
-            note: input.note ?? null,
-            title: input.title ?? null,
-          },
-          select: { id: true },
-        });
-        if (split && shares) await this.writeLedgerSplit(tx, created.id, split, shares);
-        return created.id;
-      }
-      // 分類與交易一起提交；後續寫入失敗時，不留下使用者尚未成功確認的分類。
-
-      // 建立時，「最終值」與「這次指定的值」是同一組。
-      await this.assertAccountRules(ledgerId, creatorId, input.type, input, input, tx);
-      const categoryId = await this.assertCategoryRules(
-        tx,
-        ledgerId,
-        input.type,
-        input.categoryId,
-        input.newCategoryName,
-      );
-      const transaction = await tx.transaction.create({
-        data: {
-          ledgerId,
-          creatorId,
-          categoryId,
-          accountId: input.accountId ?? null,
-          toAccountId: input.toAccountId ?? null,
-          type: input.type,
-          amount: input.amount,
-          date: new Date(input.date),
-          note: input.note ?? null,
-          title: input.title ?? null,
-        },
-        include: transactionInclude(creatorId),
-      });
-      createdTransaction = transaction;
-      return transaction.id;
-    };
     const result = await this.idempotency.run(
       {
         userId: creatorId,
@@ -490,13 +400,131 @@ export class TransactionsService {
         scopeId: ledgerId,
         requestHash: requestHash({ ...input, ledgerId }),
       },
-      write,
+      async (tx) => {
+        const created = await this.writeTransaction(tx, ledgerId, creatorId, input);
+        createdTransaction = created.row;
+        return created.id;
+      },
       (resultId) => this.replayCreated(creatorId, resultId),
     );
     if (!result.created) return result.response;
     return createdTransaction
       ? this.toTransaction(createdTransaction, creatorId)
       : this.getById(ledgerId, result.resultId, creatorId);
+  }
+
+  /** 匯入逐組寫入使用呼叫端的交易。呼叫端負責鎖帳本與成員、驗證輸入及防重。 */
+  async createInTransaction(
+    tx: Prisma.TransactionClient,
+    ledgerId: string,
+    creatorId: string,
+    input: Omit<CreateTransactionInput, 'newCategoryName'> & { newCategoryName?: never },
+  ): Promise<string> {
+    await assertLedgerWritable(tx, creatorId, ledgerId);
+    // 新分類由呼叫端先建立並傳入 id，才能在同名時退回配對。
+    if (input.newCategoryName !== undefined) {
+      throw new AppException(
+        HttpStatus.BAD_REQUEST,
+        ErrorCode.VALIDATION_FAILED,
+        'Create the proposed category before writing the transaction.',
+      );
+    }
+    const created = await this.writeTransaction(tx, ledgerId, creatorId, input);
+    return created.id;
+  }
+
+  private async writeTransaction(
+    tx: Prisma.TransactionClient,
+    ledgerId: string,
+    creatorId: string,
+    input: CreateTransactionInput,
+  ): Promise<{ id: string; row?: TransactionRow }> {
+    const ledger = await this.getLedger(ledgerId, tx);
+    this.assertSplitAllowed(input, ledger.kind, input.type);
+    if (ledger.kind === 'SHARED' && this.isIncomeExpense(input.type)) {
+      if (input.toAccountId !== undefined) {
+        throw new AppException(
+          HttpStatus.BAD_REQUEST,
+          ErrorCode.VALIDATION_FAILED,
+          'toAccountId is only valid for a transfer.',
+        );
+      }
+
+      const caller = await this.people.findCallerPerson(tx, ledgerId, creatorId);
+      if (!caller) throw this.notFound('Person');
+      const payerId = input.payerPersonId ?? caller.id;
+      // 表單可預設勾選全部人；API 省略名單仍表示不分帳。
+      const split = input.ledgerSplit ?? null;
+      const records = await this.people.lockPeople(
+        tx,
+        ledgerId,
+        [payerId, ...(split?.shares.map((share) => share.personId) ?? [])],
+        // 已離開的成員跟非成員一樣可以被選（3e spec 修訂 2、決策 134）；已刪除的非成員照擋。
+        { allowLeft: true },
+      );
+      const payer = records.get(payerId)!;
+      const accountId = await this.resolveAccount(tx, {
+        payer,
+        callerUserId: creatorId,
+        requestedAccountId: input.accountId,
+        mode: 'CREATE',
+        payerChanged: true,
+        currentAccountId: null,
+      });
+      const categoryId = await this.assertCategoryRules(
+        tx,
+        ledgerId,
+        input.type,
+        input.categoryId,
+        input.newCategoryName,
+      );
+      const shares = split ? this.computeShares(split, input.amount, payerId) : null;
+      const created = await tx.transaction.create({
+        data: {
+          ledgerId,
+          creatorId,
+          payerPersonId: payerId,
+          categoryId,
+          accountId,
+          toAccountId: null,
+          type: input.type,
+          amount: input.amount,
+          date: new Date(input.date),
+          note: input.note ?? null,
+          title: input.title ?? null,
+        },
+        select: { id: true },
+      });
+      if (split && shares) await this.writeLedgerSplit(tx, created.id, split, shares);
+      return created;
+    }
+    // 分類與交易一起提交；後續寫入失敗時，不留下使用者尚未成功確認的分類。
+
+    // 建立時，「最終值」與「這次指定的值」是同一組。
+    await this.assertAccountRules(ledgerId, creatorId, input.type, input, input, tx);
+    const categoryId = await this.assertCategoryRules(
+      tx,
+      ledgerId,
+      input.type,
+      input.categoryId,
+      input.newCategoryName,
+    );
+    const transaction = await tx.transaction.create({
+      data: {
+        ledgerId,
+        creatorId,
+        categoryId,
+        accountId: input.accountId ?? null,
+        toAccountId: input.toAccountId ?? null,
+        type: input.type,
+        amount: input.amount,
+        date: new Date(input.date),
+        note: input.note ?? null,
+        title: input.title ?? null,
+      },
+      include: transactionInclude(creatorId),
+    });
+    return { id: transaction.id, row: transaction };
   }
 
   /** 重送以結果目前所在的帳本重驗寫入權，再檢查軟刪除。 */
@@ -676,32 +704,49 @@ export class TransactionsService {
 
   /** 軟刪除一筆交易（設 deletedAt）；資料列保留以利稽核。 */
   async remove(ledgerId: string, transactionId: string): Promise<void> {
-    await this.prisma.$transaction(async (tx) => {
-      const existing = await this.findActiveForUpdate(tx, ledgerId, transactionId);
-      if (existing.mergeId) {
-        await tx.transaction.updateMany({
-          where: {
-            ledgerId,
-            mergeId: existing.mergeId,
-            mergedFromId: existing.mergedFromId,
-            deletedAt: null,
-          },
-          data: { deletedAt: new Date() },
-        });
-        return;
-      }
-      await this.assertNotSettlement(existing.id, tx);
-      if (existing.splitId != null)
-        throw new AppException(
-          HttpStatus.CONFLICT,
-          ErrorCode.SPLIT_TRANSACTION_READ_ONLY,
-          'Change this transaction through its split.',
-        );
-      await this.assertNotDebtTransaction(existing.id, existing.type);
-      await tx.transaction.update({
-        where: { id: transactionId },
+    await this.prisma.$transaction((tx) => this.softDeleteTransaction(tx, ledgerId, transactionId));
+  }
+
+  /** 匯入撤銷須先鎖帳本與成員，並檢查整組的撤銷資格。 */
+  async removeInTransaction(
+    tx: Prisma.TransactionClient,
+    ledgerId: string,
+    userId: string,
+    transactionId: string,
+  ): Promise<void> {
+    await assertLedgerWritable(tx, userId, ledgerId);
+    await this.softDeleteTransaction(tx, ledgerId, transactionId);
+  }
+
+  private async softDeleteTransaction(
+    tx: Prisma.TransactionClient,
+    ledgerId: string,
+    transactionId: string,
+  ): Promise<void> {
+    const existing = await this.findActiveForUpdate(tx, ledgerId, transactionId);
+    if (existing.mergeId) {
+      await tx.transaction.updateMany({
+        where: {
+          ledgerId,
+          mergeId: existing.mergeId,
+          mergedFromId: existing.mergedFromId,
+          deletedAt: null,
+        },
         data: { deletedAt: new Date() },
       });
+      return;
+    }
+    await this.assertNotSettlement(existing.id, tx);
+    if (existing.splitId != null)
+      throw new AppException(
+        HttpStatus.CONFLICT,
+        ErrorCode.SPLIT_TRANSACTION_READ_ONLY,
+        'Change this transaction through its split.',
+      );
+    await this.assertNotDebtTransaction(existing.id, existing.type, tx);
+    await tx.transaction.update({
+      where: { id: transactionId },
+      data: { deletedAt: new Date() },
     });
   }
 
@@ -846,7 +891,7 @@ export class TransactionsService {
   private async assertNotDebtTransaction(
     transactionId: string,
     type: TransactionType,
-    client: Prisma.TransactionClient = this.prisma,
+    client: Prisma.TransactionClient,
   ): Promise<void> {
     const [entry, difference] = await Promise.all([
       client.debtEntry.findUnique({

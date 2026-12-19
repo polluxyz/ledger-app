@@ -1,7 +1,7 @@
-﻿/** 驗證離線介面的路徑、空物件、篩選與上傳欄位。 */
+﻿/** 驗證暫存介面的路徑、空物件、篩選與上傳欄位。 */
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsIn, IsOptional, IsUUID, Matches } from 'class-validator';
-import type { SourceType } from './import-staging.types';
+import { IMPORT_SOURCE_TYPES, type SourceType } from './import-staging.types';
 
 export class ImportLedgerParams {
   @ApiProperty({ format: 'uuid' })
@@ -44,8 +44,8 @@ export class ImportFilteredPagination extends ImportPagination {
 }
 
 export class ImportUploadBody {
-  @ApiProperty({ enum: ['PDF', 'IMAGE', 'CSV', 'JSON'] })
-  @IsIn(['PDF', 'IMAGE', 'CSV', 'JSON'])
+  @ApiProperty({ enum: IMPORT_SOURCE_TYPES })
+  @IsIn(IMPORT_SOURCE_TYPES)
   sourceType!: SourceType;
 
   @ApiPropertyOptional({ format: 'uuid' })

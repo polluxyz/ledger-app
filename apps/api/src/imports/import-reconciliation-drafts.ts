@@ -1,0 +1,308 @@
+/** 合併使用者修正並檢查草稿是否能產生預覽。 */
+import type { DraftValues, MatchRole, SourceRow } from './import-staging.types';
+import {
+  absolute,
+  currencyDigits,
+  exactTransactionAmount,
+  integer,
+  money,
+  validTransactionAmount,
+} from './import-reconciliation-amounts';
+import type {
+  CheckedDraft,
+  ReconciliationAccess,
+  ReconciliationDocument,
+  ReconciliationDraft,
+  ReconciliationOptions,
+  ReviewedDraft,
+  ReviewStatus,
+} from './import-reconciliation.types';
+
+function validDate(date?: string): date is string {
+  if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+  const parsed = new Date(date);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date;
+}
+
+function effectiveValues(draft: ReconciliationDraft, correction?: DraftValues): DraftValues {
+  const values = { ...(draft.recognized ?? draft), ...draft.correction, ...correction };
+  // 人工更正的日期優先。另填的第三個日期不應標成原消費日或入帳日。
+  let dateBasis = values.dateBasis ?? (values.purchaseDate ? 'PURCHASE' : undefined);
+  if (correction?.date !== undefined && !correction.dateBasis) {
+    const purchase = correction.date === values.purchaseDate;
+    const posting = correction.date === values.postingDate;
+    if (!purchase) dateBasis = posting ? 'POSTING' : undefined;
+    else if (!posting) dateBasis = 'PURCHASE';
+  }
+  return {
+    purchaseDate: values.purchaseDate,
+    postingDate: values.postingDate,
+    currency: values.currency,
+    amountMinor: values.amountMinor,
+    dateBasis,
+    date:
+      dateBasis === 'PURCHASE'
+        ? values.purchaseDate
+        : dateBasis === 'POSTING'
+          ? values.postingDate
+          : values.date,
+    minorUnitDigits: values.minorUnitDigits ?? currencyDigits(values.currency),
+  };
+}
+
+export function selectedMatchId(
+  draft: ReconciliationDraft,
+  role: MatchRole,
+  kind: string,
+): string | undefined {
+  const matches = draft.matches?.filter((entry) => entry.role === role && entry.selected);
+  if (matches?.length === 1 && matches[0]?.targetKind === kind) return matches[0].targetId;
+}
+
+function reportedIssues(draft: CheckedDraft, corrected: DraftValues, matched: boolean): void {
+  const { data, amount, issues } = draft;
+  for (const code of data.issueCodes) {
+    if (code === 'MISSING_DRAFT_VALUE') continue; // 依修正後的日期及金額重算。
+    if ((code === 'TABLE_MATCH_REQUIRED' || code === 'MATCH_SELECTION_CHANGED') && matched)
+      continue;
+    if (
+      code === 'TABLE_TRANSFER_REVIEW' &&
+      matched &&
+      data.kind === 'TRANSFER' &&
+      data.transferAccountId
+    )
+      continue; // 轉帳仍須通過兩端與人工複核檢查。
+    if (
+      code.startsWith('TABLE_DATE_') &&
+      validDate(data.date) &&
+      (corrected.date || corrected.dateBasis || corrected.purchaseDate || corrected.postingDate)
+    )
+      continue;
+    if (
+      code.startsWith('TABLE_AMOUNT_') &&
+      amount !== undefined &&
+      corrected.amountMinor !== undefined
+    )
+      continue;
+    if (
+      [
+        'TABLE_CURRENCY_MISSING',
+        'UNSUPPORTED_CURRENCY',
+        'AMOUNT_PRECISION_MISMATCH',
+        'SETTLEMENT_CURRENCY_MISMATCH',
+        'AMOUNT_OUT_OF_RANGE',
+      ].includes(code)
+    )
+      continue;
+    const status: ReviewStatus =
+      code.includes('MATCH') && code !== 'AMOUNT_PRECISION_MISMATCH' ? 'NEEDS_MATCH' : 'NEEDS_DATA';
+    issues.set(code, status);
+  }
+}
+
+export function checkDraft(
+  doc: ReconciliationDocument,
+  draft: ReconciliationDraft,
+  rows: ReadonlyMap<number, SourceRow>,
+  access: ReconciliationAccess,
+  options: ReconciliationOptions,
+): CheckedDraft {
+  const correction = options.corrections?.[draft.id];
+  const detail = options.details?.[draft.id];
+  const data: ReviewedDraft = {
+    ...draft,
+    ...effectiveValues(draft, correction),
+    correction: { ...draft.correction, ...correction },
+    accountId: selectedMatchId(draft, 'ACCOUNT', 'ACCOUNT'),
+    categoryId: selectedMatchId(draft, 'CATEGORY', 'CATEGORY'),
+    transferAccountId: selectedMatchId(draft, 'TRANSFER_ACCOUNT', 'ACCOUNT'),
+    ...detail,
+  };
+  if (!data.kind && data.transferAccountId) data.kind = 'TRANSFER';
+  const sources = draft.sourceOrdinals.flatMap((ordinal) => rows.get(ordinal) ?? []);
+  const amount = money(data);
+  const result: CheckedDraft = {
+    documentId: doc.documentId,
+    data,
+    sources,
+    amount,
+    issues: new Map(),
+    duplicates: [],
+    transfers: [],
+    existingTransfers: [],
+    refunds: [],
+    decision: options.decisions?.[draft.id],
+  };
+  const issues = result.issues;
+  const receipt = options.receipts?.[doc.documentId];
+  const needsCategory =
+    data.kind !== 'TRANSFER' && (!receipt || !receipt.mode || receipt.mode === 'TOTAL');
+  const accountProposalId = selectedMatchId(draft, 'ACCOUNT', 'PROPOSAL');
+  if (
+    data.kind !== 'TRANSFER' &&
+    !data.accountId &&
+    accountProposalId &&
+    access.accountProposalIds?.includes(accountProposalId)
+  )
+    data.accountProposalId = accountProposalId;
+  if (
+    !data.accountProposalId &&
+    (!data.accountId || !access.ownedAccountIds.includes(data.accountId))
+  )
+    issues.set('ACCOUNT_REQUIRED', 'NEEDS_MATCH');
+  if (
+    selectedMatchId(draft, 'TRANSFER_ACCOUNT', 'PROPOSAL') ||
+    (data.transferAccountId && !access.ownedAccountIds.includes(data.transferAccountId))
+  )
+    issues.set('TRANSFER_ACCOUNT_REQUIRED', 'NEEDS_MATCH');
+  if (needsCategory) {
+    const categoryType =
+      amount === undefined || amount === 0n ? undefined : amount < 0n ? 'EXPENSE' : 'INCOME';
+    const categoryProposalId = selectedMatchId(draft, 'CATEGORY', 'PROPOSAL');
+    if (
+      !data.categoryId &&
+      categoryProposalId &&
+      categoryType &&
+      access.categoryProposalTypes?.get(categoryProposalId) === categoryType
+    )
+      data.categoryProposalId = categoryProposalId;
+    if (
+      !data.categoryProposalId &&
+      (!data.categoryId || !access.categoryIds.includes(data.categoryId))
+    )
+      issues.set('CATEGORY_REQUIRED', 'NEEDS_MATCH');
+    else if (
+      data.categoryId &&
+      access.categoryTypes &&
+      categoryType &&
+      access.categoryTypes.get(data.categoryId) !== categoryType
+    )
+      issues.set('CATEGORY_DIRECTION_MISMATCH', 'NEEDS_MATCH');
+  }
+  reportedIssues(
+    result,
+    { ...draft.correction, ...correction },
+    ![...issues.values()].includes('NEEDS_MATCH'),
+  );
+  if (!validDate(data.date)) issues.set('DATE_REQUIRED', 'NEEDS_DATA');
+  const recognizedSource = sources.filter(({ amountMinor }) => amountMinor !== undefined);
+  if (!sources.length || sources.length !== draft.sourceOrdinals.length || !recognizedSource.length)
+    issues.set('SOURCE_DATA_REQUIRED', 'NEEDS_DATA');
+  if (
+    sources.some(({ disposition }) =>
+      ['pending', 'cancelled', 'clipped', 'posted'].includes(disposition),
+    )
+  )
+    issues.set('SOURCE_NOT_POSTED', 'NEEDS_DATA');
+  if (sources.some(({ disposition }) => disposition === 'overlap') && !result.decision)
+    issues.set('POSSIBLE_OVERLAP', 'DUPLICATE');
+  const digits = currencyDigits(data.currency);
+  if (digits === undefined)
+    issues.set(data.currency ? 'UNSUPPORTED_CURRENCY' : 'CURRENCY_REQUIRED', 'NEEDS_DATA');
+  if (
+    data.currency &&
+    recognizedSource.some((source) => source.currency && source.currency !== data.currency)
+  )
+    issues.set('SETTLEMENT_CURRENCY_MISMATCH', 'NEEDS_DATA');
+  if (
+    (digits !== undefined && data.minorUnitDigits !== digits) ||
+    recognizedSource.some(
+      (source) =>
+        source.currency === data.currency &&
+        source.minorUnitDigits !== undefined &&
+        source.minorUnitDigits !== digits,
+    )
+  )
+    issues.set('AMOUNT_PRECISION_MISMATCH', 'NEEDS_DATA');
+  if (amount === undefined) issues.set('AMOUNT_REQUIRED', 'NEEDS_DATA');
+  else if (amount === 0n || (!access.ledgerCurrency && !validTransactionAmount(amount)))
+    issues.set(amount === 0n ? 'ZERO_AMOUNT' : 'AMOUNT_OUT_OF_RANGE', 'NEEDS_DATA');
+  const [source] = recognizedSource;
+  if (
+    !receipt &&
+    amount !== undefined &&
+    source &&
+    recognizedSource.length === 1 &&
+    integer(source.amountMinor) !== amount
+  ) {
+    const rowCorrection = options.rowCorrections?.findLast(
+      ({ documentId, ordinal }) => documentId === doc.documentId && ordinal === source.ordinal,
+    );
+    // 草稿可更正辨識值。來源金額也經人工更正時，兩份更正須一致。
+    if (data.correction?.amountMinor === undefined || rowCorrection?.amountMinor !== undefined)
+      issues.set('SOURCE_AMOUNT_MISMATCH', 'NEEDS_DATA');
+  }
+
+  if (data.installment) {
+    const { current, total, currentAmountMinor } = data.installment;
+    if (
+      !Number.isSafeInteger(current) ||
+      !Number.isSafeInteger(total) ||
+      current < 1 ||
+      total < current ||
+      amount === undefined ||
+      amount >= 0n ||
+      integer(currentAmountMinor) !== -amount
+    )
+      issues.set('INSTALLMENT_AMOUNT_UNRESOLVED', 'NEEDS_DATA');
+  }
+  if (data.original && (money(data.original) === undefined || amount === undefined))
+    issues.set('FOREIGN_SETTLEMENT_REQUIRED', 'NEEDS_DATA');
+  if (access.ledgerCurrency && amount !== undefined) {
+    const settled = data.settlement
+      ? money(data.settlement)
+      : data.currency === access.ledgerCurrency
+        ? amount
+        : undefined;
+    if (
+      (data.settlement && data.settlement.currency !== access.ledgerCurrency) ||
+      settled === undefined ||
+      !exactTransactionAmount(settled, access.ledgerCurrency) ||
+      amount < 0n !== settled < 0n ||
+      (data.currency === access.ledgerCurrency && settled !== amount) ||
+      (data.currency !== access.ledgerCurrency && receipt?.mode && receipt.mode !== 'TOTAL')
+    )
+      issues.set('LEDGER_SETTLEMENT_REQUIRED', 'NEEDS_DATA');
+  }
+  if (data.fee) {
+    const fee = money(data.fee);
+    if (
+      data.fee.currency !== data.currency ||
+      fee === undefined ||
+      fee <= 0n ||
+      (data.fee.included && (amount === undefined || fee > absolute(amount)))
+    )
+      issues.set('FEE_AMOUNT_UNRESOLVED', 'NEEDS_DATA');
+  }
+  if (data.kind === 'FEE' && (amount === undefined || amount >= 0n))
+    issues.set('FEE_AMOUNT_UNRESOLVED', 'NEEDS_DATA');
+  return result;
+}
+
+export function checkFeeLink(draft: CheckedDraft, byId: ReadonlyMap<string, CheckedDraft>): void {
+  const { data } = draft;
+  if (!data.fee) return;
+  const fee = data.fee.draftId === undefined ? undefined : byId.get(data.fee.draftId);
+  if (data.fee.included) {
+    if (data.fee.draftId !== undefined) {
+      // 同一筆費用同時標成內含與獨立列。兩筆都保留供人工核對。
+      draft.issues.set('INCLUDED_FEE_LINK_CONFLICT', 'NEEDS_DATA');
+      fee?.issues.set('INCLUDED_FEE_LINK_CONFLICT', 'NEEDS_DATA');
+    }
+    return;
+  }
+  const amount = money(data.fee);
+  if (
+    !fee ||
+    amount === undefined ||
+    fee.data.kind !== 'FEE' ||
+    fee.data.accountId !== data.accountId ||
+    fee.data.currency !== data.currency ||
+    fee.amount !== -amount
+  )
+    draft.issues.set('SEPARATE_FEE_SOURCE_REQUIRED', 'NEEDS_DATA');
+}
+
+export function posted(draft: CheckedDraft): boolean {
+  return draft.data.status === 'POSTED' || draft.data.status === 'IMPORTED';
+}

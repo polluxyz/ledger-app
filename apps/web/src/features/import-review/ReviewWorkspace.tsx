@@ -1,0 +1,516 @@
+/** 桌機審核清單、來源文件及逐列核對。 */
+import { useEffect, useRef } from 'react';
+import { FileText, ScanLine, Tags } from 'lucide-react';
+import { ReceiptReview } from './ReceiptReview';
+import { showAmount } from './review-amount';
+import {
+  REVIEW_FILTERS,
+  type ReceiptSource,
+  type ReviewAction,
+  type ReviewDocument,
+  type ReviewDraft,
+  type ReviewFilter,
+  type ReviewScope,
+  type ReviewView,
+} from './review-service';
+import styles from './ImportReview.module.css';
+
+const FILTERS = Object.keys(REVIEW_FILTERS) as ReviewFilter[];
+const DOCUMENT_LABELS: Record<ReviewDocument['state'], string> = {
+  preview: '待逐頁預覽',
+  declined: '未同意外傳',
+  columns: '待檢查欄位',
+  ready: '待核對',
+  failed: '讀取失敗',
+  paused: '已暫停',
+  queued: '排隊中',
+  reading: '辨識中',
+};
+
+interface WorkspaceProps {
+  view: ReviewView;
+  ledgerName?: string;
+  busy: boolean;
+  inspected: ReviewDraft | undefined;
+  onScope: (scope: ReviewScope) => void;
+  onAction: (action: ReviewAction) => void;
+  onInspect: (id: string | null) => void;
+  onDocument: (doc: ReviewDocument) => void;
+  onExclusion: (doc: ReviewDocument) => void;
+  onRetry?: (doc: ReviewDocument) => void;
+  onReplace?: (doc: ReviewDocument) => void;
+  onMatching: () => void;
+  onEdit: (row: ReviewDraft) => void;
+  onCorrectReceipt: (draftId: string, item: ReceiptSource) => void;
+  onSummary: () => void;
+}
+
+export function ReviewWorkspace(props: WorkspaceProps) {
+  const { view, busy, inspected, onInspect, onMatching, onSummary } = props;
+  const { batch, batchTotals, selection } = view;
+  const heading = useRef<HTMLHeadingElement>(null);
+  const Heading = props.ledgerName ? 'h2' : 'h1';
+  useEffect(() => heading.current?.focus(), [batch.id]);
+  return (
+    <>
+      <div className={styles.content}>
+        <div className={styles.spread}>
+          <div>
+            <Heading className={styles.title} tabIndex={-1} ref={heading}>
+              {batch.title}
+            </Heading>
+            <p className={styles.muted}>
+              {props.ledgerName ?? '日常帳本'} · {view.documents.length} 份來源文件
+              {batch.expiryNotice && ` · ${batch.expiryNotice}`}
+            </p>
+          </div>
+          <button type="button" onClick={onMatching} disabled={busy || !view.canMatch}>
+            <Tags aria-hidden="true" size={16} /> 集中配對
+          </button>
+        </div>
+        <dl className={styles.stats} aria-label="全批摘要">
+          <div>
+            <dt>來源列</dt>
+            <dd>{batchTotals.sourceRows} 筆</dd>
+          </div>
+          <div>
+            <dt>交易草稿</dt>
+            <dd>{batchTotals.drafts} 筆</dd>
+          </div>
+          <div>
+            <dt>已入帳</dt>
+            <dd>{batchTotals.booked} 筆</dd>
+          </div>
+        </dl>
+        <div className={styles.workspace}>
+          <DraftList {...props} />
+          {inspected ? (
+            <DraftInspection
+              key={inspected.id}
+              row={inspected}
+              version={view.version}
+              documentName={view.documents.find((doc) => doc.id === inspected.documentId)?.name}
+              busy={busy}
+              onClose={() => onInspect(null)}
+              onEdit={props.onEdit}
+              onCorrectReceipt={props.onCorrectReceipt}
+              onAction={props.onAction}
+            />
+          ) : (
+            <SourceDocuments {...props} />
+          )}
+        </div>
+      </div>
+      <section className={styles.footer} aria-label="本次選取">
+        <div className={styles.footerInner}>
+          <div className={styles.selection} aria-live="polite">
+            <strong>
+              已選 {selection.selected} 筆 · 留待續辦 {selection.remaining} 筆
+            </strong>
+            <span>預計入帳 {selection.expected} 筆</span>
+            <span>僅連結 {selection.links} 筆</span>
+            {selection.notices.map((notice, index) => (
+              <p className={styles.warning} key={index}>
+                {notice}
+              </p>
+            ))}
+            {selection.totals.map(({ currency, income, expense, transfer }) => (
+              <span className={styles.currencyLine} key={currency}>
+                {currency} ·{' '}
+                {(
+                  [
+                    ['收入', income],
+                    ['支出', expense],
+                    ['轉帳', transfer],
+                  ] as const
+                )
+                  .filter(([, amount]) => String(amount.minor) !== '0')
+                  .map(([name, amount]) => `${name} ${showAmount(amount)}`)
+                  .join(' · ')}
+              </span>
+            ))}
+          </div>
+          <button
+            type="button"
+            className={styles.primary}
+            disabled={busy || !selection.canSummarize}
+            onClick={onSummary}
+          >
+            查看確認前摘要
+          </button>
+        </div>
+      </section>
+    </>
+  );
+}
+
+function DraftList({ view, busy, inspected, onScope, onAction, onInspect }: WorkspaceProps) {
+  const { scope, counts, documents } = view;
+  const bulkRows = view.rows.filter((row) => row.selection === 'bulk');
+  const checked = bulkRows.length > 0 && bulkRows.every((row) => row.selected);
+  return (
+    <section className={styles.card} aria-label="交易草稿">
+      <div className={styles.cardHeader}>
+        <div className={styles.spread}>
+          <h2>交易草稿</h2>
+          <small>目前篩選 {counts[scope.filter]} 筆</small>
+        </div>
+        <div className={styles.filters} role="group" aria-label="依狀態篩選">
+          {FILTERS.map((filter) => (
+            <button
+              type="button"
+              key={filter}
+              aria-pressed={scope.filter === filter}
+              disabled={busy}
+              onClick={() => onScope({ ...scope, filter, page: 1 })}
+            >
+              {REVIEW_FILTERS[filter]} <span className={styles.count}>{counts[filter]}</span>
+            </button>
+          ))}
+        </div>
+        <div className={styles.scope}>
+          <label>
+            來源
+            <select
+              aria-label="來源文件篩選"
+              disabled={busy}
+              value={scope.documentId}
+              onChange={(event) => onScope({ ...scope, documentId: event.target.value, page: 1 })}
+            >
+              <option value="">全部文件</option>
+              {documents
+                .filter((doc) => doc.state === 'ready')
+                .map((doc) => (
+                  <option value={doc.id} key={doc.id}>
+                    {doc.name}
+                  </option>
+                ))}
+            </select>
+          </label>
+          <div className={styles.actions}>
+            <button
+              type="button"
+              disabled={busy || view.bulkCount === 0}
+              onClick={() => onAction({ kind: 'selectScope' })}
+            >
+              選取目前篩選的 {view.bulkCount} 筆可確認草稿
+            </button>
+            {view.selection.selected > 0 && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onAction({ kind: 'clearScope' })}
+              >
+                清除本次選取
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+      <table className={styles.table} aria-label="逐列草稿">
+        <thead>
+          <tr>
+            <th scope="col">
+              <input
+                type="checkbox"
+                aria-label="選取本頁可批次選取的草稿"
+                checked={checked}
+                ref={(node) => {
+                  if (node) node.indeterminate = !checked && bulkRows.some((row) => row.selected);
+                }}
+                disabled={busy || bulkRows.length === 0}
+                onChange={(event) =>
+                  onAction({ kind: 'selectPage', selected: event.target.checked })
+                }
+              />
+            </th>
+            <th scope="col">摘要與來源</th>
+            <th scope="col">金額</th>
+            <th scope="col">帳戶與分類</th>
+            <th scope="col">狀態</th>
+          </tr>
+        </thead>
+        <tbody>
+          {view.rows.map((row) => (
+            <tr key={row.id} data-inspected={inspected?.id === row.id}>
+              <td>
+                <input
+                  type="checkbox"
+                  aria-label={`選取 ${row.title}`}
+                  checked={row.selected}
+                  disabled={busy || row.selection === 'none'}
+                  onChange={(event) =>
+                    onAction({ kind: 'select', id: row.id, selected: event.target.checked })
+                  }
+                />
+              </td>
+              <td>
+                <button
+                  type="button"
+                  className={styles.rowTitle}
+                  aria-label={`核對 ${row.title}`}
+                  aria-pressed={inspected?.id === row.id}
+                  onClick={() => onInspect(row.id)}
+                >
+                  {row.title}
+                </button>
+                <small>
+                  {row.date || '日期待補'} ·{' '}
+                  {documents.find((doc) => doc.id === row.documentId)?.name}
+                </small>
+                <small>{row.positions.join('、')}</small>
+              </td>
+              <td className={styles.number} data-direction={row.direction}>
+                {showAmount(row.money)}
+                <small>{row.direction}</small>
+              </td>
+              <td>
+                {row.account || '帳戶待配對'}
+                <small>{row.category || '分類待配對'}</small>
+              </td>
+              <td>
+                <span className={styles.status} data-status={row.status}>
+                  {REVIEW_FILTERS[row.status]}
+                </span>
+                {row.reasons.length > 0 && <small>{row.reasons.length} 項核對事項</small>}
+                {row.selection === 'explicit' && <small>只可逐筆選取</small>}
+              </td>
+            </tr>
+          ))}
+          {view.rows.length === 0 && (
+            <tr>
+              <td colSpan={5} className={styles.empty}>
+                {view.batchTotals.drafts
+                  ? '這個篩選目前沒有草稿。'
+                  : '處理來源文件後，草稿會出現在這裡。'}
+              </td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+      <div className={styles.pager}>
+        <button
+          type="button"
+          disabled={busy || scope.page <= 1}
+          onClick={() => onScope({ ...scope, page: scope.page - 1 })}
+        >
+          上一頁
+        </button>
+        <small>
+          第 {scope.page} 頁，共 {view.pages} 頁
+        </small>
+        <button
+          type="button"
+          disabled={busy || scope.page >= view.pages}
+          onClick={() => onScope({ ...scope, page: scope.page + 1 })}
+        >
+          下一頁
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function SourceDocuments({
+  view,
+  busy,
+  onDocument,
+  onExclusion,
+  onScope,
+  onRetry,
+  onReplace,
+}: WorkspaceProps) {
+  return (
+    <section className={styles.card} aria-label="來源文件">
+      <div className={styles.cardHeader}>
+        <h2>來源文件</h2>
+        <small>各份文件可分開處理。</small>
+      </div>
+      <ul className={styles.documents}>
+        {view.documents.map((doc) => (
+          <li key={doc.id}>
+            <FileText size={19} aria-hidden="true" className={styles.fileIcon} />
+            <div>
+              <strong>{doc.name}</strong>
+              <small>{DOCUMENT_LABELS[doc.state]}</small>
+              {doc.pageCount > 0 && (
+                <small>
+                  {doc.pagesDone === undefined ? '' : `已處理 ${doc.pagesDone} / `}
+                  {doc.pageCount} 頁
+                </small>
+              )}
+              {doc.error && (
+                <p className={styles.warning}>
+                  {doc.error === 'IMPORT_DOCUMENT_REQUIRED' ? '請補上原始文件。' : doc.error}
+                </p>
+              )}
+              {doc.state === 'ready' && <small>{doc.draftCount} 筆草稿</small>}
+              <div className={styles.actions}>
+                {onReplace &&
+                  doc.contentVersion !== undefined &&
+                  doc.error === 'IMPORT_DOCUMENT_REQUIRED' && (
+                    <button type="button" disabled={busy} onClick={() => onReplace(doc)}>
+                      補上 {doc.name}
+                    </button>
+                  )}
+                {onRetry &&
+                  doc.contentVersion !== undefined &&
+                  (doc.state === 'paused' || doc.state === 'failed') &&
+                  doc.error !== 'IMPORT_DOCUMENT_REQUIRED' && (
+                    <button type="button" disabled={busy} onClick={() => onRetry(doc)}>
+                      重試 {doc.name}
+                    </button>
+                  )}
+                {(['preview', 'declined', 'columns'] as ReviewDocument['state'][]).includes(
+                  doc.state,
+                ) && (
+                  <button type="button" disabled={busy} onClick={() => onDocument(doc)}>
+                    {doc.state === 'columns' ? '檢查欄位' : '預覽'} {doc.name}
+                  </button>
+                )}
+                {doc.state === 'ready' && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => onScope({ ...view.scope, documentId: doc.id, page: 1 })}
+                  >
+                    查看來源草稿
+                  </button>
+                )}
+                {doc.exclusion && (
+                  <button type="button" disabled={busy} onClick={() => onExclusion(doc)}>
+                    排除原因
+                  </button>
+                )}
+              </div>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function DraftInspection({
+  row,
+  version,
+  documentName,
+  busy,
+  onClose,
+  onEdit,
+  onCorrectReceipt,
+  onAction,
+}: {
+  row: ReviewDraft;
+  version: string;
+  documentName: string | undefined;
+  busy: boolean;
+  onClose: () => void;
+  onEdit: (row: ReviewDraft) => void;
+  onCorrectReceipt: WorkspaceProps['onCorrectReceipt'];
+  onAction: (action: ReviewAction) => void;
+}) {
+  return (
+    <section className={styles.card} aria-label="逐列核對">
+      <div className={styles.cardHeader}>
+        <div className={styles.spread}>
+          <h2>
+            <ScanLine size={17} aria-hidden="true" /> 逐列核對
+          </h2>
+          <button type="button" onClick={onClose}>
+            返回來源文件
+          </button>
+        </div>
+      </div>
+      <div className={styles.inspection}>
+        <span className={styles.status} data-status={row.status}>
+          {REVIEW_FILTERS[row.status]}
+        </span>
+        <h3>{row.title}</h3>
+        <dl className={styles.details}>
+          <dt>來源位置</dt>
+          <dd>
+            {row.positions.map((position) => (
+              <div key={position}>{position}</div>
+            ))}
+          </dd>
+          <dt>來源金額</dt>
+          <dd>{showAmount(row.sourceMoney)}</dd>
+          <dt>草稿金額</dt>
+          <dd>{showAmount(row.money)}</dd>
+          <dt>帳戶</dt>
+          <dd>{row.account || '待配對'}</dd>
+          <dt>分類</dt>
+          <dd>{row.category || '待配對'}</dd>
+          {row.group && (
+            <>
+              <dt>組別</dt>
+              <dd>{row.group}</dd>
+            </>
+          )}
+          {row.duplicateReference && (
+            <>
+              <dt>既有紀錄</dt>
+              <dd>{row.duplicateReference}</dd>
+            </>
+          )}
+        </dl>
+        {row.receipt && (
+          <ReceiptReview
+            receipt={row.receipt}
+            version={version}
+            draftId={row.draftId}
+            documentName={documentName}
+            booked={row.status === 'booked'}
+            busy={busy}
+            onAction={onAction}
+            onCorrect={onCorrectReceipt}
+          />
+        )}
+        {row.reasons.length > 0 && (
+          <ul className={styles.reasons}>
+            {row.reasons.map((reason) => (
+              <li key={reason}>{reason}</li>
+            ))}
+          </ul>
+        )}
+        <div className={styles.actions}>
+          {row.canSelectGroup && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onAction({ kind: 'selectGroup', id: row.id, selected: !row.selected })}
+            >
+              {row.selected ? '取消整組選取' : '明選可見整組'}
+            </button>
+          )}
+          {row.canEdit && !row.receipt && (
+            <button type="button" disabled={busy} onClick={() => onEdit(row)}>
+              修正草稿
+            </button>
+          )}
+          {row.canReviewIndividually && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onAction({ kind: 'reviewIndividually', id: row.id })}
+            >
+              逐筆複核
+            </button>
+          )}
+          {row.canSkip && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                onAction({ kind: 'skip', id: row.id, skipped: row.status !== 'skipped' })
+              }
+            >
+              {row.status === 'skipped' ? '復原略過' : '略過這筆'}
+            </button>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}

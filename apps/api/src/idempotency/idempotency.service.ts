@@ -51,7 +51,7 @@ function normalize(value: unknown): unknown {
   throw new TypeError('Unsupported idempotency hash input.');
 }
 
-interface RunParams {
+export interface RunParams {
   userId: string;
   key: string;
   operation: IdempotencyOperation;
@@ -65,6 +65,8 @@ const RESULT_TYPES: Record<IdempotencyOperation, IdempotencyResultType> = {
   SPLIT_CREATE: 'SPLIT',
   SETTLEMENT_CREATE: 'TRANSACTION',
   COUNTERPARTY_FORGIVE: 'DEBT_ENTRY',
+  IMPORT_CONFIRM: 'IMPORT_CONFIRMATION',
+  IMPORT_UNDO: 'IMPORT_UNDO',
 };
 
 /** 搶鍵、業務寫入、填結果共用同一個交易；唯一衝突只在回滾後處理。 */
@@ -80,24 +82,43 @@ export class IdempotencyService {
   ): Promise<{ created: true; resultId: string } | { created: false; response: T }> {
     try {
       const resultId = await this.prisma.$transaction(async (tx) => {
-        const row = await tx.idempotencyKey.create({
-          data: { ...params, resultType: RESULT_TYPES[params.operation], resultId: null },
-        });
-        const id = await write(tx);
-        if (typeof id !== 'string' || id.trim().length === 0)
-          throw new Error('Idempotency write did not return a result id.');
-        await tx.idempotencyKey.update({ where: { id: row.id }, data: { resultId: id } });
-        return id;
+        return this.writeInTransaction(tx, params, write);
       });
       return { created: true, resultId };
     } catch (error: unknown) {
       if (!isKeyConflict(error)) throw error;
     }
 
-    const row = await this.prisma.idempotencyKey.findUnique({
+    const resultId = await this.readResult(this.prisma, params);
+    if (resultId === undefined) throw new Error('Committed idempotency key was not found.');
+    return { created: false, response: await replay(resultId) };
+  }
+
+  /** 呼叫者持有交易，用於首個成功匯入組與正式確認一起提交。 */
+  async writeInTransaction(
+    tx: Prisma.TransactionClient,
+    params: RunParams,
+    write: (tx: Prisma.TransactionClient) => Promise<string>,
+  ): Promise<string> {
+    const row = await tx.idempotencyKey.create({
+      data: { ...params, resultType: RESULT_TYPES[params.operation], resultId: null },
+    });
+    const id = await write(tx);
+    if (typeof id !== 'string' || id.trim().length === 0)
+      throw new Error('Idempotency write did not return a result id.');
+    await tx.idempotencyKey.update({ where: { id: row.id }, data: { resultId: id } });
+    return id;
+  }
+
+  /** 呼叫者先驗權，才能在同一交易讀鍵並驗證請求內容。 */
+  async readResult(
+    client: Pick<Prisma.TransactionClient, 'idempotencyKey'>,
+    params: RunParams,
+  ): Promise<string | undefined> {
+    const row = await client.idempotencyKey.findUnique({
       where: { userId_key: { userId: params.userId, key: params.key } },
     });
-    if (!row) throw new Error('Committed idempotency key was not found.');
+    if (!row) return undefined;
     if (
       row.operation !== params.operation ||
       row.scopeId !== params.scopeId ||
@@ -120,12 +141,12 @@ export class IdempotencyService {
       });
       throw new Error('Committed idempotency result is missing.');
     }
-    return { created: false, response: await replay(row.resultId) };
+    return row.resultId;
   }
 }
 
 /** 只接受 Prisma 7.8 + pg 實測的鍵表索引形狀；不明的唯一衝突必須往外丟。 */
-function isKeyConflict(error: unknown): boolean {
+export function isKeyConflict(error: unknown): boolean {
   if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2002')
     return false;
   const meta = error.meta;

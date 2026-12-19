@@ -1,0 +1,586 @@
+/** 驗證實際 PostgreSQL 入帳、SQLite 續辦及跨庫中斷。 */
+import { randomUUID } from 'node:crypto';
+import { Readable } from 'node:stream';
+import { setTimeout } from 'node:timers/promises';
+import { convertImportTable } from '../src/imports/import-table';
+import { readImportXlsx } from '../src/imports/import-xlsx';
+import { xlsxAppRows, xlsxFixtureParts, zipFixture } from '../src/imports/import-xlsx.fixture-spec';
+import { makePdf } from '../src/imports/import-test-pdf.fixture-spec';
+import { DAY } from '../src/imports/import-staging.types';
+import { ImportPostingFixture, postingSource } from './import-posting.fixture';
+
+describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
+  let fixture: ImportPostingFixture;
+
+  beforeEach(async () => {
+    fixture = new ImportPostingFixture();
+    await fixture.start();
+  });
+
+  afterEach(async () => {
+    await fixture?.close();
+  });
+
+  it('IMP-04：36 選 30 留 6，正式帳戶與分類各建立 1 個', async () => {
+    const preview = await fixture.prepare(36, { selected: 30, proposals: true });
+    expect(preview.summary.counts).toMatchObject({ plannedEntries: 30, remainingDrafts: 6 });
+    expect(await fixture.counts()).toEqual(fixture.empty);
+    const result = await fixture.confirm(preview);
+    expect(result.groups.filter(({ status }) => status === 'POSTED')).toHaveLength(30);
+    expect(await fixture.counts()).toMatchObject({
+      transactions: 30,
+      groups: 30,
+      claims: 30,
+      keys: 1,
+      accounts: 1,
+      categories: 1,
+      resolutions: 2,
+    });
+    expect(await fixture.progress()).toHaveLength(30);
+    expect(await fixture.remaining()).toHaveLength(6);
+    const rest = await fixture.selectRemaining();
+    expect((await fixture.confirm(rest)).groups).toHaveLength(6);
+    expect(await fixture.counts()).toMatchObject({
+      transactions: 36,
+      groups: 36,
+      claims: 36,
+      keys: 2,
+      accounts: 1,
+      categories: 1,
+    });
+  }, 60_000);
+
+  it('首組正式提交前失敗，提案、鍵、交易與關聯殘留 0', async () => {
+    const preview = await fixture.prepare(1, { proposals: true });
+    fixture.interrupt('beforeCommit');
+    await expect(fixture.confirm(preview)).rejects.toThrow('中斷驗收');
+    expect(await fixture.counts()).toEqual(fixture.empty);
+  });
+
+  it('IMP-05：同名分類已被建立，整組退回重核，正式鍵與匯入交易為 0', async () => {
+    const preview = await fixture.prepare(1, { proposals: true });
+    await fixture.createCategory('匯入旅費');
+    const current = await fixture.posting.reviewSession().preview(fixture.scope, { filter: 'ALL' });
+    expect(current.matching.groups.find(({ role }) => role === 'CATEGORY')?.drafts[0]?.issue).toBe(
+      'CONFLICT',
+    );
+    const outcome = fixture.confirm(preview);
+    await expect(outcome).rejects.toMatchObject({ errorCode: 'IMPORT_MATCH_CONFLICT' });
+    expect(await fixture.counts()).toMatchObject({
+      transactions: 0,
+      groups: 0,
+      keys: 0,
+      accounts: 0,
+      categories: 1,
+      resolutions: 0,
+    });
+  });
+
+  it('IMP-06：保留同日兩筆等額消費；同鍵及異鍵同時送出只寫 2 筆', async () => {
+    const preview = await fixture.prepare(2, { equal: true });
+    const key = randomUUID();
+    const responses = await Promise.all([
+      fixture.confirm(preview, key),
+      fixture.confirm(preview, key),
+      fixture.confirm(preview, randomUUID()),
+      fixture.confirm(preview, randomUUID()),
+    ]);
+    expect(responses.every(({ groups }) => groups.length === 2)).toBe(true);
+    const transactions = await fixture.transactions();
+    expect(transactions.map(({ amount, date }) => [amount, date.toISOString()])).toEqual([
+      [500, '2026-01-31T00:00:00.000Z'],
+      [500, '2026-01-31T00:00:00.000Z'],
+    ]);
+    expect(await fixture.counts()).toMatchObject({
+      transactions: 2,
+      groups: 2,
+      claims: 2,
+      keys: 1,
+    });
+    await expect(
+      fixture.confirm({ ...preview, previewId: 'a'.repeat(64) }, key),
+    ).rejects.toMatchObject({ errorCode: 'IDEMPOTENCY_KEY_REUSED' });
+  });
+
+  it.each([false, true])('IMP-07：15,000 元繳款只保留 1 筆轉帳，既有配對 %s', async (existing) => {
+    const { preview, prior } = await fixture.prepareTransfer(existing);
+    expect(
+      preview.summary.totals.every(
+        ({ incomeMinor, expenseMinor }) => incomeMinor === '0' && expenseMinor === '0',
+      ),
+    ).toBe(true);
+    const result = await fixture.confirm(preview);
+    expect(result.groups).toHaveLength(1);
+    expect(await fixture.counts()).toMatchObject({
+      transactions: 1,
+      groups: 1,
+      claims: 2,
+      sourceLinks: 2,
+      keys: 1,
+    });
+    const [transaction] = await fixture.transactions();
+    expect(transaction).toMatchObject({ type: 'TRANSFER', amount: 1_500_000 });
+    expect(await fixture.balances()).toEqual([-1_500_000, 1_500_000]);
+    if (prior) expect(transaction).toEqual(prior);
+    expect(await fixture.dispositions()).toEqual([existing ? 'MATCHED' : 'CREATED']);
+  });
+
+  it.each([
+    ['TOTAL', 1, [50_000]],
+    ['ITEMS', 4, [8_000, 10_000, 12_000, 20_000]],
+    ['CATEGORY', 2, [18_000, 32_000]],
+  ] as const)(
+    'IMP-08：收據 %s 記 %i 筆，合計 500 元並占用同樣 6 列',
+    async (mode, count, amounts) => {
+      const { documentId, receipt, sources, preview } = await fixture.prepareReceipt(mode);
+      expect(preview.summary.counts.plannedEntries).toBe(count);
+      const key = randomUUID();
+      const posted = await fixture.confirm(preview, key);
+      expect(posted.groups).toHaveLength(1);
+      expect(posted.groups[0]).toMatchObject({ status: 'POSTED' });
+      const transactions = await fixture.transactions();
+      expect(transactions.map(({ amount }) => amount).sort((a, b) => a - b)).toEqual(amounts);
+      const payer = await fixture.prisma.ledgerPerson.findFirstOrThrow({
+        where: { ledgerId: fixture.ledgerId, userId: fixture.uploaderId },
+      });
+      expect(transactions.reduce((sum, { amount }) => sum + amount, 0)).toBe(50_000);
+      expect(
+        transactions.every(
+          ({ date, type, payerPersonId }) =>
+            date.toISOString() === '2026-01-01T00:00:00.000Z' &&
+            type === 'EXPENSE' &&
+            payerPersonId === payer.id,
+        ),
+      ).toBe(true);
+      expect(
+        await fixture.prisma.ledgerSplit.count({
+          where: { transactionId: { in: transactions.map(({ id }) => id) } },
+        }),
+      ).toBe(0);
+      const rows = await fixture.prisma.importSourceRow.findMany({
+        where: { ledgerId: fixture.ledgerId },
+        orderBy: { ordinal: 'asc' },
+      });
+      expect(rows.map(({ documentId, ordinal }) => ({ documentId, ordinal }))).toEqual(sources);
+      expect(rows[0]).toMatchObject({
+        dateBasis: 'POSTING',
+        purchaseDate: new Date('2025-12-31'),
+        postingDate: new Date('2026-01-01'),
+        acceptedDate: new Date('2026-01-01'),
+      });
+      const session = fixture.posting.reviewSession();
+      const { version } = await session.preview(fixture.scope, { filter: 'ALL' });
+      await expect(
+        fixture.decide({
+          documentId,
+          kind: 'RECEIPT',
+          receipt: { ...receipt, mode: mode === 'TOTAL' ? 'ITEMS' : 'TOTAL' },
+        }),
+      ).rejects.toMatchObject({
+        status: 409,
+        errorCode: 'IMPORT_SOURCE_ALREADY_POSTED',
+      });
+      expect((await session.preview(fixture.scope, { filter: 'ALL' })).version).toBe(version);
+      await expect(fixture.pick(sources)).rejects.toMatchObject({
+        errorCode: 'IMPORT_SNAPSHOT_CHANGED',
+      });
+      await expect(fixture.confirm(preview, key)).resolves.toEqual(posted);
+      expect(await fixture.transactions()).toEqual(transactions);
+      expect(await fixture.counts()).toMatchObject({
+        transactions: count,
+        groups: 1,
+        claims: 6,
+        keys: 1,
+      });
+    },
+  );
+
+  it('IMP-08、09：帳單差 1 元、缺結算額、退款及金額超限皆暫留待核對', async () => {
+    const account = await fixture.createAccount('虛構帳戶');
+    const category = await fixture.createCategory('虛構分類');
+    const matches = [fixture.match(account.id), fixture.categoryMatch(category.id)];
+    const makeDraft = (ordinal: number, amountMinor: string, currency = 'TWD') => ({
+      date: '2026-01-31',
+      currency,
+      amountMinor,
+      rowOrdinals: [ordinal],
+      issueCodes: [],
+      candidateGroups: matches,
+    });
+    const statement = await fixture.publish({
+      page: 1,
+      rows: [postingSource(1, -500), postingSource(2, -400, 'subtotal')],
+      drafts: [makeDraft(1, '-500')],
+    });
+    await fixture.control(statement, 2);
+    const exceptions = await fixture.publish({
+      page: 1,
+      rows: [
+        { ...postingSource(1, -500), currency: 'USD' },
+        postingSource(2, 500),
+        postingSource(3, -2_000_000_001),
+      ],
+      drafts: [makeDraft(1, '-500', 'USD'), makeDraft(2, '500'), makeDraft(3, '-2000000001')],
+    });
+    const session = fixture.posting.reviewSession();
+    const before = await session.preview(fixture.scope, { filter: 'ALL' });
+    const refund = before.rows.find(
+      ({ documentId, ordinal }) => documentId === exceptions && ordinal === 2,
+    )!;
+    await fixture.decide({
+      documentId: exceptions,
+      draftId: refund.draftIds[0]!,
+      kind: 'DETAIL',
+      detail: { kind: 'REFUND' },
+    });
+    const blocked = await session.preview(fixture.scope, { filter: 'ALL' });
+    expect(
+      blocked.documents.find(({ documentId }) => documentId === statement)?.checks[0],
+    ).toMatchObject({
+      status: 'DIFFERENCE',
+      differenceMinor: '-100',
+    });
+    expect(blocked.rows.every(({ selectable }) => !selectable.explicit)).toBe(true);
+    expect(await fixture.counts()).toMatchObject({ transactions: 0, keys: 0 });
+    await fixture.decide({
+      documentId: statement,
+      kind: 'CONTROL',
+      origin: 'MANUAL',
+      reason: '虛構差額已核對',
+      control: { currency: 'TWD', kind: 'NET', expectedMinor: '-500' },
+    });
+    const preview = await fixture.pick([{ documentId: statement, ordinal: 1 }]);
+    await fixture.confirm(preview);
+    expect(await fixture.counts()).toMatchObject({ transactions: 1, keys: 1, claims: 1 });
+  });
+
+  it('正式來源保存原 Excel 工作表序號和實體列號', async () => {
+    const stage = fixture.stage();
+    const account = await fixture.createAccount('虛構工作表帳戶');
+    const category = await fixture.createCategory('虛構工作表分類');
+    const book = zipFixture(
+      xlsxFixtureParts([
+        { name: '封面', rows: xlsxAppRows(1) },
+        { name: '第二張表', rows: xlsxAppRows(1) },
+      ]),
+    );
+    const { table } = await readImportXlsx(book, { sheet: '第二張表' });
+    const source = convertImportTable(table);
+    if (source.status !== 'MAPPED') throw new Error('測試工作表缺少對應');
+    const row = source.page.rows[0]!;
+    const { version } = (await stage.batch(fixture.scope)) as { version: number };
+    const file = await stage.receive(fixture.scope, Readable.from([book]));
+    const { documentId } = (await stage.upload(
+      fixture.scope,
+      version,
+      'XLSX',
+      file,
+      randomUUID(),
+    )) as { documentId: string };
+    await stage.publishPage(await stage.claim({ ...fixture.scope, documentId }), {
+      page: 1,
+      rows: [row],
+      drafts: [
+        {
+          date: '2026-01-31',
+          currency: 'TWD',
+          amountMinor: row.amountMinor,
+          issueCodes: [],
+          rowOrdinals: [row.ordinal],
+          candidateGroups: [fixture.match(account.id), fixture.categoryMatch(category.id)],
+        },
+      ],
+    });
+    await fixture.decide({
+      documentId,
+      kind: 'CONTROL',
+      origin: 'MANUAL',
+      reason: '虛構工作表總額',
+      control: { currency: 'TWD', kind: 'NET', expectedMinor: row.amountMinor! },
+    });
+    await fixture.confirm(await fixture.pick([{ documentId, ordinal: row.ordinal }]));
+    const position = await fixture.prisma.importSourcePosition.findFirst({
+      where: { ledgerId: fixture.ledgerId },
+      include: { sourceRow: { select: { sourceType: true } } },
+    });
+    expect(position).toMatchObject({ sheetOrdinal: 2, row: 4, sourceRow: { sourceType: 'XLSX' } });
+  });
+
+  it('IMP-09、10：缺末頁與無總額仍可續辦，其他核對完成組可入帳', async () => {
+    const stage = fixture.stage();
+    const initial = await fixture.prepare(1);
+    const readyRow = fixture.selectedRows[0]!;
+    const account = await fixture.prisma.account.findFirstOrThrow({
+      where: { userId: fixture.uploaderId },
+    });
+    const category = await fixture.prisma.category.findFirstOrThrow({
+      where: { ledgerId: fixture.ledgerId },
+    });
+    const draft = {
+      date: '2026-01-31',
+      currency: 'TWD',
+      amountMinor: '-250',
+      issueCodes: [],
+      rowOrdinals: [1],
+      candidateGroups: [fixture.match(account.id), fixture.categoryMatch(category.id)],
+    };
+    const { version } = (await stage.batch(fixture.scope)) as { version: number };
+    const paper = await stage.receive(fixture.scope, Readable.from([makePdf([{}, {}])]));
+    const missing = (await stage.upload(fixture.scope, version, 'PDF', paper, randomUUID())) as {
+      documentId: string;
+    };
+    const job = await stage.claim({ ...fixture.scope, ...missing });
+    await stage.publishPage(job, {
+      page: 1,
+      rows: [{ ...postingSource(1, -250), positions: [{ page: 1, row: 1 }] }],
+      drafts: [draft],
+    });
+    await stage.pause(job);
+    const withoutTotal = await fixture.publish({
+      page: 1,
+      rows: [postingSource(1, -250)],
+      drafts: [draft],
+    });
+    const stale = fixture.confirm(initial);
+    await expect(stale).rejects.toMatchObject({ errorCode: 'IMPORT_SNAPSHOT_CHANGED' });
+    await fixture.restart();
+    const dashboard = await fixture.posting
+      .reviewSession()
+      .preview(fixture.scope, { filter: 'ALL' });
+    expect(
+      dashboard.documents.find(({ documentId }) => documentId === missing.documentId)?.checks[0]
+        ?.status,
+    ).toBe('MISSING_PAGES');
+    expect(
+      dashboard.documents.find(({ documentId }) => documentId === withoutTotal)?.checks[0]?.status,
+    ).toBe('TOTAL_UNAVAILABLE');
+    expect(
+      dashboard.rows
+        .filter(({ documentId }) => documentId !== readyRow.documentId)
+        .every(({ selectable }) => !selectable.allFiltered),
+    ).toBe(true);
+    await fixture.confirm(await fixture.pick([readyRow]));
+    expect(await fixture.counts()).toMatchObject({ transactions: 1, claims: 1 });
+  });
+
+  it('IMP-05：同機構 2 張卡待人工配對，選卡後才入帳', async () => {
+    const first = await fixture.createAccount('虛構甲卡', true);
+    const other = await fixture.createAccount('虛構乙卡', true);
+    const category = await fixture.createCategory('匯入旅費');
+    const documentId = await fixture.publish({
+      page: 1,
+      rows: [postingSource(1, -500), postingSource(2, -500, 'subtotal')],
+      drafts: [
+        {
+          date: '2026-01-31',
+          currency: 'TWD',
+          amountMinor: '-500',
+          rowOrdinals: [1],
+          issueCodes: [],
+          candidateGroups: [fixture.categoryMatch(category.id)],
+        },
+      ],
+    });
+    fixture.proposalDocument = documentId;
+    await fixture.control(documentId, 2);
+    const session = fixture.posting.reviewSession();
+    const { version, matching } = await session.preview(fixture.scope, { filter: 'ALL' });
+    const group = matching.groups.find(({ role }) => role === 'ACCOUNT')!;
+    expect(group.issue).toBe('AMBIGUOUS');
+    expect(group.candidates.map(({ id }) => id).sort()).toEqual([first.id, other.id].sort());
+    expect(await fixture.counts()).toMatchObject({ transactions: 0, accounts: 2, keys: 0 });
+    await session.applyMatching(fixture.scope, {
+      filter: 'ALL',
+      version,
+      selections: [
+        {
+          groupId: group.id,
+          draftIds: group.drafts.map(({ draftId }) => draftId),
+          choice: { kind: 'EXISTING', id: other.id },
+        },
+      ],
+    });
+    await fixture.confirm(await fixture.pick([{ documentId, ordinal: 1 }]));
+    expect((await fixture.transactions())[0]?.accountId).toBe(other.id);
+  });
+
+  it('IMP-06：重新上傳為新批次，既有等日等額只列候選', async () => {
+    const preview = await fixture.prepare(1);
+    const { groups } = await fixture.confirm(preview);
+    const [prior] = await fixture.transactions();
+    expect(groups).toHaveLength(1);
+    await fixture.newBatch();
+    const documentId = await fixture.publish({
+      page: 1,
+      rows: [postingSource(1, -100), postingSource(2, -100, 'subtotal')],
+      drafts: [
+        {
+          date: '2026-01-01',
+          currency: 'TWD',
+          amountMinor: '-100',
+          rowOrdinals: [1],
+          issueCodes: [],
+          candidateGroups: [
+            fixture.match(prior!.accountId!),
+            fixture.categoryMatch(prior!.categoryId!),
+          ],
+        },
+      ],
+    });
+    await fixture.control(documentId, 2);
+    const session = fixture.posting.reviewSession();
+    const current = await session.preview(fixture.scope, { filter: 'ALL' });
+    expect(current.rows[0]).toMatchObject({
+      status: 'DUPLICATE',
+      duplicates: [{ id: prior!.id, origin: 'EXISTING', reasons: ['SAME_TRANSACTION'] }],
+    });
+    expect(await fixture.counts()).toMatchObject({ transactions: 1, groups: 1, keys: 1 });
+  });
+
+  it.each(['afterLock', 'beforeCommit', 'afterCommit', 'afterProgress'] as const)(
+    'IMP-10：%s 中斷，重啟後仍只入帳 1 次',
+    async (point) => {
+      const preview = await fixture.prepare(1);
+      const key = randomUUID();
+      fixture.interrupt(point);
+      await expect(fixture.confirm(preview, key)).rejects.toThrow('中斷驗收');
+      await fixture.restart();
+      const saved = await fixture.progress();
+      expect(saved).toHaveLength(point === 'afterProgress' ? 1 : 0);
+      const replay = await fixture.confirm(preview, key);
+      expect(replay.groups[0]?.status).toBe('POSTED');
+      expect(await fixture.progress()).toHaveLength(1);
+      expect(await fixture.counts()).toMatchObject({ transactions: 1, groups: 1, keys: 1 });
+    },
+  );
+
+  it('部分完成後普通重送只回既有結果；明確續辦補齊其餘組', async () => {
+    const preview = await fixture.prepare(3, { proposals: true });
+    const key = randomUUID();
+    fixture.interrupt('afterCommit');
+    await expect(fixture.confirm(preview, key)).rejects.toThrow('中斷驗收');
+    await fixture.restart();
+    expect((await fixture.confirm(preview, key)).groups.map(({ status }) => status)).toEqual([
+      'POSTED',
+      'PENDING',
+      'PENDING',
+    ]);
+    expect(await fixture.counts()).toMatchObject({ transactions: 1, keys: 1 });
+    expect(
+      (await fixture.confirm(preview, key, true)).groups.every(({ status }) => status === 'POSTED'),
+    ).toBe(true);
+    expect(await fixture.counts()).toMatchObject({
+      transactions: 3,
+      keys: 1,
+      accounts: 1,
+      categories: 1,
+      resolutions: 2,
+    });
+  });
+
+  it('來源與選取鎖住後拒絕編輯。草稿到期後仍回正式結果', async () => {
+    const preview = await fixture.prepare(1);
+    const key = randomUUID();
+    const before = await fixture.stage().readReviewState(fixture.scope);
+    fixture.at('afterLock', async () => {
+      await expect(
+        fixture.stage().saveReviewState(fixture.scope, {
+          expected: before.version,
+          selections: [],
+        }),
+      ).rejects.toMatchObject({ errorCode: 'IMPORT_POSTING_LOCKED' });
+    });
+    const original = await fixture.confirm(preview, key);
+    fixture.now += 31 * DAY;
+    await fixture.restart();
+    const replay = await fixture.confirm(preview, key);
+    expect(replay.groups).toEqual(original.groups);
+    expect(await fixture.counts()).toMatchObject({ transactions: 1, keys: 1 });
+  });
+
+  it('配對改動後保留第一組，重啟可讀第二組的失敗原因', async () => {
+    const preview = await fixture.prepare(2);
+    const key = randomUUID();
+    fixture.at('afterCommit', async () => {
+      await fixture.prisma.category.updateMany({
+        where: { ledgerId: fixture.ledgerId },
+        data: { name: '已變更的虛構分類' },
+      });
+    });
+    const recorded = await fixture.confirm(preview, key);
+    expect(recorded.groups.map(({ status }) => status)).toEqual(['POSTED', 'FAILED']);
+    expect(recorded.groups[1]).toMatchObject({ code: 'IMPORT_MATCH_CONFLICT' });
+    await fixture.restart();
+    expect((await fixture.confirm(preview, key)).groups).toEqual(recorded.groups);
+    await expect(fixture.confirm(preview, key, true)).rejects.toMatchObject({
+      errorCode: 'IMPORT_SNAPSHOT_CHANGED',
+    });
+    const refreshed = await fixture.selectRemaining();
+    await fixture.confirm(refreshed);
+    expect(await fixture.counts()).toMatchObject({ transactions: 2, groups: 2, keys: 2 });
+  });
+
+  it('IMP-11：正式提交先持有成員鎖，撤權等待提交且後續讀取拒絕', async () => {
+    const preview = await fixture.prepare(1);
+    const key = randomUUID();
+    const pending: Promise<void>[] = [];
+    fixture.at('beforeCommit', async () => {
+      pending.push(fixture.revoke());
+      void pending[0]!.catch(() => undefined);
+      let blocking = 0;
+      for (let attempt = 0; attempt < 30 && blocking === 0; attempt++) {
+        const [activity] = await fixture.prisma.$queryRaw<{ blocked: number }[]>`
+          SELECT count(*)::int AS blocked FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock'
+            AND cardinality(pg_blocking_pids(pid)) > 0`;
+        blocking = activity?.blocked ?? 0;
+        if (!blocking) await setTimeout(10);
+      }
+      expect(blocking).toBe(1);
+    });
+    try {
+      await fixture.confirm(preview, key);
+    } catch (error) {
+      expect(error).toMatchObject({ errorCode: 'NOT_FOUND' });
+    } finally {
+      await Promise.all(pending);
+    }
+    await expect(fixture.confirm(preview, key)).rejects.toMatchObject({ errorCode: 'NOT_FOUND' });
+    expect(await fixture.counts()).toMatchObject({ transactions: 1, groups: 1, keys: 1 });
+  });
+
+  it('共享帳本缺本人付款人時整組回滾', async () => {
+    const preview = await fixture.prepare(1, { proposals: true });
+    await fixture.prisma.ledgerPerson.deleteMany({
+      where: { ledgerId: fixture.ledgerId, userId: fixture.uploaderId },
+    });
+    const result = await fixture.confirm(preview);
+    expect(result.groups[0]).toMatchObject({ status: 'FAILED', code: 'IMPORT_MATCH_CONFLICT' });
+    expect(await fixture.counts()).toEqual(fixture.empty);
+  });
+
+  it('IMP-11：跨人、跨帳、唯讀與撤權後的正式結果讀寫皆拒絕', async () => {
+    const preview = await fixture.prepare(2);
+    const key = randomUUID();
+    await fixture.assertUnauthorized(preview, key);
+    fixture.interrupt('afterCommit');
+    await expect(fixture.confirm(preview, key)).rejects.toThrow('中斷驗收');
+    await fixture.revoke();
+    await expect(fixture.confirm(preview, key, true)).rejects.toMatchObject({
+      errorCode: 'NOT_FOUND',
+    });
+    expect(await fixture.counts()).toMatchObject({ transactions: 1, keys: 1 });
+  });
+
+  it.each(['revoke', 'archive'] as const)(
+    'IMP-11：%s 在鎖帳本前提交，這一組寫入 0',
+    async (change) => {
+      const preview = await fixture.prepare(1);
+      fixture.at('afterLock', () => fixture.changeAccess(change));
+      await expect(fixture.confirm(preview)).rejects.toMatchObject({
+        errorCode: change === 'revoke' ? 'NOT_FOUND' : 'LEDGER_ARCHIVED',
+      });
+      expect(await fixture.counts()).toMatchObject({ transactions: 0, keys: 0 });
+    },
+  );
+});

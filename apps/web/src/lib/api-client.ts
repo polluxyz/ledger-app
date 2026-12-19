@@ -39,17 +39,29 @@ interface RequestOptions {
   anonymous?: boolean;
   /** 讓具逾時或生命週期管理的呼叫端中止傳輸；一般呼叫不受影響。 */
   signal?: AbortSignal;
-  /** 有值時放進 IDEMPOTENCY_KEY_HEADER；只有 5 個建立金錢紀錄的端點會帶。 */
+  /** 同一次操作重送時沿用。 */
   idempotencyKey?: string;
+  /** 匯入暫存操作比對的版本。 */
+  importBatchVersion?: number;
+  importDocumentVersion?: number;
+  cache?: RequestCache;
 }
 
 export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { method = 'GET', body, anonymous = false, signal, idempotencyKey } = options;
+  const { method = 'GET', body, anonymous = false, signal, idempotencyKey, cache } = options;
+  signal?.throwIfAborted();
   const token = anonymous ? null : readToken();
 
   const headers: Record<string, string> = {};
   if (idempotencyKey !== undefined) headers[IDEMPOTENCY_KEY_HEADER] = idempotencyKey;
-  if (body !== undefined) {
+  if (options.importBatchVersion !== undefined) {
+    headers['Import-Batch-Version'] = String(options.importBatchVersion);
+  }
+  if (options.importDocumentVersion !== undefined) {
+    headers['Import-Document-Version'] = String(options.importDocumentVersion);
+  }
+  const form = body instanceof FormData ? body : undefined;
+  if (body !== undefined && !form) {
     headers['Content-Type'] = 'application/json';
   }
   if (token) {
@@ -59,10 +71,12 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   const response = await fetch(`${BASE_URL}${path}`, {
     method,
     headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: form ?? (body === undefined ? undefined : JSON.stringify(body)),
     signal,
+    ...(cache ? { cache, redirect: 'error' } : {}),
   });
 
+  signal?.throwIfAborted();
   if (!response.ok) {
     if (response.status === 401 && token) invalidateToken(token);
     throw await toApiError(response);

@@ -136,6 +136,30 @@ describe('AccountsService', () => {
     expect(account.balance).toBe(-12000);
   });
 
+  it('creates the same account using only the supplied client', async () => {
+    const input = { name: '新帳戶', initialBalance: -12000, type: 'CASH' as const };
+    const saved = { ...row, ...input };
+    prisma.account.create.mockResolvedValue(saved);
+    const publicResult = await service.create(userId, input);
+    const tx = { account: { create: jest.fn().mockResolvedValue(saved) } };
+
+    await expect(
+      service.createInTransaction(tx as unknown as Prisma.TransactionClient, userId, input),
+    ).resolves.toEqual(publicResult);
+    expect(tx.account.create).toHaveBeenCalledWith({
+      data: {
+        ...input,
+        userId,
+        institutionId: null,
+        bankAccountLastDigits: null,
+        statementDay: null,
+        paymentDueDay: null,
+      },
+    });
+    expect(prisma.account.create).toHaveBeenCalledTimes(1);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
   it('maps a duplicate name to 409 ACCOUNT_NAME_TAKEN', async () => {
     prisma.account.create.mockRejectedValue(p2002);
 

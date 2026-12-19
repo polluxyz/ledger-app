@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { Module, type DynamicModule } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
@@ -18,6 +18,8 @@ import { SettlementsModule } from './settlements/settlements.module';
 import { LedgerGroupsModule } from './ledger-groups/ledger-groups.module';
 import { AiModule } from './ai/ai.module';
 import { StatisticsModule } from './statistics/statistics.module';
+import { ImportAccountingModule } from './imports/import-accounting.module';
+import { ImportIntakeModule, type ImportIntakeOptions } from './imports/import-intake.module';
 
 /**
  * 根模組：組裝整個應用程式。載入全域設定（環境變數驗證）、全站流量限制、
@@ -56,4 +58,11 @@ import { StatisticsModule } from './statistics/statistics.module';
   // 以 APP_GUARD 全域套用限流；JWT 認證 guard 則在 AuthModule 內註冊。
   providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],
 })
-export class AppModule {}
+export class AppModule {
+  /** 由明確提供暫存設定的啟動程式接線。一般啟動只載入上述模組。 */
+  static withImport(options: Omit<ImportIntakeOptions, 'imports'>): DynamicModule {
+    const intake = ImportIntakeModule.register({ ...options, imports: [PrismaModule, AuthModule] });
+    // 帳務模組匯入同一份暫存註冊，審核版本與入帳鎖才會指向同一個 SQLite。
+    return { module: AppModule, imports: [ImportAccountingModule.register(intake)] };
+  }
+}
