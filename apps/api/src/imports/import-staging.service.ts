@@ -1,0 +1,623 @@
+﻿/** 驗權後轉送暫存操作。測試模組之外沒有入口。 */
+import { createHash, randomUUID } from 'node:crypto';
+import { createWriteStream, existsSync } from 'node:fs';
+import { lstat, readFile, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { Transform, type Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { Worker } from 'node:worker_threads';
+import { Inject, Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
+import { AppException } from '../common/exceptions/app.exception';
+import { requireLedgerAccess } from '../ledgers/require-ledger-access';
+import { PrismaService } from '../prisma/prisma.service';
+import { decodeImportFile } from './import-decode';
+import {
+  DAY,
+  MAX_IMPORT_BYTES,
+  type BatchScope,
+  type Collection,
+  type DocumentScope,
+  type DraftValues,
+  type ImportJob,
+  type ImportPage,
+  type Mutation,
+  type Operation,
+  type OwnerScope,
+  type PageQuery,
+  type SourceType,
+  type StagingWorkerOptions,
+} from './import-staging.types';
+
+export const IMPORT_STAGING_OPTIONS = Symbol('import-staging-options');
+export interface StagingOptions extends StagingWorkerOptions {
+  clock: () => number;
+}
+
+export type OfflineProcessor = (input: {
+  job: ImportJob;
+  original: Buffer;
+  signal: AbortSignal;
+}) => AsyncIterable<ImportPage> | Iterable<ImportPage>;
+
+class OfflineProcessorError extends Error {}
+
+class RecordedImportFailure extends AppException {
+  constructor() {
+    super(400, 'IMPORT_PROCESSING_FAILED', 'Offline import processing failed.');
+  }
+}
+
+async function* processorPages(
+  processor: OfflineProcessor,
+  input: Parameters<OfflineProcessor>[0],
+): AsyncIterable<ImportPage> {
+  try {
+    yield* processor(input);
+  } catch (error) {
+    if (error instanceof AppException && error.getStatus() >= 500) throw error;
+    throw new OfflineProcessorError();
+  }
+}
+export interface ReceivedFile {
+  fileId: string;
+  bytes: number;
+  digest: string;
+  receivedAt: number;
+}
+
+interface WorkerReply {
+  id: number;
+  value?: unknown;
+  error?: { status: number; code: string; message: string };
+  disabled?: boolean;
+  nextExpiry?: number | null;
+}
+
+const unavailable = () =>
+  new AppException(503, 'IMPORT_STORAGE_UNAVAILABLE', 'Import storage unavailable.');
+const badFile = () => new AppException(400, 'VALIDATION_FAILED', 'Invalid import document.');
+const expiredFile = () =>
+  new AppException(409, 'IMPORT_DOCUMENT_REQUIRED', 'Upload the original document.');
+
+interface IncomingUpload {
+  fileId: string;
+  path: string;
+  scope: BatchScope;
+  created: boolean;
+  expiresAt: number;
+  stop: AbortController;
+  settled: Promise<unknown>;
+}
+
+/** 只在測試模組初始化工作執行緒，關閉時等候資料庫釋放。 */
+@Injectable()
+export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
+  private worker?: Worker;
+  private nextId = 0;
+  private pending = new Map<
+    number,
+    { resolve: (value: unknown) => void; reject: (error: AppException) => void }
+  >();
+  private failed = false;
+  private closing = false;
+  private ready = false;
+  private timer?: NodeJS.Timeout;
+  private expiry: number | null = null;
+  private processing = false;
+  private active?: { job: ImportJob; stop: AbortController };
+  private readonly incoming = new Map<string, IncomingUpload>();
+
+  constructor(
+    @Inject(IMPORT_STAGING_OPTIONS) private readonly options: StagingOptions,
+    private readonly prisma: PrismaService,
+  ) {}
+
+  async onModuleInit(): Promise<void> {
+    const built = join(__dirname, 'import-staging-worker.mjs');
+    const worker = new Worker(
+      existsSync(built) ? built : join(__dirname, 'import-staging-worker.mts'),
+      {
+        workerData: {
+          root: this.options.root,
+          generation: this.options.generation,
+          capacity: this.options.capacity,
+        } satisfies StagingWorkerOptions,
+        execArgv: [],
+      },
+    );
+    this.worker = worker;
+    worker.on('message', ({ id, error, value, disabled, nextExpiry }: WorkerReply) => {
+      const pending = this.pending.get(id);
+      if (!pending) return;
+      this.pending.delete(id);
+      if (disabled) {
+        this.failed = true;
+        clearTimeout(this.timer);
+        this.active?.stop.abort();
+      } else if (nextExpiry !== undefined) {
+        this.expiry = nextExpiry;
+        this.schedule();
+      }
+      if (error) pending.reject(new AppException(error.status, error.code, error.message));
+      else pending.resolve(value);
+    });
+    const disconnected = () => {
+      this.failed = true;
+      clearTimeout(this.timer);
+      this.active?.stop.abort();
+      for (const pending of this.pending.values()) pending.reject(unavailable());
+      this.pending.clear();
+    };
+    worker.on('error', disconnected);
+    worker.on('exit', disconnected);
+    // 第一個訊息也核對 SQLite 初始化結果，未就緒就停止測試入口。
+    await this.send({ operation: 'initialize' });
+    for (const scope of await this.send<DocumentScope[]>({ operation: 'queued' })) {
+      await this.checkQueuedAccess(scope);
+    }
+    this.ready = true;
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    this.closing = true;
+    clearTimeout(this.timer);
+    this.active?.stop.abort();
+    for (const upload of this.incoming.values()) upload.stop.abort();
+    await Promise.allSettled([...this.incoming.values()].map(({ settled }) => settled));
+    if (!this.worker) return;
+    try {
+      if (!this.failed) await this.send(null);
+    } finally {
+      await this.worker.terminate();
+    }
+  }
+
+  private schedule(): void {
+    clearTimeout(this.timer);
+    if (this.failed || this.closing) return;
+    const deadline = Math.min(
+      this.expiry ?? Infinity,
+      ...[...this.incoming.values()].map(({ expiresAt }) => expiresAt),
+    );
+    const untilExpiry = deadline - this.options.clock();
+    if (!this.active && !Number.isFinite(untilExpiry)) return;
+    const delay = Math.max(1, Math.min(untilExpiry, this.active ? 1000 : 2_147_483_647));
+    this.timer = setTimeout(() => {
+      void this.sweep().catch(() => {
+        // 清除失敗時關閉入口，等重新初始化再檢查磁碟。
+        this.failed = true;
+        this.active?.stop.abort();
+      });
+    }, delay);
+    this.timer.unref();
+  }
+
+  /** 讓離線測試用可控制時鐘觸發與清除排程相同的流程。 */
+  async sweep(): Promise<void> {
+    for (const [fileId, upload] of this.incoming) {
+      if (upload.expiresAt <= this.options.clock()) {
+        upload.stop.abort();
+        await this.discard(fileId);
+      }
+    }
+    const active = this.active;
+    if (active && !active.stop.signal.aborted) {
+      try {
+        await this.authorized(active.job, { operation: 'verify', job: active.job });
+      } catch {
+        active.stop.abort();
+      }
+    }
+    await this.send({ operation: 'sweep' });
+  }
+
+  private send<T>(operation: Operation | null): Promise<T> {
+    const worker = this.worker;
+    if (!worker || this.failed || (this.closing && operation)) return Promise.reject(unavailable());
+    const id = ++this.nextId;
+    return new Promise<unknown>((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      try {
+        worker.postMessage({
+          id,
+          request: operation && { ...operation, now: this.options.clock() },
+        });
+      } catch {
+        this.pending.delete(id);
+        reject(unavailable());
+      }
+    }) as Promise<T>;
+  }
+
+  private async access(scope: OwnerScope): Promise<void> {
+    await requireLedgerAccess(this.prisma, scope.uploaderId, scope.ledgerId, 'EDITOR', false);
+  }
+
+  private async authorized<T>(scope: OwnerScope, operation: Operation): Promise<T> {
+    if (!this.ready || this.failed || this.closing) throw unavailable();
+    if ('job' in operation) await this.checkJobAccess(operation.job);
+    else await this.access(scope);
+    return this.send(operation);
+  }
+
+  private async checkJobAccess(job: ImportJob): Promise<void> {
+    try {
+      await this.access(job);
+    } catch (error) {
+      if (
+        error instanceof AppException &&
+        ['FORBIDDEN', 'NOT_FOUND', 'LEDGER_ARCHIVED'].includes(error.errorCode)
+      ) {
+        try {
+          await this.send({ operation: 'invalidate', job });
+        } catch {
+          // 無法確認舊工作已失效時，關閉此暫存服務。
+          this.failed = true;
+          throw unavailable();
+        }
+      }
+      throw error;
+    }
+  }
+
+  private async checkQueuedAccess(scope: DocumentScope): Promise<boolean> {
+    try {
+      await this.access(scope);
+      return true;
+    } catch (error) {
+      if (
+        !(error instanceof AppException) ||
+        !['FORBIDDEN', 'NOT_FOUND', 'LEDGER_ARCHIVED'].includes(error.errorCode)
+      )
+        throw error;
+      await this.send({ operation: 'skip', scope });
+      return false;
+    }
+  }
+
+  async mutate(mutation: Exclude<Mutation, { action: 'upload' }>, key: string): Promise<unknown> {
+    const digest = createHash('sha256').update(JSON.stringify(mutation)).digest('hex');
+    const result = await this.authorized(mutation.scope, {
+      operation: 'mutate',
+      mutation,
+      key,
+      digest,
+    });
+    const active = this.active;
+    if (
+      active &&
+      mutation.action !== 'create' &&
+      mutation.scope.batchId === active.job.batchId &&
+      (mutation.action === 'removeBatch' ||
+        (mutation.action === 'cancel' && mutation.scope.documentId === active.job.documentId))
+    )
+      active.stop.abort();
+    return result;
+  }
+
+  batch(scope: BatchScope): Promise<unknown> {
+    return this.authorized(scope, { operation: 'batch', scope });
+  }
+
+  batches(scope: OwnerScope, query: PageQuery): Promise<unknown> {
+    return this.authorized(scope, { operation: 'batches', scope, query });
+  }
+
+  collection(scope: BatchScope, collection: Collection, query: PageQuery): Promise<unknown> {
+    return this.authorized(scope, { operation: 'collection', scope, collection, query });
+  }
+
+  claim(scope: DocumentScope): Promise<ImportJob> {
+    if (this.active)
+      return Promise.reject(
+        new AppException(409, 'IMPORT_VERSION_CONFLICT', 'An import is already processing.'),
+      );
+    return this.authorized(scope, { operation: 'claim', scope });
+  }
+
+  /** 按佇列順序逐件處理，每次領件都重新驗權。 */
+  async drain(processor: OfflineProcessor): Promise<number> {
+    let handled = 0;
+    for (;;) {
+      try {
+        if (!(await this.processNext(processor))) return handled;
+      } catch (error) {
+        // 只有已提交 FAILED 的文件算完成一輪，讓下一份可以領件。
+        if (!(error instanceof RecordedImportFailure)) throw error;
+      }
+      handled += 1;
+    }
+  }
+
+  /** 替身逐頁回傳結果。回傳值表示此次是否處理了佇列項目。 */
+  async processNext(processor: OfflineProcessor): Promise<boolean> {
+    if (!this.ready || this.failed || this.closing) throw unavailable();
+    if (this.processing) return false;
+    this.processing = true;
+    try {
+      const scope = await this.send<DocumentScope | null>({ operation: 'next' });
+      if (!scope) return false;
+      if (!(await this.checkQueuedAccess(scope))) return true;
+      let job: ImportJob;
+      try {
+        job = await this.send<ImportJob>({ operation: 'claim', scope });
+      } catch (error) {
+        if (!(error instanceof AppException)) throw error;
+        if (error.errorCode === 'IMPORT_DOCUMENT_REQUIRED' || error.errorCode === 'NOT_FOUND')
+          return true;
+        if (error.errorCode === 'IMPORT_VERSION_CONFLICT') return false;
+        throw error;
+      }
+      const stop = new AbortController();
+      this.active = { job, stop };
+      this.schedule();
+      let pageNumber = job.pagesDone;
+      try {
+        const original = await this.readOriginal(job);
+        for await (const page of processorPages(processor, {
+          job,
+          original,
+          signal: stop.signal,
+        })) {
+          if (stop.signal.aborted || this.closing) break;
+          await this.publishPage(job, page);
+          pageNumber = page.page;
+          if (pageNumber === job.pageCount) break;
+        }
+        if (!stop.signal.aborted && pageNumber < job.pageCount) await this.pause(job);
+      } catch (error) {
+        if (
+          error instanceof AppException &&
+          [
+            'FORBIDDEN',
+            'NOT_FOUND',
+            'LEDGER_ARCHIVED',
+            'IMPORT_VERSION_CONFLICT',
+            'IMPORT_DOCUMENT_REQUIRED',
+          ].includes(error.errorCode)
+        )
+          return true;
+        const documentFailure =
+          error instanceof OfflineProcessorError ||
+          (error instanceof AppException &&
+            ['VALIDATION_FAILED', 'IMPORT_CAPACITY'].includes(error.errorCode));
+        if (!documentFailure) throw error;
+        if (!stop.signal.aborted && !this.closing && pageNumber < job.pageCount) {
+          stop.abort();
+          await this.fail(job, 'IMPORT_PROCESSING_FAILED');
+          throw new RecordedImportFailure();
+        }
+      } finally {
+        this.active = undefined;
+        this.schedule();
+      }
+      return true;
+    } finally {
+      this.processing = false;
+    }
+  }
+
+  pause(job: ImportJob): Promise<void> {
+    return this.authorized(job, { operation: 'pause', job });
+  }
+
+  fail(
+    job: ImportJob,
+    failureCode: 'IMPORT_DECODE_FAILED' | 'IMPORT_PROCESSING_FAILED',
+  ): Promise<void> {
+    return this.authorized(job, { operation: 'fail', job, failureCode });
+  }
+
+  async readOriginal(job: ImportJob): Promise<Buffer> {
+    const bytes = await this.authorized<Uint8Array>(job, { operation: 'read', job });
+    await this.authorized(job, { operation: 'verify', job });
+    return Buffer.from(bytes);
+  }
+
+  publishPage(job: ImportJob, page: ImportPage): Promise<void> {
+    return this.authorized(job, { operation: 'publish', job, page });
+  }
+
+  /** 離線替身可保存人工修正。正式編輯入口留後續階段。 */
+  correctDraft(job: ImportJob, draftId: string, correction: DraftValues): Promise<void> {
+    return this.authorized(job, { operation: 'correct', job, draftId, correction });
+  }
+
+  private workPath(fileId: string): string {
+    if (!/^[0-9a-f-]{36}$/.test(fileId)) throw unavailable();
+    return join(this.options.root, 'work', fileId);
+  }
+
+  async receive(scope: BatchScope, stream: Readable): Promise<ReceivedFile> {
+    const fileId = randomUUID();
+    const path = this.workPath(fileId);
+    let receivedAt: number;
+    try {
+      receivedAt = await this.authorized(scope, { operation: 'reserveUpload', scope, fileId });
+    } catch (error) {
+      stream.resume();
+      throw error;
+    }
+    let bytes = 0;
+    const hash = createHash('sha256');
+    const measure = new Transform({
+      transform(chunk: Buffer, _encoding, callback) {
+        bytes += chunk.length;
+        if (bytes > MAX_IMPORT_BYTES) {
+          callback(new AppException(413, 'IMPORT_CAPACITY', 'Import limit exceeded.'));
+          return;
+        }
+        hash.update(chunk);
+        callback(null, chunk);
+      },
+    });
+    const stop = new AbortController();
+    const destination = createWriteStream(path, { flags: 'wx', mode: 0o600 });
+    const incoming: IncomingUpload = {
+      fileId,
+      path,
+      scope: { ...scope },
+      created: false,
+      stop,
+      settled: pipeline(stream, measure, destination, { signal: stop.signal }),
+      expiresAt: receivedAt + DAY,
+    };
+    // 只有成功建立的工作檔可清除。若遇到同名檔，仍須釋放容量預留。
+    destination.once('open', () => {
+      incoming.created = true;
+    });
+    this.incoming.set(fileId, incoming);
+    this.schedule();
+    try {
+      await incoming.settled;
+      return { fileId, bytes, digest: hash.digest('hex'), receivedAt };
+    } catch (error) {
+      await this.discard(fileId);
+      if (stop.signal.aborted) throw expiredFile();
+      if (error instanceof AppException) throw error;
+      throw unavailable();
+    }
+  }
+
+  async discard(fileId: string): Promise<void> {
+    const incoming = this.incoming.get(fileId);
+    if (!incoming) return;
+    await incoming.settled.catch(() => undefined);
+    try {
+      if (incoming.created) await rm(incoming.path, { force: true });
+    } catch {
+      this.failed = true;
+      throw unavailable();
+    }
+    await this.send({ operation: 'releaseUpload', fileId: incoming.fileId });
+    this.incoming.delete(incoming.fileId);
+    this.schedule();
+  }
+
+  private async validate(
+    file: ReceivedFile,
+    sourceType: SourceType,
+    incoming: IncomingUpload,
+  ): Promise<string[]> {
+    const {
+      path,
+      stop: { signal },
+    } = incoming;
+    let bytes: Buffer;
+    try {
+      const info = await lstat(path);
+      if (!info.isFile() || info.nlink !== 1 || info.size !== file.bytes) throw unavailable();
+      bytes = await readFile(path, { signal });
+    } catch {
+      if (signal.aborted) throw expiredFile();
+      throw unavailable();
+    }
+    if (
+      bytes.length === 0 ||
+      bytes.length !== file.bytes ||
+      createHash('sha256').update(bytes).digest('hex') !== file.digest
+    )
+      throw badFile();
+    if (sourceType === 'PDF' || sourceType === 'IMAGE') {
+      const pdf = bytes.subarray(0, 5).toString('ascii') === '%PDF-';
+      if (pdf !== (sourceType === 'PDF')) throw badFile();
+      const decoded = await decodeImportFile(
+        bytes,
+        undefined,
+        join(this.options.root, 'work'),
+        true,
+        signal,
+      );
+      if (signal.aborted) throw expiredFile();
+      if (!decoded?.pageDigests) throw badFile();
+      return [...decoded.pageDigests];
+    }
+    try {
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      if (sourceType === 'JSON') {
+        const value: unknown = JSON.parse(text);
+        if (value === null || typeof value !== 'object') throw badFile();
+      } else if (text.includes('\0') || !/^[^\r\n]+,[^\r\n]+\r?\n/.test(text)) {
+        throw badFile();
+      }
+    } catch {
+      throw badFile();
+    }
+    return [file.digest];
+  }
+
+  async upload(
+    scope: BatchScope,
+    version: number,
+    sourceType: SourceType,
+    file: ReceivedFile,
+    key: string,
+    document?: { id: string; version: number },
+  ): Promise<unknown> {
+    await this.access(scope);
+    if (file.bytes > MAX_IMPORT_BYTES) {
+      throw new AppException(413, 'IMPORT_CAPACITY', 'Import limit exceeded.');
+    }
+    const digest = createHash('sha256')
+      .update(
+        JSON.stringify({
+          action: 'upload',
+          scope,
+          version,
+          sourceType,
+          document,
+          content: file.digest,
+        }),
+      )
+      .digest('hex');
+    const prior = await this.authorized<{ value: unknown } | null>(scope, {
+      operation: 'checkUpload',
+      scope,
+      version,
+      document,
+      key,
+      digest,
+    });
+    if (prior) return prior.value;
+    // 上傳物件只提供查詢識別碼。讀檔前核對接收時登記的範圍。
+    const incoming = this.incoming.get(file.fileId);
+    if (
+      !incoming ||
+      incoming.scope.ledgerId !== scope.ledgerId ||
+      incoming.scope.uploaderId !== scope.uploaderId ||
+      incoming.scope.batchId !== scope.batchId
+    )
+      throw expiredFile();
+    if (sourceType === 'PDF' || sourceType === 'IMAGE') {
+      await this.authorized(scope, { operation: 'reserveDecode', scope, fileId: incoming.fileId });
+    }
+    if (incoming.expiresAt <= this.options.clock() || incoming.stop.signal.aborted)
+      throw expiredFile();
+    const validation = this.validate(file, sourceType, incoming);
+    incoming.settled = validation;
+    const pageDigests = await validation;
+    const mutation: Mutation = {
+      action: 'upload',
+      scope,
+      version,
+      document,
+      upload: {
+        fileId: incoming.fileId,
+        bytes: file.bytes,
+        receivedAt: file.receivedAt,
+        sourceType,
+        pageCount: pageDigests.length,
+        contentDigest: file.digest,
+        pageDigests,
+      },
+    };
+    const result = await this.authorized(scope, { operation: 'mutate', mutation, key, digest });
+    if (
+      document &&
+      this.active?.job.batchId === scope.batchId &&
+      this.active.job.documentId === document.id
+    )
+      this.active.stop.abort();
+    return result;
+  }
+}

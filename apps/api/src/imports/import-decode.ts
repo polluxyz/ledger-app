@@ -22,13 +22,21 @@ export interface DecodedImportPage {
 export interface DecodedImportFile {
   readonly pages: readonly DecodedImportPage[];
   readonly peakRssKiB: number;
+  readonly pageDigests?: readonly string[];
 }
 
-function runWorker(input: Buffer, directory: string, timeout: number): Promise<string> {
+function runWorker(
+  input: Buffer,
+  directory: string,
+  timeout: number,
+  pageProof: boolean,
+  signal?: AbortSignal,
+): Promise<string> {
   const builtEntry = join(__dirname, 'import-decode-worker.mjs');
   const entry = existsSync(builtEntry) ? builtEntry : join(__dirname, 'import-decode-worker.mts');
   const store = resolve(__dirname, '../../../../node_modules/.pnpm');
   return new Promise((resolveOutput, reject) => {
+    signal?.throwIfAborted();
     const child = execFile(
       process.execPath,
       [
@@ -43,6 +51,7 @@ function runWorker(input: Buffer, directory: string, timeout: number): Promise<s
         '--max-old-space-size=128',
         '--disallow-code-generation-from-strings',
         entry,
+        ...(pageProof ? ['--page-proof'] : []),
       ],
       {
         cwd: directory,
@@ -51,13 +60,16 @@ function runWorker(input: Buffer, directory: string, timeout: number): Promise<s
         windowsHide: true,
         timeout,
         killSignal: 'SIGKILL',
-        maxBuffer: 4096,
+        maxBuffer: 8192,
       },
       (error, stdout) => {
+        signal?.removeEventListener('abort', abort);
         if (error) reject(new Error('解碼失敗'));
         else resolveOutput(stdout);
       },
     );
+    const abort = () => child.kill('SIGKILL');
+    signal?.addEventListener('abort', abort, { once: true });
     // 子程序拒絕輸入時可能提前關閉管線。由結束狀態判定成敗。
     child.stdin?.on('error', () => undefined);
     child.stdin?.end(input);
@@ -123,16 +135,20 @@ async function readPages(directory: string, count: number): Promise<DecodedImpor
 export async function decodeImportFile(
   input: unknown,
   timeout = 30_000,
+  workRoot = tmpdir(),
+  pageProof = false,
+  signal?: AbortSignal,
 ): Promise<DecodedImportFile | undefined> {
   if (!Buffer.isBuffer(input) || input.length === 0 || input.length > MAX_INPUT) return;
   const bytes = Buffer.from(input);
-  const directory = await mkdtemp(join(tmpdir(), 'ledger-import-'));
+  const directory = await mkdtemp(join(workRoot, 'ledger-import-'));
   try {
-    const result = JSON.parse(await runWorker(bytes, directory, timeout)) as {
+    const result = JSON.parse(await runWorker(bytes, directory, timeout, pageProof, signal)) as {
       pageCount?: unknown;
       peakRssKiB?: unknown;
+      pageDigests?: unknown;
     };
-    const { pageCount, peakRssKiB } = result;
+    const { pageCount, peakRssKiB, pageDigests } = result;
     if (
       typeof pageCount !== 'number' ||
       !Number.isSafeInteger(pageCount) ||
@@ -143,7 +159,20 @@ export async function decodeImportFile(
       peakRssKiB < 0
     )
       return;
-    return { pages: await readPages(directory, pageCount), peakRssKiB };
+    if (
+      pageProof &&
+      (!Array.isArray(pageDigests) ||
+        pageDigests.length !== pageCount ||
+        pageDigests.some(
+          (digest: unknown) => typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest),
+        ))
+    )
+      return;
+    return {
+      pages: await readPages(directory, pageCount),
+      peakRssKiB,
+      ...(pageProof ? { pageDigests: pageDigests as string[] } : {}),
+    };
   } catch {
     return undefined;
   } finally {
