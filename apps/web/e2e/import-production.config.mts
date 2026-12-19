@@ -3,7 +3,7 @@ import { defineConfig } from '@playwright/test';
 
 export default defineConfig({
   testDir: '.',
-  testMatch: ['import-production.spec.mts', 'import-production-sources.spec.mts'],
+  testMatch: ['import-production.isolated.mts', 'import-production-sources.isolated.mts'],
   outputDir: '../test-results/import-production',
   workers: 1,
   retries: 0,
