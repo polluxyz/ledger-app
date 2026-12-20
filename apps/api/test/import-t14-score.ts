@@ -50,7 +50,7 @@ export type ScoreInput = Partial<Record<SampleId, readonly ScoredPage[]>>;
 
 type Money = Pick<ScoredRow, 'amount' | 'direction' | 'currency'>;
 
-function money(signedCents: bigint, currency: string | undefined): Money {
+export function money(signedCents: bigint, currency: string | undefined): Money {
   if (signedCents < 0n) return { amount: -signedCents, direction: 'OUT', currency };
   return { amount: signedCents, direction: signedCents === 0n ? 'ZERO' : 'IN', currency };
 }
@@ -174,11 +174,15 @@ function localTable(file: string, format: 'CSV' | 'JSON'): ScoredPage[] {
   return [{ page: page.page, rows }];
 }
 
-function sourceMoney(text: string | undefined, currency: string | undefined): Money {
-  if (!text) return {};
+export function parseSourceCents(text: string | undefined): bigint | undefined {
+  if (!text) return;
   const parts = /^(-?\d+)(?:\.(\d{1,2}))?$/.exec(text.replaceAll(',', ''));
-  if (!parts) return {};
-  return money(BigInt(parts[1]! + (parts[2] ?? '').padEnd(2, '0')), currency);
+  if (parts) return BigInt(parts[1]! + (parts[2] ?? '').padEnd(2, '0'));
+}
+
+function sourceMoney(text: string | undefined, currency: string | undefined): Money {
+  const cents = parseSourceCents(text);
+  return cents === undefined ? {} : money(cents, currency);
 }
 
 // 文件與圖片只模擬辨識後的列。資料來自產生檔案前的原始列。
@@ -310,16 +314,24 @@ const comparisons = {
 };
 const fields = Object.keys(comparisons) as (keyof typeof comparisons)[];
 
-function sameBoundaryRow(expected: ScoredRow | undefined, actual: ScoredRow | undefined): boolean {
+function sameBoundaryRow(
+  expected: ScoredRow | undefined,
+  actual: ScoredRow | undefined,
+  comparedFields: readonly (keyof typeof comparisons)[],
+): boolean {
   return (
     expected !== undefined &&
     actual !== undefined &&
     expected.row === actual.row &&
-    Object.values(comparisons).every((matches) => matches(expected, actual))
+    comparedFields.every((field) => comparisons[field](expected, actual))
   );
 }
 
-function gradePages(expected: readonly ScoredPage[], actual: readonly ScoredPage[]): Counts {
+function gradePages(
+  expected: readonly ScoredPage[],
+  actual: readonly ScoredPage[],
+  comparedFields = fields,
+): Counts {
   const stats = emptyCounts();
   const expectedRows = new Map<string, ScoredRow>();
   const actualRows = new Map<string, ScoredRow>();
@@ -340,7 +352,7 @@ function gradePages(expected: readonly ScoredPage[], actual: readonly ScoredPage
   for (const [key, answer] of expectedRows) {
     const row = actualRows.get(key);
     tally(stats, 'MISSING', row !== undefined);
-    for (const field of fields) {
+    for (const field of comparedFields) {
       const matches = row !== undefined && comparisons[field](answer, row);
       const continuation = row?.continuesAt;
       tally(
@@ -364,7 +376,8 @@ function gradePages(expected: readonly ScoredPage[], actual: readonly ScoredPage
     const rightPage = answer?.page === result?.page;
     tally(stats, 'PAGE_ORDER', rightPage);
     if (!answer) continue;
-    const rightEnd = rightPage && sameBoundaryRow(answer.rows.at(-1), result?.rows.at(-1));
+    const rightEnd =
+      rightPage && sameBoundaryRow(answer.rows.at(-1), result?.rows.at(-1), comparedFields);
     tally(stats, 'PAGE_END', rightEnd);
     const next = expected[index + 1];
     const nextResult = actual[index + 1];
@@ -374,7 +387,7 @@ function gradePages(expected: readonly ScoredPage[], actual: readonly ScoredPage
         'PAGE_JOIN',
         rightEnd &&
           next.page === nextResult?.page &&
-          sameBoundaryRow(next.rows[0], nextResult.rows[0]),
+          sameBoundaryRow(next.rows[0], nextResult.rows[0], comparedFields),
       );
   }
   return stats;
@@ -384,6 +397,37 @@ export function scoreImports(input: ScoreInput): Record<SampleId, Counts> {
   return Object.fromEntries(
     sampleIds.map((sample) => [sample, gradePages(expectedPages(sample), input[sample] ?? [])]),
   ) as Record<SampleId, Counts>;
+}
+
+const documentChecks = checks.filter((check) => check !== 'MERCHANT' && check !== 'CONTINUATION');
+type DocumentCheck = (typeof documentChecks)[number] | 'POSITION' | 'DUPLICATE';
+
+/** 文件草稿沒有商家欄。沿用逐列計分，另查是否有多筆草稿共用同一來源位置。 */
+export function scoreDocumentPages(
+  sample: 'BANK_PDF' | 'CARD_PDF',
+  pages: readonly ScoredPage[],
+): Record<DocumentCheck, Count> {
+  const stats = gradePages(
+    expectedPages(sample),
+    pages,
+    fields.filter((field) => field !== 'MERCHANT'),
+  );
+  const occupied = new Set<string>();
+  const duplicate = { total: 0, correct: 0, incorrect: 0 };
+  for (const { page, rows } of pages) {
+    for (const { row, continuesAt } of rows) {
+      const positions = [`${page}:${row}`];
+      if (continuesAt) positions.push(`${continuesAt.page}:${continuesAt.row}`);
+      duplicate.total++;
+      duplicate[positions.some((key) => occupied.has(key)) ? 'incorrect' : 'correct']++;
+      positions.forEach((key) => occupied.add(key));
+    }
+  }
+  return Object.fromEntries([
+    ...documentChecks.map((check) => [check, stats[check]]),
+    ['POSITION', stats.CONTINUATION],
+    ['DUPLICATE', duplicate],
+  ]) as Record<DocumentCheck, Count>;
 }
 
 // 每個案例只動一筆。漏列取卡單第一頁末列，誤增取銀行表頭的位置。
