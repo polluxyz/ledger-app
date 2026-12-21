@@ -1,7 +1,7 @@
 # AGENTS.md
 
 <!-- workflow:begin intro -->
-All agents read AGENTS.md as the sole rules file. Project rules override general practices. The workflow repository owns marked text and overwrites it on update; never edit it in the project. Within sections, project text outside markers overrides workflow text. Never create `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, or `AGENTS.override.md`. Read [decision records](docs/decisions.md) before changing a technical choice.
+All agents read AGENTS.md as the sole rules file. Project rules override general practices. The workflow repository owns marked text and overwrites it on update; never edit it in the project. Within sections, project text outside markers overrides workflow text. To avoid loading rules twice, never create `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, or `AGENTS.override.md` inside this project. Read [decision records](docs/decisions.md) before changing a technical choice.
 <!-- workflow:end intro -->
 
 Reply to the developer in Traditional Chinese. Read the applicable app guide and spec for each task.
@@ -91,7 +91,7 @@ At stage end, report work done, actual verification numbers, deviations and open
 
 ### Sessions
 
-After a complete work unit merges, start a fresh session subject to `docs/multi-agent.md` handoff conditions. Above about 120,000 context tokens, log decisions, approvals and ongoing operations in the plan or handoff. Bundled Claude settings compact at 150,000 tokens. After compaction use live branch, PR and worker values from the hook. Log each completed long-operation step (e.g., deployments, walkthroughs) in the plan or runbook.
+After a complete work unit merges, start a fresh session subject to `docs/multi-agent.md` handoff conditions. Above about 120,000 context tokens, update the plan or handoff with decisions, approvals and ongoing operations. The bundled Claude template sets `autoCompactWindow` to 150,000; the project's settings give the actual value. After compaction use live branch, PR and worker values from the hook. Log each completed long-operation step (e.g., deployments, walkthroughs) in the plan or runbook.
 <!-- workflow:end 5 -->
 
 - Plans also record alternatives and rationale. Submit the plan and task list for review together.
