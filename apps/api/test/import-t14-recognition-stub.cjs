@@ -129,11 +129,15 @@ async function main() {
   return 0;
 }
 
-void main().then(
-  (code) => {
-    process.exitCode = code;
-  },
-  () => {
-    process.exitCode = 2;
-  },
-);
+if (require.main === module) {
+  void main().then(
+    (code) => {
+      process.exitCode = code;
+    },
+    () => {
+      process.exitCode = 2;
+    },
+  );
+}
+
+module.exports = { recognize };

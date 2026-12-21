@@ -1,19 +1,24 @@
 /** 走實際合送服務，以本機替身驗證停送、計分與清理。 */
-import { access, readdir } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { access, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, win32 } from 'node:path';
+import { ImportPreview } from '../src/imports/import-preview';
 import { ImportStagingService } from '../src/imports/import-staging.service';
 import {
   createStandInTransport,
+  parseRecognitionReply,
   printRecognitionTrial,
   RecognitionCallLimit,
   recognitionArguments,
+  recognitionModel,
   runRecognitionCli,
   runRecognitionTrial,
   serializeRecognitionRequest,
   type RecognitionLaunch,
   type RecognitionTransport,
+  type TrialOptions,
   type TrialReport,
 } from './import-t14-recognition';
 
@@ -24,6 +29,43 @@ const clock = () => Date.UTC(2026, 11, 21);
 const pageGroups = [[1, 2], [1, 2], [1], [2, 3], [4, 5, 6, 7]];
 const sampleOrder = ['BANK_PDF', 'BANK_SCAN_PDF', 'CARD_PDF', 'CARD_PDF', 'CARD_PDF'];
 const standIn = createStandInTransport();
+
+const init = { type: 'system', subtype: 'init', model: recognitionModel };
+const toolUse = { type: 'tool_use', name: 'StructuredOutput' };
+const usage = { input_tokens: 100, output_tokens: 25 };
+const success = {
+  type: 'result',
+  subtype: 'success',
+  is_error: false,
+  structured_output: {},
+  usage,
+};
+
+function stream(...events: object[]): string {
+  return events.map((event) => JSON.stringify(event) + '\n').join('');
+}
+
+/** 在測試專用目錄執行真實分支，傳輸及憑證檢查都使用替身。 */
+async function withRealTrial(
+  run: (real: NonNullable<TrialOptions['real']>) => Promise<void>,
+): Promise<void> {
+  const directory = await mkdtemp(join(tmpdir(), 'ledger-t14j-spec-'));
+  const real: NonNullable<TrialOptions['real']> = {
+    root: join(directory, 'staging'),
+    confirm: () => Promise.resolve(true),
+    credential: () => Promise.resolve('OK'),
+    beforeLaunch: () => Promise.resolve(),
+    transport: async (launch) => ({
+      output: stream(init) + (await standIn(launch)),
+      resources: { elapsedMs: 15, cpuMs: 4, peakKiB: 20_000, swapKiB: 0 },
+    }),
+  };
+  try {
+    await run(real);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
 
 function amendResult(output: string, changes: Record<string, unknown>): string {
   const result = JSON.parse(output) as Record<string, unknown>;
@@ -548,4 +590,193 @@ describe('T14i 結算中止', () => {
       }
     },
   );
+});
+
+/** 解析已觀察到的 Claude Code 事件，拒絕可能代表重試或替代路徑的回覆。 */
+describe('T14j 真實回覆事件', () => {
+  it('只接受成功結構化回覆，工具提交可計為第 2 輪', () => {
+    const assistant = { type: 'assistant', message: { content: [toolUse] } };
+    expect(
+      parseRecognitionReply(stream(init, assistant, { ...success, num_turns: 2 }), true),
+    ).toEqual({
+      structured: {},
+      telemetry: {
+        effort: null,
+        peakKiB: null,
+        usage,
+        modelUsage: 'unknown',
+        extraUsage: 'unknown',
+      },
+    });
+    expect(
+      parseRecognitionReply(stream({ ...init, effortLevel: 'medium' }, success), true).telemetry
+        .effort,
+    ).toBe('medium');
+    expect(
+      parseRecognitionReply(
+        stream(init, { ...success, modelUsage: { [recognitionModel]: { inputTokens: 1 } } }),
+        true,
+      ).telemetry.modelUsage,
+    ).toBe('confirmed');
+    const allowed = { type: 'rate_limit_event', rate_limit_info: { isUsingOverage: false } };
+    expect(parseRecognitionReply(stream(init, allowed, success), true).telemetry.extraUsage).toBe(
+      'inactive',
+    );
+  });
+
+  it.each([
+    [[{ ...init, model: 'other' }, success], 'MODEL_MISMATCH'],
+    [[init, { ...success, modelUsage: { 'claude-other': {} } }], 'MODEL_MISMATCH'],
+    [[init, { ...success, usage: undefined }], 'USAGE_UNKNOWN'],
+    [[init, { ...success, usage: { input_tokens: -1, output_tokens: 25 } }], 'INVALID_OUTPUT'],
+    [
+      [
+        init,
+        {
+          type: 'rate_limit_event',
+          rate_limit_info: { isUsingOverage: false, overageInUse: true },
+        },
+        success,
+      ],
+      'EXTRA_USAGE',
+    ],
+    [
+      [init, { type: 'rate_limit_event', rate_limit_info: { isUsingOverage: true } }, success],
+      'EXTRA_USAGE',
+    ],
+    [
+      [init, { ...success, modelUsage: { [recognitionModel]: {}, 'claude-other': {} } }],
+      'MODEL_MISMATCH',
+    ],
+    [[{ ...init, effort: 'high' }, success], 'EFFORT_MISMATCH'],
+    [[init, { ...success, effort: 'high' }], 'EFFORT_MISMATCH'],
+    [[init, { type: 'system', subtype: 'api_retry' }, success], 'API_RETRY'],
+    [[init, { type: 'error', message: 'PRIVATE_STREAM_ERROR' }, success], 'PROCESS_FAILED'],
+    [[init, { type: 'assistant', error: 'api_error' }, success], 'PROCESS_FAILED'],
+    [[init, { ...success, is_error: true }], 'INVALID_OUTPUT'],
+    [[init, success, success], 'INVALID_OUTPUT'],
+    [[init, { ...success, num_turns: 2 }], 'TURN_COUNT'],
+    [
+      [init, { type: 'assistant', message: { content: [{ ...toolUse, name: 'Read' }] } }, success],
+      'UNEXPECTED_TOOL',
+    ],
+    [
+      [init, { type: 'assistant', message: { content: [toolUse, toolUse] } }, success],
+      'UNEXPECTED_TOOL',
+    ],
+  ] as const)('辨識違規事件 %j 並停止', (events, status) => {
+    expect(() => parseRecognitionReply(stream(...events), true)).toThrow(status);
+  });
+});
+
+/** 用真正的合送服務核對人工核可、快照及主機回報。 */
+describe('T14j 人工核可與放行', () => {
+  it('確認 37 頁後依 5 批放行。留下每批資源與評分統計', async () => {
+    await withRealTrial(async (real) => {
+      const sequence: string[] = [];
+      const transport = jest.fn(real.transport);
+      const report = await runRecognitionTrial({
+        real: {
+          ...real,
+          credential: (call) => {
+            sequence.push('check-' + call);
+            return Promise.resolve('OK');
+          },
+          confirm: (documents, calls) => {
+            sequence.push('confirm');
+            expect(documents.map(({ pages }) => pages.length)).toEqual([2, 2, 33]);
+            expect(
+              documents.flatMap(({ pages }) => pages).filter(({ outgoing }) => outgoing),
+            ).toHaveLength(11);
+            expect(calls.map(({ request }) => request.pages.map(({ page }) => page))).toEqual(
+              pageGroups,
+            );
+            for (const { pages } of documents) {
+              for (const { pngBase64, digest } of pages)
+                expect(
+                  createHash('sha256').update(Buffer.from(pngBase64, 'base64')).digest('hex'),
+                ).toBe(digest);
+            }
+            return Promise.resolve(true);
+          },
+          beforeLaunch: (_, call) => {
+            sequence.push('guard-' + call);
+            return Promise.resolve();
+          },
+          transport: async (launch, call) => {
+            sequence.push('launch-' + call);
+            return transport(launch, call);
+          },
+        },
+      });
+      expect(report.status).toBe('OK');
+      expect(sequence).toEqual([
+        'check-0',
+        'confirm',
+        ...[1, 2, 3, 4, 5].flatMap((call) => ['check-' + call, 'guard-' + call, 'launch-' + call]),
+      ]);
+      expect(report.calls.map(({ resources }) => resources)).toEqual(
+        Array(5).fill({ elapsedMs: 15, cpuMs: 4, peakKiB: 20_000, swapKiB: 0 }),
+      );
+      expect(report.calls.at(-1)?.score?.fields.merchant.correct).toBe(280);
+      assertClean(report);
+    });
+  });
+
+  it.each([
+    [false, 'OK', 'CANCELLED', 1],
+    [true, 'WINDOW', 'CREDENTIAL_WINDOW', 2],
+  ] as const)(
+    '核可為 %s 或憑證窗為 %s 時保持 0 次放行',
+    async (consent, status, expected, checks) => {
+      await withRealTrial(async (real) => {
+        const beforeLaunch = jest.fn(real.beforeLaunch);
+        const transport = jest.fn(real.transport);
+        const credential = jest.fn((call: number) =>
+          Promise.resolve(call === 0 ? ('OK' as const) : status),
+        );
+        const report = await runRecognitionTrial({
+          real: {
+            ...real,
+            credential,
+            confirm: () => Promise.resolve(consent),
+            beforeLaunch,
+            transport,
+          },
+        });
+        expect(report.status).toBe(expected);
+        expect(credential).toHaveBeenCalledTimes(checks);
+        expect(beforeLaunch).not.toHaveBeenCalled();
+        expect(transport).not.toHaveBeenCalled();
+        assertClean(report);
+      });
+    },
+  );
+
+  it('合送交付的圖片若與人工核可的位元組不同，連憑證與輪次額度都不動用', async () => {
+    await withRealTrial(async (real) => {
+      const simulate = jest.spyOn(ImportPreview.prototype, 'simulateSend');
+      const deliver = simulate.getMockImplementation()!;
+      simulate.mockImplementation(function (this: ImportPreview, scope, candidate, accept) {
+        return deliver.call(this, scope, candidate, ([first, ...rest]) =>
+          accept([Buffer.concat([first!, Buffer.from([1])]), ...rest]),
+        );
+      });
+      const beforeLaunch = jest.fn(real.beforeLaunch);
+      const transport = jest.fn(real.transport);
+      const credential = jest.fn(real.credential);
+      try {
+        const report = await runRecognitionTrial({
+          real: { ...real, credential, beforeLaunch, transport },
+        });
+        expect(report.status).toBe('PLAN_MISMATCH');
+        expect(credential.mock.calls).toEqual([[0]]);
+        expect(beforeLaunch).not.toHaveBeenCalled();
+        expect(transport).not.toHaveBeenCalled();
+        assertClean(report);
+      } finally {
+        simulate.mockRestore();
+      }
+    });
+  });
 });
