@@ -82,11 +82,58 @@ function format(report: TrialReport): string {
   return lines.join('\n');
 }
 
+// 期望值取自 6aef8bd 的 2 次本機執行。只遮住每次變動的耗時與記憶體峰值。
+function legacyOutput(real: boolean): string[] {
+  const prefix = real ? 'T14J' : 'T14I';
+  const samples = [
+    ['BANK_PDF', '1,2', 11, 2, '1/1', '0/0'],
+    ['BANK_SCAN_PDF', '1,2', 11, 2, '1/1', '0/0'],
+    ['CARD_PDF', '1', 40, 1, '0/0', '0/0'],
+    ['CARD_PDF', '2,3', 120, 3, '0/0', '2/2'],
+    ['CARD_PDF', '4,5,6,7', 280, 7, '0/0', '6/6'],
+  ] as const;
+  return [
+    `${prefix} HOST LIMIT_MIB 1024 SWAP 禁用${real ? '' : ' 實機未驗證'}`,
+    `${prefix} PREVIEW BANK_PDF 2/2`,
+    `${prefix} PREVIEW BANK_SCAN_PDF 2/2`,
+    `${prefix} PREVIEW CARD_PDF 33/33`,
+    ...samples.flatMap(([sample, pages, rows, ends, bank, boundaries], index) => [
+      `${prefix} CALL ${index + 1} ${sample} PAGES ${pages} OK MS <變動值> PEAK_KIB <變動值> TOKENS_IN_OUT 0/0 EFFORT medium`,
+      ...(real
+        ? [
+            `${prefix} RESOURCE ${index + 1} ELAPSED_MS 15 CPU_MS 4 SWAP_KIB 0 MODEL_USAGE 未知 EXTRA_USAGE 未知`,
+          ]
+        : []),
+      `${prefix} SCORE ${sample} MERCHANT ${rows}/${rows} PAGE_END ${ends}/${ends} B06 ${bank} CARD_BOUNDARIES ${boundaries} MISSING 0 EXTRA 0 DUPLICATE 0`,
+      `${prefix} FIELDS ${sample} DATE ${rows}/${rows} AMOUNT ${rows}/${rows} CURRENCY ${rows}/${rows} DIRECTION ${rows}/${rows} ORDER ${rows}/${rows} POSITION ${rows}/${rows}`,
+    ]),
+    `${prefix} RESIDUE APPROVAL 0 PREVIEW 0 OUTGOING 0 TRANSFER ${real ? '由啟動器回報' : '0'}`,
+    `${prefix} OK LAUNCHES 5 LOGIN_PHRASES 0`,
+  ];
+}
+
+// 比對既有演練及真實分支的每一行，兩種入口皆用替身。
+describe('T14j 既有格式', () => {
+  it.each([false, true])('逐行保留基準輸出（真實分支 %s）', async (realMode) => {
+    const output: string[] = [];
+    const write = (line: string) =>
+      output.push(line.replace(/\b(MS|PEAK_KIB) \d+/g, '$1 <變動值>'));
+    if (realMode) {
+      await withRealTrial(async (real) => {
+        printRecognitionTrial(await runRecognitionTrial({ real, clock }), write);
+      });
+    } else {
+      expect(await runRecognitionCli(['--stand-in'], write)).toBe(0);
+    }
+    expect(output).toEqual(legacyOutput(realMode));
+  });
+});
+
 // 走暫存與核可流程，核對補頁、交付頁碼、計分和整輪停止。
 describe('T14k 離線準備', () => {
   it('保留快取用量，缺少及 null 都可通過', () => {
     const reply = (usage: object | null | undefined) =>
-      parseRecognitionReply(stream(init, { ...success, usage }), true).telemetry.usage;
+      parseRecognitionReply(stream(init, { ...success, usage }), true, 1).telemetry.usage;
     expect(reply({ ...usage, cache_read_input_tokens: 3, cache_creation_input_tokens: 5 })).toEqual(
       { ...usage, cache_read_input_tokens: 3, cache_creation_input_tokens: 5 },
     );
@@ -149,9 +196,22 @@ describe('T14k 離線準備', () => {
         >(async (launch, call) => {
           expect(Object.keys(launch.request).sort()).toEqual(['pages', 'prompt']);
           expect(launch.request.pages.map(({ page }) => page)).toEqual(groups[call - 1]);
-          expect(serializeRecognitionRequest(launch.request)).not.toContain(
-            '原頁碼 ' + (groups[0][0] - 1) + '"',
-          );
+          expect(JSON.parse(serializeRecognitionRequest(launch.request)) as unknown).toEqual({
+            type: 'user',
+            message: {
+              role: 'user',
+              content: [
+                ...launch.request.pages.flatMap(({ page, pngBase64 }) => [
+                  { type: 'text', text: `原頁碼 ${page}` },
+                  {
+                    type: 'image',
+                    source: { type: 'base64', media_type: 'image/png', data: pngBase64 },
+                  },
+                ]),
+                { type: 'text', text: launch.request.prompt },
+              ],
+            },
+          });
           const output = (await real.transport(launch, call)).output;
           return { output, resources: { elapsedMs: 15, cpuMs: 4, peakKiB: 20_000, swapKiB: 0 } };
         });
@@ -230,6 +290,9 @@ describe('T14k 離線準備', () => {
           roundScore: { fields: { merchant: { incorrect: 1 } } },
           score: { fields: { merchant: { incorrect: merchantErrors + 1 } } },
         });
+        expect(format(report)).toContain(
+          `T14K 商家累計錯誤 ${merchantErrors + 1}/12，整份分母 1286`,
+        );
         assertClean(report);
       });
     },
@@ -809,6 +872,7 @@ describe('T14j 真實回覆事件', () => {
     [[init, { ...success, is_error: true }], 'INVALID_OUTPUT'],
     [[init, success, success], 'INVALID_OUTPUT'],
     [[init, { ...success, num_turns: 2 }], 'TURN_COUNT'],
+    [[init, { ...success, usage: undefined }], 'USAGE_UNKNOWN'],
     [
       [init, { type: 'assistant', message: { content: [{ ...toolUse, name: 'Read' }] } }, success],
       'UNEXPECTED_TOOL',

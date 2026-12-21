@@ -207,7 +207,8 @@ export type StopCode =
   | 'TIMEOUT'
   | 'TRANSFER_FAILED'
   | 'TURN_COUNT'
-  | 'UNEXPECTED_TOOL';
+  | 'UNEXPECTED_TOOL'
+  | 'USAGE_UNKNOWN';
 
 /** 錯誤只攜帶固定代號及已知的檔位。 */
 export class TrialStop extends Error {
@@ -342,6 +343,7 @@ export function createStandInTransport(
 
 const effortSchema = z.enum(['low', 'medium', 'high', 'xhigh', 'max']);
 const metricSchema = z.int().nonnegative();
+const legacyUsageSchema = z.object({ input_tokens: metricSchema, output_tokens: metricSchema });
 const usageSchema = z.object({
   input_tokens: metricSchema.nullish(),
   cache_read_input_tokens: metricSchema.nullish(),
@@ -371,7 +373,7 @@ const resultEvent = z.object({
   structured_output: z.unknown().optional(),
   effort: effortSchema.nullish(),
   memory_peak_kib: metricSchema.nullish(),
-  usage: usageSchema.nullish(),
+  usage: z.unknown().optional(),
   num_turns: z.int().optional(),
   modelUsage: z.unknown().optional(),
 });
@@ -388,6 +390,7 @@ type Telemetry = {
 export function parseRecognitionReply(
   output: string,
   real = false,
+  round?: RecognitionRound,
 ): { structured: unknown; telemetry: Telemetry } {
   if (Buffer.byteLength(output) > (real ? recognitionOutputLimit : standInOutputLimit))
     throw new TrialStop('INVALID_OUTPUT');
@@ -441,6 +444,8 @@ export function parseRecognitionReply(
   const event = resultEvent.safeParse(results[0]);
   if (results.length !== 1 || !event.success || (real && event.data.is_error !== false))
     throw new TrialStop('INVALID_OUTPUT');
+  const usage = (round ? usageSchema : legacyUsageSchema).nullish().safeParse(event.data.usage);
+  if (!usage.success) throw new TrialStop('INVALID_OUTPUT');
   const { num_turns: turns } = event.data;
   const usageByModel = event.data.modelUsage;
   if (real) {
@@ -466,18 +471,55 @@ export function parseRecognitionReply(
     // 第 13 輪觀察到工具提交也可能算入 num_turns。
     if (turns !== undefined && turns !== 1 && !(turns === 2 && tools.length === 1))
       throw new TrialStop('TURN_COUNT');
+    if (!round && !usage.data) throw new TrialStop('USAGE_UNKNOWN');
   }
   return {
     structured: event.data.structured_output,
     telemetry: {
       effort: efforts.includes('medium') ? 'medium' : (event.data.effort ?? null),
       peakKiB: event.data.memory_peak_kib ?? null,
-      usage: event.data.usage ?? null,
+      usage: usage.data ?? null,
       ...(real
         ? { modelUsage: usageByModel === undefined ? 'unknown' : 'confirmed', extraUsage }
         : {}),
     },
   };
+}
+
+/** 失敗的結果仍可能有用量。只採用唯一完整結果中可確認的欄位。 */
+function failedRecognitionUsage(output: string, real: boolean): Telemetry['usage'] {
+  if (Buffer.byteLength(output) > (real ? recognitionOutputLimit : standInOutputLimit)) return null;
+  let foundResult = false;
+  let usage: Telemetry['usage'] = null;
+  for (const line of output.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    let value: unknown;
+    try {
+      value = JSON.parse(line);
+    } catch {
+      return null;
+    }
+    const event = z.record(z.string(), z.unknown()).safeParse(value).data;
+    if (event?.type !== 'result') continue;
+    if (
+      foundResult ||
+      typeof event.subtype !== 'string' ||
+      !event.subtype ||
+      (event.is_error !== undefined && typeof event.is_error !== 'boolean')
+    )
+      return null;
+    foundResult = true;
+    const reported = z.record(z.string(), z.unknown()).safeParse(event.usage).data;
+    if (reported)
+      usage = usageSchema.parse(
+        Object.fromEntries(
+          usageSchema
+            .keyof()
+            .options.map((key) => [key, metricSchema.nullish().safeParse(reported[key]).data]),
+        ),
+      );
+  }
+  return usage;
 }
 
 export interface HostResources {
@@ -694,6 +736,7 @@ async function runWithStaging(
         peakKiB: null,
         usage: null,
       };
+      let output: string | undefined;
       try {
         const launch: RecognitionLaunch = {
           args: recognitionArguments(Boolean(options.real)),
@@ -707,10 +750,11 @@ async function runWithStaging(
         };
         await options.real?.beforeLaunch(launch, call);
         if (callSignal.aborted) throw new TrialStop('ABORTED');
-        const output = await budget.launch(async () => {
+        output = await budget.launch(async () => {
           report.calls.push(stats);
           if (!options.real) return options.transport(launch);
           const response = await options.real.transport(launch, call);
+          output = response.output;
           stats.resources = response.resources;
           stats.peakKiB = response.resources.peakKiB;
           if (response.resources.elapsedMs !== null && response.resources.elapsedMs > callTimeoutMs)
@@ -721,7 +765,7 @@ async function runWithStaging(
         stats.durationMs = Math.round(performance.now() - start);
         if (!options.real && stats.durationMs > callTimeoutMs) throw new TrialStop('TIMEOUT');
         if (callSignal.aborted) throw new TrialStop('ABORTED');
-        const reply = parseRecognitionReply(output, Boolean(options.real));
+        const reply = parseRecognitionReply(output, Boolean(options.real), options.round);
         Object.assign(stats, reply.telemetry);
         if (stats.resources) {
           stats.peakKiB = stats.resources.peakKiB;
@@ -766,6 +810,8 @@ async function runWithStaging(
       } catch (error) {
         stats.durationMs ||= Math.round(performance.now() - start);
         stats.status = stopped(error, 'PROCESS_FAILED');
+        if (options.round && output !== undefined)
+          stats.usage = failedRecognitionUsage(output, Boolean(options.real));
         if (error instanceof TrialStop && error.effort) stats.effort = error.effort;
         if (stats.status === 'EXTRA_USAGE') stats.extraUsage = 'active';
         throw error;
@@ -1011,10 +1057,9 @@ export function printRecognitionTrial(report: TrialReport, write: (line: string)
     write(`${prefix} 補上 CARD_PDF 第 1～${report.supplementedPages} 頁供累計比較`);
   for (const [index, call] of report.calls.entries()) {
     const effort = call.effort ?? '指定 `medium`，實際未確認';
-    const usage =
-      report.round || report.real
-        ? `TOKENS_IN ${call.usage?.input_tokens ?? '未知'} CACHE_READ ${call.usage?.cache_read_input_tokens ?? '未知'} CACHE_WRITE ${call.usage?.cache_creation_input_tokens ?? '未知'} TOKENS_OUT ${call.usage?.output_tokens ?? '未知'}`
-        : `TOKENS_IN_OUT ${call.usage ? `${call.usage.input_tokens ?? '未知'}/${call.usage.output_tokens ?? '未知'}` : '未知'}`;
+    const usage = report.round
+      ? `TOKENS_IN ${call.usage?.input_tokens ?? '未知'} CACHE_READ ${call.usage?.cache_read_input_tokens ?? '未知'} CACHE_WRITE ${call.usage?.cache_creation_input_tokens ?? '未知'} TOKENS_OUT ${call.usage?.output_tokens ?? '未知'}`
+      : `TOKENS_IN_OUT ${call.usage ? `${call.usage.input_tokens ?? '未知'}/${call.usage.output_tokens ?? '未知'}` : '未知'}`;
     write(
       `${prefix} CALL ${index + 1} ${call.sample} PAGES ${call.pages.join(',')} ${call.status} MS ${call.durationMs} PEAK_KIB ${call.peakKiB ?? '未知'} ${usage} EFFORT ${effort}`,
     );
@@ -1037,6 +1082,10 @@ export function printRecognitionTrial(report: TrialReport, write: (line: string)
       write(
         `${prefix} ${label}FIELDS ${call.sample} DATE ${ratio(fields.date)} AMOUNT ${ratio(fields.amount)} CURRENCY ${ratio(fields.currency)} DIRECTION ${ratio(fields.direction)} ORDER ${ratio(fields.order)} POSITION ${ratio(fields.position)}`,
       );
+      if (report.round && score === call.score)
+        write(
+          `${prefix} 商家累計錯誤 ${fields.merchant.incorrect}/${fullCardMerchantErrorLimit}，整份分母 1286`,
+        );
     }
   }
   const { approvals, previews, outgoing, transfers } = report.residue;
@@ -1064,6 +1113,7 @@ export async function runRecognitionCli(
     write('T14I STAND_IN_REQUIRED');
     return 2;
   }
+  if (round === 2) write('T14K 第 2 輪為獨立模擬，未核對第 1 輪紀錄。');
   const controller = new AbortController();
   const stop = () => controller.abort();
   process.on('SIGINT', stop);
