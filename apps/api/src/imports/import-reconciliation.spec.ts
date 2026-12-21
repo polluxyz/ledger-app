@@ -783,7 +783,7 @@ describe('T08 離線逐列核對', () => {
     const snapshot = { scope, documents: [statement] };
     const review = await service.review(scope, snapshot, options);
     expect(review.entries.map(({ amountMinor }) => amountMinor)).toEqual(['50400', '40900']);
-    expect(review.rows[0]).toMatchObject({ draftIds: ['installment'], exclusion: 'continuation' });
+    expect(review.rows[0]).toMatchObject({ draftIds: ['installment'], exclusion: undefined });
     expect(review.rows[3]?.refundCandidates).toEqual([{ id: 'purchase', extent: 'PARTIAL' }]);
     expect(review.rows[4]?.drafts[0]).toMatchObject({
       original: { currency: 'USD' },

@@ -363,7 +363,7 @@ describe('T14g 跨次續行', () => {
         sourceOrdinals: [1, 2],
         correction: { amountMinor: '-79900' },
         recognized: { amountMinor: tailAmount },
-        issueCodes: ['KEEP_THIS_ISSUE', 'RECOGNITION_CHANGED'],
+        issueCodes: ['KEEP_THIS_ISSUE', continuationIssue],
       },
     ]);
   });

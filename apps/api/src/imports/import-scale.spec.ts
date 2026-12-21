@@ -222,6 +222,11 @@ describe('IMP-03 跨頁明細的暫存及審核', () => {
         expect(review.documents.map(({ documentId }) => documentId)).toEqual([scope.documentId]);
         reviewRows.push(...review.rows);
       }
+      const draftsBySource = new Map(
+        answer.drafts.flatMap((draft) =>
+          draft.sourceOrdinals.map((ordinal) => [ordinal, draft] as const),
+        ),
+      );
       expect(
         reviewRows.map(({ documentId, ordinal, source, exclusion }) => ({
           ordinal,
@@ -231,14 +236,13 @@ describe('IMP-03 跨頁明細的暫存及審核', () => {
       ).toEqual(
         answer.rows.map((source) => ({
           ordinal: source.ordinal,
-          exclusion: source.disposition === 'keep' ? undefined : source.disposition,
+          exclusion:
+            source.disposition === 'keep' ||
+            (source.disposition === 'continuation' && draftsBySource.has(source.ordinal))
+              ? undefined
+              : source.disposition,
           source,
         })),
-      );
-      const draftsBySource = new Map(
-        answer.drafts.flatMap((draft) =>
-          draft.sourceOrdinals.map((ordinal) => [ordinal, draft] as const),
-        ),
       );
       const reviewed = new Map<string, ScaleDraft>();
       for (const { ordinal, documentId, drafts, draftIds } of reviewRows) {

@@ -118,6 +118,8 @@ function validatePage(
     throw new Error('辨識頁次或資料形狀不符');
   }
   for (const row of result.rows) {
+    if (!row.positions.some((position) => 'page' in position && position.page === expected))
+      throw new Error('辨識列缺少本頁位置');
     for (const position of row.positions) {
       if ('sheet' in position || !Number.isSafeInteger(position.page) || position.page > expected) {
         throw new Error('辨識位置超出已處理頁面');
@@ -219,10 +221,20 @@ export class ImportDocumentService {
     stillAuthorized?: () => Promise<boolean>,
     callPlan?: readonly number[],
   ): Promise<boolean> {
-    // 呼叫者可能在驗權期間改動陣列。核可須綁定呼叫當下的頁數。
+    if (consent === false) {
+      const review = await this.reviewFor(scope);
+      if (review) {
+        review.approved = undefined;
+        review.preview?.confirm(scope, version, [], false);
+      }
+      return false;
+    }
+    // 呼叫者可能在驗權期間改動陣列。核可須綁定呼叫當下的頁數及頁次。
     const suppliedPlan: unknown = callPlan;
     if (suppliedPlan !== undefined && !Array.isArray(suppliedPlan)) return false;
     const sizes = callPlan && [...callPlan];
+    const suppliedReview: unknown = reviewedPages;
+    const reviewed = Array.isArray(suppliedReview) ? [...reviewedPages] : [];
     const review = await this.reviewFor(scope);
     if (!review) return false;
     const document = await this.document(scope);
@@ -242,7 +254,7 @@ export class ImportDocumentService {
       return false;
     if (consent && ((!sizes && !this.recognize) || document.status === 'PROCESSING')) return false;
     review.approved = undefined;
-    if (!review.preview?.confirm(scope, version, reviewedPages, consent)) return false;
+    if (!review.preview?.confirm(scope, version, reviewed, consent)) return false;
     const approved = {
       version,
       stillAuthorized,
@@ -357,8 +369,8 @@ export class ImportDocumentService {
           state.pagesDone !== start - 1
         )
           return false;
-        await this.checkAccess(job);
         if (stillAuthorized && !(await stillAuthorized())) return false;
+        await this.checkAccess(job);
       }
       return true;
     } catch (error) {
@@ -582,12 +594,12 @@ export class ImportDocumentService {
       try {
         const state = await this.document(job);
         if (state?.status !== 'PROCESSING' || state.contentVersion !== job.contentVersion) return;
-        // 最後一步只查當下成員權限。查驗回來後同步檢查取消與核可，再呼叫替身。
-        await this.checkAccess(job);
         if (approval.stillAuthorized && !(await approval.stillAuthorized())) {
           this.forget(key);
           return;
         }
+        // 憑證查驗期間仍可能失去編輯權，因此最後重查成員。
+        await this.checkAccess(job);
       } catch (error) {
         if (!accessLost(error)) throw error;
         this.forget(key);

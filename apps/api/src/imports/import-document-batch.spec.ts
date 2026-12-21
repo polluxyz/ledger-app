@@ -291,7 +291,7 @@ describe('T14f 文件合送', () => {
     });
     try {
       expect(await service.drain()).toBe(1);
-      expect(credential).toHaveBeenCalledTimes(lostAt - 1);
+      expect(credential).toHaveBeenCalledTimes(lostAt);
       expect(reads).toBe(lostAt + 1);
     } finally {
       observation.mockRestore();

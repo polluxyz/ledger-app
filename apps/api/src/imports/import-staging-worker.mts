@@ -1703,7 +1703,7 @@ function putPage(
 }
 
 type ContinuationRow = Omit<SourceRow, 'positions'>;
-type ContinuationDraft = { id: string; stored: StoredDraft };
+type ContinuationDraft = { id: string; stored: StoredDraft; ordinals: number[] };
 type ContinuationDraftRecord = Row & {
   id: string;
   groupId: string;
@@ -1741,14 +1741,15 @@ function transactionRowsInCall(job: ImportJob, endPage: number, now: number): Co
   );
 }
 
-/** 已有其他來源、人工編組或入帳證據的草稿由審核流程處理。 */
-function continuationDraft(
+/** 保留完整列序供標記。人工編組或已有入帳證據的草稿由審核流程處理。 */
+function continuationDrafts(
   job: ImportJob,
   ordinal: number,
   now: number,
 ): {
-  occupied: boolean;
-  draft?: ContinuationDraft;
+  count: number;
+  hasDate: boolean;
+  drafts: ContinuationDraft[];
 } {
   const records = all<ContinuationDraftRecord>(
     `SELECT id, groupId, status, payload FROM drafts WHERE ${documentScoped} AND expiresAt > ? AND id IN (
@@ -1759,57 +1760,80 @@ function continuationDraft(
     ...document(job),
     ordinal,
   );
-  if (!records.length) return { occupied: false };
-  const record = records[0]!;
-  const { id } = record;
-  const ordinals = linkedOrdinals(job, id);
-  // 單一草稿的正式組別以同一份草稿識別碼清單產生。
-  const groupId = createHash('sha256')
-    .update(JSON.stringify([id]))
-    .digest('hex');
-  if (
-    records.length !== 1 ||
-    ordinals.length !== 1 ||
-    (record.status !== 'NEEDS_REVIEW' && record.status !== 'READY') ||
-    get(
-      `SELECT 1 FROM posting_progress WHERE ${scoped} AND groupId IN (?, ?)`,
-      ...batch(job),
-      record.groupId,
-      groupId,
-    ) ||
-    get(`SELECT 1 FROM review_selections WHERE ${scoped} AND draftId = ?`, ...batch(job), id) ||
-    get(
-      `SELECT 1 FROM review_decisions WHERE ${scoped} AND expiresAt > ? AND (
+  let hasDate = false;
+  const drafts: ContinuationDraft[] = [];
+  for (const record of records) {
+    const { id } = record;
+    const stored = JSON.parse(record.payload) as StoredDraft;
+    if (adoptedDate(stored.recognized)) hasDate = true;
+    const ordinals = linkedOrdinals(job, id);
+    // 單一草稿的正式組別以同一份草稿識別碼清單產生。
+    const groupId = createHash('sha256')
+      .update(JSON.stringify([id]))
+      .digest('hex');
+    if (
+      (record.status !== 'NEEDS_REVIEW' && record.status !== 'READY') ||
+      (ordinals.length > 1 && Object.keys(stored.correction).length > 0) ||
+      get(
+        `SELECT 1 FROM posting_progress WHERE ${scoped} AND groupId IN (?, ?)`,
+        ...batch(job),
+        record.groupId,
+        groupId,
+      ) ||
+      get(`SELECT 1 FROM review_selections WHERE ${scoped} AND draftId = ?`, ...batch(job), id) ||
+      get(
+        `SELECT 1 FROM review_decisions WHERE ${scoped} AND expiresAt > ? AND (
         (documentId = ? AND subjectKind = 'DRAFT' AND subjectId = ? AND (
-          decisionKind IN ('TRANSFER', 'RECEIPT') OR (decisionKind = 'SKIP' AND value = 'true')
+          ? > 1 OR decisionKind IN ('TRANSFER', 'RECEIPT') OR (decisionKind = 'SKIP' AND value = 'true')
           OR (decisionKind = 'DETAIL' AND json_extract(value, '$.fee.draftId') IS NOT NULL)
         )) OR (decisionKind = 'TRANSFER' AND json_extract(value, '$.toDraftId') = ?)
            OR (decisionKind = 'DETAIL' AND json_extract(value, '$.fee.draftId') = ?)
       )`,
-      ...batch(job),
-      now,
-      job.documentId,
-      id,
-      id,
-      id,
+        ...batch(job),
+        now,
+        job.documentId,
+        id,
+        ordinals.length,
+        id,
+        id,
+      )
     )
-  )
-    return { occupied: true };
-  return {
-    occupied: true,
-    draft: { id, stored: JSON.parse(record.payload) as StoredDraft },
-  };
+      continue;
+    drafts.push({ id, stored, ordinals });
+  }
+  return { count: records.length, hasDate, drafts };
 }
 
 function flagContinuation(
   job: ImportJob,
-  ordinal: number,
   draft: ContinuationDraft,
+  call: readonly ContinuationRow[],
   now: number,
 ): void {
   if (draft.stored.continuationReview) return;
+  const { recognized } = draft.stored;
+  const linked = new Set(draft.ordinals);
+  const transactionRows = call.filter(({ ordinal }) => linked.has(ordinal));
+  const [head, tail] = transactionRows;
+  // 完整同次續行可引用表頭或頁尾。只用交易列判斷是否為一組。
+  if (
+    transactionRows.length === 2 &&
+    head &&
+    tail &&
+    call[call.indexOf(head) + 1] === tail &&
+    recognized.amountMinor === tail.amountMinor &&
+    mergedRecognition(head, tail, { ...recognized, amountMinor: undefined }) &&
+    !get(
+      `SELECT 1 FROM draft_sources WHERE ${documentScoped} AND ordinal IN (?, ?) AND draftId <> ?`,
+      ...document(job),
+      head.ordinal,
+      tail.ordinal,
+      draft.id,
+    )
+  )
+    return;
   draft.stored.continuationReview = true;
-  writeDraft(job, draft.id, draft.stored, [ordinal], now, true);
+  writeDraft(job, draft.id, draft.stored, draft.ordinals, now, true);
 }
 
 function mergedRecognition(
@@ -1818,7 +1842,7 @@ function mergedRecognition(
   before: DraftValues,
   after?: DraftValues,
 ): DraftValues | undefined {
-  const amountMinor = tail.amountMinor ?? after?.amountMinor;
+  const { amountMinor, currency } = tail;
   const currencies = new Set(
     [head.currency, before.currency, tail.currency, after?.currency].filter(Boolean),
   );
@@ -1832,6 +1856,7 @@ function mergedRecognition(
     after?.purchaseDate ||
     after?.postingDate ||
     amountMinor === undefined ||
+    currency === undefined ||
     (after?.amountMinor !== undefined && after.amountMinor !== amountMinor) ||
     currencies.size > 1 ||
     !head.reference.trim() ||
@@ -1842,7 +1867,7 @@ function mergedRecognition(
     return;
   return {
     ...before,
-    currency: tail.currency ?? after?.currency ?? head.currency ?? before.currency,
+    currency,
     amountMinor,
     minorUnitDigits: tail.minorUnitDigits ?? after?.minorUnitDigits ?? before.minorUnitDigits,
   };
@@ -1860,12 +1885,16 @@ function reconcileContinuations(
   );
   for (const row of current) {
     if (row.disposition !== 'continuation') continue;
-    const { draft } = continuationDraft(job, row.ordinal, now);
-    if (draft) flagContinuation(job, row.ordinal, draft, now);
+    for (const draft of continuationDrafts(job, row.ordinal, now).drafts)
+      flagContinuation(job, draft, current, now);
   }
   const tail = current.find(
-    (row) =>
-      row.reference.endsWith('+') ||
+    (row, index) =>
+      (row.reference.endsWith('+') &&
+        (index === 0 ||
+          row.disposition === 'continuation' ||
+          row.amountMinor === undefined ||
+          !continuationDrafts(job, row.ordinal, now).hasDate)) ||
       (row.disposition === 'continuation' && row.amountMinor !== undefined),
   );
   if (!tail) return;
@@ -1876,10 +1905,16 @@ function reconcileContinuations(
       (row.disposition === 'continuation' && !row.reference.endsWith('+')),
   );
   if (!head) return;
-  const { draft: headDraft } = continuationDraft(job, head.ordinal, now);
-  const { occupied, draft: tailDraft } = continuationDraft(job, tail.ordinal, now);
+  const heads = continuationDrafts(job, head.ordinal, now);
+  const tails = continuationDrafts(job, tail.ordinal, now);
+  const [headDraft] = heads.drafts;
+  const [tailDraft] = tails.drafts;
   const recognized =
-    headDraft && (!occupied || tailDraft) && head === previous.at(-1) && tail === current[0]
+    heads.count === 1 &&
+    headDraft?.ordinals.length === 1 &&
+    (!tails.count || (tails.count === 1 && tailDraft?.ordinals.length === 1)) &&
+    head === previous.at(-1) &&
+    tail === current[0]
       ? mergedRecognition(head, tail, headDraft.stored.recognized, tailDraft?.stored.recognized)
       : undefined;
   if (headDraft && recognized) {
@@ -1895,12 +1930,12 @@ function reconcileContinuations(
           now,
         ),
       );
-    stored.recognitionChanged = recognitionChanged(stored, recognized, corrected);
     stored.recognized = recognized;
     stored.reportedIssues = [
       ...new Set([...stored.reportedIssues, ...(tailDraft?.stored.reportedIssues ?? [])]),
     ];
-    delete stored.continuationReview;
+    if (corrected) stored.continuationReview = true;
+    else delete stored.continuationReview;
     writeDraft(job, id, stored, [head.ordinal, tail.ordinal], now, true);
     // 只有這個分支可替既有草稿加列。尾列來自同一寫入交易。
     run('INSERT INTO draft_sources VALUES (?, ?, ?, ?, ?, ?)', ...document(job), tail.ordinal, id);
@@ -1908,9 +1943,9 @@ function reconcileContinuations(
       run(`DELETE FROM drafts WHERE ${documentScoped} AND id = ?`, ...document(job), tailDraft.id);
     return;
   }
-  if (headDraft) flagContinuation(job, head.ordinal, headDraft, now);
-  if (tailDraft) flagContinuation(job, tail.ordinal, tailDraft, now);
-  else if (!occupied) {
+  for (const draft of heads.drafts) flagContinuation(job, draft, previous, now);
+  for (const draft of tails.drafts) flagContinuation(job, draft, current, now);
+  if (!tails.count) {
     const { amountMinor, currency, minorUnitDigits } = tail;
     writeDraft(
       job,
