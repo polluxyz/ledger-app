@@ -15,6 +15,8 @@ import type { DocumentScope, ImportPage } from '../src/imports/import-staging.ty
 import type { PrismaService } from '../src/prisma/prisma.service';
 import { collect, samples, upload } from './import-t14-document';
 import {
+  completedCardPages,
+  fullCardMerchantErrorLimit,
   scoreRecognition,
   type RecognitionPage,
   type RecognitionSample,
@@ -34,11 +36,21 @@ const lockPath = join(
   process.platform === 'win32' ? join(win32.parse(windowsRoot).root, 'ProgramData') : '/tmp',
   'ledger-t14-recognition.lock',
 );
-const plans = [
-  { sample: 'BANK_PDF', pages: 2, calls: [2] },
-  { sample: 'BANK_SCAN_PDF', pages: 2, calls: [2] },
-  { sample: 'CARD_PDF', pages: 33, calls: [1, 2, 4] },
+export type RecognitionRound = 1 | 2;
+export { fullCardMerchantErrorLimit } from './import-t14-recognition-score';
+const initialPlan = [
+  { sample: 'BANK_PDF', pages: 2, firstPage: 1, calls: [2] },
+  { sample: 'BANK_SCAN_PDF', pages: 2, firstPage: 1, calls: [2] },
+  { sample: 'CARD_PDF', pages: 33, firstPage: 1, calls: [1, 2, 4] },
 ] as const;
+const cardPlan = {
+  1: [{ sample: 'CARD_PDF', pages: 33, firstPage: 8, calls: [4, 4, 4, 4] }],
+  2: [{ sample: 'CARD_PDF', pages: 33, firstPage: 24, calls: [4, 4, 2] }],
+} as const;
+
+export function recognitionPlan(round?: RecognitionRound) {
+  return round === undefined ? initialPlan : cardPlan[round];
+}
 
 const pageNumber = z.int().min(1).max(33);
 const rowNumber = z.int().min(1).max(1000);
@@ -178,6 +190,7 @@ export type StopCode =
   | 'MODEL_MISMATCH'
   | 'NO_STRUCTURED_OUTPUT'
   | 'PLAN_MISMATCH'
+  | 'PREVIOUS_ROUND'
   | 'PREVIEW_FAILED'
   | 'PROCESS_FAILED'
   | 'ROUND_USED'
@@ -330,7 +343,13 @@ export function createStandInTransport(
 
 const effortSchema = z.enum(['low', 'medium', 'high', 'xhigh', 'max']);
 const metricSchema = z.int().nonnegative();
-const usageSchema = z.object({ input_tokens: metricSchema, output_tokens: metricSchema });
+const legacyUsageSchema = z.object({ input_tokens: metricSchema, output_tokens: metricSchema });
+const usageSchema = z.object({
+  input_tokens: metricSchema.nullish(),
+  cache_read_input_tokens: metricSchema.nullish(),
+  cache_creation_input_tokens: metricSchema.nullish(),
+  output_tokens: metricSchema.nullish(),
+});
 const replyEvent = z.object({
   type: z.string(),
   subtype: z.unknown().optional(),
@@ -354,7 +373,7 @@ const resultEvent = z.object({
   structured_output: z.unknown().optional(),
   effort: effortSchema.nullish(),
   memory_peak_kib: metricSchema.nullish(),
-  usage: usageSchema.nullish(),
+  usage: z.unknown().optional(),
   num_turns: z.int().optional(),
   modelUsage: z.unknown().optional(),
 });
@@ -371,6 +390,7 @@ type Telemetry = {
 export function parseRecognitionReply(
   output: string,
   real = false,
+  round?: RecognitionRound,
 ): { structured: unknown; telemetry: Telemetry } {
   if (Buffer.byteLength(output) > (real ? recognitionOutputLimit : standInOutputLimit))
     throw new TrialStop('INVALID_OUTPUT');
@@ -424,6 +444,8 @@ export function parseRecognitionReply(
   const event = resultEvent.safeParse(results[0]);
   if (results.length !== 1 || !event.success || (real && event.data.is_error !== false))
     throw new TrialStop('INVALID_OUTPUT');
+  const usage = (round ? usageSchema : legacyUsageSchema).nullish().safeParse(event.data.usage);
+  if (!usage.success) throw new TrialStop('INVALID_OUTPUT');
   const { num_turns: turns } = event.data;
   const usageByModel = event.data.modelUsage;
   if (real) {
@@ -449,19 +471,55 @@ export function parseRecognitionReply(
     // 第 13 輪觀察到工具提交也可能算入 num_turns。
     if (turns !== undefined && turns !== 1 && !(turns === 2 && tools.length === 1))
       throw new TrialStop('TURN_COUNT');
-    if (!event.data.usage) throw new TrialStop('USAGE_UNKNOWN');
+    if (!round && !usage.data) throw new TrialStop('USAGE_UNKNOWN');
   }
   return {
     structured: event.data.structured_output,
     telemetry: {
       effort: efforts.includes('medium') ? 'medium' : (event.data.effort ?? null),
       peakKiB: event.data.memory_peak_kib ?? null,
-      usage: event.data.usage ?? null,
+      usage: usage.data ?? null,
       ...(real
         ? { modelUsage: usageByModel === undefined ? 'unknown' : 'confirmed', extraUsage }
         : {}),
     },
   };
+}
+
+/** 失敗的結果仍可能有用量。只採用唯一完整結果中可確認的欄位。 */
+function failedRecognitionUsage(output: string, real: boolean): Telemetry['usage'] {
+  if (Buffer.byteLength(output) > (real ? recognitionOutputLimit : standInOutputLimit)) return null;
+  let foundResult = false;
+  let usage: Telemetry['usage'] = null;
+  for (const line of output.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    let value: unknown;
+    try {
+      value = JSON.parse(line);
+    } catch {
+      return null;
+    }
+    const event = z.record(z.string(), z.unknown()).safeParse(value).data;
+    if (event?.type !== 'result') continue;
+    if (
+      foundResult ||
+      typeof event.subtype !== 'string' ||
+      !event.subtype ||
+      (event.is_error !== undefined && typeof event.is_error !== 'boolean')
+    )
+      return null;
+    foundResult = true;
+    const reported = z.record(z.string(), z.unknown()).safeParse(event.usage).data;
+    if (reported)
+      usage = usageSchema.parse(
+        Object.fromEntries(
+          usageSchema
+            .keyof()
+            .options.map((key) => [key, metricSchema.nullish().safeParse(reported[key]).data]),
+        ),
+      );
+  }
+  return usage;
 }
 
 export interface HostResources {
@@ -477,6 +535,7 @@ interface CallStatistics extends Telemetry {
   durationMs: number;
   status: 'OK' | StopCode;
   score?: RecognitionScore;
+  roundScore?: RecognitionScore;
   resources?: HostResources;
 }
 
@@ -523,6 +582,11 @@ interface RealTrial {
 export type TrialOptions = {
   readonly clock?: () => number;
   readonly signal?: AbortSignal;
+  readonly round?: RecognitionRound;
+  readonly previous?: {
+    readonly merchantErrors: number;
+    readonly checkDigests: (digests: readonly string[]) => void;
+  };
 } & (
   | {
       readonly real?: undefined;
@@ -540,6 +604,8 @@ export interface TrialReport {
   reviewed: Partial<Record<RecognitionSample, number>>;
   residue: { approvals: number; previews: number; outgoing: number; transfers: number };
   real?: true;
+  round?: RecognitionRound;
+  supplementedPages?: number;
 }
 
 function digest(png: Buffer): string {
@@ -575,7 +641,7 @@ async function requireCredential(
 }
 
 /** 草稿引用本次的來源列序。只有續行提供金額時，才建立跨頁草稿。 */
-function stagingPages(pages: z.infer<typeof structuredSchema>['pages']): ImportPage[] {
+function stagingPages(pages: readonly RecognitionPage[]): ImportPage[] {
   let ordinal = 0;
   let head: { ordinal: number; date?: string } | undefined;
   return pages.map(({ page, rows }) => {
@@ -629,10 +695,12 @@ async function runWithStaging(
   } as unknown as PrismaService;
   const staging = new ImportStagingService({ root, generation: 't14i', clock }, prisma);
   const budget = new RecognitionCallLimit(options.loginPhraseUsed);
+  const plans = recognitionPlan(options.round);
   let active:
     | {
         review: ReviewedDocument;
         sizes: readonly number[];
+        firstPage: number;
         step: number;
         received: RecognitionPage[];
       }
@@ -668,6 +736,7 @@ async function runWithStaging(
         peakKiB: null,
         usage: null,
       };
+      let output: string | undefined;
       try {
         const launch: RecognitionLaunch = {
           args: recognitionArguments(Boolean(options.real)),
@@ -681,10 +750,11 @@ async function runWithStaging(
         };
         await options.real?.beforeLaunch(launch, call);
         if (callSignal.aborted) throw new TrialStop('ABORTED');
-        const output = await budget.launch(async () => {
+        output = await budget.launch(async () => {
           report.calls.push(stats);
           if (!options.real) return options.transport(launch);
           const response = await options.real.transport(launch, call);
+          output = response.output;
           stats.resources = response.resources;
           stats.peakKiB = response.resources.peakKiB;
           if (response.resources.elapsedMs !== null && response.resources.elapsedMs > callTimeoutMs)
@@ -695,7 +765,7 @@ async function runWithStaging(
         stats.durationMs = Math.round(performance.now() - start);
         if (!options.real && stats.durationMs > callTimeoutMs) throw new TrialStop('TIMEOUT');
         if (callSignal.aborted) throw new TrialStop('ABORTED');
-        const reply = parseRecognitionReply(output, Boolean(options.real));
+        const reply = parseRecognitionReply(output, Boolean(options.real), options.round);
         Object.assign(stats, reply.telemetry);
         if (stats.resources) {
           stats.peakKiB = stats.resources.peakKiB;
@@ -720,7 +790,17 @@ async function runWithStaging(
         ) {
           throw new TrialStop('PLAN_MISMATCH');
         }
-        stats.score = scoreRecognition(review.sample, lastPage, [...received, ...recognized]);
+        const combined = [...received, ...recognized];
+        stats.score = scoreRecognition(review.sample, lastPage, combined, {
+          previousMerchantErrors: options.previous?.merchantErrors,
+        });
+        if (options.round)
+          stats.roundScore = scoreRecognition(
+            review.sample,
+            lastPage,
+            combined.slice(active.firstPage - 1),
+            { firstPage: active.firstPage },
+          );
         if (!stats.score.passed) throw new TrialStop('SCORE_FAILED');
         const resultPages = stagingPages(recognized);
         received.push(...recognized);
@@ -730,6 +810,8 @@ async function runWithStaging(
       } catch (error) {
         stats.durationMs ||= Math.round(performance.now() - start);
         stats.status = stopped(error, 'PROCESS_FAILED');
+        if (options.round && output !== undefined)
+          stats.usage = failedRecognitionUsage(output, Boolean(options.real));
         if (error instanceof TrialStop && error.effort) stats.effort = error.effort;
         if (stats.status === 'EXTRA_USAGE') stats.extraUsage = 'active';
         throw error;
@@ -747,26 +829,49 @@ async function runWithStaging(
     staging,
     prisma,
     undefined,
-    11,
+    plans.reduce((total, { calls }) => calls.reduce<number>((sum, size) => sum + size, total), 0),
     clock,
     (input) => staging.decodePreview(input),
     recognize,
   );
   try {
     await staging.onModuleInit();
-    const uploaded: { sample: RecognitionSample; pages: number; scope: DocumentScope }[] = [];
-    for (const { sample, pages } of plans) {
+    const uploaded: {
+      plan: (typeof plans)[number];
+      scope: DocumentScope;
+      completed: RecognitionPage[];
+    }[] = [];
+    for (const plan of plans) {
       if (options.signal?.aborted) throw new TrialStop('ABORTED');
-      uploaded.push({ sample, pages, scope: await upload(staging, owner, samples[sample]) });
+      const scope = await upload(staging, owner, samples[plan.sample]);
+      const completed = plan.firstPage === 1 ? [] : completedCardPages(plan.firstPage - 1);
+      if (completed.length) {
+        // 先用既有暫存流程發布人工答案。文件服務因此能從下一頁開始核可。
+        await staging.processNext(() => stagingPages(completed));
+        const [stored] = await collect<{ pagesDone: number; status: string }>(
+          staging,
+          scope,
+          'documents',
+        );
+        if (stored?.pagesDone !== completed.length || stored.status !== 'PAUSED')
+          throw new TrialStop('STAGING_FAILED');
+        report.supplementedPages = completed.length;
+        await service.resume(scope);
+      }
+      uploaded.push({ plan, scope, completed });
     }
     await service.drain();
     const reviewed: ReviewedDocument[] = [];
     const previews: { sample: RecognitionSample; pages: ReviewPage[] }[] = [];
     const prepared: PreparedCall[] = [];
-    for (const [index, { sample, pages, scope }] of uploaded.entries()) {
+    for (const {
+      plan: { sample, pages, firstPage, calls: sizes },
+      scope,
+    } of uploaded) {
       const preview = await service.preview(scope);
       if (!preview || preview.pages.length !== pages) throw new TrialStop('PREVIEW_FAILED');
       const digests = preview.pages.map(digest);
+      options.previous?.checkDigests(digests);
       reviewed.push({
         sample,
         scope,
@@ -774,18 +879,17 @@ async function runWithStaging(
         digests,
       });
       if (options.real) {
-        const sizes = plans[index]!.calls;
         const outgoing = sizes.reduce<number>((sum, size) => sum + size, 0);
         const reviewPages = preview.pages.map((png, index) =>
           Object.freeze({
             page: index + 1,
             pngBase64: png.toString('base64'),
             digest: digests[index]!,
-            outgoing: index < outgoing,
+            outgoing: index >= firstPage - 1 && index < firstPage - 1 + outgoing,
           }),
         );
         previews.push({ sample, pages: reviewPages });
-        let from = 0;
+        let from = firstPage - 1;
         for (const size of sizes) {
           const pages = reviewPages.slice(from, from + size);
           prepared.push(
@@ -816,9 +920,14 @@ async function runWithStaging(
 
     for (const [index, review] of reviewed.entries()) {
       if (options.signal?.aborted) throw new TrialStop('ABORTED');
-      const calls = plans[index]!.calls;
+      const {
+        plan: { calls, firstPage },
+        completed,
+      } = uploaded[index]!;
       const sizes =
-        options.loginPhraseUsed && review.sample === 'CARD_PDF' ? calls.slice(0, -1) : calls;
+        !options.round && options.loginPhraseUsed && review.sample === 'CARD_PDF'
+          ? calls.slice(0, -1)
+          : calls;
       const { scope, version, digests } = review;
       if (
         !(await service.confirm(
@@ -832,7 +941,7 @@ async function runWithStaging(
       ) {
         throw new TrialStop('CONFIRM_FAILED');
       }
-      active = { review, sizes, step: 0, received: [] };
+      active = { review, sizes, step: 0, received: completed, firstPage };
       await service.drain();
       if (callbackStop) throw new TrialStop(callbackStop);
       const [stored] = await collect<{ pagesDone: number; status: string }>(
@@ -849,7 +958,7 @@ async function runWithStaging(
       }
       active = undefined;
     }
-    if (options.loginPhraseUsed) report.status = 'LOGIN_PHRASE_LIMIT';
+    if (!options.round && options.loginPhraseUsed) report.status = 'LOGIN_PHRASE_LIMIT';
   } catch (error) {
     report.status = stopped(error, 'STAGING_FAILED');
   } finally {
@@ -873,6 +982,18 @@ export async function runRecognitionTrial(options: TrialOptions): Promise<TrialR
     reviewed: {},
     residue: { approvals: 0, previews: 0, outgoing: 0, transfers: 0 },
   };
+  if (options.round) report.round = options.round;
+  if (
+    (options.round === 2 && options.real && !options.previous) ||
+    (options.previous &&
+      (options.round !== 2 ||
+        !Number.isSafeInteger(options.previous.merchantErrors) ||
+        options.previous.merchantErrors < 0 ||
+        options.previous.merchantErrors > fullCardMerchantErrorLimit))
+  ) {
+    report.status = 'PREVIOUS_ROUND';
+    return report;
+  }
   if (options.real) {
     report.real = true;
     try {
@@ -927,31 +1048,44 @@ export async function runRecognitionTrial(options: TrialOptions): Promise<TrialR
 }
 
 export function printRecognitionTrial(report: TrialReport, write: (line: string) => void): void {
-  const prefix = report.real ? 'T14J' : 'T14I';
+  const prefix = report.round ? 'T14K' : report.real ? 'T14J' : 'T14I';
   write(`${prefix} HOST LIMIT_MIB 1024 SWAP 禁用${report.real ? '' : ' 實機未驗證'}`);
-  for (const { sample, pages } of plans)
+  for (const { sample, pages } of recognitionPlan(report.round)) {
     write(`${prefix} PREVIEW ${sample} ${report.reviewed[sample] ?? 0}/${pages}`);
+  }
+  if (report.supplementedPages)
+    write(`${prefix} 補上 CARD_PDF 第 1～${report.supplementedPages} 頁供累計比較`);
   for (const [index, call] of report.calls.entries()) {
     const effort = call.effort ?? '指定 `medium`，實際未確認';
-    const usage = call.usage ? `${call.usage.input_tokens}/${call.usage.output_tokens}` : '未知';
+    const usage = report.round
+      ? `TOKENS_IN ${call.usage?.input_tokens ?? '未知'} CACHE_READ ${call.usage?.cache_read_input_tokens ?? '未知'} CACHE_WRITE ${call.usage?.cache_creation_input_tokens ?? '未知'} TOKENS_OUT ${call.usage?.output_tokens ?? '未知'}`
+      : `TOKENS_IN_OUT ${call.usage ? `${call.usage.input_tokens ?? '未知'}/${call.usage.output_tokens ?? '未知'}` : '未知'}`;
     write(
-      `${prefix} CALL ${index + 1} ${call.sample} PAGES ${call.pages.join(',')} ${call.status} MS ${call.durationMs} PEAK_KIB ${call.peakKiB ?? '未知'} TOKENS_IN_OUT ${usage} EFFORT ${effort}`,
+      `${prefix} CALL ${index + 1} ${call.sample} PAGES ${call.pages.join(',')} ${call.status} MS ${call.durationMs} PEAK_KIB ${call.peakKiB ?? '未知'} ${usage} EFFORT ${effort}`,
     );
     if (report.real)
       write(
         `${prefix} RESOURCE ${index + 1} ELAPSED_MS ${call.resources?.elapsedMs ?? '未知'} CPU_MS ${call.resources?.cpuMs ?? '未知'} SWAP_KIB ${call.resources?.swapKiB ?? '未知'} MODEL_USAGE ${call.modelUsage === 'confirmed' ? recognitionModel : '未知'} EXTRA_USAGE ${call.extraUsage === 'active' ? '使用中' : call.extraUsage === 'inactive' ? '本次未使用' : '未知'}`,
       );
-    if (call.score) {
+    for (const [label, score] of [
+      ['本輪實測 ', call.roundScore],
+      [report.round ? '累計 ' : '', call.score],
+    ] as const) {
+      if (!score) continue;
       const { missing, extra, duplicate, fields, pageEnds, bankContinuation, cardBoundaries } =
-        call.score;
+        score;
       const ratio = ({ correct, total }: { correct: number; total: number }) =>
         `${correct}/${total}`;
       write(
-        `${prefix} SCORE ${call.sample} MERCHANT ${ratio(fields.merchant)} PAGE_END ${ratio(pageEnds)} B06 ${ratio(bankContinuation)} CARD_BOUNDARIES ${ratio(cardBoundaries)} MISSING ${missing} EXTRA ${extra} DUPLICATE ${duplicate}`,
+        `${prefix} ${label}SCORE ${call.sample} MERCHANT ${ratio(fields.merchant)} PAGE_END ${ratio(pageEnds)} B06 ${ratio(bankContinuation)} CARD_BOUNDARIES ${ratio(cardBoundaries)} MISSING ${missing} EXTRA ${extra} DUPLICATE ${duplicate}`,
       );
       write(
-        `${prefix} FIELDS ${call.sample} DATE ${ratio(fields.date)} AMOUNT ${ratio(fields.amount)} CURRENCY ${ratio(fields.currency)} DIRECTION ${ratio(fields.direction)} ORDER ${ratio(fields.order)} POSITION ${ratio(fields.position)}`,
+        `${prefix} ${label}FIELDS ${call.sample} DATE ${ratio(fields.date)} AMOUNT ${ratio(fields.amount)} CURRENCY ${ratio(fields.currency)} DIRECTION ${ratio(fields.direction)} ORDER ${ratio(fields.order)} POSITION ${ratio(fields.position)}`,
       );
+      if (report.round && score === call.score)
+        write(
+          `${prefix} 商家累計錯誤 ${fields.merchant.incorrect}/${fullCardMerchantErrorLimit}，整份分母 1286`,
+        );
     }
   }
   const { approvals, previews, outgoing, transfers } = report.residue;
@@ -967,10 +1101,19 @@ export async function runRecognitionCli(
   args: readonly string[],
   write: (line: string) => void,
 ): Promise<number> {
-  if (args.length !== 1 || args[0] !== '--stand-in') {
+  const round =
+    args.length === 3 && args[1] === '--round'
+      ? args[2] === '1'
+        ? 1
+        : args[2] === '2'
+          ? 2
+          : undefined
+      : undefined;
+  if ((args.length !== 1 && !round) || args[0] !== '--stand-in') {
     write('T14I STAND_IN_REQUIRED');
     return 2;
   }
+  if (round === 2) write('T14K 第 2 輪為獨立模擬，未核對第 1 輪紀錄。');
   const controller = new AbortController();
   const stop = () => controller.abort();
   process.on('SIGINT', stop);
@@ -980,6 +1123,7 @@ export async function runRecognitionCli(
       transport: createStandInTransport(),
       credentialExpiry: () => Date.now() + 30 * minute,
       signal: controller.signal,
+      round,
     });
     printRecognitionTrial(report, write);
     return report.status === 'OK' ? 0 : 1;
