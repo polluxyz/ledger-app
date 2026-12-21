@@ -96,7 +96,7 @@ After a complete work unit merges, start a fresh session subject to `docs/multi-
 
 - Plans also record alternatives and rationale. Submit the plan and task list for review together.
 - For design changes update the spec first and commit it with the code.
-- Before a developer decision, consult two independent advisors concurrently per [§2.1](docs/multi-agent.md#21-independent-advice).
+- When consultation is needed, the coordinator selects one or two advisors by risk and complexity per [§2.1](docs/multi-agent.md#21-independent-advice).
 - §15 applies even to planned work.
 
 ## 6. Data rules
