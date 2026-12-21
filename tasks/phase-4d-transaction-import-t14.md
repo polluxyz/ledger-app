@@ -167,7 +167,7 @@ pnpm --filter @ledger/api test --runInBand import-scale.spec.ts import-document.
 
 ## 文件辨識實測（2026-12-21 選定方案 H，未執行）
 
-開發者核可把方案 H 寫入文件。離線實作、真實模型呼叫、外送與主機操作均未核可。取捨見[計畫](phase-4d-transaction-import-plan.md#s6-t14-文件辨識分批2026-12-21-選定方案-h)，任務見[清單](phase-4d-transaction-import-todo.md) T14f 至 T14k。
+開發者於 2026-12-21 核可方案 H 的文件，以及 T14f 至 T14i 的離線實作。真實模型呼叫、外送與主機操作均未核可。取捨見[計畫](phase-4d-transaction-import-plan.md#s6-t14-文件辨識分批2026-12-21-選定方案-h)，任務見[清單](phase-4d-transaction-import-todo.md) T14f 至 T14k。
 
 原草案的 5 次改為每輪上限。本輪測 11 頁，卡單第 8～33 頁另審。本輪通過不代表 37 頁或 IMP-03 的 1,286 筆已驗收。
 
