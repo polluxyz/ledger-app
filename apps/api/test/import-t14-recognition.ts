@@ -1,7 +1,7 @@
-/** 以本機子程序演練文件辨識，沿用合送服務與 T14h 的離線評分。 */
+/** 文件辨識試跑共用合送服務與離線評分。真實傳輸由獨立啟動器注入。 */
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { access, mkdtemp, open, rm, unlink } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, open, rm, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve, win32 } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -24,7 +24,10 @@ import {
 const callLimit = 5;
 const callTimeoutMs = 300_000;
 const memoryLimitKiB = 1024 * 1024;
-const outputLimit = 256 * 1024;
+const standInOutputLimit = 256 * 1024;
+export const recognitionModel = 'claude-sonnet-5-5';
+// 160 列的 JSON 最多重複出現在工具參數及最終結果。另留事件與用量欄位的空間。
+export const recognitionOutputLimit = 2 * 1024 * 1024;
 const minute = 60_000;
 const windowsRoot = process.env.SystemRoot || 'C:\\Windows';
 const lockPath = join(
@@ -84,8 +87,8 @@ const prompt = [
   '只提交 1 次 StructuredOutput。',
 ].join('\n');
 
-/** 供下一階段審查。只有固定的本機替身會接收這組參數。 */
-export function recognitionArguments(): string[] {
+/** 產生固定參數。替身保留原先用來核對參數的模型別名。 */
+export function recognitionArguments(real = false): string[] {
   return [
     '--safe-mode',
     '--tools',
@@ -94,12 +97,12 @@ export function recognitionArguments(): string[] {
     '--max-turns',
     '1',
     '--model',
-    'sonnet',
+    real ? recognitionModel : 'sonnet',
     '--effort',
     'medium',
     '-p',
     '--json-schema',
-    JSON.stringify(z.toJSONSchema(structuredSchema)),
+    JSON.stringify(z.toJSONSchema(structuredSchema, real ? { target: 'draft-07' } : undefined)),
     '--input-format',
     'stream-json',
     '--output-format',
@@ -108,13 +111,23 @@ export function recognitionArguments(): string[] {
   ];
 }
 
-function childEnvironment(): Record<string, string> {
+export function recognitionEnvironment(real = false): Record<string, string> {
   return {
     CLAUDE_CODE_EFFORT_LEVEL: 'medium',
     CLAUDE_CODE_MAX_RETRIES: '0',
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
     DISABLE_AUTOUPDATER: '1',
     CLAUDE_CODE_SKIP_PROMPT_HISTORY: '1',
+    // 2.1.346 的測試功能會在 HTTP 400 時另外送出請求，不會發出 api_retry。
+    ...(real
+      ? {
+          ENABLE_TOOL_SEARCH: 'false',
+          CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK: '1',
+          CLAUDE_CODE_NO_MODEL_FALLBACK: '1',
+          CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: '1',
+          CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL: '1',
+        }
+      : {}),
   };
 }
 
@@ -145,30 +158,51 @@ export interface RecognitionLaunch {
 
 export type RecognitionTransport = (launch: RecognitionLaunch) => Promise<string>;
 
-type StopCode =
+export type StopCode =
+  | 'API_RETRY'
   | 'ABORTED'
   | 'BUSY'
   | 'CALL_LIMIT'
+  | 'CANCELLED'
   | 'CLEANUP_FAILED'
+  | 'CLEANUP_REQUIRED'
+  | 'CLI_VERSION'
   | 'CONFIRM_FAILED'
   | 'CREDENTIAL_UNKNOWN'
   | 'CREDENTIAL_WINDOW'
   | 'EFFORT_MISMATCH'
+  | 'EXTRA_USAGE'
   | 'INVALID_OUTPUT'
   | 'LOCK_FAILED'
   | 'MEMORY_LIMIT'
+  | 'MODEL_MISMATCH'
   | 'NO_STRUCTURED_OUTPUT'
   | 'PLAN_MISMATCH'
   | 'PREVIEW_FAILED'
   | 'PROCESS_FAILED'
+  | 'ROUND_USED'
   | 'SCHEMA_INVALID'
   | 'SCORE_FAILED'
   | 'STAGING_FAILED'
-  | 'TIMEOUT';
+  | 'SSH_CONTROL_FAILED'
+  | 'SSH_CONTROL_TIMEOUT'
+  | 'SSH_UPLOAD_FAILED'
+  | 'SSH_UPLOAD_TIMEOUT'
+  | 'SUDO_AUTH'
+  | 'SWAP_LIMIT'
+  | 'RESOURCE_UNKNOWN'
+  | 'TIMEOUT'
+  | 'TRANSFER_FAILED'
+  | 'TURN_COUNT'
+  | 'UNEXPECTED_TOOL'
+  | 'USAGE_UNKNOWN';
 
-/** 錯誤只攜帶可印出的固定代號。 */
-class TrialStop extends Error {
-  constructor(readonly code: StopCode) {
+/** 錯誤只攜帶固定代號及已知的檔位。 */
+export class TrialStop extends Error {
+  constructor(
+    readonly code: StopCode,
+    readonly effort?: z.infer<typeof effortSchema>,
+  ) {
     super(code);
   }
 }
@@ -249,7 +283,7 @@ export function createStandInTransport(
           ...args,
         ],
         {
-          env: childEnvironment(),
+          env: recognitionEnvironment(),
           windowsHide: true,
           detached: process.platform !== 'win32',
           stdio: ['pipe', 'pipe', 'ignore'],
@@ -273,7 +307,7 @@ export function createStandInTransport(
       child.stdout.on('data', (chunk: Buffer) => {
         if (stop) return;
         size += chunk.length;
-        if (size > outputLimit) terminate('INVALID_OUTPUT');
+        if (size > standInOutputLimit) terminate('INVALID_OUTPUT');
         else chunks.push(chunk);
       });
       child.on('error', () => terminate('PROCESS_FAILED'));
@@ -297,7 +331,22 @@ export function createStandInTransport(
 const effortSchema = z.enum(['low', 'medium', 'high', 'xhigh', 'max']);
 const metricSchema = z.int().nonnegative();
 const usageSchema = z.object({ input_tokens: metricSchema, output_tokens: metricSchema });
-const replyEvent = z.object({ type: z.enum(['result', 'error']) });
+const replyEvent = z.object({
+  type: z.string(),
+  subtype: z.unknown().optional(),
+  model: z.unknown().optional(),
+  effort: z.unknown().optional(),
+  effortLevel: z.unknown().optional(),
+  error: z.unknown().optional(),
+  message: z.unknown().optional(),
+  rate_limit_info: z.unknown().optional(),
+});
+const assistantMessage = z.object({ model: z.unknown().optional(), content: z.array(z.unknown()) });
+const rateLimitInfo = z.object({
+  isUsingOverage: z.boolean().optional(),
+  overageInUse: z.boolean().optional(),
+});
+const toolBlock = z.object({ type: z.literal('tool_use'), name: z.unknown() });
 const resultEvent = z.object({
   type: z.literal('result'),
   subtype: z.literal('success'),
@@ -306,17 +355,31 @@ const resultEvent = z.object({
   effort: effortSchema.nullish(),
   memory_peak_kib: metricSchema.nullish(),
   usage: usageSchema.nullish(),
+  num_turns: z.int().optional(),
+  modelUsage: z.unknown().optional(),
 });
+const modelUsageSchema = z.record(z.string(), z.unknown());
 type Telemetry = {
   effort: z.infer<typeof effortSchema> | null;
   peakKiB: number | null;
   usage: z.infer<typeof usageSchema> | null;
+  modelUsage?: 'confirmed' | 'unknown';
+  extraUsage?: 'active' | 'inactive' | 'unknown';
 };
 
-function parseReply(output: string): { structured: unknown; telemetry: Telemetry } {
-  if (Buffer.byteLength(output) > outputLimit) throw new TrialStop('INVALID_OUTPUT');
+/** 真實回覆另外驗證模型、重試事件、工具名稱及模型輪數。 */
+export function parseRecognitionReply(
+  output: string,
+  real = false,
+): { structured: unknown; telemetry: Telemetry } {
+  if (Buffer.byteLength(output) > (real ? recognitionOutputLimit : standInOutputLimit))
+    throw new TrialStop('INVALID_OUTPUT');
   const results: unknown[] = [];
+  const models: unknown[] = [];
+  const efforts: unknown[] = [];
+  const tools: unknown[] = [];
   let malformed = false;
+  let extraUsage: Telemetry['extraUsage'] = 'unknown';
   for (const line of output.split(/\r?\n/)) {
     if (!line.trim()) continue;
     let value: unknown;
@@ -326,22 +389,86 @@ function parseReply(output: string): { structured: unknown; telemetry: Telemetry
       malformed = true;
       continue;
     }
-    const type = replyEvent.safeParse(value).data?.type;
-    if (type === 'error') throw new TrialStop('PROCESS_FAILED');
+    const parsed = replyEvent.safeParse(value);
+    if (!parsed.success) {
+      if (real) malformed = true;
+      continue;
+    }
+    const { type, subtype, model, effort, effortLevel, error, message } = parsed.data;
+    if (real && type === 'rate_limit_event') {
+      const info = rateLimitInfo.safeParse(parsed.data.rate_limit_info).data;
+      if (info?.isUsingOverage === true || info?.overageInUse === true)
+        throw new TrialStop('EXTRA_USAGE');
+      if (info?.isUsingOverage === false || info?.overageInUse === false) extraUsage = 'inactive';
+    }
+    if (real && (type === 'api_retry' || subtype === 'api_retry')) throw new TrialStop('API_RETRY');
+    if (type === 'error' || (real && type === 'assistant' && error))
+      throw new TrialStop('PROCESS_FAILED');
     if (type === 'result') results.push(value);
+    if (real && (type === 'assistant' || type === 'result' || subtype === 'init')) {
+      models.push(model);
+      efforts.push(effort, effortLevel);
+    }
+    if (real && type === 'assistant') {
+      const assistant = assistantMessage.safeParse(message);
+      if (!assistant.success) throw new TrialStop('INVALID_OUTPUT');
+      models.push(assistant.data.model);
+      for (const block of assistant.data.content) {
+        const tool = toolBlock.safeParse(block);
+        if (tool.success) tools.push(tool.data.name);
+      }
+    }
   }
   if (malformed) throw new TrialStop('INVALID_OUTPUT');
   if (!results.length) throw new TrialStop('NO_STRUCTURED_OUTPUT');
   const event = resultEvent.safeParse(results[0]);
-  if (results.length !== 1 || !event.success) throw new TrialStop('INVALID_OUTPUT');
+  if (results.length !== 1 || !event.success || (real && event.data.is_error !== false))
+    throw new TrialStop('INVALID_OUTPUT');
+  const { num_turns: turns } = event.data;
+  const usageByModel = event.data.modelUsage;
+  if (real) {
+    if (
+      !models.includes(recognitionModel) ||
+      models.some((model) => model != null && model !== recognitionModel)
+    )
+      throw new TrialStop('MODEL_MISMATCH');
+    if (usageByModel !== undefined) {
+      const usage = modelUsageSchema.safeParse(usageByModel);
+      if (
+        !usage.success ||
+        Object.keys(usage.data).length !== 1 ||
+        !Object.hasOwn(usage.data, recognitionModel)
+      )
+        throw new TrialStop('MODEL_MISMATCH');
+    }
+    const disagreement = efforts.find((effort) => effort != null && effort !== 'medium');
+    if (disagreement !== undefined)
+      throw new TrialStop('EFFORT_MISMATCH', effortSchema.safeParse(disagreement).data);
+    if (tools.length > 1 || tools.some((name) => name !== 'StructuredOutput'))
+      throw new TrialStop('UNEXPECTED_TOOL');
+    // 第 13 輪觀察到工具提交也可能算入 num_turns。
+    if (turns !== undefined && turns !== 1 && !(turns === 2 && tools.length === 1))
+      throw new TrialStop('TURN_COUNT');
+    if (!event.data.usage) throw new TrialStop('USAGE_UNKNOWN');
+  }
   return {
     structured: event.data.structured_output,
     telemetry: {
-      effort: event.data.effort ?? null,
+      effort: efforts.includes('medium') ? 'medium' : (event.data.effort ?? null),
       peakKiB: event.data.memory_peak_kib ?? null,
       usage: event.data.usage ?? null,
+      ...(real
+        ? { modelUsage: usageByModel === undefined ? 'unknown' : 'confirmed', extraUsage }
+        : {}),
     },
   };
+}
+
+export interface HostResources {
+  elapsedMs: number | null;
+  cpuMs: number | null;
+  peakKiB: number | null;
+  swapKiB: number | null;
 }
 
 interface CallStatistics extends Telemetry {
@@ -350,6 +477,7 @@ interface CallStatistics extends Telemetry {
   durationMs: number;
   status: 'OK' | StopCode;
   score?: RecognitionScore;
+  resources?: HostResources;
 }
 
 interface ReviewedDocument {
@@ -359,13 +487,51 @@ interface ReviewedDocument {
   digests: string[];
 }
 
-export interface TrialOptions {
-  readonly transport: RecognitionTransport;
-  readonly credentialExpiry: () => number | undefined | Promise<number | undefined>;
-  readonly loginPhraseUsed?: boolean;
+export interface ReviewPage {
+  readonly page: number;
+  readonly pngBase64: string;
+  readonly digest: string;
+  readonly outgoing: boolean;
+}
+
+export interface PreparedCall {
+  readonly sample: RecognitionSample;
+  readonly request: LaunchRequest;
+  readonly digests: readonly string[];
+}
+
+interface RealTrial {
+  /** 啟動器持有本機鎖，並提供中止後可清理的固定暫存目錄。 */
+  readonly root: string;
+  readonly confirm: (
+    documents: readonly { sample: RecognitionSample; pages: readonly ReviewPage[] }[],
+    prepared: readonly PreparedCall[],
+  ) => Promise<boolean>;
+  /** 只接收狀態。到期時間留在檢查憑證的程序。0 代表預覽前檢查。 */
+  readonly credential: (call: number) => Promise<'OK' | 'UNKNOWN' | 'WINDOW'>;
+  readonly beforeLaunch: (launch: RecognitionLaunch, call: number) => Promise<void>;
+  readonly transport: (
+    launch: RecognitionLaunch,
+    call: number,
+  ) => Promise<{
+    output: string;
+    resources: HostResources;
+    failure?: StopCode;
+  }>;
+}
+
+export type TrialOptions = {
   readonly clock?: () => number;
   readonly signal?: AbortSignal;
-}
+} & (
+  | {
+      readonly real?: undefined;
+      readonly transport: RecognitionTransport;
+      readonly credentialExpiry: () => number | undefined | Promise<number | undefined>;
+      readonly loginPhraseUsed?: boolean;
+    }
+  | { readonly real: RealTrial; readonly loginPhraseUsed?: never }
+);
 
 export interface TrialReport {
   status: 'OK' | 'LOGIN_PHRASE_LIMIT' | StopCode;
@@ -373,6 +539,7 @@ export interface TrialReport {
   calls: CallStatistics[];
   reviewed: Partial<Record<RecognitionSample, number>>;
   residue: { approvals: number; previews: number; outgoing: number; transfers: number };
+  real?: true;
 }
 
 function digest(png: Buffer): string {
@@ -386,8 +553,14 @@ function stopped(error: unknown, fallback: StopCode): StopCode {
 async function requireCredential(
   options: TrialOptions,
   clock: () => number,
-  first: boolean,
+  call: number,
 ): Promise<void> {
+  if (options.real) {
+    const state = await options.real.credential(call);
+    if (state !== 'OK')
+      throw new TrialStop(state === 'WINDOW' ? 'CREDENTIAL_WINDOW' : 'CREDENTIAL_UNKNOWN');
+    return;
+  }
   let expiry: number | undefined;
   try {
     expiry = await options.credentialExpiry();
@@ -397,7 +570,7 @@ async function requireCredential(
   if (expiry === undefined || !Number.isFinite(expiry)) throw new TrialStop('CREDENTIAL_UNKNOWN');
   const remaining = expiry - clock();
   if (!Number.isFinite(remaining)) throw new TrialStop('CREDENTIAL_UNKNOWN');
-  if (first ? remaining < 15 * minute : remaining <= 5 * minute)
+  if (call === 1 ? remaining < 15 * minute : remaining <= 5 * minute)
     throw new TrialStop('CREDENTIAL_WINDOW');
 }
 
@@ -481,7 +654,8 @@ async function runWithStaging(
         )
       )
         throw new TrialStop('PLAN_MISMATCH');
-      await requireCredential(options, clock, report.calls.length === 0);
+      const call = report.calls.length + 1;
+      await requireCredential(options, clock, call);
       if (callSignal.aborted) throw new TrialStop('ABORTED');
 
       const start = performance.now();
@@ -495,24 +669,42 @@ async function runWithStaging(
         usage: null,
       };
       try {
-        const output = await budget.launch(() => {
+        const launch: RecognitionLaunch = {
+          args: recognitionArguments(Boolean(options.real)),
+          env: recognitionEnvironment(Boolean(options.real)),
+          limits: { timeoutMs: callTimeoutMs, memoryKiB: memoryLimitKiB, swap: false },
+          request: {
+            prompt,
+            pages: pages.map(({ page, png }) => ({ page, pngBase64: png.toString('base64') })),
+          },
+          signal: callSignal,
+        };
+        await options.real?.beforeLaunch(launch, call);
+        if (callSignal.aborted) throw new TrialStop('ABORTED');
+        const output = await budget.launch(async () => {
           report.calls.push(stats);
-          return options.transport({
-            args: recognitionArguments(),
-            env: childEnvironment(),
-            limits: { timeoutMs: callTimeoutMs, memoryKiB: memoryLimitKiB, swap: false },
-            request: {
-              prompt,
-              pages: pages.map(({ page, png }) => ({ page, pngBase64: png.toString('base64') })),
-            },
-            signal: callSignal,
-          });
+          if (!options.real) return options.transport(launch);
+          const response = await options.real.transport(launch, call);
+          stats.resources = response.resources;
+          stats.peakKiB = response.resources.peakKiB;
+          if (response.resources.elapsedMs !== null && response.resources.elapsedMs > callTimeoutMs)
+            throw new TrialStop('TIMEOUT');
+          if (response.failure) throw new TrialStop(response.failure);
+          return response.output;
         });
         stats.durationMs = Math.round(performance.now() - start);
-        if (stats.durationMs > callTimeoutMs) throw new TrialStop('TIMEOUT');
+        if (!options.real && stats.durationMs > callTimeoutMs) throw new TrialStop('TIMEOUT');
         if (callSignal.aborted) throw new TrialStop('ABORTED');
-        const reply = parseReply(output);
+        const reply = parseRecognitionReply(output, Boolean(options.real));
         Object.assign(stats, reply.telemetry);
+        if (stats.resources) {
+          stats.peakKiB = stats.resources.peakKiB;
+          if (
+            Object.values(stats.resources).some((value) => !metricSchema.safeParse(value).success)
+          )
+            throw new TrialStop('RESOURCE_UNKNOWN');
+          if (stats.resources.swapKiB !== 0) throw new TrialStop('SWAP_LIMIT');
+        }
         if (stats.effort && stats.effort !== 'medium') throw new TrialStop('EFFORT_MISMATCH');
         if (stats.peakKiB !== null && stats.peakKiB > memoryLimitKiB)
           throw new TrialStop('MEMORY_LIMIT');
@@ -538,6 +730,8 @@ async function runWithStaging(
       } catch (error) {
         stats.durationMs ||= Math.round(performance.now() - start);
         stats.status = stopped(error, 'PROCESS_FAILED');
+        if (error instanceof TrialStop && error.effort) stats.effort = error.effort;
+        if (stats.status === 'EXTRA_USAGE') stats.extraUsage = 'active';
         throw error;
       }
     } catch (error) {
@@ -567,16 +761,57 @@ async function runWithStaging(
     }
     await service.drain();
     const reviewed: ReviewedDocument[] = [];
-    for (const { sample, pages, scope } of uploaded) {
+    const previews: { sample: RecognitionSample; pages: ReviewPage[] }[] = [];
+    const prepared: PreparedCall[] = [];
+    for (const [index, { sample, pages, scope }] of uploaded.entries()) {
       const preview = await service.preview(scope);
       if (!preview || preview.pages.length !== pages) throw new TrialStop('PREVIEW_FAILED');
+      const digests = preview.pages.map(digest);
       reviewed.push({
         sample,
         scope,
         version: preview.version,
-        digests: preview.pages.map(digest),
+        digests,
       });
-      report.reviewed[sample] = pages;
+      if (options.real) {
+        const sizes = plans[index]!.calls;
+        const outgoing = sizes.reduce<number>((sum, size) => sum + size, 0);
+        const reviewPages = preview.pages.map((png, index) =>
+          Object.freeze({
+            page: index + 1,
+            pngBase64: png.toString('base64'),
+            digest: digests[index]!,
+            outgoing: index < outgoing,
+          }),
+        );
+        previews.push({ sample, pages: reviewPages });
+        let from = 0;
+        for (const size of sizes) {
+          const pages = reviewPages.slice(from, from + size);
+          prepared.push(
+            Object.freeze({
+              sample,
+              request: Object.freeze({
+                prompt,
+                pages: Object.freeze(
+                  pages.map(({ page, pngBase64 }) => Object.freeze({ page, pngBase64 })),
+                ),
+              }),
+              digests: Object.freeze(pages.map(({ digest }) => digest)),
+            }),
+          );
+          from += size;
+        }
+      } else {
+        report.reviewed[sample] = pages;
+      }
+    }
+    if (options.real) {
+      await requireCredential(options, clock, 0);
+      if (options.signal?.aborted) throw new TrialStop('ABORTED');
+      if (!(await options.real.confirm(previews, Object.freeze(prepared))))
+        throw new TrialStop('CANCELLED');
+      for (const { sample, digests } of reviewed) report.reviewed[sample] = digests.length;
     }
 
     for (const [index, review] of reviewed.entries()) {
@@ -638,6 +873,17 @@ export async function runRecognitionTrial(options: TrialOptions): Promise<TrialR
     reviewed: {},
     residue: { approvals: 0, previews: 0, outgoing: 0, transfers: 0 },
   };
+  if (options.real) {
+    report.real = true;
+    try {
+      await mkdir(options.real.root, { mode: 0o700 });
+      await runWithStaging(options.real.root, options, report);
+    } catch (error) {
+      report.status = stopped(error, 'STAGING_FAILED');
+    }
+    if (options.signal?.aborted && report.status === 'OK') report.status = 'ABORTED';
+    return report;
+  }
   const lock = await open(lockPath, 'wx', 0o600).catch((error: NodeJS.ErrnoException) => {
     report.status = error.code === 'EEXIST' ? 'BUSY' : 'LOCK_FAILED';
     return undefined;
@@ -681,34 +927,39 @@ export async function runRecognitionTrial(options: TrialOptions): Promise<TrialR
 }
 
 export function printRecognitionTrial(report: TrialReport, write: (line: string) => void): void {
-  write('T14I HOST LIMIT_MIB 1024 SWAP 禁用 實機未驗證');
+  const prefix = report.real ? 'T14J' : 'T14I';
+  write(`${prefix} HOST LIMIT_MIB 1024 SWAP 禁用${report.real ? '' : ' 實機未驗證'}`);
   for (const { sample, pages } of plans)
-    write(`T14I PREVIEW ${sample} ${report.reviewed[sample] ?? 0}/${pages}`);
+    write(`${prefix} PREVIEW ${sample} ${report.reviewed[sample] ?? 0}/${pages}`);
   for (const [index, call] of report.calls.entries()) {
     const effort = call.effort ?? '指定 `medium`，實際未確認';
     const usage = call.usage ? `${call.usage.input_tokens}/${call.usage.output_tokens}` : '未知';
     write(
-      `T14I CALL ${index + 1} ${call.sample} PAGES ${call.pages.join(',')} ${call.status} MS ${call.durationMs} PEAK_KIB ${call.peakKiB ?? '未知'} TOKENS_IN_OUT ${usage} EFFORT ${effort}`,
+      `${prefix} CALL ${index + 1} ${call.sample} PAGES ${call.pages.join(',')} ${call.status} MS ${call.durationMs} PEAK_KIB ${call.peakKiB ?? '未知'} TOKENS_IN_OUT ${usage} EFFORT ${effort}`,
     );
+    if (report.real)
+      write(
+        `${prefix} RESOURCE ${index + 1} ELAPSED_MS ${call.resources?.elapsedMs ?? '未知'} CPU_MS ${call.resources?.cpuMs ?? '未知'} SWAP_KIB ${call.resources?.swapKiB ?? '未知'} MODEL_USAGE ${call.modelUsage === 'confirmed' ? recognitionModel : '未知'} EXTRA_USAGE ${call.extraUsage === 'active' ? '使用中' : call.extraUsage === 'inactive' ? '本次未使用' : '未知'}`,
+      );
     if (call.score) {
       const { missing, extra, duplicate, fields, pageEnds, bankContinuation, cardBoundaries } =
         call.score;
       const ratio = ({ correct, total }: { correct: number; total: number }) =>
         `${correct}/${total}`;
       write(
-        `T14I SCORE ${call.sample} MERCHANT ${ratio(fields.merchant)} PAGE_END ${ratio(pageEnds)} B06 ${ratio(bankContinuation)} CARD_BOUNDARIES ${ratio(cardBoundaries)} MISSING ${missing} EXTRA ${extra} DUPLICATE ${duplicate}`,
+        `${prefix} SCORE ${call.sample} MERCHANT ${ratio(fields.merchant)} PAGE_END ${ratio(pageEnds)} B06 ${ratio(bankContinuation)} CARD_BOUNDARIES ${ratio(cardBoundaries)} MISSING ${missing} EXTRA ${extra} DUPLICATE ${duplicate}`,
       );
       write(
-        `T14I FIELDS ${call.sample} DATE ${ratio(fields.date)} AMOUNT ${ratio(fields.amount)} CURRENCY ${ratio(fields.currency)} DIRECTION ${ratio(fields.direction)} ORDER ${ratio(fields.order)} POSITION ${ratio(fields.position)}`,
+        `${prefix} FIELDS ${call.sample} DATE ${ratio(fields.date)} AMOUNT ${ratio(fields.amount)} CURRENCY ${ratio(fields.currency)} DIRECTION ${ratio(fields.direction)} ORDER ${ratio(fields.order)} POSITION ${ratio(fields.position)}`,
       );
     }
   }
   const { approvals, previews, outgoing, transfers } = report.residue;
   write(
-    `T14I RESIDUE APPROVAL ${approvals} PREVIEW ${previews} OUTGOING ${outgoing} TRANSFER ${transfers}`,
+    `${prefix} RESIDUE APPROVAL ${approvals} PREVIEW ${previews} OUTGOING ${outgoing} TRANSFER ${report.real ? '由啟動器回報' : transfers}`,
   );
   write(
-    `T14I ${report.status} LAUNCHES ${report.calls.length} LOGIN_PHRASES ${report.loginPhrases}`,
+    `${prefix} ${report.status} LAUNCHES ${report.calls.length} LOGIN_PHRASES ${report.loginPhrases}`,
   );
 }
 
