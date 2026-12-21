@@ -92,7 +92,7 @@ Use these constraints:
 - Before completion run the full checks required by `AGENTS.md` §3, subject to the DB test restriction. For frontend changes include lint, typecheck, and build.
 - For the full offline DB-skipping test run, follow `AGENTS.md` §12 (project text). Restore any temporarily changed test environment configuration even if tests fail.
 - When the spec calls for shared DB tests, check other worktrees for concurrent tests before and after, using the project command (see `AGENTS.md` §12, project text). Wait for existing runs. Discard overlapping results and rerun.
-- Return provider errors verbatim via escalation or `worker_done --outcome failed`. Do not retry yourself or report only “failed”. Fully exhausted workers cannot report, so the coordinator must check (§4).
+- On any provider error, do not retry yourself. Redact secrets (keys, tokens, account identifiers), then return the rest of the error text, code and cause unchanged via escalation or `worker_done --outcome failed`. Do not report only “failed”. The coordinator decides whether to redispatch or fall back (§4). Fully exhausted workers cannot report, so the coordinator must check (§4).
 
 Agent-specific addition:
 
@@ -169,7 +169,6 @@ Fallback applies only to that dispatch.
 
 - Use two-stage launches: one-command `--agent codex` can stall at the startup update menu (`agent_readiness` failure), and Orca cannot send keys to an agent menu (`agent_prompt_blocked`). Add `-c check_for_update_on_startup=false` to startup arguments. Never perform a global `npm install -g` update on the developer's behalf.
 - Orca terminals use managed accounts. For an unsupported model, check Orca's `codex.activeAccountId` and CLI version first. `codex debug models` in a regular shell reflects only that shell's account.
-- Version 0.162.1 shows “Set up security for Daybreak mode” (hardware key), fetched at each startup from `/wham/security-setup`. `config.toml` has no setting to hide it. The developer decides on account security keys. With an empty input box, `worker-start` proceeds normally. Do not send whitespace: it leaves the prompt visible and causes `agent_readiness` failure. If sent by mistake, clear the input using `orca terminal send --interrupt` (Ctrl+C), then dispatch.
 - New worktrees may ask “Trust this folder?” and Orca cannot answer via keystrokes. Trust is stored in `~/.codex/config.toml` as `[projects.'<路徑>'] trust_level = "trusted"`. Trusting the repository main checkout path once has also covered later Orca worktrees in testing. If still prompted, get developer approval before adding that worktree path to the config before starting Codex.
 - Codex reads `AGENTS.md` by default. Check for higher-priority local instructions such as `AGENTS.override.md`. Orca sets `CODEX_HOME` to `%APPDATA%\orca\codex-accounts\<帳號>\home`. Its Codex does not read `~/.codex/config.toml`; set per-account settings in each account directory. Avoid importing a second copy of the rules. To verify, run `codex exec --json --sandbox read-only` in the repo root and ask it to copy a sentence from the intro block of `AGENTS.md`.
 - After a two-stage launch, `draft: "[Pasted Content N chars]"` often means the task was pasted but not submitted. Send `orca terminal send --terminal <handle> --enter` once.
@@ -183,9 +182,9 @@ Fallback applies only to that dispatch.
 - A Google auth 503 at startup can leave the whole session returning `Eligibility check failed: UNAVAILABLE (code 503)`. Close and reopen it. Logs are in `~/.gemini/antigravity-cli/log/`.
 - A first `worker-start` sometimes returns `agent_unconfigured`; retry the same command once.
 - One-command agy launch is untested; if it fails, use a two-stage launch.
-- Gemini 3.6/3.7 deprecation dialogs can cause startup timeouts. After worker release, use a fresh agy terminal for follow-up tasks.
+- After worker release, use a fresh agy terminal for follow-up tasks.
 - A Gemini worker may commit without sending `worker_done`. Remind it via `orca terminal send`.
-- agy reads `AGENTS.md` from version 1.5.18. It does not support `@` imports, read `.agents/rules/*.md`, or accept `contextFileName` in `--settings`. Use `AGENTS.md` as the single project rule file. Verify the loaded guidance with a read-only session.
+- agy reads `AGENTS.md` from version 1.5.18. In tests with agy 1.6.1, `AGENTS.md` could include files with `@[label](path)`. Among the configurations tested, `.agents/rules/*.md` files loaded in full only with `trigger: always_on` in their frontmatter. Files without frontmatter did not load. `contextFileName` in `--settings` is unverified. Use `AGENTS.md` as the single project rule file. Verify the loaded guidance with a read-only session.
 
 **Pi**
 
