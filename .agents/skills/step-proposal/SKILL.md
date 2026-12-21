@@ -30,7 +30,7 @@ Always include:
 - Each acceptance criterion mapped to SC-x and to a verification method (test command or manual browser steps).
 - A dedicated Ask first list for new packages, environment variables, model changes, or API changes. Write 「無」 when empty.
 
-When alternatives exist (usually), use one decision card per decision. For each option give the approach, cost, and **what could go wrong if chosen**. Mark the recommendation and give one sentence explaining why.
+Use one decision card per pending decision. For each option cover affected features and people or projects, behavior changes, cost and **what could go wrong if chosen**. Include the status quo where relevant. Mark the recommendation and give one sentence explaining why.
 
 For frontend UI steps:
 
@@ -45,7 +45,7 @@ For data flow or execution order, use an inline SVG diagram, not ASCII art. Exam
 
 Add radio options (A/B/C) and a free-text note to each decision card. At the bottom, combine the selections into a Traditional Chinese prompt that can be copied back to the terminal, e.g.:
 
-`Step 4 提案：D1 選方案 B、D2 選方案 A（備註：確認彈窗不要輸入名稱）、D3 同意。其餘照提案執行。`
+`帳戶管理提案：1. 封存後隱藏帳戶（B）。2. 刪除前顯示確認視窗（A），不用輸入名稱。`
 
 Keep the export visible in a `<textarea>` at all times so manual selection and copying work if `navigator.clipboard.writeText()` is unavailable under `file://`. After copying, briefly show 「已複製」 on the button.
 
@@ -53,4 +53,4 @@ Keep the export visible in a `<textarea>` at all times so manual selection and c
 
 Write `docs/artifacts/step-<slice>-<step>.html` (e.g., `step-slice-1-04-accounts-page.html`). Inline CSS, JS, and data; `fetch()` is blocked when the developer opens `file://`. Stack mockups on narrow viewports and prevent horizontal page scrolling. Exclude all sensitive information, including `.env`, `.env.test`, DB connection strings, `JWT_SECRET`, real email addresses, and tokens. These pages may be shared as project demonstrations.
 
-In chat, give the step's one-sentence conclusion and list only the questions that need a developer decision. Keep details on the page. Wait for approval before writing any code.
+In chat, summarize the step and ask only pending questions. After consultation, follow the [§2.1 report format](../../../docs/multi-agent.md#21-independent-advice) so the developer can answer without opening the page. Keep supporting detail on the page. Wait for approval before writing any code.

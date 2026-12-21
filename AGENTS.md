@@ -85,7 +85,7 @@ Read [pr](.agents/skills/pr/SKILL.md) for PRs (create/update). User-invoked: [im
 
 Get spec and plan approval before implementing; follow §15 approval rules. Resolve unplanned problems within scope; log them in the plan. Stop and explain if direction would change. Automate Git (§11). Fix failing CI, push and report cause and fix.
 
-Consult an advisor (different model) before asking the developer to decide; present both views and disagreements. Follow [multi-agent rules](docs/multi-agent.md) for procedure and exceptions. If no second model is available, disclose skipped consultation.
+Before asking the developer to decide, follow [§2.1](docs/multi-agent.md#21-independent-advice) for exceptions, one or two independent advisors, missing advisors and the decision summary. Advice never replaces approval.
 
 At stage end, report work done, actual verification numbers, deviations and open issues. Skip routine narration. Use only the [Traditional Chinese response style](.claude/output-styles/plain-tech.md). Claude Code loads the output style; others must read and follow it before replying to the developer. Workers reporting to a coordinator apply only terminology, sentence and word-choice rules; keep all report fields and acceptance figures.
 
