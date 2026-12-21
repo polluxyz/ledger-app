@@ -392,10 +392,10 @@ function reserveCapacity(scope: BatchScope, bytes: number): void {
     throw capacityExceeded();
 }
 
-function reservePage(scope: BatchScope, value: object): void {
+function pageBytes(value: object): number {
   const bytes = Buffer.byteLength(JSON.stringify(value));
   if (bytes > decodeReservation) throw capacityExceeded();
-  reserveCapacity(scope, bytes);
+  return bytes;
 }
 
 // 在交易內改名，回滾時移回原路徑。提交後才刪除退役檔。
@@ -1583,108 +1583,144 @@ function putDraft(
   }
 }
 
-function putPage(job: ImportJob, page: ImportPage, now: number): void {
-  const done = transaction((changes) => {
-    const current = verifyJob(job, now);
+function putPageRows(
+  job: ImportJob,
+  page: ImportPage,
+  current: Document,
+  next: number,
+  now: number,
+): void {
+  const expiresAt = now + 30 * day;
+  const rowFields = new Set([
+    'ordinal',
+    'reference',
+    'positions',
+    'disposition',
+    'currency',
+    'amountMinor',
+    'minorUnitDigits',
+  ]);
+  for (const row of page.rows) {
     if (
-      !page ||
-      page.page !== current.pagesDone + 1 ||
-      page.page > current.pageCount ||
-      !Array.isArray(page.rows) ||
-      (page.drafts !== undefined && !Array.isArray(page.drafts)) ||
-      (page.proposals !== undefined && !Array.isArray(page.proposals))
+      !row ||
+      typeof row !== 'object' ||
+      Object.keys(row).some((field) => !rowFields.has(field)) ||
+      row.ordinal !== next++ ||
+      typeof row.reference !== 'string' ||
+      typeof row.disposition !== 'string' ||
+      !Array.isArray(row.positions) ||
+      row.positions.length === 0 ||
+      row.positions.some((position: SourcePosition) => !validPosition(position, current)) ||
+      !validMoneyFields(row)
     )
       throw invalidPage();
-    reservePage(job, page);
-    let next = current.rowsDone + 1;
+    const { ordinal, positions, disposition, ...payload } = row;
+    run(
+      'INSERT INTO source_rows VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      ...document(job),
+      ordinal,
+      disposition,
+      JSON.stringify(payload),
+      expiresAt,
+    );
+    for (const [index, position] of positions.entries()) {
+      run(
+        'INSERT INTO positions VALUES (?, ?, ?, ?, ?, ?, ?)',
+        ...document(job),
+        ordinal,
+        index + 1,
+        JSON.stringify(position),
+      );
+    }
+  }
+}
+
+function putPage(
+  job: ImportJob,
+  page: ImportPage,
+  rowsDone: number,
+  done: boolean,
+  now: number,
+): void {
+  const expiresAt = now + 30 * day;
+  const proposals = (page.proposals ?? []).map((proposal) => {
+    if (
+      !proposal ||
+      typeof proposal !== 'object' ||
+      Object.keys(proposal).some((field) => field !== 'kind' && field !== 'name') ||
+      !['ACCOUNT', 'CATEGORY'].includes(proposal.kind) ||
+      typeof proposal.name !== 'string' ||
+      !proposal.name.trim() ||
+      proposal.name.length > 500
+    )
+      throw invalidPage();
+    const id = randomUUID();
+    run(
+      'INSERT INTO proposals VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      ...document(job),
+      id,
+      'PENDING',
+      expiresAt,
+      JSON.stringify(proposal),
+    );
+    return { id, kind: proposal.kind };
+  });
+  for (const draft of page.drafts ?? []) putDraft(job, draft, proposals, now);
+  run(
+    `UPDATE documents SET pagesDone = ?, rowsDone = ?, progressVersion = progressVersion + 1,
+      status = ?, executionId = ? WHERE ${documentScoped}`,
+    page.page,
+    rowsDone,
+    done ? 'REVIEW_READY' : 'PROCESSING',
+    done ? null : job.executionId,
+    ...document(job),
+  );
+}
+
+function publishPages(job: ImportJob, pages: readonly ImportPage[], now: number): void {
+  const done = transaction((changes) => {
+    const current = verifyJob(job, now);
+    if (!pages.length) throw invalidPage();
+    let lastPage = current.pagesDone;
+    let bytes = 0;
+    let rows = 0;
+    for (const page of pages) {
+      if (
+        !page ||
+        page.page !== ++lastPage ||
+        page.page > current.pageCount ||
+        !Array.isArray(page.rows) ||
+        (page.drafts !== undefined && !Array.isArray(page.drafts)) ||
+        (page.proposals !== undefined && !Array.isArray(page.proposals))
+      )
+        throw invalidPage();
+      bytes += pageBytes(page);
+      rows += page.rows.length;
+    }
+    reserveCapacity(job, bytes);
     const count = get(
       `SELECT coalesce(sum(rowsDone), 0) AS count FROM documents WHERE ${scoped}`,
       ...batch(job),
     );
-    if (Number(count?.count) + page.rows.length > 2000)
+    if (Number(count?.count) + rows > 2000)
       throw new ImportError(413, 'IMPORT_CAPACITY', 'Import limit exceeded.');
-    const expiresAt = now + 30 * day;
-    const rowFields = new Set([
-      'ordinal',
-      'reference',
-      'positions',
-      'disposition',
-      'currency',
-      'amountMinor',
-      'minorUnitDigits',
-    ]);
-    for (const row of page.rows) {
-      if (
-        !row ||
-        typeof row !== 'object' ||
-        Object.keys(row).some((field) => !rowFields.has(field)) ||
-        row.ordinal !== next++ ||
-        typeof row.reference !== 'string' ||
-        typeof row.disposition !== 'string' ||
-        !Array.isArray(row.positions) ||
-        row.positions.length === 0 ||
-        row.positions.some((position: SourcePosition) => !validPosition(position, current)) ||
-        !validMoneyFields(row)
-      )
-        throw invalidPage();
-      const { ordinal, positions, disposition, ...payload } = row;
-      run(
-        'INSERT INTO source_rows VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-        ...document(job),
-        ordinal,
-        disposition,
-        JSON.stringify(payload),
-        expiresAt,
-      );
-      for (const [index, position] of positions.entries()) {
-        run(
-          'INSERT INTO positions VALUES (?, ?, ?, ?, ?, ?, ?)',
-          ...document(job),
-          ordinal,
-          index + 1,
-          JSON.stringify(position),
-        );
-      }
+
+    // 先保存整次的來源列，草稿才可引用同次回覆中較後的來源列。
+    let rowsDone = current.rowsDone;
+    for (const page of pages) {
+      putPageRows(job, page, current, rowsDone + 1, now);
+      rowsDone += page.rows.length;
     }
-    const proposals = (page.proposals ?? []).map((proposal) => {
-      if (
-        !proposal ||
-        typeof proposal !== 'object' ||
-        Object.keys(proposal).some((field) => field !== 'kind' && field !== 'name') ||
-        !['ACCOUNT', 'CATEGORY'].includes(proposal.kind) ||
-        typeof proposal.name !== 'string' ||
-        !proposal.name.trim() ||
-        proposal.name.length > 500
-      )
-        throw invalidPage();
-      const id = randomUUID();
-      run(
-        'INSERT INTO proposals VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-        ...document(job),
-        id,
-        'PENDING',
-        expiresAt,
-        JSON.stringify(proposal),
-      );
-      return { id, kind: proposal.kind };
-    });
-    for (const draft of page.drafts ?? []) putDraft(job, draft, proposals, now);
-    const done = page.page === current.pageCount;
-    run(
-      `UPDATE documents SET pagesDone = ?, rowsDone = ?, progressVersion = progressVersion + 1,
-      status = ?, executionId = ? WHERE ${documentScoped}`,
-      page.page,
-      next - 1,
-      done ? 'REVIEW_READY' : 'PROCESSING',
-      done ? null : job.executionId,
-      ...document(job),
-    );
-    if (done) {
-      retireFile(job, changes);
+    rowsDone = current.rowsDone;
+    for (const page of pages) {
+      rowsDone += page.rows.length;
+      const done = page.page === current.pageCount;
+      putPage(job, page, rowsDone, done, now);
+      if (done) retireFile(job, changes);
+      if (done || page.rows.length || page.drafts?.length || page.proposals?.length)
+        increment(job, now);
     }
-    if (done || page.rows.length || page.drafts?.length || page.proposals?.length)
-      increment(job, now);
-    return done;
+    return lastPage === current.pageCount;
   });
   if (done) checkpoint();
 }
@@ -1961,7 +1997,7 @@ function handle(request: WorkerRequest): unknown {
         const { job, draftId, correction } = request;
         verifyJob(job, now);
         validateValues(correction);
-        reservePage(job, correction);
+        reserveCapacity(job, pageBytes(correction));
         const prior = getDraft(job, draftId, now);
         const draft = JSON.parse(String(prior.payload)) as StoredDraft;
         draft.correction = { ...draft.correction, ...correction };
@@ -2043,6 +2079,7 @@ function handle(request: WorkerRequest): unknown {
           executionId,
           contentVersion: current.contentVersion,
           pagesDone: current.pagesDone,
+          rowsDone: current.rowsDone,
           pageCount: current.pageCount,
           originalPageOffset: current.originalPageOffset,
         } satisfies ImportJob;
@@ -2079,7 +2116,7 @@ function handle(request: WorkerRequest): unknown {
       }
     }
     case 'publish':
-      putPage(request.job, request.page, now);
+      publishPages(request.job, request.pages, now);
       return null;
   }
 }
