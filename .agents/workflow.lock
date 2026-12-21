@@ -16,7 +16,7 @@
   },
   "files": {
     ".agents/skills/LICENSE.mattpocock.txt": "0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5",
-    ".agents/skills/implement-spec/SKILL.md": "27b2b5ccae1d295b32dbf0805db8363bc35cc32fe913359ce40279e8fd0fbbc2",
+    ".agents/skills/implement-spec/SKILL.md": "467982b8e49dce0495306ac9f51c50b587f0c186a16eb6a613920f03f9525cb8",
     ".agents/skills/implement-spec/agents/openai.yaml": "a0cd2f8e10715a6107cca3c1fd405b4a2610e1b06bdec677ffc98f48fa3ae912",
     ".agents/skills/plan-map/SKILL.md": "9cccb466db93e67417662f3e2b22fb43cd3165fe93b8faa593eb2c6dd96504dc",
     ".agents/skills/pr/SKILL.md": "888664d2c5b4e5ce04b77a7b51609f63821cf35fd1b9eb5d9bf65652c14c7ded",
@@ -26,8 +26,8 @@
     ".agents/skills/step-proposal/SKILL.md": "da1d5fa109b82eeef52b8358c3fbb3f3d5bb48745a961fc3b2c1af6ff6664fec",
     ".agents/skills/systematic-debugging/LICENSE.txt": "a37e0e9697144819e1d965176ac4ae5bc3fa02d11e7812036bbcadf6dafe2400",
     ".agents/skills/systematic-debugging/SKILL.md": "d1a2082e312f6f66f315f26078656cb35081660a59360293b5dd828904bd8473",
-    ".agents/skills/systematic-debugging/condition-based-waiting.md": "9a1e4703e55cfcdcfee30877788d675a3ba0b8bcd58ffed627a81a9e19eb1aa8",
-    ".agents/skills/systematic-debugging/defense-in-depth.md": "a39a2a6727b928c3afc19452009cb75e01bb0af0f0503e0689cc089d24adce8c",
+    ".agents/skills/systematic-debugging/condition-based-waiting.md": "27704fb21b7ad437a03ec5f8e639490bd31cface2892b27efd5e95302f68a64c",
+    ".agents/skills/systematic-debugging/defense-in-depth.md": "08381b7bfb6c6a473a4995e6448ee7f8410fa05d0169da6b83ba56b7e1230119",
     ".agents/skills/systematic-debugging/root-cause-tracing.md": "b027aef5926d913459fe44e07761694ad2093ce4c0e9c8306126c4b511e66ccc",
     ".agents/skills/workflow-setup/SKILL.md": "0e119c6456ec32d5a3572acd70b126c80183de61d44ebb4f754a5a75aec3f9e0",
     ".claude/hooks/compact-status.mjs": "bcc60a2bf2a11deb076a8d3cfadc1e821187c705cfd7fd81abef60eae7f399f4",
@@ -46,5 +46,5 @@
   },
   "override": [],
   "scope": "full",
-  "source_commit": "1650fea6a373b566c56104d9eda745805205ae08"
+  "source_commit": "d88f4c5b1bf7595d024d38aa2a5dbae1af67cb10"
 }

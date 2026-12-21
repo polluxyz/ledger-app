@@ -8,7 +8,7 @@ metadata:
 
 # Complete an approved spec
 
-Adapted from Matt Pocock 1.3.1's [implement-spec](https://github.com/mattpocock/skills/blob/5beb35b040e3de97e54fa9e386d7e42d15c295c2/skills/engineering/implement-spec/SKILL.md). See the [MIT notice](../LICENSE.mattpocock.txt).
+Adapted from Matt Pocock 1.3.1's [implement-spec](https://github.com/mattpocock/skills/blob/5beb35b040e3de97e54fa9e386d7e42d15c295c2/skills/engineering/implement-spec/SKILL.md) with the [draft PR update](https://github.com/mattpocock/skills/commit/bc50b96f580a93cca116eb00f8ccba17e9c97ab4). See the [MIT notice](../LICENSE.mattpocock.txt).
 
 Use the user-specified, approved spec, plan, and todo as scope. Keep ready tasks moving through Orca until the whole scope passes integration acceptance. Reuse approved decisions and test interfaces without asking again for each task. The responsible workspace coordinator dispatches, follows up, verifies, and discusses local issues with the developer there. Use multi-agent rules §1 for cross-workstream coordination and milestone reporting.
 
@@ -39,6 +39,6 @@ Coordinate exclusive resources separately: a shared test database, live requests
 
 On the integration branch, verify every success criterion and applicable quality check. Run DB tests exclusively. Use a reviewer who did not implement the part under review. Check project compliance separately from missing, incorrect, or out-of-scope implementation. Retain both findings and evidence after fixes.
 
-Write the PR per the [pr skill](../pr/SKILL.md). Follow `AGENTS.md §11` for PR, CI, and merge. Mark a task complete only after acceptance and integration. Complete the spec only after all criteria pass. Before cleaning workers or worktrees, confirm their work is saved, integrated, and no longer used by another Dispatch. At each worker's closeout, apply the workspace cleanup rules in `docs/multi-agent.md` §1. Report the dedicated workspaces removed and the reason and recheck event for any retained.
+Write the PR per the [pr skill](../pr/SKILL.md). If a draft PR exists, update its summary, verification evidence, and risks to match the final changes before requesting review. Preserve the draft's references that automatically close related issues on merge. Follow `AGENTS.md §11` for PR, CI, and merge. Mark a task complete only after acceptance and integration. Complete the spec only after all criteria pass. Before cleaning workers or worktrees, confirm their work is saved, integrated, and no longer used by another Dispatch. At each worker's closeout, apply the workspace cleanup rules in `docs/multi-agent.md` §1. Report the dedicated workspaces removed and the reason and recheck event for any retained.
 
 Report completed scope, integration commit/PR, actual verification, deviations, and unresolved issues. For out-of-scope design, missing permission, or unconfirmed execution state, save state and identify what needs attention. The user may later invoke `retro` manually. This workflow does not automatically change environment rules.
