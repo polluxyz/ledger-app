@@ -200,6 +200,10 @@ if (db.prepare('PRAGMA secure_delete').get()?.secure_delete !== 1) {
 }
 
 type Row = Record<string, string | number | null>;
+type StoredSource = Omit<SourceRow, 'ordinal' | 'positions' | 'disposition'> & {
+  callEndPage?: number;
+};
+
 interface Document extends Row {
   documentId: string;
   sourceType: string;
@@ -619,8 +623,9 @@ function collection(request: Extract<WorkerRequest, { operation: 'collection' }>
     if (table === 'documents') return documentSummary(record as Document);
     const payload = JSON.parse(record.payload as string) as object;
     if (table === 'source_rows') {
+      const { callEndPage: _callEndPage, ...source } = payload as StoredSource;
       return {
-        ...payload,
+        ...source,
         documentId: record.documentId,
         ordinal: record.ordinal,
         disposition: record.disposition,
@@ -1241,7 +1246,10 @@ interface StoredDraft {
   correction: DraftValues;
   reportedIssues: string[];
   recognitionChanged: boolean;
+  continuationReview?: true;
 }
+
+const continuationIssue = 'CONTINUATION_REVIEW_REQUIRED';
 
 function draftPayload(
   draft: StoredDraft,
@@ -1277,6 +1285,7 @@ function draftPayload(
     issueCodes.add('AMOUNT_OUT_OF_RANGE');
   if (draft.recognitionChanged) issueCodes.add('RECOGNITION_CHANGED');
   if (draft.unresolvedMatchRoles?.length) issueCodes.add('MATCH_SELECTION_CHANGED');
+  if (draft.continuationReview) issueCodes.add(continuationIssue);
   return { ...draft, values: { ...values, date, minorUnitDigits }, issueCodes: [...issueCodes] };
 }
 
@@ -1321,6 +1330,21 @@ function linkedOrdinals(job: DocumentScope, draftId: string): number[] {
     ...document(job),
     draftId,
   ).map(({ ordinal }) => Number(ordinal));
+}
+
+function recognitionChanged(
+  stored: StoredDraft,
+  recognized: DraftValues,
+  corrected: boolean,
+): boolean {
+  return (
+    stored.recognitionChanged ||
+    (corrected &&
+      [...draftFields].some(
+        (field) =>
+          recognized[field as keyof DraftValues] !== stored.recognized[field as keyof DraftValues],
+      ))
+  );
 }
 
 function writeDraft(
@@ -1529,8 +1553,9 @@ function putDraft(
     throw invalidPage();
   const id = draftId ?? randomUUID();
   let correction: DraftValues = {};
-  let recognitionChanged = false;
+  let hasChangedRecognition = false;
   let unresolvedMatchRoles: string[] | undefined;
+  let continuationReview: true | undefined;
   if (draftId !== undefined) {
     if (typeof draftId !== 'string' || !Array.isArray(rowOrdinals)) throw invalidPage();
     const prior = getDraft(job, draftId, now);
@@ -1542,20 +1567,19 @@ function putDraft(
       throw invalidPage();
     correction = stored.correction;
     unresolvedMatchRoles = stored.unresolvedMatchRoles;
-    recognitionChanged =
-      stored.recognitionChanged ||
-      (Object.keys(correction).length > 0 &&
-        [...draftFields].some(
-          (field) =>
-            recognized[field as keyof DraftValues] !==
-            stored.recognized[field as keyof DraftValues],
-        ));
+    continuationReview = stored.continuationReview;
+    hasChangedRecognition = recognitionChanged(
+      stored,
+      recognized,
+      Object.keys(correction).length > 0,
+    );
   }
   const draft: StoredDraft = {
     recognized,
     correction,
     reportedIssues: issueCodes,
-    recognitionChanged,
+    recognitionChanged: hasChangedRecognition,
+    continuationReview,
     unresolvedMatchRoles,
   };
   writeDraft(job, id, draft, rowOrdinals, now, draftId !== undefined);
@@ -1589,6 +1613,7 @@ function putPageRows(
   current: Document,
   next: number,
   now: number,
+  callEndPage?: number,
 ): void {
   const expiresAt = now + 30 * day;
   const rowFields = new Set([
@@ -1620,7 +1645,7 @@ function putPageRows(
       ...document(job),
       ordinal,
       disposition,
-      JSON.stringify(payload),
+      JSON.stringify({ ...payload, callEndPage }),
       expiresAt,
     );
     for (const [index, position] of positions.entries()) {
@@ -1677,7 +1702,239 @@ function putPage(
   );
 }
 
-function publishPages(job: ImportJob, pages: readonly ImportPage[], now: number): void {
+type ContinuationRow = Omit<SourceRow, 'positions'>;
+type ContinuationDraft = { id: string; stored: StoredDraft };
+type ContinuationDraftRecord = Row & {
+  id: string;
+  groupId: string;
+  status: string;
+  payload: string;
+};
+const nonTransactionRows = new Set([
+  'header',
+  'balance',
+  'subtotal',
+  'page-footer',
+  'footer',
+  'non-transaction',
+]);
+
+function transactionRowsInCall(job: ImportJob, endPage: number, now: number): ContinuationRow[] {
+  // 頁次隨暫存列保存，重新核可後仍能辨認上一個完整呼叫。
+  return all(
+    `SELECT ordinal, disposition, payload FROM source_rows WHERE ${documentScoped}
+     AND json_extract(payload, '$.callEndPage') = ? AND ${visibleSource} ORDER BY ordinal`,
+    ...document(job),
+    endPage,
+    now,
+    now,
+  ).flatMap(({ ordinal, disposition, payload }) =>
+    nonTransactionRows.has(String(disposition))
+      ? []
+      : [
+          {
+            ...(JSON.parse(String(payload)) as StoredSource),
+            ordinal: Number(ordinal),
+            disposition: String(disposition),
+          },
+        ],
+  );
+}
+
+/** 已有其他來源、人工編組或入帳證據的草稿由審核流程處理。 */
+function continuationDraft(
+  job: ImportJob,
+  ordinal: number,
+  now: number,
+): {
+  occupied: boolean;
+  draft?: ContinuationDraft;
+} {
+  const records = all<ContinuationDraftRecord>(
+    `SELECT id, groupId, status, payload FROM drafts WHERE ${documentScoped} AND expiresAt > ? AND id IN (
+      SELECT draftId FROM draft_sources WHERE ${documentScoped} AND ordinal = ?
+    )`,
+    ...document(job),
+    now,
+    ...document(job),
+    ordinal,
+  );
+  if (!records.length) return { occupied: false };
+  const record = records[0]!;
+  const { id } = record;
+  const ordinals = linkedOrdinals(job, id);
+  // 單一草稿的正式組別以同一份草稿識別碼清單產生。
+  const groupId = createHash('sha256')
+    .update(JSON.stringify([id]))
+    .digest('hex');
+  if (
+    records.length !== 1 ||
+    ordinals.length !== 1 ||
+    (record.status !== 'NEEDS_REVIEW' && record.status !== 'READY') ||
+    get(
+      `SELECT 1 FROM posting_progress WHERE ${scoped} AND groupId IN (?, ?)`,
+      ...batch(job),
+      record.groupId,
+      groupId,
+    ) ||
+    get(`SELECT 1 FROM review_selections WHERE ${scoped} AND draftId = ?`, ...batch(job), id) ||
+    get(
+      `SELECT 1 FROM review_decisions WHERE ${scoped} AND expiresAt > ? AND (
+        (documentId = ? AND subjectKind = 'DRAFT' AND subjectId = ? AND (
+          decisionKind IN ('TRANSFER', 'RECEIPT') OR (decisionKind = 'SKIP' AND value = 'true')
+          OR (decisionKind = 'DETAIL' AND json_extract(value, '$.fee.draftId') IS NOT NULL)
+        )) OR (decisionKind = 'TRANSFER' AND json_extract(value, '$.toDraftId') = ?)
+           OR (decisionKind = 'DETAIL' AND json_extract(value, '$.fee.draftId') = ?)
+      )`,
+      ...batch(job),
+      now,
+      job.documentId,
+      id,
+      id,
+      id,
+    )
+  )
+    return { occupied: true };
+  return {
+    occupied: true,
+    draft: { id, stored: JSON.parse(record.payload) as StoredDraft },
+  };
+}
+
+function flagContinuation(
+  job: ImportJob,
+  ordinal: number,
+  draft: ContinuationDraft,
+  now: number,
+): void {
+  if (draft.stored.continuationReview) return;
+  draft.stored.continuationReview = true;
+  writeDraft(job, draft.id, draft.stored, [ordinal], now, true);
+}
+
+function mergedRecognition(
+  head: ContinuationRow,
+  tail: ContinuationRow,
+  before: DraftValues,
+  after?: DraftValues,
+): DraftValues | undefined {
+  const amountMinor = tail.amountMinor ?? after?.amountMinor;
+  const currencies = new Set(
+    [head.currency, before.currency, tail.currency, after?.currency].filter(Boolean),
+  );
+  if (
+    head.disposition !== 'continuation' ||
+    tail.disposition !== 'continuation' ||
+    !adoptedDate(before) ||
+    head.amountMinor !== undefined ||
+    before.amountMinor !== undefined ||
+    after?.date ||
+    after?.purchaseDate ||
+    after?.postingDate ||
+    amountMinor === undefined ||
+    (after?.amountMinor !== undefined && after.amountMinor !== amountMinor) ||
+    currencies.size > 1 ||
+    !head.reference.trim() ||
+    !tail.reference.endsWith('+') ||
+    tail.reference.endsWith('++') ||
+    tail.reference.slice(0, -1) !== head.reference
+  )
+    return;
+  return {
+    ...before,
+    currency: tail.currency ?? after?.currency ?? head.currency ?? before.currency,
+    amountMinor,
+    minorUnitDigits: tail.minorUnitDigits ?? after?.minorUnitDigits ?? before.minorUnitDigits,
+  };
+}
+
+/** 只在本次來源與草稿都通過暫存驗證後，處理呼叫邊界的續行。 */
+function reconcileContinuations(
+  job: ImportJob,
+  previousEnd: number,
+  pages: readonly ImportPage[],
+  now: number,
+): void {
+  const current = pages.flatMap(({ rows }) =>
+    rows.filter(({ disposition }) => !nonTransactionRows.has(disposition)),
+  );
+  for (const row of current) {
+    if (row.disposition !== 'continuation') continue;
+    const { draft } = continuationDraft(job, row.ordinal, now);
+    if (draft) flagContinuation(job, row.ordinal, draft, now);
+  }
+  const tail = current.find(
+    (row) =>
+      row.reference.endsWith('+') ||
+      (row.disposition === 'continuation' && row.amountMinor !== undefined),
+  );
+  if (!tail) return;
+  const previous = transactionRowsInCall(job, previousEnd, now);
+  const head = previous.findLast(
+    (row) =>
+      row.amountMinor === undefined ||
+      (row.disposition === 'continuation' && !row.reference.endsWith('+')),
+  );
+  if (!head) return;
+  const { draft: headDraft } = continuationDraft(job, head.ordinal, now);
+  const { occupied, draft: tailDraft } = continuationDraft(job, tail.ordinal, now);
+  const recognized =
+    headDraft && (!occupied || tailDraft) && head === previous.at(-1) && tail === current[0]
+      ? mergedRecognition(head, tail, headDraft.stored.recognized, tailDraft?.stored.recognized)
+      : undefined;
+  if (headDraft && recognized) {
+    const { id, stored } = headDraft;
+    const corrected =
+      Object.keys(stored.correction).length > 0 ||
+      Boolean(
+        get(
+          `SELECT 1 FROM review_decisions WHERE ${documentScoped} AND subjectKind = 'DRAFT'
+       AND subjectId = ? AND decisionKind = 'CORRECTION' AND expiresAt > ?`,
+          ...document(job),
+          id,
+          now,
+        ),
+      );
+    stored.recognitionChanged = recognitionChanged(stored, recognized, corrected);
+    stored.recognized = recognized;
+    stored.reportedIssues = [
+      ...new Set([...stored.reportedIssues, ...(tailDraft?.stored.reportedIssues ?? [])]),
+    ];
+    delete stored.continuationReview;
+    writeDraft(job, id, stored, [head.ordinal, tail.ordinal], now, true);
+    // 只有這個分支可替既有草稿加列。尾列來自同一寫入交易。
+    run('INSERT INTO draft_sources VALUES (?, ?, ?, ?, ?, ?)', ...document(job), tail.ordinal, id);
+    if (tailDraft)
+      run(`DELETE FROM drafts WHERE ${documentScoped} AND id = ?`, ...document(job), tailDraft.id);
+    return;
+  }
+  if (headDraft) flagContinuation(job, head.ordinal, headDraft, now);
+  if (tailDraft) flagContinuation(job, tail.ordinal, tailDraft, now);
+  else if (!occupied) {
+    const { amountMinor, currency, minorUnitDigits } = tail;
+    writeDraft(
+      job,
+      randomUUID(),
+      {
+        recognized: { amountMinor, currency, minorUnitDigits },
+        correction: {},
+        reportedIssues: [],
+        recognitionChanged: false,
+        continuationReview: true,
+      },
+      [tail.ordinal],
+      now,
+      false,
+    );
+  }
+}
+
+function publishPages(
+  job: ImportJob,
+  pages: readonly ImportPage[],
+  now: number,
+  callPlan?: true,
+): void {
   const done = transaction((changes) => {
     const current = verifyJob(job, now);
     if (!pages.length) throw invalidPage();
@@ -1708,7 +1965,7 @@ function publishPages(job: ImportJob, pages: readonly ImportPage[], now: number)
     // 先保存整次的來源列，草稿才可引用同次回覆中較後的來源列。
     let rowsDone = current.rowsDone;
     for (const page of pages) {
-      putPageRows(job, page, current, rowsDone + 1, now);
+      putPageRows(job, page, current, rowsDone + 1, now, callPlan ? lastPage : undefined);
       rowsDone += page.rows.length;
     }
     rowsDone = current.rowsDone;
@@ -1719,6 +1976,10 @@ function publishPages(job: ImportJob, pages: readonly ImportPage[], now: number)
       if (done) retireFile(job, changes);
       if (done || page.rows.length || page.drafts?.length || page.proposals?.length)
         increment(job, now);
+    }
+    if (callPlan) {
+      reconcileContinuations(job, current.pagesDone, pages, now);
+      reserveCapacity(job, 0);
     }
     return lastPage === current.pageCount;
   });
@@ -2116,7 +2377,7 @@ function handle(request: WorkerRequest): unknown {
       }
     }
     case 'publish':
-      publishPages(request.job, request.pages, now);
+      publishPages(request.job, request.pages, now, request.callPlan);
       return null;
   }
 }

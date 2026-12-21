@@ -271,7 +271,7 @@ export type Operation =
       job: ImportJob;
       failureCode: 'IMPORT_DECODE_FAILED' | 'IMPORT_PROCESSING_FAILED';
     }
-  | { operation: 'publish'; job: ImportJob; pages: readonly ImportPage[] };
+  | { operation: 'publish'; job: ImportJob; pages: readonly ImportPage[]; callPlan?: true };
 
 export type WorkerRequest = Operation & { now: number };
 export interface StagingCapacity {

@@ -467,7 +467,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
         })) {
           if (stop.signal.aborted || this.closing) break;
           if (Array.isArray(result)) {
-            await this.publishPages(job, result);
+            await this.publishPages(job, result, true);
             pageNumber = result.at(-1)!.page;
           } else {
             await this.publishPage(job, result);
@@ -529,8 +529,12 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     return this.publishPages(job, [page]);
   }
 
-  private publishPages(job: ImportJob, pages: readonly ImportPage[]): Promise<void> {
-    return this.authorized(job, { operation: 'publish', job, pages });
+  private publishPages(
+    job: ImportJob,
+    pages: readonly ImportPage[],
+    callPlan?: true,
+  ): Promise<void> {
+    return this.authorized(job, { operation: 'publish', job, pages, callPlan });
   }
 
   /** 離線替身可保存人工修正。正式編輯入口留後續階段。 */
