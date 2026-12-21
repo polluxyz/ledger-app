@@ -58,6 +58,48 @@ function replaceRow(page: ModelPage, index: number, changes: Partial<Recognition
   page.rows[index] = { ...page.rows[index]!, ...changes };
 }
 
+// 確認補頁的商家錯誤只進入累計，且能核對兩輪的交界。
+describe('T14k 卡單計分', () => {
+  it('全份分母為 1286，第 2 輪單獨為 366', () => {
+    const pages = modelPages('CARD_PDF', 33);
+    const cumulative = scoreRecognition('CARD_PDF', 33, pages);
+    const current = scoreRecognition('CARD_PDF', 33, pages.slice(23), { firstPage: 24 });
+    expect(cumulative).toMatchObject({
+      fields: { merchant: count(1286) },
+      pageEnds: count(33),
+      cardBoundaries: count(32),
+      passed: true,
+    });
+    expect(current).toMatchObject({
+      fields: { merchant: count(366) },
+      pageEnds: count(10),
+      cardBoundaries: count(9),
+      passed: true,
+    });
+  });
+
+  it.each([12, 13])('累計商家錯 %i 筆時使用整份額度', (errors) => {
+    const pages = modelPages('CARD_PDF', 24);
+    replaceRow(pages[23]!, 0, { rawDescription: null });
+    const result = scoreRecognition('CARD_PDF', 24, pages, { previousMerchantErrors: errors - 1 });
+    expect(result.fields.merchant).toEqual(count(960, errors));
+    expect(result.passed).toBe(errors === 12);
+  });
+
+  it.each([
+    [7, 39],
+    [8, 0],
+    [23, 39],
+    [24, 0],
+  ])('第 %i 頁的邊界錯誤扣 1 處', (page, index) => {
+    const pages = modelPages('CARD_PDF', 24);
+    replaceRow(pages[page - 1]!, index, { date: '2099-01-01' });
+    const result = scoreRecognition('CARD_PDF', 24, pages);
+    expect(result.cardBoundaries).toEqual(count(23, 1));
+    expect(result.passed).toBe(false);
+  });
+});
+
 // 逐份確認固定分母，並用原始摘要的細微差異檢查門檻。
 describe('T14h 交易與商家分母', () => {
   const inventory = [

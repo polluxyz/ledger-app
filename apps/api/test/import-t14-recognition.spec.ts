@@ -82,6 +82,160 @@ function format(report: TrialReport): string {
   return lines.join('\n');
 }
 
+// 走暫存與核可流程，核對補頁、交付頁碼、計分和整輪停止。
+describe('T14k 離線準備', () => {
+  it('保留快取用量，缺少及 null 都可通過', () => {
+    const reply = (usage: object | null | undefined) =>
+      parseRecognitionReply(stream(init, { ...success, usage }), true).telemetry.usage;
+    expect(reply({ ...usage, cache_read_input_tokens: 3, cache_creation_input_tokens: 5 })).toEqual(
+      { ...usage, cache_read_input_tokens: 3, cache_creation_input_tokens: 5 },
+    );
+    expect(reply({ output_tokens: 25, cache_read_input_tokens: null })).toEqual({
+      output_tokens: 25,
+      cache_read_input_tokens: null,
+    });
+    expect(reply(undefined)).toBeNull();
+    expect(reply(null)).toBeNull();
+  });
+
+  it.each([
+    [
+      1,
+      [
+        [8, 9, 10, 11],
+        [12, 13, 14, 15],
+        [16, 17, 18, 19],
+        [20, 21, 22, 23],
+      ],
+      640,
+      920,
+      23,
+    ],
+    [
+      2,
+      [
+        [24, 25, 26, 27],
+        [28, 29, 30, 31],
+        [32, 33],
+      ],
+      366,
+      1286,
+      33,
+    ],
+  ] as const)(
+    '第 %i 輪預覽 33 頁，只有本輪頁碼離開暫存',
+    async (round, groups, current, total, last) => {
+      await withRealTrial(async (real) => {
+        const credential = jest.fn(real.credential);
+        const priorCheck = round === 2 ? jest.fn<void, [readonly string[]]>() : undefined;
+        const confirm: typeof real.confirm = jest.fn(([document], prepared) => {
+          expect(document?.pages).toHaveLength(33);
+          expect(
+            document?.pages.filter(({ outgoing }) => outgoing).map(({ page }) => page),
+          ).toEqual(groups.flat());
+          expect(prepared.map(({ request }) => request.pages.map(({ page }) => page))).toEqual(
+            groups,
+          );
+          expect(
+            prepared.flatMap(({ request }) => request.pages.map(({ pngBase64 }) => pngBase64)),
+          ).toEqual(
+            document?.pages.filter(({ outgoing }) => outgoing).map(({ pngBase64 }) => pngBase64),
+          );
+          return Promise.resolve(true);
+        });
+        const transport = jest.fn<
+          ReturnType<typeof real.transport>,
+          Parameters<typeof real.transport>
+        >(async (launch, call) => {
+          expect(Object.keys(launch.request).sort()).toEqual(['pages', 'prompt']);
+          expect(launch.request.pages.map(({ page }) => page)).toEqual(groups[call - 1]);
+          expect(serializeRecognitionRequest(launch.request)).not.toContain(
+            '原頁碼 ' + (groups[0][0] - 1) + '"',
+          );
+          const output = (await real.transport(launch, call)).output;
+          return { output, resources: { elapsedMs: 15, cpuMs: 4, peakKiB: 20_000, swapKiB: 0 } };
+        });
+        const report = await runRecognitionTrial({
+          round,
+          real: { ...real, credential, confirm, transport },
+          ...(priorCheck && { previous: { merchantErrors: 0, checkDigests: priorCheck } }),
+        });
+        expect(report.status).toBe('OK');
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(transport).toHaveBeenCalledTimes(groups.length);
+        expect(credential.mock.calls.flat()).toEqual([0, ...groups.map((_, index) => index + 1)]);
+        if (priorCheck) {
+          expect(priorCheck).toHaveBeenCalledTimes(1);
+          expect(priorCheck.mock.calls[0]?.[0]).toHaveLength(33);
+        }
+        expect(report.calls.at(-1)).toMatchObject({
+          roundScore: { fields: { amount: { correct: current, total: current } } },
+          score: {
+            fields: { amount: { correct: total, total } },
+            pageEnds: { correct: last },
+            cardBoundaries: { correct: last - 1 },
+          },
+        });
+        expect(format(report)).toContain('本輪實測');
+        expect(format(report)).toContain('累計');
+        expect(format(report)).toContain('補上');
+        assertClean(report);
+      });
+    },
+  );
+
+  it.each([
+    [1, 3],
+    [2, 2],
+  ] as const)('第 %i 輪第 %i 次失敗即停送並清理', async (round, failAt) => {
+    let calls = 0;
+    const transport = jest.fn(async (launch: RecognitionLaunch) =>
+      ++calls === failAt ? '{' : standIn(launch),
+    );
+    const credentialExpiry = jest.fn(() => clock() + 30 * minute);
+    const report = await runRecognitionTrial({ round, transport, credentialExpiry, clock });
+    expect(report.status).toBe('INVALID_OUTPUT');
+    expect(transport).toHaveBeenCalledTimes(failAt);
+    expect(credentialExpiry).toHaveBeenCalledTimes(failAt);
+    assertClean(report);
+  });
+
+  it.each([
+    [11, 3, 'OK'],
+    [12, 1, 'SCORE_FAILED'],
+  ] as const)(
+    '第 2 輪承接 %i 筆商家錯誤，再錯 1 筆時送 %i 次',
+    async (merchantErrors, calls, status) => {
+      await withRealTrial(async (real) => {
+        const report = await runRecognitionTrial({
+          round: 2,
+          previous: { merchantErrors, checkDigests: () => undefined },
+          real: {
+            ...real,
+            async transport(launch, call) {
+              const output = await real.transport(launch, call);
+              if (call !== 1) return output;
+              const [header, result] = output.output.trimEnd().split('\n');
+              const event = JSON.parse(result!) as {
+                structured_output: { pages: { rows: { rawDescription: string | null }[] }[] };
+              };
+              event.structured_output.pages[0]!.rows[0]!.rawDescription = null;
+              return { ...output, output: header + '\n' + stream(event) };
+            },
+          },
+        });
+        expect(report.status).toBe(status);
+        expect(report.calls).toHaveLength(calls);
+        expect(report.calls.at(-1)).toMatchObject({
+          roundScore: { fields: { merchant: { incorrect: 1 } } },
+          score: { fields: { merchant: { incorrect: merchantErrors + 1 } } },
+        });
+        assertClean(report);
+      });
+    },
+  );
+});
+
 /** 只檢查本輪新增的目錄。鎖檔也須先出現，再於結束後移除。 */
 async function observeTrialFiles() {
   const temp = tmpdir();
@@ -627,7 +781,6 @@ describe('T14j 真實回覆事件', () => {
   it.each([
     [[{ ...init, model: 'other' }, success], 'MODEL_MISMATCH'],
     [[init, { ...success, modelUsage: { 'claude-other': {} } }], 'MODEL_MISMATCH'],
-    [[init, { ...success, usage: undefined }], 'USAGE_UNKNOWN'],
     [[init, { ...success, usage: { input_tokens: -1, output_tokens: 25 } }], 'INVALID_OUTPUT'],
     [
       [
