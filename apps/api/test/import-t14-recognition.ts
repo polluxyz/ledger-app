@@ -165,11 +165,13 @@ export type StopCode =
   | 'CALL_LIMIT'
   | 'CANCELLED'
   | 'CLEANUP_FAILED'
+  | 'CLEANUP_REQUIRED'
   | 'CLI_VERSION'
   | 'CONFIRM_FAILED'
   | 'CREDENTIAL_UNKNOWN'
   | 'CREDENTIAL_WINDOW'
   | 'EFFORT_MISMATCH'
+  | 'EXTRA_USAGE'
   | 'INVALID_OUTPUT'
   | 'LOCK_FAILED'
   | 'MEMORY_LIMIT'
@@ -192,7 +194,8 @@ export type StopCode =
   | 'TIMEOUT'
   | 'TRANSFER_FAILED'
   | 'TURN_COUNT'
-  | 'UNEXPECTED_TOOL';
+  | 'UNEXPECTED_TOOL'
+  | 'USAGE_UNKNOWN';
 
 /** 錯誤只攜帶固定代號及已知的檔位。 */
 export class TrialStop extends Error {
@@ -336,8 +339,13 @@ const replyEvent = z.object({
   effortLevel: z.unknown().optional(),
   error: z.unknown().optional(),
   message: z.unknown().optional(),
+  rate_limit_info: z.unknown().optional(),
 });
 const assistantMessage = z.object({ model: z.unknown().optional(), content: z.array(z.unknown()) });
+const rateLimitInfo = z.object({
+  isUsingOverage: z.boolean().optional(),
+  overageInUse: z.boolean().optional(),
+});
 const toolBlock = z.object({ type: z.literal('tool_use'), name: z.unknown() });
 const resultEvent = z.object({
   type: z.literal('result'),
@@ -356,6 +364,7 @@ type Telemetry = {
   peakKiB: number | null;
   usage: z.infer<typeof usageSchema> | null;
   modelUsage?: 'confirmed' | 'unknown';
+  extraUsage?: 'active' | 'inactive' | 'unknown';
 };
 
 /** 真實回覆另外驗證模型、重試事件、工具名稱及模型輪數。 */
@@ -370,6 +379,7 @@ export function parseRecognitionReply(
   const efforts: unknown[] = [];
   const tools: unknown[] = [];
   let malformed = false;
+  let extraUsage: Telemetry['extraUsage'] = 'unknown';
   for (const line of output.split(/\r?\n/)) {
     if (!line.trim()) continue;
     let value: unknown;
@@ -385,6 +395,12 @@ export function parseRecognitionReply(
       continue;
     }
     const { type, subtype, model, effort, effortLevel, error, message } = parsed.data;
+    if (real && type === 'rate_limit_event') {
+      const info = rateLimitInfo.safeParse(parsed.data.rate_limit_info).data;
+      if (info?.isUsingOverage === true || info?.overageInUse === true)
+        throw new TrialStop('EXTRA_USAGE');
+      if (info?.isUsingOverage === false || info?.overageInUse === false) extraUsage = 'inactive';
+    }
     if (real && (type === 'api_retry' || subtype === 'api_retry')) throw new TrialStop('API_RETRY');
     if (type === 'error' || (real && type === 'assistant' && error))
       throw new TrialStop('PROCESS_FAILED');
@@ -433,6 +449,7 @@ export function parseRecognitionReply(
     // 第 13 輪觀察到工具提交也可能算入 num_turns。
     if (turns !== undefined && turns !== 1 && !(turns === 2 && tools.length === 1))
       throw new TrialStop('TURN_COUNT');
+    if (!event.data.usage) throw new TrialStop('USAGE_UNKNOWN');
   }
   return {
     structured: event.data.structured_output,
@@ -440,7 +457,9 @@ export function parseRecognitionReply(
       effort: efforts.includes('medium') ? 'medium' : (event.data.effort ?? null),
       peakKiB: event.data.memory_peak_kib ?? null,
       usage: event.data.usage ?? null,
-      ...(real ? { modelUsage: usageByModel === undefined ? 'unknown' : 'confirmed' } : {}),
+      ...(real
+        ? { modelUsage: usageByModel === undefined ? 'unknown' : 'confirmed', extraUsage }
+        : {}),
     },
   };
 }
@@ -668,6 +687,8 @@ async function runWithStaging(
           const response = await options.real.transport(launch, call);
           stats.resources = response.resources;
           stats.peakKiB = response.resources.peakKiB;
+          if (response.resources.elapsedMs !== null && response.resources.elapsedMs > callTimeoutMs)
+            throw new TrialStop('TIMEOUT');
           if (response.failure) throw new TrialStop(response.failure);
           return response.output;
         });
@@ -710,6 +731,7 @@ async function runWithStaging(
         stats.durationMs ||= Math.round(performance.now() - start);
         stats.status = stopped(error, 'PROCESS_FAILED');
         if (error instanceof TrialStop && error.effort) stats.effort = error.effort;
+        if (stats.status === 'EXTRA_USAGE') stats.extraUsage = 'active';
         throw error;
       }
     } catch (error) {
@@ -917,7 +939,7 @@ export function printRecognitionTrial(report: TrialReport, write: (line: string)
     );
     if (report.real)
       write(
-        `${prefix} RESOURCE ${index + 1} ELAPSED_MS ${call.resources?.elapsedMs ?? '未知'} CPU_MS ${call.resources?.cpuMs ?? '未知'} SWAP_KIB ${call.resources?.swapKiB ?? '未知'} MODEL_USAGE ${call.modelUsage === 'confirmed' ? recognitionModel : '未知'}`,
+        `${prefix} RESOURCE ${index + 1} ELAPSED_MS ${call.resources?.elapsedMs ?? '未知'} CPU_MS ${call.resources?.cpuMs ?? '未知'} SWAP_KIB ${call.resources?.swapKiB ?? '未知'} MODEL_USAGE ${call.modelUsage === 'confirmed' ? recognitionModel : '未知'} EXTRA_USAGE ${call.extraUsage === 'active' ? '使用中' : call.extraUsage === 'inactive' ? '本次未使用' : '未知'}`,
       );
     if (call.score) {
       const { missing, extra, duplicate, fields, pageEnds, bankContinuation, cardBoundaries } =

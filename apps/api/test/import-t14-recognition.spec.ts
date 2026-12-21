@@ -32,7 +32,14 @@ const standIn = createStandInTransport();
 
 const init = { type: 'system', subtype: 'init', model: recognitionModel };
 const toolUse = { type: 'tool_use', name: 'StructuredOutput' };
-const success = { type: 'result', subtype: 'success', is_error: false, structured_output: {} };
+const usage = { input_tokens: 100, output_tokens: 25 };
+const success = {
+  type: 'result',
+  subtype: 'success',
+  is_error: false,
+  structured_output: {},
+  usage,
+};
 
 function stream(...events: object[]): string {
   return events.map((event) => JSON.stringify(event) + '\n').join('');
@@ -593,7 +600,13 @@ describe('T14j 真實回覆事件', () => {
       parseRecognitionReply(stream(init, assistant, { ...success, num_turns: 2 }), true),
     ).toEqual({
       structured: {},
-      telemetry: { effort: null, peakKiB: null, usage: null, modelUsage: 'unknown' },
+      telemetry: {
+        effort: null,
+        peakKiB: null,
+        usage,
+        modelUsage: 'unknown',
+        extraUsage: 'unknown',
+      },
     });
     expect(
       parseRecognitionReply(stream({ ...init, effortLevel: 'medium' }, success), true).telemetry
@@ -605,11 +618,32 @@ describe('T14j 真實回覆事件', () => {
         true,
       ).telemetry.modelUsage,
     ).toBe('confirmed');
+    const allowed = { type: 'rate_limit_event', rate_limit_info: { isUsingOverage: false } };
+    expect(parseRecognitionReply(stream(init, allowed, success), true).telemetry.extraUsage).toBe(
+      'inactive',
+    );
   });
 
   it.each([
     [[{ ...init, model: 'other' }, success], 'MODEL_MISMATCH'],
     [[init, { ...success, modelUsage: { 'claude-other': {} } }], 'MODEL_MISMATCH'],
+    [[init, { ...success, usage: undefined }], 'USAGE_UNKNOWN'],
+    [[init, { ...success, usage: { input_tokens: -1, output_tokens: 25 } }], 'INVALID_OUTPUT'],
+    [
+      [
+        init,
+        {
+          type: 'rate_limit_event',
+          rate_limit_info: { isUsingOverage: false, overageInUse: true },
+        },
+        success,
+      ],
+      'EXTRA_USAGE',
+    ],
+    [
+      [init, { type: 'rate_limit_event', rate_limit_info: { isUsingOverage: true } }, success],
+      'EXTRA_USAGE',
+    ],
     [
       [init, { ...success, modelUsage: { [recognitionModel]: {}, 'claude-other': {} } }],
       'MODEL_MISMATCH',
