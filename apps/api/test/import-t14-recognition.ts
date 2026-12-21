@@ -294,18 +294,19 @@ export function createStandInTransport(
     });
 }
 
+const effortSchema = z.enum(['low', 'medium', 'high', 'xhigh', 'max']);
+const metricSchema = z.int().nonnegative();
+const usageSchema = z.object({ input_tokens: metricSchema, output_tokens: metricSchema });
+const replyEvent = z.object({ type: z.enum(['result', 'error']) });
 const resultEvent = z.object({
   type: z.literal('result'),
   subtype: z.literal('success'),
   is_error: z.literal(false).optional(),
   structured_output: z.unknown().optional(),
-  effort: z.unknown().optional(),
-  memory_peak_kib: z.unknown().optional(),
-  usage: z.unknown().optional(),
+  effort: effortSchema.nullish(),
+  memory_peak_kib: metricSchema.nullish(),
+  usage: usageSchema.nullish(),
 });
-const effortSchema = z.enum(['low', 'medium', 'high', 'xhigh', 'max']);
-const metricSchema = z.int().nonnegative();
-const usageSchema = z.object({ input_tokens: metricSchema, output_tokens: metricSchema });
 type Telemetry = {
   effort: z.infer<typeof effortSchema> | null;
   peakKiB: number | null;
@@ -314,25 +315,31 @@ type Telemetry = {
 
 function parseReply(output: string): { structured: unknown; telemetry: Telemetry } {
   if (Buffer.byteLength(output) > outputLimit) throw new TrialStop('INVALID_OUTPUT');
-  const events: unknown[] = [];
-  try {
-    for (const line of output.split(/\r?\n/))
-      if (line.trim()) events.push(JSON.parse(line) as unknown);
-  } catch {
-    throw new TrialStop('INVALID_OUTPUT');
+  const results: unknown[] = [];
+  let malformed = false;
+  for (const line of output.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    let value: unknown;
+    try {
+      value = JSON.parse(line);
+    } catch {
+      malformed = true;
+      continue;
+    }
+    const type = replyEvent.safeParse(value).data?.type;
+    if (type === 'error') throw new TrialStop('PROCESS_FAILED');
+    if (type === 'result') results.push(value);
   }
-  const results = events.filter(
-    (event) => z.object({ type: z.literal('result') }).safeParse(event).success,
-  );
+  if (malformed) throw new TrialStop('INVALID_OUTPUT');
   if (!results.length) throw new TrialStop('NO_STRUCTURED_OUTPUT');
   const event = resultEvent.safeParse(results[0]);
   if (results.length !== 1 || !event.success) throw new TrialStop('INVALID_OUTPUT');
   return {
     structured: event.data.structured_output,
     telemetry: {
-      effort: effortSchema.safeParse(event.data.effort).data ?? null,
-      peakKiB: metricSchema.safeParse(event.data.memory_peak_kib).data ?? null,
-      usage: usageSchema.safeParse(event.data.usage).data ?? null,
+      effort: event.data.effort ?? null,
+      peakKiB: event.data.memory_peak_kib ?? null,
+      usage: event.data.usage ?? null,
     },
   };
 }
@@ -395,7 +402,7 @@ async function requireCredential(
 }
 
 /** 草稿引用本次的來源列序。只有續行提供金額時，才建立跨頁草稿。 */
-function stagingPages(pages: readonly RecognitionPage[]): ImportPage[] {
+function stagingPages(pages: z.infer<typeof structuredSchema>['pages']): ImportPage[] {
   let ordinal = 0;
   let head: { ordinal: number; date?: string } | undefined;
   return pages.map(({ page, rows }) => {
@@ -668,6 +675,8 @@ export async function runRecognitionTrial(options: TrialOptions): Promise<TrialR
     if (Object.values(report.residue).some((count) => count !== 0))
       report.status = 'CLEANUP_FAILED';
   }
+  if (options.signal?.aborted && (report.status === 'OK' || report.status === 'LOGIN_PHRASE_LIMIT'))
+    report.status = 'ABORTED';
   return report;
 }
 

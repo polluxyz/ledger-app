@@ -20,9 +20,9 @@ export interface RecognitionRow extends Readonly<Position> {
   readonly date?: string | null;
   readonly rawDescription?: string | null;
   readonly currency?: string | null;
-  /** 帶正負號的整數最小幣值。銀行續行提供金額、幣別與方向。 */
-  readonly amountMinor?: number | null;
-  readonly direction?: ScoredRow['direction'] | null;
+  /** 帶正負號的整數最小幣值。未填的欄位可能以空白字串表示。 */
+  readonly amountMinor?: number | string | null;
+  readonly direction?: string | null;
   /** 每列只列自己的來源位置。主列與續行合計保留 2 處位置。 */
   readonly positions: readonly Readonly<Position>[];
   /** 銀行 B06 標為 HEAD，B06+ 標為 TAIL。一般交易不標記。 */
@@ -100,10 +100,15 @@ function matchesPosition(actual: LocatedRow, position: Position): boolean {
   );
 }
 
-function matchesAmount(value: number | null | undefined, answer: ScoredRow): boolean {
-  if (value == null || !Number.isSafeInteger(value) || answer.amount === undefined) return false;
+function matchesAmount(value: RecognitionRow['amountMinor'], answer: ScoredRow): boolean {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || answer.amount === undefined)
+    return false;
   const signed = answer.direction === 'OUT' ? -answer.amount : answer.amount;
   return BigInt(value) === signed;
+}
+
+function isUnfilled(value: string | number | null | undefined): boolean {
+  return value == null || (typeof value === 'string' && value.trim() === '');
 }
 
 function compareRow(
@@ -123,18 +128,13 @@ function compareRow(
   };
   if (!answer.continuesAt) return headMatches;
 
-  // B06 的日期與摘要來自主列，續行必須保留空白日期。
-  // 金額來自續行，主列有填時也須一致。
+  // B06 兩列都印有幣別。主列印日期與摘要，續行的提款欄提供金額與方向。
   return {
     ...headMatches,
-    date: headMatches.date && !tail?.row.date?.trim(),
-    amount:
-      matchesAmount(tail?.row.amountMinor, answer) &&
-      (row.amountMinor == null || headMatches.amount),
-    currency:
-      tail?.row.currency === answer.currency && (row.currency == null || headMatches.currency),
-    direction:
-      tail?.row.direction === answer.direction && (row.direction == null || headMatches.direction),
+    date: headMatches.date && isUnfilled(tail?.row.date),
+    amount: isUnfilled(row.amountMinor) && matchesAmount(tail?.row.amountMinor, answer),
+    currency: headMatches.currency && tail?.row.currency === answer.currency,
+    direction: isUnfilled(row.direction) && tail?.row.direction === answer.direction,
     position:
       row.continuation === 'HEAD' &&
       matchesPosition(actual, expected) &&

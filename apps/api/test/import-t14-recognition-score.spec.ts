@@ -275,6 +275,34 @@ describe('T14h 銀行續行與卡單頁界', () => {
     }
   });
 
+  it.each(['BANK_PDF', 'BANK_SCAN_PDF'] as const)(
+    '%s 主列金額與方向須為空、幣別須相符',
+    (sample) => {
+      const pages = modelPages(sample, 2);
+      const head = pages[0]!.rows[5]!;
+      const tail = pages[1]!.rows[0]!;
+      for (const blank of [undefined, null, '', ' \t\n ']) {
+        replaceRow(pages[0]!, 5, { amountMinor: blank, direction: blank });
+        expect(scoreRecognition(sample, 2, pages).passed).toBe(true);
+      }
+
+      const faults = [
+        [{ amountMinor: tail.amountMinor }, 'amount'],
+        [{ direction: tail.direction }, 'direction'],
+        [{ currency: null }, 'currency'],
+        [{ currency: 'USD' }, 'currency'],
+      ] as const;
+      for (const [changes, field] of faults) {
+        pages[0]!.rows[5] = { ...head, ...changes };
+        const result = scoreRecognition(sample, 2, pages);
+        for (const check of ['amount', 'direction', 'currency'] as const) {
+          expect(result.fields[check]).toEqual(count(11, check === field ? 1 : 0));
+        }
+        expect(result.passed).toBe(false);
+      }
+    },
+  );
+
   it('B06 以主列摘要計分', () => {
     const pages = modelPages('BANK_PDF', 2);
     const tailDescription = pages[1]!.rows[0]!.rawDescription;
