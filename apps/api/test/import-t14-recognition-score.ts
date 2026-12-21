@@ -36,8 +36,9 @@ export interface RecognitionPage {
 
 const requiredRowChecks = ['date', 'amount', 'currency', 'direction', 'position'] as const;
 const rowChecks = [...requiredRowChecks, 'merchant'] as const;
-// 各階段共用整份卡單的錯誤額度，因此以累計錯誤筆數計算。
-const cardMerchantErrorLimit = 2;
+// 商家額度按核可範圍固定，不因單次送出的頁數改變。
+const initialCardMerchantErrorLimit = 2;
+export const fullCardMerchantErrorLimit = 12;
 type RowCheck = (typeof rowChecks)[number];
 type RowMatches = Record<RowCheck, boolean>;
 
@@ -72,11 +73,12 @@ function count(total: number, correct: number): Count {
 function expectedRecognitionPages(
   sample: RecognitionSample,
   lastPage: number,
+  firstPage = 1,
 ): ExpectedRecognitionRow[][] {
   const card = sample === 'CARD_PDF';
   const references = card ? historicalCardAnswer() : shortAnswers['historical-bank.pdf'];
   return expectedPages(card ? 'CARD_PDF' : 'BANK_PDF')
-    .slice(0, lastPage)
+    .slice(firstPage - 1, lastPage)
     .map(({ page, rows }) =>
       rows.map((answer) => ({
         page,
@@ -85,6 +87,24 @@ function expectedRecognitionPages(
         answer,
       })),
     );
+}
+
+/** 只用人工答案重建已完成的卡單頁，供本機暫存及頁界計分。 */
+export function completedCardPages(lastPage: number): RecognitionPage[] {
+  return expectedRecognitionPages('CARD_PDF', lastPage).map((rows, pageIndex) => ({
+    page: pageIndex + 1,
+    rows: rows.map(({ page, row, ref, answer }) => ({
+      page,
+      row,
+      ref,
+      date: answer.date,
+      rawDescription: answer.merchant,
+      currency: answer.currency,
+      amountMinor: Number(answer.direction === 'OUT' ? -answer.amount! : answer.amount!),
+      direction: answer.direction,
+      positions: [{ page, row }],
+    })),
+  }));
 }
 
 function sourceKey({ page, row }: Position): string {
@@ -143,18 +163,25 @@ function compareRow(
   };
 }
 
-/** T14i 傳入 1 到 lastPage 的累計結果。銀行用 2 頁，卡單可用前 1 至 7 頁。 */
+/** 累計比對補頁和實測頁，或只計實測範圍。前輪商家錯誤由去識別紀錄帶入。 */
 export function scoreRecognition(
   sample: RecognitionSample,
   lastPage: number,
   pages: readonly RecognitionPage[],
+  { firstPage = 1, previousMerchantErrors = 0 } = {},
 ): RecognitionScore {
   const card = sample === 'CARD_PDF';
-  if (card ? !Number.isInteger(lastPage) || lastPage < 1 || lastPage > 7 : lastPage !== 2) {
+  if (
+    !Number.isInteger(firstPage) ||
+    !Number.isInteger(lastPage) ||
+    firstPage < 1 ||
+    firstPage > lastPage ||
+    (card ? lastPage > 33 : firstPage !== 1 || lastPage !== 2)
+  ) {
     throw new RangeError('INVALID_RECOGNITION_RANGE');
   }
 
-  const expected = expectedRecognitionPages(sample, lastPage);
+  const expected = expectedRecognitionPages(sample, lastPage, firstPage);
   const expectedRows = expected.flat();
   const expectedRefs = new Set(expectedRows.map(({ ref }) => ref));
   const headRef = bankContinuation.reference;
@@ -205,14 +232,18 @@ export function scoreRecognition(
   const rowFields = Object.fromEntries(
     rowChecks.map((check) => [
       check,
-      count(total, rowMatches.filter((matches) => matches[check]).length),
+      count(
+        total,
+        rowMatches.filter((matches) => matches[check]).length -
+          (check === 'merchant' ? previousMerchantErrors : 0),
+      ),
     ]),
   ) as Record<RowCheck, Count>;
   const fields = { ...rowFields, order: count(total, ordered.length) };
 
   const pageOrder = count(
-    Math.max(lastPage, pages.length),
-    expected.filter((_, index) => pages[index]?.page === index + 1).length,
+    Math.max(expected.length, pages.length),
+    expected.filter((_, index) => pages[index]?.page === firstPage + index).length,
   );
   const matchesEdge = (
     answer: ExpectedRecognitionRow | undefined,
@@ -229,7 +260,7 @@ export function scoreRecognition(
   const ends = expected.map((rows, index) =>
     matchesEdge(rows.at(-1), pages[index], pages[index]?.rows.at(-1)),
   );
-  const pageEnds = count(lastPage, ends.filter(Boolean).length);
+  const pageEnds = count(expected.length, ends.filter(Boolean).length);
   const boundaries = card ? expected.slice(1) : [];
   const cardBoundaries = count(
     boundaries.length,
@@ -261,7 +292,8 @@ export function scoreRecognition(
       cardBoundaries,
       continuation,
     ].every(({ incorrect }) => incorrect === 0) &&
-    fields.merchant.incorrect <= (card ? cardMerchantErrorLimit : 0);
+    fields.merchant.incorrect <=
+      (card ? (lastPage <= 7 ? initialCardMerchantErrorLimit : fullCardMerchantErrorLimit) : 0);
 
   return {
     sample,
