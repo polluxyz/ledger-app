@@ -189,6 +189,39 @@ describe('T14i 離線試跑', () => {
     assertClean(report);
   });
 
+  it('卡單首批錯 1 筆仍續送，下一批累計錯 3 筆便停送', async () => {
+    const errorsPerCall = [0, 0, 1, 2];
+    let launched = 0;
+    const transport = jest.fn(async (launch: RecognitionLaunch) => {
+      const errors = errorsPerCall[launched++] ?? 0;
+      const output = await standIn(launch);
+      if (!errors) return output;
+      const event = JSON.parse(output) as {
+        structured_output: { pages: { rows: { rawDescription: string | null }[] }[] };
+      };
+      for (const row of event.structured_output.pages[0]!.rows.slice(0, errors)) {
+        row.rawDescription = null;
+      }
+      return JSON.stringify(event) + '\n';
+    });
+    const report = await runRecognitionTrial({
+      transport,
+      clock,
+      credentialExpiry: () => clock() + 30 * minute,
+    });
+    expect(report.status).toBe('SCORE_FAILED');
+    expect(transport).toHaveBeenCalledTimes(4);
+    expect(report.calls.map(({ pages }) => pages)).toEqual(pageGroups.slice(0, 4));
+    expect(report.calls.slice(2)).toMatchObject([
+      { status: 'OK', score: { passed: true, fields: { merchant: { correct: 39, total: 40 } } } },
+      {
+        status: 'SCORE_FAILED',
+        score: { passed: false, fields: { merchant: { correct: 117, total: 120 } } },
+      },
+    ]);
+    assertClean(report);
+  });
+
   it('沒有明確選用替身時拒絕。第 6 次要求也在啟動前拒絕', async () => {
     const write = jest.fn<void, [string]>();
     expect(await runRecognitionCli([], write)).toBe(2);

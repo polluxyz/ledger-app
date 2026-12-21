@@ -101,21 +101,25 @@ describe('T14h 交易與商家分母', () => {
     expect(result.cardBoundaries).toEqual(count(6));
   });
 
-  it('逐字比較摘要，卡單 278/280 通過而 277/280 失敗', () => {
-    const pages = modelPages('CARD_PDF', 7);
+  it.each([
+    [1, 40],
+    [3, 120],
+    [7, 280],
+  ])('卡單累計至第 %i 頁時，摘要錯 2 筆通過、錯 3 筆失敗', (lastPage, total) => {
+    const pages = modelPages('CARD_PDF', lastPage);
     replaceRow(pages[0]!, 1, { rawDescription: `${pages[0]!.rows[1]!.rawDescription} ` });
-    replaceRow(pages[0]!, 2, { rawDescription: pages[0]!.rows[2]!.rawDescription!.toLowerCase() });
-    const passing = scoreRecognition('CARD_PDF', 7, pages);
-    expect(passing.fields.merchant).toEqual(count(280, 2));
+    replaceRow(pages[0]!, 2, { rawDescription: null });
+    const passing = scoreRecognition('CARD_PDF', lastPage, pages);
+    expect(passing.fields.merchant).toEqual(count(total, 2));
     expect(passing.passed).toBe(true);
 
-    replaceRow(pages[0]!, 3, { rawDescription: null });
-    const failing = scoreRecognition('CARD_PDF', 7, pages);
-    expect(failing.fields.merchant).toEqual(count(280, 3));
+    replaceRow(pages[0]!, 3, { rawDescription: pages[0]!.rows[3]!.rawDescription!.toLowerCase() });
+    const failing = scoreRecognition('CARD_PDF', lastPage, pages);
+    expect(failing.fields.merchant).toEqual(count(total, 3));
     expect(failing.passed).toBe(false);
   });
 
-  it('卡單頁界上的 2 個摘要錯誤仍以全份文件的商家門檻計分', () => {
+  it('卡單頁界上的 2 個摘要錯誤仍計入累計額度', () => {
     const pages = modelPages('CARD_PDF', 7);
     replaceRow(pages[0]!, 39, { rawDescription: null });
     replaceRow(pages[1]!, 0, { rawDescription: null });
@@ -240,6 +244,8 @@ describe('T14h 銀行續行與卡單頁界', () => {
     ['續行位置錯誤', (pages) => replaceRow(pages[1]!, 0, { positions: [{ page: 2, row: 42 }] }), 0],
     ['B06+ 列成另一筆交易', (pages) => replaceRow(pages[1]!, 0, { continuation: null }), 1],
     ['續行金額錯誤', (pages) => replaceRow(pages[1]!, 0, { amountMinor: -800 }), 0],
+    ['續行幣別錯誤', (pages) => replaceRow(pages[1]!, 0, { currency: 'USD' }), 0],
+    ['續行方向錯誤', (pages) => replaceRow(pages[1]!, 0, { direction: 'IN' }), 0],
     ['主列位置錯誤', (pages) => replaceRow(pages[0]!, 5, { row: 42 }), 0],
     ['有效續行出現兩次', (pages) => pages[1]!.rows.push(pages[1]!.rows[0]!), 1],
   ];
@@ -253,9 +259,28 @@ describe('T14h 銀行續行與卡單頁界', () => {
     expect(result.cardBoundaries).toEqual(count(0));
   });
 
+  it.each(['BANK_PDF', 'BANK_SCAN_PDF'] as const)('%s 續行日期須為空', (sample) => {
+    const pages = modelPages(sample, 2);
+    for (const date of [undefined, null, '', ' \t\n ']) {
+      replaceRow(pages[1]!, 0, { date });
+      const result = scoreRecognition(sample, 2, pages);
+      expect(result.fields.date).toEqual(count(11));
+      expect(result.passed).toBe(true);
+    }
+    for (const date of [pages[0]!.rows[5]!.date!, '2099-12-31']) {
+      replaceRow(pages[1]!, 0, { date });
+      const result = scoreRecognition(sample, 2, pages);
+      expect(result.fields.date).toEqual(count(11, 1));
+      expect(result.passed).toBe(false);
+    }
+  });
+
   it('B06 以主列摘要計分', () => {
     const pages = modelPages('BANK_PDF', 2);
-    replaceRow(pages[0]!, 5, { rawDescription: pages[1]!.rows[0]!.rawDescription });
+    const tailDescription = pages[1]!.rows[0]!.rawDescription;
+    replaceRow(pages[1]!, 0, { rawDescription: null });
+    expect(scoreRecognition('BANK_PDF', 2, pages).fields.merchant).toEqual(count(11));
+    replaceRow(pages[0]!, 5, { rawDescription: tailDescription });
     const result = scoreRecognition('BANK_PDF', 2, pages);
     expect(result.fields.merchant).toEqual(count(11, 1));
     expect(result.bankContinuation).toEqual(count(1));

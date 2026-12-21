@@ -36,6 +36,8 @@ export interface RecognitionPage {
 
 const requiredRowChecks = ['date', 'amount', 'currency', 'direction', 'position'] as const;
 const rowChecks = [...requiredRowChecks, 'merchant'] as const;
+// 各階段共用整份卡單的錯誤額度，因此以累計錯誤筆數計算。
+const cardMerchantErrorLimit = 2;
 type RowCheck = (typeof rowChecks)[number];
 type RowMatches = Record<RowCheck, boolean>;
 
@@ -121,9 +123,11 @@ function compareRow(
   };
   if (!answer.continuesAt) return headMatches;
 
-  // B06 的日期與摘要來自主列。金額來自續行，主列有填時也須一致。
+  // B06 的日期與摘要來自主列，續行必須保留空白日期。
+  // 金額來自續行，主列有填時也須一致。
   return {
     ...headMatches,
+    date: headMatches.date && !tail?.row.date?.trim(),
     amount:
       matchesAmount(tail?.row.amountMinor, answer) &&
       (row.amountMinor == null || headMatches.amount),
@@ -219,7 +223,7 @@ export function scoreRecognition(
       return false;
     }
     const matches = comparisons.get(answer.ref)!;
-    // 商家門檻按整份文件計算，頁首末列也使用同一門檻。
+    // 頁首末列只核對必須全對的欄位。摘要錯誤計入累計額度。
     return requiredRowChecks.every((check) => matches[check]);
   };
   const ends = expected.map((rows, index) =>
@@ -257,7 +261,7 @@ export function scoreRecognition(
       cardBoundaries,
       continuation,
     ].every(({ incorrect }) => incorrect === 0) &&
-    fields.merchant.correct * 100 >= total * 99;
+    fields.merchant.incorrect <= (card ? cardMerchantErrorLimit : 0);
 
   return {
     sample,
