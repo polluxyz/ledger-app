@@ -1873,17 +1873,25 @@ function mergedRecognition(
   };
 }
 
-/** 來源連結一旦變更，原更正的審核依據也會失效。 */
-function hasContinuationCorrection(job: ImportJob, draft: ContinuationDraft, now: number): boolean {
+/** 合併會改變審核依據。新決定種類預設保護原草稿與來源列。 */
+function hasProtectedContinuationDecision(
+  job: ImportJob,
+  draft: ContinuationDraft,
+  ordinal: number,
+  now: number,
+): boolean {
   return (
     Object.keys(draft.stored.correction).length > 0 ||
     Boolean(
       get(
-        `SELECT 1 FROM review_decisions WHERE ${documentScoped} AND subjectKind = 'DRAFT'
-         AND subjectId = ? AND decisionKind = 'CORRECTION' AND expiresAt > ?`,
+        `SELECT 1 FROM review_decisions WHERE ${documentScoped} AND expiresAt > ? AND (
+           (subjectKind = 'DRAFT' AND subjectId = ? AND decisionKind NOT IN ('REVIEWED', 'MATCH'))
+           OR (subjectKind = 'SOURCE_ROW' AND subjectId = ?)
+         )`,
         ...document(job),
-        draft.id,
         now,
+        draft.id,
+        String(ordinal),
       ),
     )
   );
@@ -1938,8 +1946,8 @@ function reconcileContinuations(
     headDraft &&
     tailDraft &&
     recognized &&
-    !hasContinuationCorrection(job, headDraft, now) &&
-    !hasContinuationCorrection(job, tailDraft, now)
+    !hasProtectedContinuationDecision(job, headDraft, head.ordinal, now) &&
+    !hasProtectedContinuationDecision(job, tailDraft, tail.ordinal, now)
   ) {
     const { id, stored } = headDraft;
     stored.recognized = recognized;

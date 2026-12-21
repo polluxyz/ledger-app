@@ -505,6 +505,134 @@ describe('T14 合送與續行回歸', () => {
     },
   );
 
+  it.each([
+    { label: '商家', fields: { title: '測試商家' }, detail: { merchant: '測試商家' } },
+    {
+      label: '結算金額',
+      fields: { settlement: '799' },
+      detail: { settlement: { currency, amountMinor: '-79900' } },
+    },
+  ])('桌機只改 $label 時保留兩筆待核對草稿與原決定', async ({ fields, detail }) => {
+    expenseStatement = true;
+    await approve([1]);
+    expect(await service.drain()).toBe(1);
+    const current = await view.view(scope, query);
+    const { id, title, date, amount, account, category } = current.rows[0]!;
+    await view.apply(scope, query, current.version, {
+      kind: 'edit',
+      id,
+      fields: {
+        title,
+        date,
+        amount,
+        account,
+        category,
+        direction: '支出',
+        keepDuplicate: false,
+        ...fields,
+      },
+    });
+    const before = (await staging.readReviewState(scope)).decisions;
+    expect(before).toMatchObject([
+      { decisionKind: 'DETAIL', value: detail, requiresReview: false },
+    ]);
+    expect((await snapshot()).rows[0]?.drafts[0]).toMatchObject(detail);
+
+    await approve([1]);
+    expect(await service.drain()).toBe(1);
+    const reviewed = await snapshot();
+    expect(reviewed.decisionConflicts).toEqual([]);
+    expect(reviewed.rows[0]?.drafts[0]).toMatchObject(detail);
+    expect((await staging.readReviewState(scope)).decisions).toEqual(before);
+    const drafts = await storedDrafts();
+    expect(drafts.map(({ sourceOrdinals }) => sourceOrdinals).sort()).toEqual([[1], [2]]);
+    for (const item of drafts) expect(item.issueCodes).toContain(issue);
+    await match();
+    await total(amountMinor);
+    expect((await selectBulk()).selection.expected).toBe(0);
+  });
+
+  it('頭列來源的人工更正仍有效，頭尾分開待核對', async () => {
+    await approve([1]);
+    expect(await service.drain()).toBe(1);
+    const { version } = await snapshot();
+    const values = { amountMinor: '-79900' };
+    await review.setDecision(scope, {
+      ...all,
+      version,
+      decision: {
+        kind: 'ROW_CORRECTION',
+        documentId: scope.documentId,
+        ordinal: 1,
+        values,
+        reason: '依來源更正',
+      },
+    });
+    const before = (await staging.readReviewState(scope)).decisions;
+    expect(before).toMatchObject([
+      {
+        subjectKind: 'SOURCE_ROW',
+        subjectId: 1,
+        decisionKind: 'ROW_CORRECTION',
+        value: values,
+        requiresReview: false,
+      },
+    ]);
+
+    await approve([1]);
+    expect(await service.drain()).toBe(1);
+    const drafts = await storedDrafts();
+    expect(drafts.map(({ sourceOrdinals }) => sourceOrdinals).sort()).toEqual([[1], [2]]);
+    for (const item of drafts) expect(item.issueCodes).toContain(issue);
+    expect((await staging.readReviewState(scope)).decisions).toEqual(before);
+    const reviewed = await snapshot();
+    expect(reviewed.decisionConflicts).toEqual([]);
+    expect(reviewed.rows[0]?.source.amountMinor).toBeUndefined();
+    expect(reviewed.rows[0]?.issues).not.toContain('SOURCE_DATA_REQUIRED');
+  });
+
+  it.each(['ACCOUNT', 'CATEGORY'] as const)(
+    '只有 %s 配對時仍合併，可重新配對及複核',
+    async (matchingRole) => {
+      expenseStatement = true;
+      await approve([1]);
+      expect(await service.drain()).toBe(1);
+      const [head] = await storedDrafts();
+      const { version, matching } = await snapshot();
+      const group = matching.groups.find((candidate) => candidate.role === matchingRole)!;
+      await review.applyMatching(scope, {
+        ...all,
+        version,
+        selections: [
+          {
+            groupId: group.id,
+            draftIds: [head!.id],
+            choice: { kind: 'EXISTING', id: matchingRole === 'ACCOUNT' ? cash : expense },
+          },
+        ],
+      });
+      expect((await staging.readReviewState(scope)).decisions).toMatchObject([
+        { decisionKind: 'MATCH', role: matchingRole, requiresReview: false },
+      ]);
+
+      await approve([1]);
+      expect(await service.drain()).toBe(1);
+      expect(await storedDrafts()).toMatchObject([
+        { id: head!.id, amountMinor, sourceOrdinals: [1, 2] },
+      ]);
+      expect((await staging.readReviewState(scope)).decisions).toMatchObject([
+        { decisionKind: 'MATCH', role: matchingRole, requiresReview: true },
+      ]);
+      await match();
+      const rematched = await snapshot();
+      expect(rematched.matching.pendingDraftIds).toEqual([]);
+      expect(rematched.matchingConflicts).toEqual([]);
+      await reviewRow(1);
+      expect((await selectBulk()).selection.expected).toBe(0);
+      await expectPosting(1, 2, true);
+    },
+  );
+
   it('頭列只有逐筆複核時仍可合併，合併前的複核失效', async () => {
     await approve([1]);
     await service.drain();
