@@ -15,7 +15,13 @@ import { createStagedReviewSession } from './import-review-staging';
 import { rowId } from './import-review-view';
 import { ImportReviewViewService } from './import-review-view.service';
 import { ImportStagingService } from './import-staging.service';
-import type { DocumentScope, DraftInput, ImportPage, SourceRow } from './import-staging.types';
+import type {
+  DocumentScope,
+  DraftInput,
+  DraftValues,
+  ImportPage,
+  SourceRow,
+} from './import-staging.types';
 import { makePdf } from './import-test-pdf.fixture-spec';
 
 jest.setTimeout(45_000);
@@ -72,6 +78,7 @@ describe('T14 合送與續行回歸', () => {
   let review: ReturnType<typeof createStagedReviewSession>;
   let view: ImportReviewViewService;
   let scope: DocumentScope;
+  let expenseStatement: boolean;
   let recognize: jest.Mock<
     ReturnType<OfflineDocumentBatchRecognizer>,
     Parameters<OfflineDocumentBatchRecognizer>
@@ -84,6 +91,7 @@ describe('T14 合送與續行回歸', () => {
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), 'ledger-t14-review-'));
     role = 'OWNER';
+    expenseStatement = false;
     const prisma = {
       ledgerMember: { findUnique: () => ({ role }) },
       ledger: { findUnique: () => ({ archivedAt: null }) },
@@ -106,6 +114,8 @@ describe('T14 合送與續行回歸', () => {
       clock,
       readLedgerCurrency: () => currency,
       references: () => [],
+      hints: () =>
+        expenseStatement ? [{ documentId: scope.documentId, direction: 'EXPENSE' }] : [],
       readCatalog: () => ({
         accounts: [
           {
@@ -178,6 +188,8 @@ describe('T14 合送與續行回歸', () => {
           sourceOrdinals: number[];
           amountMinor?: string;
           issueCodes: string[];
+          recognized: DraftValues;
+          correction: DraftValues;
         }[];
       }
     ).items;
@@ -436,13 +448,67 @@ describe('T14 合送與續行回歸', () => {
     await expectPosting(1, 2, true);
   });
 
-  it('合併保留既有更正並作廢合併前的逐筆複核', async () => {
+  it('尾列缺草稿，配對與填入總額後仍無整批入帳計畫', async () => {
+    expenseStatement = true;
+    const tail = fragment(2);
+    delete tail.drafts;
+    recognize.mockReturnValueOnce([fragment(1)]).mockReturnValueOnce([tail]);
+    await approve([1, 1]);
+    expect(await service.drain()).toBe(1);
+    await match();
+    await total(amountMinor);
+    expect((await selectBulk()).selection.expected).toBe(0);
+    const drafts = (await storedDrafts()).sort(
+      (left, right) => left.sourceOrdinals[0]! - right.sourceOrdinals[0]!,
+    );
+    expect(drafts).toMatchObject([{ sourceOrdinals: [1] }, { sourceOrdinals: [2], amountMinor }]);
+    expect(drafts[0]!.amountMinor).toBeUndefined();
+    for (const item of drafts) expect(item.issueCodes).toContain(issue);
+  });
+
+  it.each(['staging.correctDraft', 'review.setDecision'] as const)(
+    '經 %s 更正的頭列與尾列分開待核對',
+    async (method) => {
+      expenseStatement = true;
+      await approve([1]);
+      expect(await service.drain()).toBe(1);
+      const [head] = await storedDrafts();
+      const values = { amountMinor: '-79900' };
+      if (method === 'staging.correctDraft') {
+        const job = await staging.claim(scope);
+        await staging.correctDraft(job, head!.id, values);
+        await staging.pause(job);
+      } else {
+        const { version } = await snapshot();
+        await review.setDecision(scope, {
+          ...all,
+          version,
+          decision: { kind: 'CORRECTION', documentId: scope.documentId, draftId: head!.id, values },
+        });
+      }
+      const [corrected] = await storedDrafts();
+      await approve([1]);
+      expect(await service.drain()).toBe(1);
+      expect((await snapshot()).decisionConflicts).toEqual([]);
+      const drafts = await storedDrafts();
+      expect(drafts).toHaveLength(2);
+      expect(drafts.find(({ id }) => id === head!.id)).toEqual(corrected);
+      const tail = drafts.find(({ id }) => id !== head!.id);
+      expect(tail).toMatchObject({ sourceOrdinals: [2], amountMinor });
+      for (const item of drafts) expect(item.issueCodes).toContain(issue);
+      await match();
+      await total('-159900');
+      const reviewed = await snapshot();
+      expect(reviewed.decisionConflicts).toEqual([]);
+      expect(reviewed.rows.find(({ ordinal }) => ordinal === 1)?.drafts[0]).toMatchObject(values);
+      expect((await selectBulk()).selection.expected).toBe(0);
+    },
+  );
+
+  it('頭列只有逐筆複核時仍可合併，合併前的複核失效', async () => {
     await approve([1]);
     await service.drain();
     const [head] = await storedDrafts();
-    const job = await staging.claim(scope);
-    await staging.correctDraft(job, head!.id, { amountMinor });
-    await staging.pause(job);
     const { version } = await snapshot();
     const decision = { kind: 'REVIEWED', documentId: scope.documentId, draftId: head!.id } as const;
     await review.setDecision(scope, { ...all, version, decision });
@@ -450,7 +516,7 @@ describe('T14 合送與續行回歸', () => {
     await service.drain();
     const [merged] = await storedDrafts();
     expect(merged).toMatchObject({ id: head!.id, amountMinor, sourceOrdinals: [1, 2] });
-    expect(merged!.issueCodes).toContain(issue);
+    expect(merged!.issueCodes).not.toContain(issue);
     expect(merged!.issueCodes).not.toContain('RECOGNITION_CHANGED');
     await match();
     await total(amountMinor);

@@ -338,7 +338,7 @@ describe('T14g 跨次續行', () => {
     }
   });
 
-  it('停在頭列後保留草稿。續辦合併時保留人工更正與其他問題代碼', async () => {
+  it('停在頭列後保留草稿。續辦時分開保留已更正的頭列與尾列', async () => {
     const scope = await prepare();
     recognize.mockImplementationOnce((input) => {
       const pages = fragments(input);
@@ -355,17 +355,22 @@ describe('T14g 跨次續行', () => {
     await staging.pause(job);
     await approve(scope, [1]);
     expect(await service.drain()).toBe(1);
-    expect(await collected<StoredDraft>(scope, 'drafts')).toMatchObject([
+    const drafts = (await collected<StoredDraft>(scope, 'drafts')).sort(
+      (left, right) => left.sourceOrdinals[0]! - right.sourceOrdinals[0]!,
+    );
+    expect(drafts).toMatchObject([
       {
         id: head!.id,
         date: headDate,
         amountMinor: '-79900',
-        sourceOrdinals: [1, 2],
+        sourceOrdinals: [1],
         correction: { amountMinor: '-79900' },
-        recognized: { amountMinor: tailAmount },
-        issueCodes: ['KEEP_THIS_ISSUE', continuationIssue],
+        recognized: head!.recognized,
+        issueCodes: ['KEEP_THIS_ISSUE', 'MISSING_DRAFT_VALUE', continuationIssue],
       },
+      { sourceOrdinals: [2], amountMinor: tailAmount, status: 'NEEDS_REVIEW' },
     ]);
+    expect(drafts[1]!.issueCodes).toContain(continuationIssue);
   });
 
   it('已刪除頭列草稿時保留單獨的尾列草稿', async () => {
@@ -386,7 +391,7 @@ describe('T14g 跨次續行', () => {
     expect(drafts[0]!.issueCodes).toContain(continuationIssue);
   });
 
-  it('尾列只有來源列時，仍可用該列金額完成頭列草稿', async () => {
+  it('尾列只有來源列時，分開保存兩筆待核對草稿', async () => {
     const scope = await prepare();
     recognize.mockImplementation((input) =>
       fragments(input).map((page) => {
@@ -396,9 +401,15 @@ describe('T14g 跨次續行', () => {
     );
     await approve(scope, [1, 1]);
     expect(await service.drain()).toBe(1);
-    expect(await collected<StoredDraft>(scope, 'drafts')).toEqual([
-      expect.objectContaining({ sourceOrdinals: [1, 2], date: headDate, amountMinor: tailAmount }),
+    const drafts = (await collected<StoredDraft>(scope, 'drafts')).sort(
+      (left, right) => left.sourceOrdinals[0]! - right.sourceOrdinals[0]!,
+    );
+    expect(drafts).toMatchObject([
+      { sourceOrdinals: [1], date: headDate, status: 'NEEDS_REVIEW' },
+      { sourceOrdinals: [2], amountMinor: tailAmount, status: 'NEEDS_REVIEW' },
     ]);
+    expect(drafts[0]!.amountMinor).toBeUndefined();
+    for (const draft of drafts) expect(draft.issueCodes).toContain(continuationIssue);
   });
 
   it('逐頁寫入仍拒絕替既有草稿新增來源列', async () => {

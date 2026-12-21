@@ -1873,6 +1873,22 @@ function mergedRecognition(
   };
 }
 
+/** 來源連結一旦變更，原更正的審核依據也會失效。 */
+function hasContinuationCorrection(job: ImportJob, draft: ContinuationDraft, now: number): boolean {
+  return (
+    Object.keys(draft.stored.correction).length > 0 ||
+    Boolean(
+      get(
+        `SELECT 1 FROM review_decisions WHERE ${documentScoped} AND subjectKind = 'DRAFT'
+         AND subjectId = ? AND decisionKind = 'CORRECTION' AND expiresAt > ?`,
+        ...document(job),
+        draft.id,
+        now,
+      ),
+    )
+  );
+}
+
 /** 只在本次來源與草稿都通過暫存驗證後，處理呼叫邊界的續行。 */
 function reconcileContinuations(
   job: ImportJob,
@@ -1912,35 +1928,29 @@ function reconcileContinuations(
   const recognized =
     heads.count === 1 &&
     headDraft?.ordinals.length === 1 &&
-    (!tails.count || (tails.count === 1 && tailDraft?.ordinals.length === 1)) &&
+    tails.count === 1 &&
+    tailDraft?.ordinals.length === 1 &&
     head === previous.at(-1) &&
     tail === current[0]
-      ? mergedRecognition(head, tail, headDraft.stored.recognized, tailDraft?.stored.recognized)
+      ? mergedRecognition(head, tail, headDraft.stored.recognized, tailDraft.stored.recognized)
       : undefined;
-  if (headDraft && recognized) {
+  if (
+    headDraft &&
+    tailDraft &&
+    recognized &&
+    !hasContinuationCorrection(job, headDraft, now) &&
+    !hasContinuationCorrection(job, tailDraft, now)
+  ) {
     const { id, stored } = headDraft;
-    const corrected =
-      Object.keys(stored.correction).length > 0 ||
-      Boolean(
-        get(
-          `SELECT 1 FROM review_decisions WHERE ${documentScoped} AND subjectKind = 'DRAFT'
-       AND subjectId = ? AND decisionKind = 'CORRECTION' AND expiresAt > ?`,
-          ...document(job),
-          id,
-          now,
-        ),
-      );
     stored.recognized = recognized;
     stored.reportedIssues = [
-      ...new Set([...stored.reportedIssues, ...(tailDraft?.stored.reportedIssues ?? [])]),
+      ...new Set([...stored.reportedIssues, ...tailDraft.stored.reportedIssues]),
     ];
-    if (corrected) stored.continuationReview = true;
-    else delete stored.continuationReview;
+    delete stored.continuationReview;
     writeDraft(job, id, stored, [head.ordinal, tail.ordinal], now, true);
     // 只有這個分支可替既有草稿加列。尾列來自同一寫入交易。
     run('INSERT INTO draft_sources VALUES (?, ?, ?, ?, ?, ?)', ...document(job), tail.ordinal, id);
-    if (tailDraft)
-      run(`DELETE FROM drafts WHERE ${documentScoped} AND id = ?`, ...document(job), tailDraft.id);
+    run(`DELETE FROM drafts WHERE ${documentScoped} AND id = ?`, ...document(job), tailDraft.id);
     return;
   }
   for (const draft of heads.drafts) flagContinuation(job, draft, previous, now);
