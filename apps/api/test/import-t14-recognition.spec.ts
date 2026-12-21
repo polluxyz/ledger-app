@@ -591,15 +591,29 @@ describe('T14j 真實回覆事件', () => {
     const assistant = { type: 'assistant', message: { content: [toolUse] } };
     expect(
       parseRecognitionReply(stream(init, assistant, { ...success, num_turns: 2 }), true),
-    ).toEqual({ structured: {}, telemetry: { effort: null, peakKiB: null, usage: null } });
+    ).toEqual({
+      structured: {},
+      telemetry: { effort: null, peakKiB: null, usage: null, modelUsage: 'unknown' },
+    });
     expect(
       parseRecognitionReply(stream({ ...init, effortLevel: 'medium' }, success), true).telemetry
         .effort,
     ).toBe('medium');
+    expect(
+      parseRecognitionReply(
+        stream(init, { ...success, modelUsage: { [recognitionModel]: { inputTokens: 1 } } }),
+        true,
+      ).telemetry.modelUsage,
+    ).toBe('confirmed');
   });
 
   it.each([
     [[{ ...init, model: 'other' }, success], 'MODEL_MISMATCH'],
+    [[init, { ...success, modelUsage: { 'claude-other': {} } }], 'MODEL_MISMATCH'],
+    [
+      [init, { ...success, modelUsage: { [recognitionModel]: {}, 'claude-other': {} } }],
+      'MODEL_MISMATCH',
+    ],
     [[{ ...init, effort: 'high' }, success], 'EFFORT_MISMATCH'],
     [[init, { ...success, effort: 'high' }], 'EFFORT_MISMATCH'],
     [[init, { type: 'system', subtype: 'api_retry' }, success], 'API_RETRY'],

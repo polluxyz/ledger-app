@@ -165,6 +165,7 @@ export type StopCode =
   | 'CALL_LIMIT'
   | 'CANCELLED'
   | 'CLEANUP_FAILED'
+  | 'CLI_VERSION'
   | 'CONFIRM_FAILED'
   | 'CREDENTIAL_UNKNOWN'
   | 'CREDENTIAL_WINDOW'
@@ -181,6 +182,11 @@ export type StopCode =
   | 'SCHEMA_INVALID'
   | 'SCORE_FAILED'
   | 'STAGING_FAILED'
+  | 'SSH_CONTROL_FAILED'
+  | 'SSH_CONTROL_TIMEOUT'
+  | 'SSH_UPLOAD_FAILED'
+  | 'SSH_UPLOAD_TIMEOUT'
+  | 'SUDO_AUTH'
   | 'SWAP_LIMIT'
   | 'RESOURCE_UNKNOWN'
   | 'TIMEOUT'
@@ -342,11 +348,14 @@ const resultEvent = z.object({
   memory_peak_kib: metricSchema.nullish(),
   usage: usageSchema.nullish(),
   num_turns: z.int().optional(),
+  modelUsage: z.unknown().optional(),
 });
+const modelUsageSchema = z.record(z.string(), z.unknown());
 type Telemetry = {
   effort: z.infer<typeof effortSchema> | null;
   peakKiB: number | null;
   usage: z.infer<typeof usageSchema> | null;
+  modelUsage?: 'confirmed' | 'unknown';
 };
 
 /** 真實回覆另外驗證模型、重試事件、工具名稱及模型輪數。 */
@@ -400,12 +409,22 @@ export function parseRecognitionReply(
   if (results.length !== 1 || !event.success || (real && event.data.is_error !== false))
     throw new TrialStop('INVALID_OUTPUT');
   const { num_turns: turns } = event.data;
+  const usageByModel = event.data.modelUsage;
   if (real) {
     if (
       !models.includes(recognitionModel) ||
       models.some((model) => model != null && model !== recognitionModel)
     )
       throw new TrialStop('MODEL_MISMATCH');
+    if (usageByModel !== undefined) {
+      const usage = modelUsageSchema.safeParse(usageByModel);
+      if (
+        !usage.success ||
+        Object.keys(usage.data).length !== 1 ||
+        !Object.hasOwn(usage.data, recognitionModel)
+      )
+        throw new TrialStop('MODEL_MISMATCH');
+    }
     const disagreement = efforts.find((effort) => effort != null && effort !== 'medium');
     if (disagreement !== undefined)
       throw new TrialStop('EFFORT_MISMATCH', effortSchema.safeParse(disagreement).data);
@@ -421,6 +440,7 @@ export function parseRecognitionReply(
       effort: efforts.includes('medium') ? 'medium' : (event.data.effort ?? null),
       peakKiB: event.data.memory_peak_kib ?? null,
       usage: event.data.usage ?? null,
+      ...(real ? { modelUsage: usageByModel === undefined ? 'unknown' : 'confirmed' } : {}),
     },
   };
 }
@@ -897,7 +917,7 @@ export function printRecognitionTrial(report: TrialReport, write: (line: string)
     );
     if (report.real)
       write(
-        `${prefix} RESOURCE ${index + 1} ELAPSED_MS ${call.resources?.elapsedMs ?? '未知'} CPU_MS ${call.resources?.cpuMs ?? '未知'} SWAP_KIB ${call.resources?.swapKiB ?? '未知'}`,
+        `${prefix} RESOURCE ${index + 1} ELAPSED_MS ${call.resources?.elapsedMs ?? '未知'} CPU_MS ${call.resources?.cpuMs ?? '未知'} SWAP_KIB ${call.resources?.swapKiB ?? '未知'} MODEL_USAGE ${call.modelUsage === 'confirmed' ? recognitionModel : '未知'}`,
       );
     if (call.score) {
       const { missing, extra, duplicate, fields, pageEnds, bankContinuation, cardBoundaries } =
