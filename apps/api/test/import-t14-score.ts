@@ -25,7 +25,7 @@ const samples = {
 type SampleId = keyof typeof samples;
 const sampleIds = Object.keys(samples) as SampleId[];
 
-interface Position {
+export interface Position {
   page: number;
   row: number;
 }
@@ -112,7 +112,7 @@ const cardSpecialMerchants = [
   'Card payment',
 ];
 
-function expectedPages(sample: SampleId): ScoredPage[] {
+export function expectedPages(sample: SampleId): ScoredPage[] {
   const answers: ExpectedRow[][] =
     sample === 'CARD_PDF' ? historicalCardAnswer() : shortAnswers[samples[sample].file];
   return answers.map((entries, pageIndex) => {
@@ -282,7 +282,7 @@ const checks = [
 ] as const;
 
 type Check = (typeof checks)[number];
-interface Count {
+export interface Count {
   total: number;
   correct: number;
   incorrect: number;
@@ -301,7 +301,7 @@ function tally(stats: Counts, check: Check, correct: boolean): void {
   stats[check][correct ? 'correct' : 'incorrect']++;
 }
 
-function samePosition(left: Position | undefined, right: Position | undefined): boolean {
+export function samePosition(left: Position | undefined, right: Position | undefined): boolean {
   return left?.page === right?.page && left?.row === right?.row;
 }
 
