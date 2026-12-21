@@ -40,6 +40,48 @@ function recognize(pages) {
   }));
 }
 
+/** 只收一行使用者訊息。每張圖必須跟在自己的原頁碼之後。 */
+function readPages(input) {
+  const [line, trailing, ...rest] = input.split('\n');
+  if (trailing !== '' || rest.length !== 0) return;
+  const { type, message } = JSON.parse(line);
+  const { role, content } = message ?? {};
+  if (
+    type !== 'user' ||
+    role !== 'user' ||
+    !Array.isArray(content) ||
+    content.length < 3 ||
+    content.length % 2 !== 1
+  )
+    return;
+  const prompt = content.at(-1);
+  if (prompt?.type !== 'text' || typeof prompt.text !== 'string' || !prompt.text.trim()) return;
+
+  const pages = [];
+  for (let index = 0; index < content.length - 1; index += 2) {
+    const label = content[index];
+    const image = content[index + 1];
+    const match =
+      label?.type === 'text' && typeof label.text === 'string'
+        ? /^原頁碼 ([1-9]\d*)$/.exec(label.text)
+        : null;
+    if (!match || image?.type !== 'image') return;
+    const { type: encoding, media_type: mediaType, data } = image.source ?? {};
+    if (
+      encoding !== 'base64' ||
+      mediaType !== 'image/png' ||
+      typeof data !== 'string' ||
+      !data.startsWith('iVBORw0KGgo')
+    )
+      return;
+    const page = Number(match[1]);
+    const previous = pages.at(-1);
+    if (page > 33 || (previous && page !== previous.page + 1)) return;
+    pages.push({ page });
+  }
+  return pages;
+}
+
 async function main() {
   const [fault, ...args] = process.argv.slice(2);
   if (fault === 'exit') return 9;
@@ -48,20 +90,20 @@ async function main() {
     !JSON.parse(schema).properties.pages ||
     args[args.indexOf('--effort') + 1] !== 'medium' ||
     args[args.indexOf('--tools') + 1] !== '' ||
+    !args.includes('-p') ||
+    args[args.indexOf('--input-format') + 1] !== 'stream-json' ||
     process.env.CLAUDE_CODE_EFFORT_LEVEL !== 'medium' ||
-    process.env.CLAUDE_CODE_MAX_RETRIES !== '0'
+    process.env.CLAUDE_CODE_MAX_RETRIES !== '0' ||
+    process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC !== '1' ||
+    process.env.DISABLE_AUTOUPDATER !== '1' ||
+    process.env.CLAUDE_CODE_SKIP_PROMPT_HISTORY !== '1'
   )
     return 2;
 
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
-  const { prompt, pages } = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-  if (
-    !prompt ||
-    !pages.length ||
-    pages.some(({ pngBase64 }) => !pngBase64.startsWith('iVBORw0KGgo'))
-  )
-    return 2;
+  const pages = readPages(Buffer.concat(chunks).toString('utf8'));
+  if (!pages) return 2;
   if (fault === 'timeout') {
     setInterval(() => undefined, 60_000);
     return 0;
