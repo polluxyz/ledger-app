@@ -58,6 +58,7 @@ Verify that the removed instance is absent from the project-scoped list and that
 
 ## Dated notes
 
+- 2026-12-21: Approved instruction 「把 Gemini 第 2 顧問設為 Gemini Helium xhigh」. This supersedes the 2026-12-20 `second advisor` setting only. The coordinator now requests a second opinion as needed under §2.1 instead of on every decision. The first advisor and worker fallbacks are unchanged.
 - 2026-10-19, confirmed 2026-12-04: 「Codex 用到報額度錯誤才換層」. Count Codex quota as exhausted only on an actual quota error. Unknown usage, high usage percentages, transient rate limits, timeouts and other errors do not permit a tier switch. The shared-quota dispatch limits in `docs/multi-agent-roles.md` are therefore `none` (decision 527).
 - 2026-10-24: Codex owns Web design and implementation. When Codex quota is exhausted, notify the developer and await the reset instead of falling back.
 - High-risk `backend` work is reserved for Codex. When Codex quota is exhausted, wait if the reset is within one hour. Otherwise explain to the developer before using the fallback listed in `docs/multi-agent-roles.md`.

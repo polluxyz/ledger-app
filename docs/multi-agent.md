@@ -63,20 +63,29 @@ orca orchestration check --wait --types "worker_done,escalation,question" --time
 
 ### 2.1 Independent advice
 
-Before asking the developer to decide (including boundary changes, spec deviations, and trade-offs), consult `advisor` and `second advisor` concurrently. Choose both assignments from `docs/multi-agent-roles.md`, including any conditions based on the coordinator's current agent. The `advisor` must use a different model from the coordinator. If its assignment matches the coordinator's model, treat the advisor as absent and report it.
+Consult before asking the developer to decide (including boundary changes, spec deviations and trade-offs). Skip consultation for information or command requests alone and work already approved with no new decision.
 
-1. The workspace raising the decision dispatches and reviews both advisors there. Share one consultation spec and run. Use `run-create` first if necessary. Handle quotas per §4.
-2. Obtain independent first opinions without revealing the other's answer. Give relevant spec/plan paths, known facts, the question, and options, without indicating a preference. Ask for a recommendation and reasons, drawbacks of each option, and missing options or risks.
+The coordinator chooses by risk and complexity per decision without asking the developer for a count. An explicit count overrides these defaults throughout:
+
+- Start with `advisor` alone for a clear, reversible choice without major trade-offs. Approval, multiple options or routine cross-file edits alone do not warrant two.
+- Start `advisor` and `second advisor` concurrently for high risk, hard-to-reverse changes, material trade-offs across features or critical uncertainty needing independent checks.
+- After starting with one, add only `second advisor` and only if a material disagreement or blind spot persists. Keep the first opinion without requesting it again.
+
+1. Dispatch and review in the workspace raising the decision. Use one spec and Run (`run-create` if needed). Follow §4 and `docs/multi-agent-roles.md`, including coordinator-specific assignments. Treat an `advisor` matching the coordinator's model as absent and report it.
+2. Obtain independent first opinions, including late additions. Give relevant spec/plan paths, known facts, the question and options without revealing preferences or prior answers. Ask for a recommendation and reasons, drawbacks of each option, and missing options or risks.
 3. Use read-only constraints: no edits, commits, DB tests, migrations, or live requests to external services. Return Traditional Chinese via `worker_done`.
 4. On reply, verify clean `git status`, then `worker-release`. For two-stage launches also run `orca terminal close`.
-5. If the coordinator and an advisor disagree, or advisors disagree, exchange arguments until resolved. Forward conflicting advisors' arguments to each other without a round limit (developer, 2026-10-23: 「當與advisor有意見分歧時 需要互相交流直到定案」).
+5. Discuss disagreements directly with the advisor until resolved. Skip cross-review with one advisor. With two, forward conflicting arguments to each other without a round limit (developer, 2026-10-23: 「當與advisor有意見分歧時 需要互相交流直到定案」).
    - Send only remaining disagreements, the rebuttal and supporting code or data, and where the prior argument fails. Omit settled points.
    - Adopt the advisor's position if persuaded, or record the new consensus if the advisor agrees.
-   - If neither side adds evidence or argument in a round, record the unresolved difference and take it to the developer.
-   - Continue with the remaining advisor if one exhausts quota. If both do, stop and report that discussion was incomplete.
-6. Present each advisor's recommendation, your own, agreements, disagreements, and the final recommendation.
+   - If a round adds no evidence or argument, apply the second-opinion rule above before taking any unresolved difference to the developer.
+   - If quota runs out, continue with any remaining advisor. If none remains, stop and report the incomplete discussion.
 
-No consultation is needed merely to request information or ask the developer to execute a command (e.g., provide output or run sudo).
+**Coordinator's report after consultation**
+
+- Lead with the feature, what is changing, your recommendation and why. Keep it short and self-contained. Restate essential context and explain necessary terms and IDs in plain language even if explained earlier. Summarize any remaining disagreement and risk in one sentence. Omit chronology, raw reviews and ID-only references.
+- Ask only for outstanding developer decisions, one question per decision. Use choice controls when available. Otherwise number questions and options for direct replies. Mark the recommendation and explain why. For each option name affected features and people or projects, behavior changes and the main cost or risk. Include keeping current behavior where relevant.
+- Consensus does not replace required approval. Do not turn agreements, resolved issues, prior approvals or notices into new questions. With nothing pending, report the result directly.
 
 ## 3. Task spec
 
@@ -126,7 +135,7 @@ If the screen only says rate limit, too many requests, or 「請稍後再試」 
 Before each `worker-start`, run `orca account list --json` and choose the highest available tier in the fallback order in `docs/multi-agent-roles.md`.
 
 - For worker roles with a fallback order (`default` and `backend` in the default role table), use each tier until its quota is exhausted, regardless of how little quota remains. If the tier shares quota with the coordinator, also apply the shared-quota dispatch limit below. The coordinator still reviews backend diffs line by line and reruns DB tests.
-- Select each advisor per `docs/multi-agent-roles.md`. For `advisor`, follow its listed fallback conditions; other provider errors do not qualify as quota exhaustion. Shared session or weekly exhaustion rules out all models sharing that quota. Skip exhausted advisors and report who was absent. If neither is available, take the decision to the developer.
+- Check only advisors selected under §2.1. For `advisor`, follow its listed fallback conditions; other provider errors do not qualify as quota exhaustion. Shared session or weekly exhaustion rules out all models sharing that quota. Skip unavailable advisors and report who was absent and why. If none selected is available, disclose skipped consultation and take the decision to the developer.
 - For worker roles with a fallback order (`default` and `backend` in the default role table), skip any tier that shares quota with the coordinator (uses the same agent account) when its session usage exceeds the shared-quota dispatch limit listed for that tier in `docs/multi-agent-roles.md`. A tier listed as `none` has no limit. If the file lists no limit for the tier, use 80%. The limit governs new dispatches only and does not apply to advisors.
 - If every tier is skipped or exhausted, do not dispatch that role, including a redispatch after exhaustion; wait for a quota reset or take the decision to the developer.
 
@@ -145,7 +154,7 @@ Fallback applies only to that dispatch.
 - Before the next dispatch, check quota windows again. Return to the highest available tier in `docs/multi-agent-roles.md`. If a tier shares quota with the coordinator, check that `usedPercent` is below 95 or that the recorded `resetsAt` has passed. Apply the shared-quota dispatch limit above.
 - For a tier whose usage appears in `rateLimits` from `orca account list --json` (metered), use its reset time after exhaustion to decide when to retry. If no reset time is available, check again on the next dispatch and return when quota is available. For a tier whose usage is unavailable (unmetered, e.g., Gemini), record the exhaustion time and try it once on a dispatch after five hours.
 - The advisor rule takes precedence over the tier rule above. When an advisor's primary model exhausts its own quota, wait for the reported reset before trying it again. Without a reset time, use the five-hour rule even if shared usage is below 95%.
-- The second advisor rule also takes precedence over the tier rule. When the second advisor exhausts quota, record the reset time on screen. Consult only the first advisor until then. Try once after reset and clear the record on success. Without a reset time, use the five-hour rule. A developer-supplied date takes precedence.
+- The second advisor rule also takes precedence over the tier rule. When the second advisor exhausts quota, record the reset time on screen. Consult only the first advisor until then. Try once when next selected after reset and clear the record on success. Without a reset time, use the five-hour rule. A developer-supplied date takes precedence.
 - Let running fallback workers finish even if the higher tier recovers.
 - Tell the developer when returning to the original tier.
 
@@ -177,7 +186,7 @@ Fallback applies only to that dispatch.
 **Antigravity (agy)**
 
 - Skip permission prompts for workers. Otherwise every command, edit, and file creation waits for a human response. Configure unattended work only within the permissions approved for that worker. If the task needs additional permissions, report the blocked action.
-- Effort is encoded in the model ID (`-high`, `-medium`, `-low`). Do not also pass `--effort`.
+- Effort is encoded in the model ID (`-xhigh`, `-high`, `-medium`, `-low`). Do not also pass `--effort`.
 - The initial folder trust prompt requires answering, then closing and reopening the terminal. Otherwise Orca reports `agent-trust-workspace`.
 - A Google auth 503 at startup can leave the whole session returning `Eligibility check failed: UNAVAILABLE (code 503)`. Close and reopen it. Logs are in `~/.gemini/antigravity-cli/log/`.
 - A first `worker-start` sometimes returns `agent_unconfigured`; retry the same command once.

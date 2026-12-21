@@ -9,7 +9,7 @@
     "2": "9ed7b33e5502f2e848538e8f5007032d75e85c601981241cd72e27d7ac141787",
     "3": "2126eeb8ecb666128a1bb0d584c0cddda113b9a65710d7157b878f05603ac928",
     "4": "4bb964667f87ec842187b9b5c042026b10e6b7e0550be859afacb691b9653a00",
-    "5": "59fc2448088b7badfc5ee06e5df5334cdb0af9677d53366e58c9d973935d4f81",
+    "5": "7e9f89a35928478022e614bca96834854d0622f65e181870306e574fadf0f6c8",
     "7": "81ab6e07f1f36836a0b56881b73cfefe5ac536335377e78681d62c0ae3db7876",
     "9": "5441e3c110ae9fb189c9f4b01828b3450ab33f40ff8deecc4f25ccb2559d7381",
     "intro": "c66cae04ee380faf1a78531f46a9d03a5f7d911d62efaad1c3475c18f39906f3"
@@ -23,7 +23,7 @@
     ".agents/skills/pr/agents/openai.yaml": "f777ecddf676b02d7829fb7ffe6edfbecfc2da3035e01fb6315b364f0c71c5ae",
     ".agents/skills/retro/SKILL.md": "c4fcf2154eb04cf2fcf703c4c617a939a9cdf94b81f26e0683a00a10fd0c71bf",
     ".agents/skills/retro/agents/openai.yaml": "d988de1ca27d013c12b013f88fbcd3f12ee2149e6445e9479b001a3dd1c2d531",
-    ".agents/skills/step-proposal/SKILL.md": "da1d5fa109b82eeef52b8358c3fbb3f3d5bb48745a961fc3b2c1af6ff6664fec",
+    ".agents/skills/step-proposal/SKILL.md": "035f3e92d39d7e3300d8f7115eff3f47faba64a71f7183db0146b30d1f7f5712",
     ".agents/skills/systematic-debugging/LICENSE.txt": "a37e0e9697144819e1d965176ac4ae5bc3fa02d11e7812036bbcadf6dafe2400",
     ".agents/skills/systematic-debugging/SKILL.md": "d1a2082e312f6f66f315f26078656cb35081660a59360293b5dd828904bd8473",
     ".agents/skills/systematic-debugging/condition-based-waiting.md": "27704fb21b7ad437a03ec5f8e639490bd31cface2892b27efd5e95302f68a64c",
@@ -42,9 +42,9 @@
     ".claude/skills/workflow-setup/SKILL.md": "0431d07e32a2fcea4a2d557f2f0343f66e6ca36067fd9699bf7dc0d5d9454791",
     ".githooks/pre-push": "f3e62bf59a28156e989f7dc8ec6d68ba12ef60491bdd6cfe109c3db348ed154f",
     ".github/pull_request_template.md": "de3fe4dd75152540e9749ab02f99d4a6ff51680ba2223ca7811088c1d4982a55",
-    "docs/multi-agent.md": "198270cab71dab482c54e0a9f7d48c7f492cfed2a41f2548431cd10e810ce7b6"
+    "docs/multi-agent.md": "17b3922aacdaf1041b6ef7d84aa7f2188900c837ea44699a08a4c3d1fbfded1e"
   },
   "override": [],
   "scope": "full",
-  "source_commit": "d88f4c5b1bf7595d024d38aa2a5dbae1af67cb10"
+  "source_commit": "088c1f2259020fc92f9db4c588b218e4c5f25d1d"
 }
