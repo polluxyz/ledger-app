@@ -150,6 +150,13 @@ export function reviewRowView(review: DesktopReview, row: SessionReviewRow) {
   const receipt = review.receipts.get(row.documentId);
   const receiptAnchor = receipt?.anchor === row.ordinal ? receipt : undefined;
   const editable = !receipt && row.drafts.length === 1 && !row.exclusion && row.status !== 'POSTED';
+  // 失效的複核會擋住入帳，即使總額相符也須能重做。其他決定的衝突不受影響。
+  const staleReview = review.decisionConflicts.some(
+    (decision) =>
+      decision.kind === 'REVIEWED' &&
+      decision.documentId === row.documentId &&
+      decision.draftId === draft?.id,
+  );
   return {
     id: rowId(row),
     documentId: row.documentId,
@@ -170,7 +177,7 @@ export function reviewRowView(review: DesktopReview, row: SessionReviewRow) {
     selected: row.selected,
     canEdit: editable,
     canSkip: editable || !!(receiptAnchor?.draftId && !receiptAnchor.posted),
-    canReviewIndividually: editable && row.issues.some(requiresIndividualReview),
+    canReviewIndividually: editable && (staleReview || row.issues.some(requiresIndividualReview)),
     duplicateReference:
       row.duplicates.map(({ origin, id }) => `${origin} · ${id}`).join('、') || null,
     keepDuplicate: false,

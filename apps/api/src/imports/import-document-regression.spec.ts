@@ -650,8 +650,30 @@ describe('T14 合送與續行回歸', () => {
     await total(amountMinor);
     expect((await snapshot()).decisionConflicts).toContainEqual(decision);
     await expect(selectRow(1, true)).rejects.toMatchObject({ errorCode: 'VALIDATION_FAILED' });
-    await reviewRow(1);
+    // 總額已相符，仍須提供重做複核的操作，否則這筆無法入帳。
+    expect((await view.view(scope, query)).rows[0]?.canReviewIndividually).toBe(true);
+    const reviewed = await reviewRow(1);
+    expect(reviewed.rows[0]?.canReviewIndividually).toBe(false);
+    expect((await snapshot()).decisionConflicts).toEqual([]);
     await expectPosting(1, 2, true);
+  });
+
+  it('缺總額時複核，補上相符總額後可重做失效的複核', async () => {
+    const source = row(1, 1);
+    recognize.mockReturnValueOnce([
+      { page: 1, rows: [source], drafts: [draft(source)] },
+      { page: 2, rows: [row(2, 2, { disposition: 'page-footer', amountMinor: undefined })] },
+    ]);
+    await approve([2]);
+    await service.drain();
+    await match();
+    await reviewRow(1);
+    await total(amountMinor);
+    const stale = (await view.view(scope, query)).rows[0];
+    expect(stale).toMatchObject({ canReviewIndividually: true, selection: 'none' });
+    const reviewed = await reviewRow(1);
+    expect(reviewed.rows[0]?.canReviewIndividually).toBe(false);
+    await expectPosting(1, 1);
   });
 
   it('同次完整 B06 即使草稿另引用頁尾，也可依相符總額入帳', async () => {
