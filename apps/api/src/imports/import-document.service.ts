@@ -26,6 +26,12 @@ export type OfflineDocumentRecognizer = (input: {
   signal: AbortSignal;
 }) => ImportPage | Promise<ImportPage>;
 
+/** 合送只交付本次的頁碼、像素和中止訊號。 */
+export type OfflineDocumentBatchRecognizer = (input: {
+  pages: { page: number; png: Buffer }[];
+  signal: AbortSignal;
+}) => ImportPage[] | Promise<ImportPage[]>;
+
 interface StagedDocument {
   documentId: string;
   contentVersion: number;
@@ -33,13 +39,19 @@ interface StagedDocument {
   uploadedAt: number;
   expiresAt: number;
   status: string;
+  pageCount: number;
+  pagesDone: number;
 }
 
 interface DocumentReview {
   scope: DocumentScope;
   contentVersion: number;
-  preview: ImportPreview;
-  approved?: { version: string; stillAuthorized?: () => Promise<boolean> };
+  preview?: ImportPreview;
+  approved?: {
+    version: string;
+    stillAuthorized?: () => Promise<boolean>;
+    plan?: { firstPage: number; sizes: readonly number[] };
+  };
   expiry: NodeJS.Timeout;
 }
 
@@ -59,7 +71,7 @@ function accessLost(error: unknown): boolean {
   );
 }
 
-/** 模擬額度以世界協調時間日期歸帳。每次交付計 1 頁，失敗也計入。 */
+/** 模擬額度以世界協調時間日期歸帳。交付後即計入頁數。 */
 class SimulatedDocumentUsage {
   private day?: number;
   private total = 0;
@@ -86,11 +98,11 @@ class SimulatedDocumentUsage {
     return this.byUploader.get(uploaderId) ?? 0;
   }
 
-  take(uploaderId: string): boolean {
+  take(uploaderId: string, pages = 1): boolean {
     const used = this.used(uploaderId);
-    if (this.total >= this.limit) return false;
-    this.total += 1;
-    this.byUploader.set(uploaderId, used + 1);
+    if (pages > this.limit - this.total) return false;
+    this.total += pages;
+    this.byUploader.set(uploaderId, used + pages);
     return true;
   }
 }
@@ -106,6 +118,8 @@ function validatePage(
     throw new Error('辨識頁次或資料形狀不符');
   }
   for (const row of result.rows) {
+    if (!row.positions.some((position) => 'page' in position && position.page === expected))
+      throw new Error('辨識列缺少本頁位置');
     for (const position of row.positions) {
       if ('sheet' in position || !Number.isSafeInteger(position.page) || position.page > expected) {
         throw new Error('辨識位置超出已處理頁面');
@@ -126,6 +140,37 @@ function validatePage(
   }
 }
 
+/** 先核對整次回覆，再將來源列與草稿的列序加上暫存偏移。 */
+function convertBatchPages(
+  result: ImportPage[],
+  firstPage: number,
+  copies: readonly Buffer[],
+  rowsDone: number,
+): ImportPage[] {
+  if (!Array.isArray(result) || result.length !== copies.length) throw new Error('辨識頁數不符');
+  let rowCount = 0;
+  for (const [index, page] of result.entries()) {
+    validatePage(page, firstPage + index, copies, firstPage - 1);
+    for (const row of page.rows) {
+      if (row.ordinal !== ++rowCount) throw new Error('辨識列序不連續');
+    }
+  }
+  // 提案及配對欄位由 validatePage 拒絕，允許的列序只在來源列及草稿。
+  const converted = structuredClone(result);
+  for (const page of converted) {
+    for (const row of page.rows) row.ordinal += rowsDone;
+    for (const draft of page.drafts ?? []) {
+      if (!Array.isArray(draft.rowOrdinals)) throw new Error('辨識草稿缺少列序');
+      draft.rowOrdinals = Array.from(draft.rowOrdinals, (ordinal) => {
+        if (!Number.isSafeInteger(ordinal) || ordinal < 1 || ordinal > rowCount)
+          throw new Error('辨識草稿引用本次以外的列');
+        return ordinal + rowsDone;
+      });
+    }
+  }
+  return converted;
+}
+
 /** 離線服務核心。確認與用量限目前程序。重啟後須重新預覽及確認。 */
 export class ImportDocumentService {
   private readonly reviews = new Map<string, DocumentReview>();
@@ -139,6 +184,7 @@ export class ImportDocumentService {
     dailyPageLimit: number,
     private readonly clock: () => number,
     private readonly decode?: typeof decodeImportFile,
+    private readonly recognizeBatch?: OfflineDocumentBatchRecognizer,
   ) {
     this.simulatedUsage = new SimulatedDocumentUsage(dailyPageLimit, clock);
   }
@@ -151,7 +197,7 @@ export class ImportDocumentService {
   async preview(scope: DocumentScope): Promise<ImportPreviewCopy | undefined> {
     const review = await this.reviewFor(scope);
     if (!review) return;
-    const copy = await review.preview.preview(scope);
+    const copy = await review.preview?.preview(scope);
     if (copy && (await this.reviewFor(scope)) === review) return copy;
   }
 
@@ -163,7 +209,7 @@ export class ImportDocumentService {
     const review = await this.reviewFor(scope);
     if (!review) return false;
     review.approved = undefined;
-    return review.preview.setRedactions(scope, pageIndex, rectangles);
+    return review.preview?.setRedactions(scope, pageIndex, rectangles) ?? false;
   }
 
   /** 確認所有頁後才重新排入辨識。原有 PAUSED 狀態也用於等候核可。 */
@@ -173,7 +219,22 @@ export class ImportDocumentService {
     reviewedPages: readonly number[],
     consent: boolean,
     stillAuthorized?: () => Promise<boolean>,
+    callPlan?: readonly number[],
   ): Promise<boolean> {
+    if (consent === false) {
+      const review = await this.reviewFor(scope);
+      if (review) {
+        review.approved = undefined;
+        review.preview?.confirm(scope, version, [], false);
+      }
+      return false;
+    }
+    // 呼叫者可能在驗權期間改動陣列。核可須綁定呼叫當下的頁數及頁次。
+    const suppliedPlan: unknown = callPlan;
+    if (suppliedPlan !== undefined && !Array.isArray(suppliedPlan)) return false;
+    const sizes = callPlan && [...callPlan];
+    const suppliedReview: unknown = reviewedPages;
+    const reviewed = Array.isArray(suppliedReview) ? [...reviewedPages] : [];
     const review = await this.reviewFor(scope);
     if (!review) return false;
     const document = await this.document(scope);
@@ -183,10 +244,22 @@ export class ImportDocumentService {
     ) {
       return false;
     }
-    if (consent && (!this.recognize || document.status === 'PROCESSING')) return false;
+    if (
+      sizes &&
+      (!this.recognizeBatch ||
+        !sizes.length ||
+        sizes.some((size) => size !== 1 && size !== 2 && size !== 4) ||
+        sizes.reduce((sum, size) => sum + size, 0) > document.pageCount - document.pagesDone)
+    )
+      return false;
+    if (consent && ((!sizes && !this.recognize) || document.status === 'PROCESSING')) return false;
     review.approved = undefined;
-    if (!review.preview.confirm(scope, version, reviewedPages, consent)) return false;
-    const approved = { version, stillAuthorized };
+    if (!review.preview?.confirm(scope, version, reviewed, consent)) return false;
+    const approved = {
+      version,
+      stillAuthorized,
+      plan: sizes && { sizes, firstPage: document.pagesDone + 1 },
+    };
     review.approved = approved;
     try {
       await this.resume(scope);
@@ -280,6 +353,32 @@ export class ImportDocumentService {
     return requireLedgerAccess(this.prisma, scope.uploaderId, scope.ledgerId, 'EDITOR', false);
   }
 
+  /** 合送仍須為本次每一頁驗權及核對工作版本。 */
+  private async canDeliverCall(
+    job: ImportJob,
+    start: number,
+    end: number,
+    stillAuthorized?: () => Promise<boolean>,
+  ): Promise<boolean> {
+    try {
+      for (let page = start; page < end; page += 1) {
+        const state = await this.document(job);
+        if (
+          state?.status !== 'PROCESSING' ||
+          state.contentVersion !== job.contentVersion ||
+          state.pagesDone !== start - 1
+        )
+          return false;
+        if (stillAuthorized && !(await stillAuthorized())) return false;
+        await this.checkAccess(job);
+      }
+      return true;
+    } catch (error) {
+      if (!accessLost(error)) throw error;
+      return false;
+    }
+  }
+
   private async document(scope: DocumentScope): Promise<StagedDocument | undefined> {
     const limit = 100;
     for (let page = 1; ; page += 1) {
@@ -297,7 +396,13 @@ export class ImportDocumentService {
 
   private forget(key: string): void {
     const review = this.reviews.get(key);
-    if (review) clearTimeout(review.expiry);
+    if (review) {
+      clearTimeout(review.expiry);
+      if (review.approved?.plan) {
+        review.approved = undefined;
+        review.preview = undefined;
+      }
+    }
     this.reviews.delete(key);
   }
 
@@ -355,7 +460,7 @@ export class ImportDocumentService {
     input: Parameters<OfflineProcessor>[0],
     processTable: OfflineProcessor | undefined,
     report: (job: ImportJob, error: unknown) => void,
-  ): AsyncIterable<ImportPage> {
+  ): AsyncIterable<ImportPage | ImportPage[]> {
     const { job, original, signal } = input;
     const key = documentKey(job);
     const document = await this.document(job).catch((error: unknown) => {
@@ -393,7 +498,7 @@ export class ImportDocumentService {
       return;
     }
     const approval = review.approved;
-    if (!approval || !this.recognize) return;
+    if (!approval || (!approval.plan && !this.recognize)) return;
     const revoke = () => {
       if (this.reviews.get(key) === review) this.forget(key);
     };
@@ -402,6 +507,9 @@ export class ImportDocumentService {
       yield* this.recognizeReviewed(job, signal, document, review, approval, report);
     } finally {
       signal.removeEventListener('abort', revoke);
+      // 呼叫可能已交付但尚未暫存。中途停止時須重新核可，避免沿用原計畫重送。
+      if (approval.plan && this.reviews.get(key) === review && review.approved === approval)
+        this.forget(key);
     }
   }
 
@@ -412,40 +520,86 @@ export class ImportDocumentService {
     review: DocumentReview,
     approval: NonNullable<DocumentReview['approved']>,
     report: (job: ImportJob, error: unknown) => void,
-  ): AsyncIterable<ImportPage> {
+  ): AsyncIterable<ImportPage | ImportPage[]> {
     const key = documentKey(job);
     const recognize = this.recognize;
-    if (!recognize) return;
     const current = () =>
       !signal.aborted &&
       this.reviews.get(key) === review &&
       review.approved === approval &&
       this.clock() < document.expiresAt;
-    const candidate = await review.preview.preview(job);
-    if (
-      !candidate ||
-      candidate.version !== approval.version ||
-      candidate.pages.length !== job.pageCount - job.originalPageOffset
-    )
-      return;
     let pages: readonly Buffer[] | undefined;
-    if (
-      !(await review.preview.simulateSend(job, candidate, (copy) => {
-        pages = copy;
-      })) ||
-      !pages
-    )
+    {
+      const preview = review.preview;
+      const candidate = await preview?.preview(job);
+      if (
+        !preview ||
+        !candidate ||
+        candidate.version !== approval.version ||
+        candidate.pages.length !== job.pageCount - job.originalPageOffset ||
+        !(await preview.simulateSend(job, candidate, (copy) => {
+          pages = copy;
+        })) ||
+        !pages
+      )
+        return;
+    }
+    if (approval.plan) {
+      const recognizeBatch = this.recognizeBatch;
+      const { firstPage, sizes } = approval.plan;
+      if (!recognizeBatch || firstPage !== job.pagesDone + 1 || job.rowsDone === undefined) return;
+      let start = firstPage;
+      let rowsDone = job.rowsDone;
+      for (let index = 0; pages && index < sizes.length; index += 1) {
+        const size = sizes[index]!;
+        const end = start + size;
+        if (!(await this.canDeliverCall(job, start, end, approval.stillAuthorized))) return;
+        // 最後一次驗權回來後，同步檢查核可及預留整次頁數，再交付副本。
+        if (!current() || !this.simulatedUsage.take(job.uploaderId, size)) return;
+        const copyStart = start - job.originalPageOffset - 1;
+        let reply: ImportPage[];
+        try {
+          reply = await recognizeBatch({
+            signal,
+            pages: pages.slice(copyStart, copyStart + size).map((png, offset) => ({
+              page: start + offset,
+              png: Buffer.from(png),
+            })),
+          });
+        } catch (error) {
+          if (!current()) return;
+          report(job, error);
+          throw new Error('文件離線辨識失敗');
+        }
+        if (!current() || (approval.stillAuthorized && !(await approval.stillAuthorized()))) return;
+        if (!current()) return;
+        const result = convertBatchPages(
+          reply,
+          start,
+          pages.slice(copyStart, copyStart + size),
+          rowsDone,
+        );
+        rowsDone += result.reduce((sum, page) => sum + page.rows.length, 0);
+        start = end;
+        if (index === sizes.length - 1) {
+          pages = undefined;
+          this.forget(key);
+        }
+        yield result;
+      }
       return;
+    }
+    if (!recognize) return;
     for (let page = job.pagesDone + 1; page <= job.pageCount; page += 1) {
       try {
         const state = await this.document(job);
         if (state?.status !== 'PROCESSING' || state.contentVersion !== job.contentVersion) return;
-        // 最後一步只查當下成員權限。查驗回來後同步檢查取消與核可，再呼叫替身。
-        await this.checkAccess(job);
         if (approval.stillAuthorized && !(await approval.stillAuthorized())) {
           this.forget(key);
           return;
         }
+        // 憑證查驗期間仍可能失去編輯權，因此最後重查成員。
+        await this.checkAccess(job);
       } catch (error) {
         if (!accessLost(error)) throw error;
         this.forget(key);

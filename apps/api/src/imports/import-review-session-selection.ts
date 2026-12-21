@@ -1,5 +1,6 @@
 /** 從全批核對結果建立完整組別，再依目前篩選計算選取摘要。 */
 import { AppException } from '../common/exceptions/app.exception';
+import { requiresIndividualReview } from './import-individual-review';
 import type { MatchingReview } from './import-matching.service';
 import { reconciliationTotals } from './import-reconciliation.service';
 import type {
@@ -85,7 +86,7 @@ function groups(
       rows,
       explicitOnly:
         draftIds.some((id) => singleTransfers.has(id)) ||
-        rows.some(({ issues }) => issues.includes('TOTAL_UNAVAILABLE')),
+        rows.some(({ issues }) => issues.some(requiresIndividualReview)),
       eligible: draftIds.every((id) => eligible.has(id)),
       expiresAt: Math.min(...draftIds.map((id) => expiries.get(id) ?? 0)),
     };

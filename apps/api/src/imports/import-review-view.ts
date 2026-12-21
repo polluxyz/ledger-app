@@ -1,5 +1,6 @@
 /** 將後端核對結果整理成桌機顯示資料。金額與選取以核對結果為準。 */
 import { AppException } from '../common/exceptions/app.exception';
+import { requiresIndividualReview } from './import-individual-review';
 import type { ReviewViewScope } from './import-review-view.types';
 import { currencyDigits, integer, money as exactMoney } from './import-reconciliation-amounts';
 import type { MoneyAmount, RowPointer } from './import-reconciliation.types';
@@ -58,6 +59,7 @@ export function sourceTitle(source: SourceRow): string {
 
 const reasonText: Readonly<Record<string, string>> = {
   TOTAL_UNAVAILABLE: '缺少可核對的帳單總額，請逐筆複核',
+  CONTINUATION_REVIEW_REQUIRED: '跨頁交易待核對，請逐筆複核',
   LEDGER_SETTLEMENT_REQUIRED: '缺少可精確表示的帳本幣別結算額',
   GROUP_SELECTION_INCOMPLETE: '請在可見範圍內核對並明選整組',
   STATEMENT_DIFFERENCE: '帳單合計與草稿不符',
@@ -148,6 +150,13 @@ export function reviewRowView(review: DesktopReview, row: SessionReviewRow) {
   const receipt = review.receipts.get(row.documentId);
   const receiptAnchor = receipt?.anchor === row.ordinal ? receipt : undefined;
   const editable = !receipt && row.drafts.length === 1 && !row.exclusion && row.status !== 'POSTED';
+  // 失效的複核會擋住入帳，即使總額相符也須能重做。其他決定的衝突不受影響。
+  const staleReview = review.decisionConflicts.some(
+    (decision) =>
+      decision.kind === 'REVIEWED' &&
+      decision.documentId === row.documentId &&
+      decision.draftId === draft?.id,
+  );
   return {
     id: rowId(row),
     documentId: row.documentId,
@@ -168,7 +177,7 @@ export function reviewRowView(review: DesktopReview, row: SessionReviewRow) {
     selected: row.selected,
     canEdit: editable,
     canSkip: editable || !!(receiptAnchor?.draftId && !receiptAnchor.posted),
-    canReviewIndividually: editable && row.issues.includes('TOTAL_UNAVAILABLE'),
+    canReviewIndividually: editable && (staleReview || row.issues.some(requiresIndividualReview)),
     duplicateReference:
       row.duplicates.map(({ origin, id }) => `${origin} · ${id}`).join('、') || null,
     keepDuplicate: false,

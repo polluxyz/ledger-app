@@ -1,6 +1,7 @@
 /** 直接核對 S3 草稿或 S2 快照。只回傳預覽與來源關聯。 */
 import { HttpStatus } from '@nestjs/common';
 import { AppException } from '../common/exceptions/app.exception';
+import { requiresIndividualReview } from './import-individual-review';
 import {
   matchingPage,
   type ImportMatchingSnapshot,
@@ -220,7 +221,7 @@ function transferPairs(
     const blocked = (draft: CheckedDraft): boolean =>
       posted(draft) ||
       draft.decision === 'SKIP' ||
-      [...draft.issues.keys()].some((issue) => issue !== 'TOTAL_UNAVAILABLE');
+      [...draft.issues.keys()].some((issue) => !requiresIndividualReview(issue));
     if (blocked(from) || blocked(to)) {
       from.issues.set('TRANSFER_PARTNER_NEEDS_REVIEW', 'NEEDS_MATCH');
       to.issues.set('TRANSFER_PARTNER_NEEDS_REVIEW', 'NEEDS_MATCH');
@@ -467,7 +468,7 @@ function reconcile(
     (!selected || selected.has(draft.data.id)) &&
     [...draft.issues.keys()].every(
       (issue) =>
-        issue === 'TOTAL_UNAVAILABLE' &&
+        requiresIndividualReview(issue) &&
         selected?.has(draft.data.id) &&
         reviewed.has(draft.data.id),
     );
@@ -508,7 +509,10 @@ function reconcile(
       const pointer = { documentId: doc.documentId, ordinal: source.ordinal };
       const drafts = byOrdinal.get(source.ordinal) ?? [];
       const issues = new Map(drafts.flatMap((draft) => [...draft.issues]));
-      const exclusion = source.disposition === 'keep' ? undefined : source.disposition;
+      const exclusion =
+        source.disposition === 'keep' || (source.disposition === 'continuation' && drafts.length)
+          ? undefined
+          : source.disposition;
       if (
         source.disposition === 'clipped' ||
         (!drafts.length && sourceIssues.has(source.disposition))

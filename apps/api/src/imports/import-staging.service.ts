@@ -36,11 +36,13 @@ export interface StagingOptions extends StagingWorkerOptions {
   clock: () => number;
 }
 
-export type OfflineProcessor = (input: {
+export type OfflineProcessor<Result = ImportPage> = (input: {
   job: ImportJob;
   original: Buffer;
   signal: AbortSignal;
-}) => AsyncIterable<ImportPage> | Iterable<ImportPage>;
+}) => AsyncIterable<Result> | Iterable<Result>;
+
+type PublishablePages = ImportPage | ImportPage[];
 
 class OfflineProcessorError extends Error {}
 
@@ -51,9 +53,9 @@ class RecordedImportFailure extends AppException {
 }
 
 async function* processorPages(
-  processor: OfflineProcessor,
+  processor: OfflineProcessor<PublishablePages>,
   input: Parameters<OfflineProcessor>[0],
-): AsyncIterable<ImportPage> {
+): AsyncIterable<PublishablePages> {
   try {
     yield* processor(input);
   } catch (error) {
@@ -419,7 +421,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** 按佇列順序逐件處理，每次領件都重新驗權。 */
-  async drain(processor: OfflineProcessor): Promise<number> {
+  async drain(processor: OfflineProcessor<PublishablePages>): Promise<number> {
     let handled = 0;
     for (;;) {
       try {
@@ -432,8 +434,8 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  /** 替身逐頁回傳結果。回傳值表示此次是否處理了佇列項目。 */
-  async processNext(processor: OfflineProcessor): Promise<boolean> {
+  /** 辨識替身每次可回傳一頁或一組須一起寫入的頁面。 */
+  async processNext(processor: OfflineProcessor<PublishablePages>): Promise<boolean> {
     if (!this.ready || this.failed || this.closing) throw unavailable();
     if (this.processing) return false;
     this.processing = true;
@@ -458,14 +460,19 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
       let pageNumber = job.pagesDone;
       try {
         const original = await this.readOriginal(job);
-        for await (const page of processorPages(processor, {
+        for await (const result of processorPages(processor, {
           job,
           original,
           signal: stop.signal,
         })) {
           if (stop.signal.aborted || this.closing) break;
-          await this.publishPage(job, page);
-          pageNumber = page.page;
+          if (Array.isArray(result)) {
+            await this.publishPages(job, result, true);
+            pageNumber = result.at(-1)!.page;
+          } else {
+            await this.publishPage(job, result);
+            pageNumber = result.page;
+          }
           if (pageNumber === job.pageCount) break;
         }
         if (!stop.signal.aborted && pageNumber < job.pageCount) await this.pause(job);
@@ -519,7 +526,15 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   }
 
   publishPage(job: ImportJob, page: ImportPage): Promise<void> {
-    return this.authorized(job, { operation: 'publish', job, page });
+    return this.publishPages(job, [page]);
+  }
+
+  private publishPages(
+    job: ImportJob,
+    pages: readonly ImportPage[],
+    callPlan?: true,
+  ): Promise<void> {
+    return this.authorized(job, { operation: 'publish', job, pages, callPlan });
   }
 
   /** 離線替身可保存人工修正。正式編輯入口留後續階段。 */

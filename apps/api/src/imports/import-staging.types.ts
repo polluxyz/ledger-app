@@ -27,6 +27,8 @@ export interface ImportJob extends DocumentScope {
   contentVersion: number;
   pageCount: number;
   pagesDone: number;
+  /** 領件時的累計列數。既有逐頁處理器可省略。 */
+  rowsDone?: number;
   originalPageOffset: number;
 }
 
@@ -269,7 +271,7 @@ export type Operation =
       job: ImportJob;
       failureCode: 'IMPORT_DECODE_FAILED' | 'IMPORT_PROCESSING_FAILED';
     }
-  | { operation: 'publish'; job: ImportJob; page: ImportPage };
+  | { operation: 'publish'; job: ImportJob; pages: readonly ImportPage[]; callPlan?: true };
 
 export type WorkerRequest = Operation & { now: number };
 export interface StagingCapacity {

@@ -200,6 +200,10 @@ if (db.prepare('PRAGMA secure_delete').get()?.secure_delete !== 1) {
 }
 
 type Row = Record<string, string | number | null>;
+type StoredSource = Omit<SourceRow, 'ordinal' | 'positions' | 'disposition'> & {
+  callEndPage?: number;
+};
+
 interface Document extends Row {
   documentId: string;
   sourceType: string;
@@ -392,10 +396,10 @@ function reserveCapacity(scope: BatchScope, bytes: number): void {
     throw capacityExceeded();
 }
 
-function reservePage(scope: BatchScope, value: object): void {
+function pageBytes(value: object): number {
   const bytes = Buffer.byteLength(JSON.stringify(value));
   if (bytes > decodeReservation) throw capacityExceeded();
-  reserveCapacity(scope, bytes);
+  return bytes;
 }
 
 // 在交易內改名，回滾時移回原路徑。提交後才刪除退役檔。
@@ -619,8 +623,9 @@ function collection(request: Extract<WorkerRequest, { operation: 'collection' }>
     if (table === 'documents') return documentSummary(record as Document);
     const payload = JSON.parse(record.payload as string) as object;
     if (table === 'source_rows') {
+      const { callEndPage: _callEndPage, ...source } = payload as StoredSource;
       return {
-        ...payload,
+        ...source,
         documentId: record.documentId,
         ordinal: record.ordinal,
         disposition: record.disposition,
@@ -1241,7 +1246,10 @@ interface StoredDraft {
   correction: DraftValues;
   reportedIssues: string[];
   recognitionChanged: boolean;
+  continuationReview?: true;
 }
+
+const continuationIssue = 'CONTINUATION_REVIEW_REQUIRED';
 
 function draftPayload(
   draft: StoredDraft,
@@ -1277,6 +1285,7 @@ function draftPayload(
     issueCodes.add('AMOUNT_OUT_OF_RANGE');
   if (draft.recognitionChanged) issueCodes.add('RECOGNITION_CHANGED');
   if (draft.unresolvedMatchRoles?.length) issueCodes.add('MATCH_SELECTION_CHANGED');
+  if (draft.continuationReview) issueCodes.add(continuationIssue);
   return { ...draft, values: { ...values, date, minorUnitDigits }, issueCodes: [...issueCodes] };
 }
 
@@ -1321,6 +1330,21 @@ function linkedOrdinals(job: DocumentScope, draftId: string): number[] {
     ...document(job),
     draftId,
   ).map(({ ordinal }) => Number(ordinal));
+}
+
+function recognitionChanged(
+  stored: StoredDraft,
+  recognized: DraftValues,
+  corrected: boolean,
+): boolean {
+  return (
+    stored.recognitionChanged ||
+    (corrected &&
+      [...draftFields].some(
+        (field) =>
+          recognized[field as keyof DraftValues] !== stored.recognized[field as keyof DraftValues],
+      ))
+  );
 }
 
 function writeDraft(
@@ -1529,8 +1553,9 @@ function putDraft(
     throw invalidPage();
   const id = draftId ?? randomUUID();
   let correction: DraftValues = {};
-  let recognitionChanged = false;
+  let hasChangedRecognition = false;
   let unresolvedMatchRoles: string[] | undefined;
+  let continuationReview: true | undefined;
   if (draftId !== undefined) {
     if (typeof draftId !== 'string' || !Array.isArray(rowOrdinals)) throw invalidPage();
     const prior = getDraft(job, draftId, now);
@@ -1542,20 +1567,19 @@ function putDraft(
       throw invalidPage();
     correction = stored.correction;
     unresolvedMatchRoles = stored.unresolvedMatchRoles;
-    recognitionChanged =
-      stored.recognitionChanged ||
-      (Object.keys(correction).length > 0 &&
-        [...draftFields].some(
-          (field) =>
-            recognized[field as keyof DraftValues] !==
-            stored.recognized[field as keyof DraftValues],
-        ));
+    continuationReview = stored.continuationReview;
+    hasChangedRecognition = recognitionChanged(
+      stored,
+      recognized,
+      Object.keys(correction).length > 0,
+    );
   }
   const draft: StoredDraft = {
     recognized,
     correction,
     reportedIssues: issueCodes,
-    recognitionChanged,
+    recognitionChanged: hasChangedRecognition,
+    continuationReview,
     unresolvedMatchRoles,
   };
   writeDraft(job, id, draft, rowOrdinals, now, draftId !== undefined);
@@ -1583,108 +1607,434 @@ function putDraft(
   }
 }
 
-function putPage(job: ImportJob, page: ImportPage, now: number): void {
-  const done = transaction((changes) => {
-    const current = verifyJob(job, now);
+function putPageRows(
+  job: ImportJob,
+  page: ImportPage,
+  current: Document,
+  next: number,
+  now: number,
+  callEndPage?: number,
+): void {
+  const expiresAt = now + 30 * day;
+  const rowFields = new Set([
+    'ordinal',
+    'reference',
+    'positions',
+    'disposition',
+    'currency',
+    'amountMinor',
+    'minorUnitDigits',
+  ]);
+  for (const row of page.rows) {
     if (
-      !page ||
-      page.page !== current.pagesDone + 1 ||
-      page.page > current.pageCount ||
-      !Array.isArray(page.rows) ||
-      (page.drafts !== undefined && !Array.isArray(page.drafts)) ||
-      (page.proposals !== undefined && !Array.isArray(page.proposals))
+      !row ||
+      typeof row !== 'object' ||
+      Object.keys(row).some((field) => !rowFields.has(field)) ||
+      row.ordinal !== next++ ||
+      typeof row.reference !== 'string' ||
+      typeof row.disposition !== 'string' ||
+      !Array.isArray(row.positions) ||
+      row.positions.length === 0 ||
+      row.positions.some((position: SourcePosition) => !validPosition(position, current)) ||
+      !validMoneyFields(row)
     )
       throw invalidPage();
-    reservePage(job, page);
-    let next = current.rowsDone + 1;
+    const { ordinal, positions, disposition, ...payload } = row;
+    run(
+      'INSERT INTO source_rows VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      ...document(job),
+      ordinal,
+      disposition,
+      JSON.stringify({ ...payload, callEndPage }),
+      expiresAt,
+    );
+    for (const [index, position] of positions.entries()) {
+      run(
+        'INSERT INTO positions VALUES (?, ?, ?, ?, ?, ?, ?)',
+        ...document(job),
+        ordinal,
+        index + 1,
+        JSON.stringify(position),
+      );
+    }
+  }
+}
+
+function putPage(
+  job: ImportJob,
+  page: ImportPage,
+  rowsDone: number,
+  done: boolean,
+  now: number,
+): void {
+  const expiresAt = now + 30 * day;
+  const proposals = (page.proposals ?? []).map((proposal) => {
+    if (
+      !proposal ||
+      typeof proposal !== 'object' ||
+      Object.keys(proposal).some((field) => field !== 'kind' && field !== 'name') ||
+      !['ACCOUNT', 'CATEGORY'].includes(proposal.kind) ||
+      typeof proposal.name !== 'string' ||
+      !proposal.name.trim() ||
+      proposal.name.length > 500
+    )
+      throw invalidPage();
+    const id = randomUUID();
+    run(
+      'INSERT INTO proposals VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      ...document(job),
+      id,
+      'PENDING',
+      expiresAt,
+      JSON.stringify(proposal),
+    );
+    return { id, kind: proposal.kind };
+  });
+  for (const draft of page.drafts ?? []) putDraft(job, draft, proposals, now);
+  run(
+    `UPDATE documents SET pagesDone = ?, rowsDone = ?, progressVersion = progressVersion + 1,
+      status = ?, executionId = ? WHERE ${documentScoped}`,
+    page.page,
+    rowsDone,
+    done ? 'REVIEW_READY' : 'PROCESSING',
+    done ? null : job.executionId,
+    ...document(job),
+  );
+}
+
+type ContinuationRow = Omit<SourceRow, 'positions'>;
+type ContinuationDraft = { id: string; stored: StoredDraft; ordinals: number[] };
+type ContinuationDraftRecord = Row & {
+  id: string;
+  groupId: string;
+  status: string;
+  payload: string;
+};
+const nonTransactionRows = new Set([
+  'header',
+  'balance',
+  'subtotal',
+  'page-footer',
+  'footer',
+  'non-transaction',
+]);
+
+function transactionRowsInCall(job: ImportJob, endPage: number, now: number): ContinuationRow[] {
+  // 頁次隨暫存列保存，重新核可後仍能辨認上一個完整呼叫。
+  return all(
+    `SELECT ordinal, disposition, payload FROM source_rows WHERE ${documentScoped}
+     AND json_extract(payload, '$.callEndPage') = ? AND ${visibleSource} ORDER BY ordinal`,
+    ...document(job),
+    endPage,
+    now,
+    now,
+  ).flatMap(({ ordinal, disposition, payload }) =>
+    nonTransactionRows.has(String(disposition))
+      ? []
+      : [
+          {
+            ...(JSON.parse(String(payload)) as StoredSource),
+            ordinal: Number(ordinal),
+            disposition: String(disposition),
+          },
+        ],
+  );
+}
+
+/** 保留完整列序供標記。人工編組或已有入帳證據的草稿由審核流程處理。 */
+function continuationDrafts(
+  job: ImportJob,
+  ordinal: number,
+  now: number,
+): {
+  count: number;
+  hasDate: boolean;
+  drafts: ContinuationDraft[];
+} {
+  const records = all<ContinuationDraftRecord>(
+    `SELECT id, groupId, status, payload FROM drafts WHERE ${documentScoped} AND expiresAt > ? AND id IN (
+      SELECT draftId FROM draft_sources WHERE ${documentScoped} AND ordinal = ?
+    )`,
+    ...document(job),
+    now,
+    ...document(job),
+    ordinal,
+  );
+  let hasDate = false;
+  const drafts: ContinuationDraft[] = [];
+  for (const record of records) {
+    const { id } = record;
+    const stored = JSON.parse(record.payload) as StoredDraft;
+    if (adoptedDate(stored.recognized)) hasDate = true;
+    const ordinals = linkedOrdinals(job, id);
+    // 單一草稿的正式組別以同一份草稿識別碼清單產生。
+    const groupId = createHash('sha256')
+      .update(JSON.stringify([id]))
+      .digest('hex');
+    if (
+      (record.status !== 'NEEDS_REVIEW' && record.status !== 'READY') ||
+      (ordinals.length > 1 && Object.keys(stored.correction).length > 0) ||
+      get(
+        `SELECT 1 FROM posting_progress WHERE ${scoped} AND groupId IN (?, ?)`,
+        ...batch(job),
+        record.groupId,
+        groupId,
+      ) ||
+      get(`SELECT 1 FROM review_selections WHERE ${scoped} AND draftId = ?`, ...batch(job), id) ||
+      get(
+        `SELECT 1 FROM review_decisions WHERE ${scoped} AND expiresAt > ? AND (
+        (documentId = ? AND subjectKind = 'DRAFT' AND subjectId = ? AND (
+          ? > 1 OR decisionKind IN ('TRANSFER', 'RECEIPT') OR (decisionKind = 'SKIP' AND value = 'true')
+          OR (decisionKind = 'DETAIL' AND json_extract(value, '$.fee.draftId') IS NOT NULL)
+        )) OR (decisionKind = 'TRANSFER' AND json_extract(value, '$.toDraftId') = ?)
+           OR (decisionKind = 'DETAIL' AND json_extract(value, '$.fee.draftId') = ?)
+      )`,
+        ...batch(job),
+        now,
+        job.documentId,
+        id,
+        ordinals.length,
+        id,
+        id,
+      )
+    )
+      continue;
+    drafts.push({ id, stored, ordinals });
+  }
+  return { count: records.length, hasDate, drafts };
+}
+
+function flagContinuation(
+  job: ImportJob,
+  draft: ContinuationDraft,
+  call: readonly ContinuationRow[],
+  now: number,
+): void {
+  if (draft.stored.continuationReview) return;
+  const { recognized } = draft.stored;
+  const linked = new Set(draft.ordinals);
+  const transactionRows = call.filter(({ ordinal }) => linked.has(ordinal));
+  const [head, tail] = transactionRows;
+  // 完整同次續行可引用表頭或頁尾。只用交易列判斷是否為一組。
+  if (
+    transactionRows.length === 2 &&
+    head &&
+    tail &&
+    call[call.indexOf(head) + 1] === tail &&
+    recognized.amountMinor === tail.amountMinor &&
+    mergedRecognition(head, tail, { ...recognized, amountMinor: undefined }) &&
+    !get(
+      `SELECT 1 FROM draft_sources WHERE ${documentScoped} AND ordinal IN (?, ?) AND draftId <> ?`,
+      ...document(job),
+      head.ordinal,
+      tail.ordinal,
+      draft.id,
+    )
+  )
+    return;
+  draft.stored.continuationReview = true;
+  writeDraft(job, draft.id, draft.stored, draft.ordinals, now, true);
+}
+
+function mergedRecognition(
+  head: ContinuationRow,
+  tail: ContinuationRow,
+  before: DraftValues,
+  after?: DraftValues,
+): DraftValues | undefined {
+  const { amountMinor, currency } = tail;
+  const currencies = new Set(
+    [head.currency, before.currency, tail.currency, after?.currency].filter(Boolean),
+  );
+  if (
+    head.disposition !== 'continuation' ||
+    tail.disposition !== 'continuation' ||
+    !adoptedDate(before) ||
+    head.amountMinor !== undefined ||
+    before.amountMinor !== undefined ||
+    after?.date ||
+    after?.purchaseDate ||
+    after?.postingDate ||
+    amountMinor === undefined ||
+    currency === undefined ||
+    (after?.amountMinor !== undefined && after.amountMinor !== amountMinor) ||
+    currencies.size > 1 ||
+    !head.reference.trim() ||
+    !tail.reference.endsWith('+') ||
+    tail.reference.endsWith('++') ||
+    tail.reference.slice(0, -1) !== head.reference
+  )
+    return;
+  return {
+    ...before,
+    currency,
+    amountMinor,
+    minorUnitDigits: tail.minorUnitDigits ?? after?.minorUnitDigits ?? before.minorUnitDigits,
+  };
+}
+
+/** 合併會改變審核依據。新決定種類預設保護原草稿與來源列。 */
+function hasProtectedContinuationDecision(
+  job: ImportJob,
+  draft: ContinuationDraft,
+  ordinal: number,
+  now: number,
+): boolean {
+  return (
+    Object.keys(draft.stored.correction).length > 0 ||
+    Boolean(
+      get(
+        `SELECT 1 FROM review_decisions WHERE ${documentScoped} AND expiresAt > ? AND (
+           (subjectKind = 'DRAFT' AND subjectId = ? AND decisionKind NOT IN ('REVIEWED', 'MATCH'))
+           OR (subjectKind = 'SOURCE_ROW' AND subjectId = ?)
+         )`,
+        ...document(job),
+        now,
+        draft.id,
+        String(ordinal),
+      ),
+    )
+  );
+}
+
+/** 只在本次來源與草稿都通過暫存驗證後，處理呼叫邊界的續行。 */
+function reconcileContinuations(
+  job: ImportJob,
+  previousEnd: number,
+  pages: readonly ImportPage[],
+  now: number,
+): void {
+  const current = pages.flatMap(({ rows }) =>
+    rows.filter(({ disposition }) => !nonTransactionRows.has(disposition)),
+  );
+  for (const row of current) {
+    if (row.disposition !== 'continuation') continue;
+    for (const draft of continuationDrafts(job, row.ordinal, now).drafts)
+      flagContinuation(job, draft, current, now);
+  }
+  const tail = current.find(
+    (row, index) =>
+      (row.reference.endsWith('+') &&
+        (index === 0 ||
+          row.disposition === 'continuation' ||
+          row.amountMinor === undefined ||
+          !continuationDrafts(job, row.ordinal, now).hasDate)) ||
+      (row.disposition === 'continuation' && row.amountMinor !== undefined),
+  );
+  if (!tail) return;
+  const previous = transactionRowsInCall(job, previousEnd, now);
+  const head = previous.findLast(
+    (row) =>
+      row.amountMinor === undefined ||
+      (row.disposition === 'continuation' && !row.reference.endsWith('+')),
+  );
+  if (!head) return;
+  const heads = continuationDrafts(job, head.ordinal, now);
+  const tails = continuationDrafts(job, tail.ordinal, now);
+  const [headDraft] = heads.drafts;
+  const [tailDraft] = tails.drafts;
+  const recognized =
+    heads.count === 1 &&
+    headDraft?.ordinals.length === 1 &&
+    tails.count === 1 &&
+    tailDraft?.ordinals.length === 1 &&
+    head === previous.at(-1) &&
+    tail === current[0]
+      ? mergedRecognition(head, tail, headDraft.stored.recognized, tailDraft.stored.recognized)
+      : undefined;
+  if (
+    headDraft &&
+    tailDraft &&
+    recognized &&
+    !hasProtectedContinuationDecision(job, headDraft, head.ordinal, now) &&
+    !hasProtectedContinuationDecision(job, tailDraft, tail.ordinal, now)
+  ) {
+    const { id, stored } = headDraft;
+    stored.recognized = recognized;
+    stored.reportedIssues = [
+      ...new Set([...stored.reportedIssues, ...tailDraft.stored.reportedIssues]),
+    ];
+    delete stored.continuationReview;
+    writeDraft(job, id, stored, [head.ordinal, tail.ordinal], now, true);
+    // 只有這個分支可替既有草稿加列。尾列來自同一寫入交易。
+    run('INSERT INTO draft_sources VALUES (?, ?, ?, ?, ?, ?)', ...document(job), tail.ordinal, id);
+    run(`DELETE FROM drafts WHERE ${documentScoped} AND id = ?`, ...document(job), tailDraft.id);
+    return;
+  }
+  for (const draft of heads.drafts) flagContinuation(job, draft, previous, now);
+  for (const draft of tails.drafts) flagContinuation(job, draft, current, now);
+  if (!tails.count) {
+    const { amountMinor, currency, minorUnitDigits } = tail;
+    writeDraft(
+      job,
+      randomUUID(),
+      {
+        recognized: { amountMinor, currency, minorUnitDigits },
+        correction: {},
+        reportedIssues: [],
+        recognitionChanged: false,
+        continuationReview: true,
+      },
+      [tail.ordinal],
+      now,
+      false,
+    );
+  }
+}
+
+function publishPages(
+  job: ImportJob,
+  pages: readonly ImportPage[],
+  now: number,
+  callPlan?: true,
+): void {
+  const done = transaction((changes) => {
+    const current = verifyJob(job, now);
+    if (!pages.length) throw invalidPage();
+    let lastPage = current.pagesDone;
+    let bytes = 0;
+    let rows = 0;
+    for (const page of pages) {
+      if (
+        !page ||
+        page.page !== ++lastPage ||
+        page.page > current.pageCount ||
+        !Array.isArray(page.rows) ||
+        (page.drafts !== undefined && !Array.isArray(page.drafts)) ||
+        (page.proposals !== undefined && !Array.isArray(page.proposals))
+      )
+        throw invalidPage();
+      bytes += pageBytes(page);
+      rows += page.rows.length;
+    }
+    reserveCapacity(job, bytes);
     const count = get(
       `SELECT coalesce(sum(rowsDone), 0) AS count FROM documents WHERE ${scoped}`,
       ...batch(job),
     );
-    if (Number(count?.count) + page.rows.length > 2000)
+    if (Number(count?.count) + rows > 2000)
       throw new ImportError(413, 'IMPORT_CAPACITY', 'Import limit exceeded.');
-    const expiresAt = now + 30 * day;
-    const rowFields = new Set([
-      'ordinal',
-      'reference',
-      'positions',
-      'disposition',
-      'currency',
-      'amountMinor',
-      'minorUnitDigits',
-    ]);
-    for (const row of page.rows) {
-      if (
-        !row ||
-        typeof row !== 'object' ||
-        Object.keys(row).some((field) => !rowFields.has(field)) ||
-        row.ordinal !== next++ ||
-        typeof row.reference !== 'string' ||
-        typeof row.disposition !== 'string' ||
-        !Array.isArray(row.positions) ||
-        row.positions.length === 0 ||
-        row.positions.some((position: SourcePosition) => !validPosition(position, current)) ||
-        !validMoneyFields(row)
-      )
-        throw invalidPage();
-      const { ordinal, positions, disposition, ...payload } = row;
-      run(
-        'INSERT INTO source_rows VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-        ...document(job),
-        ordinal,
-        disposition,
-        JSON.stringify(payload),
-        expiresAt,
-      );
-      for (const [index, position] of positions.entries()) {
-        run(
-          'INSERT INTO positions VALUES (?, ?, ?, ?, ?, ?, ?)',
-          ...document(job),
-          ordinal,
-          index + 1,
-          JSON.stringify(position),
-        );
-      }
+
+    // 先保存整次的來源列，草稿才可引用同次回覆中較後的來源列。
+    let rowsDone = current.rowsDone;
+    for (const page of pages) {
+      putPageRows(job, page, current, rowsDone + 1, now, callPlan ? lastPage : undefined);
+      rowsDone += page.rows.length;
     }
-    const proposals = (page.proposals ?? []).map((proposal) => {
-      if (
-        !proposal ||
-        typeof proposal !== 'object' ||
-        Object.keys(proposal).some((field) => field !== 'kind' && field !== 'name') ||
-        !['ACCOUNT', 'CATEGORY'].includes(proposal.kind) ||
-        typeof proposal.name !== 'string' ||
-        !proposal.name.trim() ||
-        proposal.name.length > 500
-      )
-        throw invalidPage();
-      const id = randomUUID();
-      run(
-        'INSERT INTO proposals VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-        ...document(job),
-        id,
-        'PENDING',
-        expiresAt,
-        JSON.stringify(proposal),
-      );
-      return { id, kind: proposal.kind };
-    });
-    for (const draft of page.drafts ?? []) putDraft(job, draft, proposals, now);
-    const done = page.page === current.pageCount;
-    run(
-      `UPDATE documents SET pagesDone = ?, rowsDone = ?, progressVersion = progressVersion + 1,
-      status = ?, executionId = ? WHERE ${documentScoped}`,
-      page.page,
-      next - 1,
-      done ? 'REVIEW_READY' : 'PROCESSING',
-      done ? null : job.executionId,
-      ...document(job),
-    );
-    if (done) {
-      retireFile(job, changes);
+    rowsDone = current.rowsDone;
+    for (const page of pages) {
+      rowsDone += page.rows.length;
+      const done = page.page === current.pageCount;
+      putPage(job, page, rowsDone, done, now);
+      if (done) retireFile(job, changes);
+      if (done || page.rows.length || page.drafts?.length || page.proposals?.length)
+        increment(job, now);
     }
-    if (done || page.rows.length || page.drafts?.length || page.proposals?.length)
-      increment(job, now);
-    return done;
+    if (callPlan) {
+      reconcileContinuations(job, current.pagesDone, pages, now);
+      reserveCapacity(job, 0);
+    }
+    return lastPage === current.pageCount;
   });
   if (done) checkpoint();
 }
@@ -1961,7 +2311,7 @@ function handle(request: WorkerRequest): unknown {
         const { job, draftId, correction } = request;
         verifyJob(job, now);
         validateValues(correction);
-        reservePage(job, correction);
+        reserveCapacity(job, pageBytes(correction));
         const prior = getDraft(job, draftId, now);
         const draft = JSON.parse(String(prior.payload)) as StoredDraft;
         draft.correction = { ...draft.correction, ...correction };
@@ -2043,6 +2393,7 @@ function handle(request: WorkerRequest): unknown {
           executionId,
           contentVersion: current.contentVersion,
           pagesDone: current.pagesDone,
+          rowsDone: current.rowsDone,
           pageCount: current.pageCount,
           originalPageOffset: current.originalPageOffset,
         } satisfies ImportJob;
@@ -2079,7 +2430,7 @@ function handle(request: WorkerRequest): unknown {
       }
     }
     case 'publish':
-      putPage(request.job, request.page, now);
+      publishPages(request.job, request.pages, now, request.callPlan);
       return null;
   }
 }

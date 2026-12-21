@@ -26,7 +26,7 @@ import type {
 import type { PrismaService } from '../src/prisma/prisma.service';
 import { money, parseSourceCents, scoreDocumentPages, type ScoredPage } from './import-t14-score';
 
-const samples = {
+export const samples = {
   BANK_PDF: 'historical-bank.pdf',
   CARD_PDF: 'historical-card.pdf',
   BANK_SCAN_PDF: 'historical-bank-scan.pdf',
@@ -103,7 +103,7 @@ interface OwnerScopeKey {
   userId: string;
 }
 
-async function upload(
+export async function upload(
   staging: ImportStagingService,
   owner: OwnerScope,
   file: string,
@@ -136,7 +136,7 @@ async function upload(
   }
 }
 
-async function collect<T>(
+export async function collect<T>(
   staging: ImportStagingService,
   scope: BatchScope,
   collection: Collection,
