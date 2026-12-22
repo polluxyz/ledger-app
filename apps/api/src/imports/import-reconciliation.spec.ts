@@ -1036,6 +1036,35 @@ describe('T08 離線逐列核對', () => {
     expect(accepted.entries.map(({ draftIds }) => draftIds)).toEqual([['screen']]);
   });
 
+  it('尚未選擇收據記法時，實付標籤不參與商家查重與退款配對', async () => {
+    const receipt = document('receipt', {
+      rows: [
+        row(1, '50000', { disposition: 'subtotal', description: '實付' }),
+        row(2, '50000', { disposition: 'receipt-component', description: '虛構品項' }),
+      ],
+      drafts: [draft('receipt', 1, '-50000')],
+    });
+    const refund = document('refund', {
+      rows: [row(1, '50000', { description: '實付' })],
+      drafts: [draft('refund', 1, '50000')],
+    });
+    const service = openService([
+      reference('manual-expense', { merchant: '實付', manualExpense: true }),
+    ]);
+    const review = await service.review(
+      scope,
+      { scope, documents: [receipt, refund] },
+      {
+        details: {
+          receipt: { accountId: 'cash', categoryId: 'food' },
+          refund: { accountId: 'cash', categoryId: 'food', kind: 'REFUND' },
+        },
+      },
+    );
+    expect(review.rows[0]).toMatchObject({ title: '', duplicates: [] });
+    expect(review.rows[2]?.refundCandidates).toEqual([]);
+  });
+
   it('收據切換 1、4、2 筆，各 50,000 分。折扣、稅與修正須保留來源', async () => {
     const amounts = ['11000', '8000', '12000', '20000', '-2000', '1000', '50000'];
     const receipt = document('receipt', {

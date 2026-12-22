@@ -179,33 +179,29 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
   });
 
   it.each([
-    ['兩端都有', '虛構轉出', '虛構轉入', undefined, '虛構轉出'],
-    ['僅轉入有', undefined, '虛構轉入', undefined, '虛構轉入'],
-    ['已清空轉出', '虛構轉出', '虛構轉入', '', '虛構轉入'],
-    ['皆空白', undefined, undefined, undefined, null],
-    ['超過 100 字', '字'.repeat(101), undefined, undefined, '字'.repeat(100)],
-    ['截斷處是表情符號', `${'字'.repeat(99)}😀尾`, undefined, undefined, '字'.repeat(99)],
-  ] as const)(
-    '配對轉帳名稱採用對應文字（%s）',
-    async (_name, debit, credit, editedDebit, title) => {
-      const { preview, documentId } = await fixture.prepareTransfer(false, {
-        debit,
-        credit,
-        editedDebit,
-      });
-      const review = await fixture.posting
-        .reviewSession()
-        .preview(fixture.scope, { filter: 'ALL', documentId });
-      expect(review.rows.slice(0, 2).map((row) => reviewRowView(review, row).title)).toEqual([
-        title ?? '',
-        title ?? '',
-      ]);
-      await fixture.confirm(preview);
-      expect(await fixture.transactions()).toEqual([
-        expect.objectContaining({ type: 'TRANSFER', title }),
-      ]);
-    },
-  );
+    ['兩端都有來源文字', { debit: '虛構轉出', credit: '虛構轉入' }, '虛構轉出'],
+    ['僅轉入有來源文字', { credit: '虛構轉入' }, '虛構轉入'],
+    ['已清空轉出', { debit: '虛構轉出', credit: '虛構轉入', editedDebit: '' }, null],
+    ['已修改轉入', { debit: '虛構轉出', credit: '虛構轉入', editedCredit: '人工轉入' }, '人工轉入'],
+    ['已清空轉入', { debit: '虛構轉出', credit: '虛構轉入', editedCredit: '' }, null],
+    ['兩端都已修改', { editedDebit: '人工轉出', editedCredit: '人工轉入' }, '人工轉出'],
+    ['皆空白', {}, null],
+    ['超過 100 字', { debit: '字'.repeat(101) }, '字'.repeat(100)],
+    ['截斷處是表情符號', { debit: `${'字'.repeat(99)}😀尾` }, '字'.repeat(99)],
+  ] as const)('配對轉帳名稱採用對應文字（%s）', async (_name, titles, title) => {
+    const { preview, documentId } = await fixture.prepareTransfer(false, titles);
+    const review = await fixture.posting
+      .reviewSession()
+      .preview(fixture.scope, { filter: 'ALL', documentId });
+    expect(review.rows.slice(0, 2).map((row) => reviewRowView(review, row).title)).toEqual([
+      title ?? '',
+      title ?? '',
+    ]);
+    await fixture.confirm(preview);
+    expect(await fixture.transactions()).toEqual([
+      expect.objectContaining({ type: 'TRANSFER', title }),
+    ]);
+  });
 
   it.each(['虛構匯款', null])('單列轉帳入帳保留來源說明 %s', async (title) => {
     const from = await fixture.createAccount('虛構轉出帳戶');
@@ -350,9 +346,18 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
     'IMP-08：收據 %s 記 %i 筆，合計 500 元並占用同樣 6 列',
     async (mode, count, amounts) => {
       const title = mode === 'ITEMS' ? '虛構收據店名' : null;
-      const { documentId, receipt, sources, preview } = await fixture.prepareReceipt(
+      const { documentId, receipt, sources, beforeReceipt, preview } = await fixture.prepareReceipt(
         mode,
         title ?? undefined,
+      );
+      const [paid] = beforeReceipt.rows;
+      expect(paid?.source.description).toBe('實付');
+      expect(reviewRowView(beforeReceipt, paid!).title).toBe('');
+      const review = await fixture.posting
+        .reviewSession()
+        .preview(fixture.scope, { filter: 'ALL', documentId });
+      expect(review.rows.map((row) => reviewRowView(review, row).title)).toEqual(
+        Array(sources.length).fill(title ?? ''),
       );
       expect(preview.summary.counts.plannedEntries).toBe(count);
       const key = randomUUID();
