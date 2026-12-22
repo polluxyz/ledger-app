@@ -122,7 +122,7 @@ Before generation read these rules and `AGENTS.md` §14. Use only `docs/artifact
 
 ## 程式碼檢索（codebase-memory-mcp）
 
-Read when the index is missing, stale or disagrees with files (`AGENTS.md` §13). Only if the main checkout has no index, create it once in Bash, never PowerShell:
+Read when the index is missing, stale or disagrees with files (`AGENTS.md` §13). Reindex only the main checkout, in Bash, never PowerShell:
 
 ```bash
 ~/.local/bin/codebase-memory-mcp.exe cli index_repository \
@@ -131,7 +131,7 @@ Read when the index is missing, stale or disagrees with files (`AGENTS.md` §13)
 
 - Use `--repo-path`. Passing `--path` can silently crash the indexing worker.
 - `trace_path --function-name <NestJS Class>` returns no callers for constructor injection. Use `search_graph` and `in_degree` for class relationships.
-- Never rebuild an existing index or index a worktree path. If the index is stale, verify results against the files.
+- Reindex the main checkout after large changes before relying on the graph. Never index a worktree path.
 - In a worktree the index may point to main. Check `index_status` before first use.
 
 ## 舊引用對照

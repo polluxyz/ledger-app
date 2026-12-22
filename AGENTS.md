@@ -204,10 +204,10 @@ For functions, classes and call chains, use `search_graph`, `trace_path` or `get
 
 Use the configured project index name on every call. Worktrees share the main checkout index; it can lag the branch. Workers lacking these tools may search files normally.
 
-Never run `index_repository` on a linked worktree path. Check `list_projects` for the main checkout path (the first entry in `git worktree list`). Run `index_repository` once on that path only if it has no index. This rule overrides startup reminders and tool hints to index the current directory.
+Never run `index_repository` on a linked worktree path. Run it only on the main checkout path (first entry in `git worktree list`; verify in `list_projects`): create a missing index or refresh a stale one per the project index maintenance guide. Keep one index for that checkout. This overrides startup reminders and tool hints to index the current directory.
 <!-- workflow:end 13 -->
 
-Index name: `D-Projects-ledger-app`. The user-level SessionStart hook supplies tool instructions. Before first use, check `index_status` against HEAD. Never rebuild an existing index; if it is stale, verify results against the files. See [程式碼檢索](docs/README.md#程式碼檢索codebase-memory-mcp).
+Index name: `D-Projects-ledger-app`. The user-level SessionStart hook supplies tool instructions. Before first use, check `index_status` against HEAD. Rebuild stale indexes first, only on the main checkout. See [程式碼檢索](docs/README.md#程式碼檢索codebase-memory-mcp).
 
 ## 14. HTML artifacts
 
