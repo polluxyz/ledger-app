@@ -91,7 +91,7 @@ At stage end, report work done, actual verification numbers, deviations and open
 
 ### Sessions
 
-After a complete work unit merges, start a fresh session subject to `docs/multi-agent.md` handoff conditions. Above about 120,000 context tokens, update the plan or handoff with decisions, approvals and ongoing operations. The bundled Claude template sets `autoCompactWindow` to 150,000; the project's settings give the actual value. After compaction use live branch, PR and worker values from the hook. Log each completed long-operation step (e.g., deployments, walkthroughs) in the plan or runbook.
+After a complete work unit merges, start a fresh session subject to the [handoff conditions](docs/multi-agent-handoff.md#63-switch-when-a-work-unit-finishes). Above about 120,000 context tokens, update the plan or handoff with decisions, approvals and ongoing operations. The bundled Claude template sets `autoCompactWindow` to 150,000; the project's settings give the actual value. After compaction use live branch, PR and worker values from the hook. Log each completed long-operation step (e.g., deployments, walkthroughs) in the plan or runbook.
 <!-- workflow:end 5 -->
 
 - Plans also record alternatives and rationale. Submit the plan and task list for review together.
@@ -164,7 +164,7 @@ Never access the public internet in tests; use saved real responses in `tests/fi
 <!-- workflow:begin 11 -->
 Keep `main` deployable. Never push directly to it or bypass the pre-push hook with `--no-verify`. Per clone, enable the supplied hook (`git config core.hooksPath .githooks`) or integrate it into the existing hook chain. Use feature branches prefixed `feature/`, `fix/`, `refactor/`, `docs/`, `test/` or `chore/`. Use focused Conventional Commits (`<type>: <summary>`).
 
-One PR per feature or fix; isolate unrelated changes. Use English Conventional Commits titles. Follow the [PR template](.github/pull_request_template.md). Tie actual evidence to tested commits; explain skipped checks, risks and rollback.
+One PR per feature or fix; isolate unrelated changes. Use English Conventional Commits titles. Read the [PR operating notes](docs/multi-agent-tools.md) before creating or merging a PR. Follow the [PR template](.github/pull_request_template.md). Tie actual evidence to tested commits; explain skipped checks, risks and rollback.
 
 Branch from `main`, commit, run `git push -u origin <branch>`, then `gh pr create`. Use the PR number from its output. Verify ownership: `gh pr view <n> --json headRefName`. Confirm expected CI jobs exist before `gh pr checks <n> --watch` (jobs may finish before polling). Fix failures, push and recheck. If behind `main`, use `gh pr update-branch <n>` and recheck the updated head. Squash merge only after required checks pass, from the main checkout (`gh pr merge <n> --squash`), then pull `main` there. Remove the finished worktree, delete the local branch (`git branch -D <branch>`) and remote branch if the host has not, then run `git fetch --prune`.
 
@@ -182,9 +182,11 @@ Orca workspace levels: main → workstream (direct child of main) → worker (le
 
 One task per worktree and branch. Install dependencies first per new worktree (§3); never share `.venv` or `node_modules`. Keep `.worktreeinclude` current for untracked files that must be copied. Exclude `.env`; give workers only test credentials without development access. Allow only one worktree at a time to test against a shared test DB. Builds and tests must work without agent orchestration tools.
 
-Before dispatch or handoff, read workflow-owned [multi-agent rules](docs/multi-agent.md). Keep the role table, model IDs, fallback order and shared-quota dispatch limits only in `docs/multi-agent-roles.md`; keep quota procedures only in `docs/multi-agent.md`; use role names elsewhere. On session change, first read `docs/handoff.md` and your own `docs/handoff/<workstream>.md`.
+Before dispatch or handoff, read workflow-owned [multi-agent rules](docs/multi-agent.md). Read the [operating notes](docs/multi-agent-tools.md) in the cases listed in [§5](docs/multi-agent.md#5-agent-specific-operating-notes). Before handing off or taking over a session, read the [handoff procedure](docs/multi-agent-handoff.md). Keep the role table, model IDs, fallback order and shared-quota dispatch limits only in `docs/multi-agent-roles.md`; keep quota procedures only in `docs/multi-agent.md`; use role names elsewhere. On session change, first read `docs/handoff.md` and your own `docs/handoff/<workstream>.md`.
 
 Each workspace uses `orca orchestration` to dispatch workers, consult advisors and verify within approved scope. Discuss local issues with the developer there. Report to the main workspace only on completing milestones that may affect other branches. Main coordinates shared resources and cross-workstream dependencies. Assign critical interfaces and migrations to appropriate roles; review diffs line by line. Log project measurements in `docs/multi-agent-local.md`.
+
+At worker closeout, before handoff and before reporting a milestone, inventory your direct worker workspaces with `orca worktree ps --json`. Per [§1](docs/multi-agent.md#1-responsibilities), remove each one or record in its comment why it stays and when to recheck.
 <!-- workflow:end 12 -->
 
 - Run `pnpm install` in each new worktree. Reuse suitable worktrees. Read-only consultations may share an existing one.
@@ -201,9 +203,11 @@ Each workspace uses `orca orchestration` to dispatch workers, consult advisors a
 For functions, classes and call chains, use `search_graph`, `trace_path` or `get_code_snippet` before repo-wide search. Use file search for config, Markdown and plain text. Verify graph results against actual files, especially for uncommitted changes. Builds and tests must work without MCP.
 
 Use the configured project index name on every call. Worktrees share the main checkout index; it can lag the branch. Workers lacking these tools may search files normally.
+
+Never run `index_repository` on a linked worktree path. Run it only on the main checkout path (first entry in `git worktree list`; verify in `list_projects`): create a missing index or refresh a stale one per the project index maintenance guide. Keep one index for that checkout. This overrides startup reminders and tool hints to index the current directory.
 <!-- workflow:end 13 -->
 
-Index name: `D-Projects-ledger-app`. The user-level SessionStart hook supplies tool instructions. Before first use, check `index_status` against HEAD. Rebuild stale indexes first. See [程式碼檢索](docs/README.md#程式碼檢索codebase-memory-mcp).
+Index name: `D-Projects-ledger-app`. The user-level SessionStart hook supplies tool instructions. Before first use, check `index_status` against HEAD. Rebuild stale indexes first, only on the main checkout. See [程式碼檢索](docs/README.md#程式碼檢索codebase-memory-mcp).
 
 ## 14. HTML artifacts
 
