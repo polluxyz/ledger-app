@@ -1,6 +1,11 @@
 /** 以既有 SQLite 連線保存人工決定。呼叫端須在驗權後使用同一個寫入交易。 */
 import { createHash } from 'node:crypto';
-import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
+import type {
+  DatabaseSync,
+  SQLInputValue,
+  SQLOutputValue,
+  StatementResultingChanges,
+} from 'node:sqlite';
 import { ACCOUNT_TYPES, CATEGORY_TYPES, INSTITUTION_IDS } from '@ledger/shared';
 import type {
   BatchScope,
@@ -21,6 +26,34 @@ const scoped = 'ledgerId = ? AND uploaderId = ? AND batchId = ?';
 const batchParent = `FOREIGN KEY (${columns}) REFERENCES batches ON DELETE CASCADE`;
 const documentParent = `FOREIGN KEY (${columns}, documentId) REFERENCES documents ON DELETE CASCADE`;
 const tuple = (scope: BatchScope) => [scope.ledgerId, scope.uploaderId, scope.batchId];
+
+/** 每次呼叫都會讀完或寫完才返回。不提供逐列讀取，避免讀到一半的查詢被另一次呼叫重設。 */
+interface SharedStatement {
+  all(...args: SQLInputValue[]): Row[];
+  get(...args: SQLInputValue[]): Row | undefined;
+  run(...args: SQLInputValue[]): StatementResultingChanges;
+}
+const statements = new WeakMap<DatabaseSync, Map<string, SharedStatement>>();
+
+/**
+ * 重用同一連線準備過的查詢。以連線為鍵，重啟後的新連線不會取得舊查詢。
+ * SQL 只能由固定片段組成，值一律用參數傳入，保存的查詢數才有上限。
+ */
+export function statement(db: DatabaseSync, sql: string): SharedStatement {
+  let shared = statements.get(db);
+  if (!shared) statements.set(db, (shared = new Map()));
+  let found = shared.get(sql);
+  if (!found) {
+    const prepared = db.prepare(sql);
+    found = {
+      all: (...args) => prepared.all(...args),
+      get: (...args) => prepared.get(...args),
+      run: (...args) => prepared.run(...args),
+    };
+    shared.set(sql, found);
+  }
+  return found;
+}
 
 export const reviewSchema = `
   CREATE TABLE IF NOT EXISTS review_state (
@@ -404,36 +437,33 @@ class ReviewBasis {
 
   private document(id: string): void {
     if (
-      !this.db
-        .prepare(
-          `SELECT 1 FROM documents WHERE ${scoped}
+      !statement(
+        this.db,
+        `SELECT 1 FROM documents WHERE ${scoped}
       AND documentId = ? AND status <> 'CANCELLED'`,
-        )
-        .get(...this.args, id)
+      ).get(...this.args, id)
     )
       throw missing();
   }
 
   private source(documentId: string, ordinal: number): Evidence {
     // 有效草稿引用的來源列可超過來源原期限，與 S2 的讀取規則一致。
-    const row = this.db
-      .prepare(
-        `
+    const row = statement(
+      this.db,
+      `
       SELECT payload, disposition, max(expiresAt, coalesce((
         SELECT max(d.expiresAt) FROM draft_sources s JOIN drafts d USING (${columns})
         WHERE s.draftId = d.id AND s.ledgerId = r.ledgerId AND s.uploaderId = r.uploaderId
           AND s.batchId = r.batchId AND s.documentId = r.documentId AND s.ordinal = r.ordinal
       ), 0)) AS expiresAt FROM source_rows r WHERE ${scoped} AND documentId = ? AND ordinal = ?
     `,
-      )
-      .get(...this.args, documentId, ordinal);
+    ).get(...this.args, documentId, ordinal);
     if (!row || Number(row.expiresAt) <= this.now) throw missing();
-    const positions = this.db
-      .prepare(
-        `SELECT payload FROM positions WHERE ${scoped}
+    const positions = statement(
+      this.db,
+      `SELECT payload FROM positions WHERE ${scoped}
       AND documentId = ? AND ordinal = ? ORDER BY positionOrdinal`,
-      )
-      .all(...this.args, documentId, ordinal);
+    ).all(...this.args, documentId, ordinal);
     return {
       digest: digest([documentId, ordinal, row.payload, row.disposition, positions]),
       expiresAt: Number(row.expiresAt),
@@ -441,12 +471,11 @@ class ReviewBasis {
   }
 
   private stagedProposal(id: string): Evidence & { kind: string } {
-    const row = this.db
-      .prepare(
-        `SELECT payload, expiresAt FROM proposals WHERE ${scoped}
+    const row = statement(
+      this.db,
+      `SELECT payload, expiresAt FROM proposals WHERE ${scoped}
       AND id = ? AND expiresAt > ?`,
-      )
-      .get(...this.args, id, this.now);
+    ).get(...this.args, id, this.now);
     if (!row) throw missing();
     const { kind } = JSON.parse(String(row.payload)) as { kind: string };
     return { digest: digest([id, row.payload]), expiresAt: Number(row.expiresAt), kind };
@@ -455,30 +484,28 @@ class ReviewBasis {
   private draft(id: string, documentId?: string) {
     let result = this.draftCache.get(id);
     if (!result) {
-      const row = this.db
-        .prepare(
-          `SELECT documentId, groupId, payload, expiresAt FROM drafts
+      const row = statement(
+        this.db,
+        `SELECT documentId, groupId, payload, expiresAt FROM drafts
         WHERE ${scoped} AND id = ? AND expiresAt > ?`,
-        )
-        .get(...this.args, id, this.now);
+      ).get(...this.args, id, this.now);
       if (!row) throw missing();
       const owner = String(row.documentId);
       this.document(owner);
-      const ordinals = this.db
-        .prepare(
-          `SELECT ordinal FROM draft_sources WHERE ${scoped}
+      const ordinals = statement(
+        this.db,
+        `SELECT ordinal FROM draft_sources WHERE ${scoped}
         AND documentId = ? AND draftId = ? ORDER BY ordinal`,
-        )
+      )
         .all(...this.args, owner, id)
         .map(({ ordinal }) => Number(ordinal));
       if (!ordinals.length) throw missing();
       const sources = ordinals.map((ordinal) => this.source(owner, ordinal));
-      const matches = this.db
-        .prepare(
-          `SELECT role, targetKind, targetId, reason, selectionReason
+      const matches = statement(
+        this.db,
+        `SELECT role, targetKind, targetId, reason, selectionReason
         FROM matches WHERE ${scoped} AND draftId = ? ORDER BY role, targetKind, targetId`,
-        )
-        .all(...this.args, id);
+      ).all(...this.args, id);
       result = {
         documentId: owner,
         ordinals,
@@ -504,11 +531,11 @@ class ReviewBasis {
         decision.decisionKind === 'MATCH' && decision.subjectId === draftId ? [decision.role] : [],
       ),
     );
-    return this.db
-      .prepare(
-        `SELECT proposalId, role FROM matches WHERE ${scoped}
+    return statement(
+      this.db,
+      `SELECT proposalId, role FROM matches WHERE ${scoped}
       AND draftId = ? AND selectionReason IS NOT NULL AND proposalId IS NOT NULL`,
-      )
+    )
       .all(...this.args, draftId)
       .filter(({ role }) => !overridden.has(String(role)))
       .map(({ proposalId }) => this.stagedProposal(String(proposalId)));
@@ -589,11 +616,11 @@ class ReviewBasis {
             ? control.subtotalOrdinals
             : 'openingOrdinal' in control
               ? [control.openingOrdinal, control.closingOrdinal]
-              : this.db
-                  .prepare(
-                    `SELECT ordinal FROM source_rows WHERE ${scoped} AND documentId = ?
+              : statement(
+                  this.db,
+                  `SELECT ordinal FROM source_rows WHERE ${scoped} AND documentId = ?
             ORDER BY ordinal`,
-                  )
+                )
                   .all(...this.args, documentId)
                   .map(({ ordinal }) => Number(ordinal));
         evidence.push(...ordinals.map((ordinal) => this.source(documentId, ordinal)));
@@ -676,47 +703,46 @@ export class ReviewStore {
   }
 
   private state(args: string[]): Row | undefined {
-    return this.db.prepare(`SELECT * FROM review_state WHERE ${scoped}`).get(...args);
+    return statement(this.db, `SELECT * FROM review_state WHERE ${scoped}`).get(...args);
   }
 
   private decisions(args: string[]): DecisionRow[] {
-    return this.db
-      .prepare(
-        `SELECT * FROM review_decisions WHERE ${scoped}
+    return statement(
+      this.db,
+      `SELECT * FROM review_decisions WHERE ${scoped}
       ORDER BY documentId, subjectKind, subjectId, decisionKind, role`,
-      )
+    )
       .all(...args)
       .map(decodeDecision);
   }
 
   private selections(args: string[]): SelectionRow[] {
-    return this.db
-      .prepare(`SELECT * FROM review_selections WHERE ${scoped} ORDER BY draftId`)
+    return statement(this.db, `SELECT * FROM review_selections WHERE ${scoped} ORDER BY draftId`)
       .all(...args)
       .map(decodeSelection);
   }
 
   private deleteDecision(args: string[], decision: ReviewDecisionKey): void {
-    this.db
-      .prepare(`DELETE FROM review_decisions WHERE ${scoped} AND ${keySql}`)
-      .run(...args, ...keyParts(decision));
+    statement(this.db, `DELETE FROM review_decisions WHERE ${scoped} AND ${keySql}`).run(
+      ...args,
+      ...keyParts(decision),
+    );
   }
 
   sourceChanged(scope: BatchScope, now: number): void {
-    this.db
-      .prepare(
-        `UPDATE review_state SET sourceVersion = sourceVersion + 1, updatedAt = ?
+    statement(
+      this.db,
+      `UPDATE review_state SET sourceVersion = sourceVersion + 1, updatedAt = ?
       WHERE ${scoped}`,
-      )
-      .run(now, ...tuple(scope));
+    ).run(now, ...tuple(scope));
   }
 
   /** 已被另一份核對文件引用時，把既有提案交給存續文件。期限沿用原值。 */
   retainStagedProposals(scope: DocumentScope, now: number): void {
     const args = tuple(scope);
-    const links = this.db
-      .prepare(
-        `
+    const links = statement(
+      this.db,
+      `
       SELECT min(r.documentId) AS nextDocument, p.id AS proposalId
       FROM review_decisions r JOIN proposals p USING (${columns})
       WHERE p.ledgerId = ? AND p.uploaderId = ? AND p.batchId = ? AND p.documentId = ?
@@ -725,9 +751,11 @@ export class ReviewStore {
         AND json_extract(r.value, '$.id') = p.id
       GROUP BY p.id
     `,
-      )
-      .all(...args, scope.documentId, now);
-    const move = this.db.prepare(`UPDATE proposals SET documentId = ? WHERE ${scoped} AND id = ?`);
+    ).all(...args, scope.documentId, now);
+    const move = statement(
+      this.db,
+      `UPDATE proposals SET documentId = ? WHERE ${scoped} AND id = ?`,
+    );
     for (const { nextDocument, proposalId } of links)
       move.run(nextDocument ?? null, ...args, proposalId ?? null);
   }
@@ -844,7 +872,8 @@ export class ReviewStore {
       if (!records.delete(key(removal))) throw missing();
       this.deleteDecision(args, removal);
     }
-    const upsertDecision = this.db.prepare(
+    const upsertDecision = statement(
+      this.db,
       `INSERT INTO review_decisions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (${columns}, documentId, subjectKind, subjectId, decisionKind, role)
       DO UPDATE SET value = excluded.value, basisDigest = excluded.basisDigest, expiresAt = excluded.expiresAt`,
@@ -897,8 +926,9 @@ export class ReviewStore {
     const version = priorVersion + 1;
     if (selections) {
       const basis = new ReviewBasis(this.db, args, now, this.decisions(args));
-      this.db.prepare(`DELETE FROM review_selections WHERE ${scoped}`).run(...args);
-      const insert = this.db.prepare(
+      statement(this.db, `DELETE FROM review_selections WHERE ${scoped}`).run(...args);
+      const insert = statement(
+        this.db,
         'INSERT INTO review_selections VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       );
       for (const group of selectionGroups(selections).values()) {
@@ -923,13 +953,12 @@ export class ReviewStore {
         }
       }
     }
-    this.db
-      .prepare(
-        `INSERT INTO review_state VALUES (?, ?, ?, ?, ?, ?, ?)
+    statement(
+      this.db,
+      `INSERT INTO review_state VALUES (?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (${columns}) DO UPDATE SET decisionVersion = excluded.decisionVersion,
       sourceVersion = excluded.sourceVersion, updatedAt = excluded.updatedAt, expiresAt = excluded.expiresAt`,
-      )
-      .run(...args, version, sourceVersion, now, horizon);
+    ).run(...args, version, sourceVersion, now, horizon);
     return this.read(scope, sourceVersion, now);
   }
 
@@ -938,7 +967,8 @@ export class ReviewStore {
     const args = tuple(scope);
     const stored = this.decisions(args);
     let changed = false;
-    const shorten = this.db.prepare(
+    const shorten = statement(
+      this.db,
       `UPDATE review_decisions SET expiresAt = ? WHERE ${scoped} AND ${keySql}`,
     );
     const erase = (entries: DecisionRow[], basis: ReviewBasis) => {
@@ -977,44 +1007,43 @@ export class ReviewStore {
         : tryEvidence(() => selectionBasis.selection(group));
       const groupId = group[0]!.groupId;
       if (!current) {
-        this.db
-          .prepare(`DELETE FROM review_selections WHERE ${scoped} AND groupId = ?`)
-          .run(...args, groupId);
+        statement(this.db, `DELETE FROM review_selections WHERE ${scoped} AND groupId = ?`).run(
+          ...args,
+          groupId,
+        );
         changed = true;
       } else if (group.some(({ expiresAt }) => expiresAt > current.expiresAt)) {
-        this.db
-          .prepare(
-            `UPDATE review_selections SET expiresAt = min(expiresAt, ?)
+        statement(
+          this.db,
+          `UPDATE review_selections SET expiresAt = min(expiresAt, ?)
           WHERE ${scoped} AND groupId = ?`,
-          )
-          .run(current.expiresAt, ...args, groupId);
+        ).run(current.expiresAt, ...args, groupId);
         changed = true;
       }
     }
     if (changed && bump) {
-      this.db
-        .prepare(
-          `UPDATE review_state SET decisionVersion = decisionVersion + 1, updatedAt = ?
+      statement(
+        this.db,
+        `UPDATE review_state SET decisionVersion = decisionVersion + 1, updatedAt = ?
         WHERE ${scoped}`,
-        )
-        .run(now, ...args);
+      ).run(now, ...args);
     }
   }
 
   expired(now: number): BatchScope[] {
-    return this.db
-      .prepare(
-        `SELECT DISTINCT ${columns} FROM (
+    return statement(
+      this.db,
+      `SELECT DISTINCT ${columns} FROM (
       SELECT ${columns}, expiresAt FROM review_decisions UNION ALL
       SELECT ${columns}, expiresAt FROM review_selections
     ) WHERE expiresAt <= ?`,
-      )
-      .all(now) as unknown as BatchScope[];
+    ).all(now) as unknown as BatchScope[];
   }
 
   removeExpiredState(now: number): BatchScope[] {
-    return this.db
-      .prepare(`DELETE FROM review_state WHERE expiresAt <= ? RETURNING ${columns}`)
-      .all(now) as unknown as BatchScope[];
+    return statement(
+      this.db,
+      `DELETE FROM review_state WHERE expiresAt <= ? RETURNING ${columns}`,
+    ).all(now) as unknown as BatchScope[];
   }
 }

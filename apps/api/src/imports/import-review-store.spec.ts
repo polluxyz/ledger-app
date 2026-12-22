@@ -1,8 +1,10 @@
 /** 用隔離暫存、虛構文件及可控制時鐘驗證核對決定的生命週期。 */
+import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { Readable } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
 import { Test } from '@nestjs/testing';
@@ -574,5 +576,89 @@ describe('匯入核對儲存', () => {
     await service.mutate({ action: 'removeBatch', scope, version: current.version }, randomUUID());
     await stop();
     expect(counts()).toEqual([0, 0, 0]);
+  });
+});
+
+// 儲存模組是 ESM，Jest 無法直接載入。改用另一個 Node 程序執行，並取回觀察結果。
+describe('重用已準備的查詢', () => {
+  let root: string;
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), 'ledger-statement-'));
+  });
+
+  afterEach(() => rm(root, { recursive: true, force: true }));
+
+  function observe(body: string): unknown {
+    const script = `
+      const { DatabaseSync } = await import('node:sqlite');
+      const { statement } = await import(process.env.STORE_URL);
+      const open = () => new DatabaseSync(process.env.DATABASE_PATH);
+      const sql = 'SELECT id FROM items WHERE id >= ? ORDER BY id';
+      const ids = (rows) => rows.map(({ id }) => id);
+      const db = open();
+      db.exec('CREATE TABLE items (id INTEGER PRIMARY KEY); INSERT INTO items VALUES (1), (2), (3)');
+      const report = (value) => console.log(JSON.stringify(value));
+      ${body}
+    `;
+    return JSON.parse(
+      execFileSync(process.execPath, ['--input-type=module', '--eval', script], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          DATABASE_PATH: join(root, 'fixture.sqlite'),
+          STORE_URL: pathToFileURL(join(__dirname, 'import-review-store.mts')).href,
+        },
+      }),
+    );
+  }
+
+  it('同一連線重用查詢，關閉後重開的連線使用新查詢', () => {
+    expect(
+      observe(`
+        const first = statement(db, sql);
+        const reused = statement(db, sql) === first;
+        const before = ids(first.all(1));
+        db.close();
+        let closed = false;
+        try { first.all(1); } catch { closed = true; }
+        const next = open();
+        next.exec('INSERT INTO items VALUES (4)');
+        const fresh = statement(next, sql) !== first;
+        report({ reused, before, closed, fresh, after: ids(statement(next, sql).all(1)) });
+        next.close();
+      `),
+    ).toEqual({ reused: true, before: [1, 2, 3], closed: true, fresh: true, after: [1, 2, 3, 4] });
+  });
+
+  it('不提供逐列讀取，也不影響另一個讀到一半的相同查詢', () => {
+    expect(
+      observe(`
+        const shared = statement(db, sql);
+        const reading = db.prepare(sql).iterate(1);
+        const read = [reading.next().value.id];
+        const nested = ids(shared.all(2));
+        const single = shared.get(3).id;
+        for (const { id } of reading) read.push(id);
+        report({ methods: Object.keys(shared).sort(), read, nested, single });
+        db.close();
+      `),
+    ).toEqual({ methods: ['all', 'get', 'run'], read: [1, 2, 3], nested: [2, 3], single: 3 });
+  });
+
+  it('寫入失敗並還原後，同一查詢仍可再用', () => {
+    expect(
+      observe(`
+        const insert = statement(db, 'INSERT INTO items VALUES (?)');
+        db.exec('BEGIN IMMEDIATE');
+        insert.run(4);
+        let failed = false;
+        try { insert.run(1); } catch { failed = true; }
+        db.exec('ROLLBACK');
+        insert.run(5);
+        report({ failed, stored: ids(statement(db, sql).all(1)) });
+        db.close();
+      `),
+    ).toEqual({ failed: true, stored: [1, 2, 3, 5] });
   });
 });

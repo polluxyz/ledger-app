@@ -11,6 +11,8 @@ import type {
 } from './import-reconciliation.types';
 
 const currencies = new Set(Intl.supportedValuesOf('currency'));
+// 建立格式器較慢，核對時每列都會查詢。只保存清單內的幣別，因此筆數有上限。
+const currencyDigitsCache = new Map<string, number>();
 const paidLabel = /^(?:paid|(?:amount|total) paid|實(?:付|收)(?:金額|總額)?|已付(?:金額|總額)?)$/i;
 
 /** 收據來源使用明確的實付標籤。一般總計可能是未稅、應付或跨單合計。 */
@@ -23,8 +25,13 @@ export function isReceiptPaidSource(row: SourceRow): boolean {
 
 export function currencyDigits(currency?: string): number | undefined {
   if (!currency || !currencies.has(currency)) return;
-  return new Intl.NumberFormat('en', { style: 'currency', currency }).resolvedOptions()
-    .maximumFractionDigits;
+  let digits = currencyDigitsCache.get(currency);
+  if (digits === undefined) {
+    digits = new Intl.NumberFormat('en', { style: 'currency', currency }).resolvedOptions()
+      .maximumFractionDigits;
+    if (digits !== undefined) currencyDigitsCache.set(currency, digits);
+  }
+  return digits;
 }
 
 export function integer(value?: string): bigint | undefined {
