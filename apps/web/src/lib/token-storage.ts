@@ -34,3 +34,14 @@ export function onTokenExpired(callback: () => void): () => void {
   window.addEventListener(TOKEN_EXPIRED_EVENT, callback);
   return () => window.removeEventListener(TOKEN_EXPIRED_EVENT, callback);
 }
+
+/** 其他分頁改寫登入憑證時，讀取當下的值，避免較舊的事件覆蓋新憑證。 */
+export function onTokenStorageChange(callback: (token: string | null) => void): () => void {
+  function handleStorage(event: StorageEvent): void {
+    if (event.storageArea === localStorage && (event.key === TOKEN_KEY || event.key === null)) {
+      callback(readToken());
+    }
+  }
+  window.addEventListener('storage', handleStorage);
+  return () => window.removeEventListener('storage', handleStorage);
+}

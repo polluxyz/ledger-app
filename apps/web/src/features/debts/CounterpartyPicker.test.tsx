@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Counterparty } from '@ledger/shared';
+import { Dialog } from '../../components/Dialog';
 import { CounterpartyPicker } from './CounterpartyPicker';
 
 const counterparties: Counterparty[] = [
@@ -111,6 +112,26 @@ describe('CounterpartyPicker', () => {
       </QueryClientProvider>,
     );
   }
+
+  it('closes only the counterparty picker on the first Escape inside a panel', async () => {
+    const onClose = vi.fn();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Dialog open variant="panel" title="編輯交易" onClose={onClose}>
+          <PickerHarness />
+        </Dialog>
+      </QueryClientProvider>,
+    );
+    const input = screen.getByRole('combobox', { name: '對象' });
+    fireEvent.click(input);
+    await screen.findByRole('option', { name: '阿華' });
+
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 
   it('shows names and the linked tag without exposing balances in the option list', async () => {
     renderPicker();

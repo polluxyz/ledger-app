@@ -144,7 +144,7 @@ function PanelFrame({ title, onClose, children }: FrameProps) {
   }, []);
 
   function handleKeyDown(event: KeyboardEvent<HTMLDialogElement>) {
-    if (event.key === 'Escape') {
+    if (event.key === 'Escape' && !event.defaultPrevented) {
       event.preventDefault();
       onClose();
     }
