@@ -4,6 +4,12 @@ packages:
 # Refuse to install on a Node version outside package.json `engines` (pnpm 11 reads this here, not .npmrc).
 engineStrict: true
 
+overrides:
+  # NestJS 的 Express 介面鎖在有漏洞的 Multer。上游改用 2.5.0 以上時移除。
+  '@nestjs/platform-express@11.1.28>multer': 2.5.0
+  # NestJS 的 Swagger 套件鎖在有漏洞的 js-yaml。上游改用 5.4.1 以上時移除。
+  '@nestjs/swagger@11.4.6>js-yaml': 5.4.1
+
 # Dependency postinstall scripts are blocked by default (supply-chain safety);
 # only explicitly approved packages below may run build scripts.
 allowBuilds:
