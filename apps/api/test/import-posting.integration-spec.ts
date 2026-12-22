@@ -89,13 +89,9 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
 
   it('IMP-06：保留同日兩筆等額消費；同鍵及異鍵同時送出只寫 2 筆', async () => {
     const preview = await fixture.prepare(2, { equal: true });
-    const key = randomUUID();
-    const responses = await Promise.all([
-      fixture.confirm(preview, key),
-      fixture.confirm(preview, key),
-      fixture.confirm(preview, randomUUID()),
-      fixture.confirm(preview, randomUUID()),
-    ]);
+    const shared = randomUUID();
+    const keys = [shared, shared, randomUUID(), randomUUID()];
+    const responses = await Promise.all(keys.map((key) => fixture.confirm(preview, key)));
     expect(responses.every(({ groups }) => groups.length === 2)).toBe(true);
     const transactions = await fixture.transactions();
     expect(transactions.map(({ amount, date }) => [amount, date.toISOString()])).toEqual([
@@ -108,8 +104,11 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
       claims: 2,
       keys: 1,
     });
+    // 哪個請求先取得鎖並不固定。只有實際寫入的鍵會留下紀錄，回應也才有確認編號。
+    const winner = responses.findIndex(({ confirmationId }) => confirmationId !== undefined);
+    expect(winner).toBeGreaterThanOrEqual(0);
     await expect(
-      fixture.confirm({ ...preview, previewId: 'a'.repeat(64) }, key),
+      fixture.confirm({ ...preview, previewId: 'a'.repeat(64) }, keys[winner]),
     ).rejects.toMatchObject({ errorCode: 'IDEMPOTENCY_KEY_REUSED' });
   });
 
