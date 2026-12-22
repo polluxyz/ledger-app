@@ -154,6 +154,7 @@ export interface RefundCandidate {
 
 export interface ReviewRow extends RowPointer {
   source: SourceRow;
+  title: string;
   draftIds: string[];
   drafts: ReviewedDraft[];
   exclusion?: string;
@@ -183,6 +184,7 @@ export interface CurrencyCheck {
 export interface EntryPreview extends MoneyAmount {
   kind: 'INCOME' | 'EXPENSE' | 'TRANSFER';
   date: string;
+  title?: string;
   dateBasis?: DraftValues['dateBasis'];
   categoryId?: string;
   categoryProposalId?: string;
@@ -214,6 +216,7 @@ export interface CheckedDraft {
   documentId: string;
   data: ReviewedDraft;
   sources: SourceRow[];
+  merchant?: string;
   amount?: bigint;
   issues: Map<string, ReviewStatus>;
   duplicates: DuplicateCandidate[];

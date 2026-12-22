@@ -300,6 +300,31 @@ describe('T08 記帳匯出單列轉帳', () => {
     expect(visibleOnly.entries).toHaveLength(1);
   });
 
+  it('已有名稱的過往匯入仍列入轉帳核對候選', async () => {
+    const app = await appTransfer();
+    const prior = reference('named-import', {
+      date: '2023-03-02',
+      accountId: 'cash',
+      amountMinor: '-300000',
+      merchant: '過往匯入說明',
+      pastImport: true,
+    });
+    const review = await openService([prior]).review(
+      scope,
+      { scope, documents: [app.docs] },
+      {
+        controls: app.controls,
+        singleTransferDraftIds: [app.id],
+        selectedDraftIds: [app.id],
+        reviewedDraftIds: [app.id],
+      },
+    );
+    expect(review.rows.find(({ draftIds }) => draftIds.includes(app.id))?.duplicates).toMatchObject(
+      [{ id: 'named-import', details: { merchant: '過往匯入說明' } }],
+    );
+    expect(review.entries).toHaveLength(0);
+  });
+
   it('單列與跨文件銀行兩端互斥，明確略過其中一種來源後可預覽一次', async () => {
     const app = await appTransfer();
     const date = '2023-03-02';
@@ -668,9 +693,12 @@ describe('T08 離線逐列核對', () => {
     ]);
   });
 
-  it('保留 2 筆同店同額的消費，列出同文件、過往及既有候選', async () => {
+  it('依來源說明提示同文件同店同額、規則三及既有重複', async () => {
     const main = document('top', {
-      rows: [row(1, '-12500', { reference: 'O01' }), row(2, '-12500', { reference: 'O02' })],
+      rows: [
+        row(1, '-12500', { reference: 'O01', description: '同店' }),
+        row(2, '-12500', { reference: 'O02', description: '同店' }),
+      ],
       drafts: [draft('one', 1, '-12500'), draft('two', 2, '-12500')],
     });
     const overlap = document('bottom', {
@@ -679,10 +707,11 @@ describe('T08 離線逐列核對', () => {
     const service = openService([
       reference('existing'),
       reference('previous', { origin: 'PAST_IMPORT', uploaderId: scope.uploaderId }),
+      reference('manual-other-amount', { manualExpense: true, amountMinor: '-9000' }),
       reference('other-ledger', { ledgerId: 'foreign' }),
       reference('other-person', { origin: 'PAST_IMPORT', uploaderId: 'someone-else' }),
     ]);
-    const detail = { accountId: 'cash', categoryId: 'food', merchant: '同店' };
+    const detail = { accountId: 'cash', categoryId: 'food' };
     const options: ReconciliationOptions = {
       details: { one: detail, two: detail },
       controls: { top: [{ kind: 'NET', currency: 'TWD', expectedMinor: '-25000' }] },
@@ -692,6 +721,7 @@ describe('T08 離線逐列核對', () => {
       ['SAME_DOCUMENT', 'two'],
       ['EXISTING', 'existing'],
       ['PAST_IMPORT', 'previous'],
+      ['EXISTING', 'manual-other-amount'],
     ]);
     expect(review.rows[2]).toMatchObject({ status: 'DUPLICATE', duplicates: [{ id: 'two' }] });
     expect(review.entries).toEqual([]);
@@ -775,11 +805,11 @@ describe('T08 離線逐列核對', () => {
     ]);
   });
 
-  it('保存跨頁來源與兩種日期，核算本期、退款與外幣結算', async () => {
+  it('跨頁採第一段說明，依來源說明配對退款，保留兩種日期', async () => {
     const first = {
       page: 1,
       rows: [
-        row(1, undefined, { disposition: 'continuation' }),
+        row(1, undefined, { disposition: 'continuation', description: '虛構交易開頭' }),
         row(2, undefined, { disposition: 'page-footer' }),
       ],
     };
@@ -787,12 +817,13 @@ describe('T08 離線逐列核對', () => {
       page: 2,
       rows: [
         row(3, '-50400', {
+          description: '跨頁尾段',
           positions: [
             { page: 1, row: 1 },
             { page: 2, row: 1 },
           ],
         }),
-        row(4, '7000', { positions: [{ page: 2, row: 2 }] }),
+        row(4, '7000', { positions: [{ page: 2, row: 2 }], description: '同店' }),
         row(5, '-40900', { positions: [{ page: 2, row: 3 }] }),
       ],
       drafts: [
@@ -814,7 +845,7 @@ describe('T08 離線逐列核對', () => {
           ...common,
           installment: { current: 2, total: 6, currentAmountMinor: '50400' },
         },
-        refund: { ...common, merchant: '同店', kind: 'REFUND' },
+        refund: { ...common, kind: 'REFUND' },
         foreign: {
           ...common,
           original: { currency: 'USD', amountMinor: '-1300' },
@@ -829,7 +860,12 @@ describe('T08 離線逐列核對', () => {
     const snapshot = { scope, documents: [statement] };
     const review = await service.review(scope, snapshot, options);
     expect(review.entries.map(({ amountMinor }) => amountMinor)).toEqual(['50400', '40900']);
-    expect(review.rows[0]).toMatchObject({ draftIds: ['installment'], exclusion: undefined });
+    expect(review.rows[0]).toMatchObject({
+      draftIds: ['installment'],
+      exclusion: undefined,
+      title: '虛構交易開頭',
+    });
+    expect(review.rows[2]?.title).toBe('虛構交易開頭');
     expect(review.rows[3]?.refundCandidates).toEqual([{ id: 'purchase', extent: 'PARTIAL' }]);
     expect(review.rows[4]?.drafts[0]).toMatchObject({
       original: { currency: 'USD' },

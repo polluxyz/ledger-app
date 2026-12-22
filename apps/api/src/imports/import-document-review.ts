@@ -11,7 +11,7 @@ import type { BatchScope, DocumentScope, SourceType } from './import-staging.typ
 import { previewImportTable, readLocalImportTable, type ImportTableMapping } from './import-table';
 import { ImportTableAssistStaging } from './import-table-assist-staging';
 import type { ImportTableAssistApproval, ImportTableAssistTransport } from './import-table-assist';
-import type { ImportTableAssistMapping } from './import-table-assist-mapping';
+import type { ManualImportTableMapping } from './import-table-assist-mapping';
 import type { XlsxSelection } from './import-xlsx';
 import { z } from 'zod';
 
@@ -122,7 +122,7 @@ function tableView(columns: string[], revision: string, xlsx?: XlsxSelection, sh
   };
 }
 
-function mapping(columns: string[], fields: ColumnFields): ImportTableAssistMapping {
+function mapping(columns: string[], fields: ColumnFields): ManualImportTableMapping {
   const index = (name: string) => {
     const position = columns.indexOf(name);
     if (position < 0 || columns.lastIndexOf(name) !== position)
@@ -143,7 +143,7 @@ function mapping(columns: string[], fields: ColumnFields): ImportTableAssistMapp
         }
       : { signed: amount, positive: 'CREDIT' },
     currency: fields.currency ? { column: index(fields.currency) } : { fixed: 'TWD' },
-    reference: fields.title ? index(fields.title) : undefined,
+    description: fields.title ? index(fields.title) : undefined,
     account: fields.account ? index(fields.account) : undefined,
     category: fields.category ? index(fields.category) : undefined,
     transferAccount: fields.transfer ? index(fields.transfer) : undefined,
@@ -157,11 +157,11 @@ function columnFields(
     dates,
     amount,
     currency,
-    reference,
+    description,
     account,
     category,
     transferAccount,
-  }: ImportTableMapping | ImportTableAssistMapping,
+  }: ImportTableMapping | ManualImportTableMapping,
 ): ColumnFields {
   const label = (column?: number) => columns[(column ?? 0) - 1] ?? '';
   const date =
@@ -177,7 +177,7 @@ function columnFields(
     ),
     direction: label('type' in amount ? amount.type : undefined),
     currency: label('column' in currency ? currency.column : undefined),
-    title: label(reference),
+    title: label(description),
     account: label(account),
     category: label(category),
     transfer: label(transferAccount),

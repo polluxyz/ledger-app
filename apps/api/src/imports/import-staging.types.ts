@@ -35,6 +35,7 @@ export interface ImportJob extends DocumentScope {
 export interface SourceRow {
   ordinal: number;
   reference: string;
+  description?: string;
   positions: SourcePosition[];
   disposition: string;
   currency?: string;

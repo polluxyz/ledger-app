@@ -1,6 +1,7 @@
 /** 預覽欄位、驗證欄位對應，並將本機表格轉成 S2 暫存草稿。 */
 import { z } from 'zod';
 import { AppException } from '../common/exceptions/app.exception';
+import { trimImportDescription } from './import-description';
 import {
   ImportTableError,
   readImportTable,
@@ -23,6 +24,7 @@ import { expandXlsxNumber } from './import-xlsx-values';
 const column = z.number().int().positive();
 const mappingSchema = z.strictObject({
   reference: column.optional(),
+  description: column.optional(),
   dates: z.union([
     z.strictObject({ single: column }),
     z.strictObject({
@@ -65,6 +67,7 @@ function suggestedMapping(table: ImportTable): ImportTableMapping | undefined {
   if (table.format !== 'JSON' && matches(bankColumns)) {
     return {
       reference: find('Ref'),
+      description: find('Details'),
       dates: { single: find('Date') },
       currency: { column: find('CCY') },
       amount: { debit: find('Debit'), credit: find('Credit') },
@@ -102,6 +105,7 @@ function mappedColumns(mapping: ImportTableMapping): number[] {
   const { dates, currency, amount } = mapping;
   return [
     mapping.reference,
+    mapping.description,
     mapping.account,
     mapping.category,
     mapping.transferAccount,
@@ -301,6 +305,15 @@ function buildPage(table: ImportTable, mapping: ImportTableMapping): ImportPage 
       page.rows.push({ ...source, disposition: 'header' });
       continue;
     }
+    const text = at(mapping.description);
+    const description = trimImportDescription(
+      typeof text === 'string'
+        ? text
+        : text && typeof text === 'object'
+          ? text.numberText
+          : undefined,
+      300,
+    );
     const issueCodes: string[] = [];
     if (usedColumns.some((column) => formulaColumns.has(column)))
       issueCodes.push('TABLE_FORMULA_REVIEW_REQUIRED');
@@ -322,7 +335,12 @@ function buildPage(table: ImportTable, mapping: ImportTableMapping): ImportPage 
       });
     }
     if (candidateGroups.length) issueCodes.push('TABLE_MATCH_REQUIRED');
-    page.rows.push({ ...source, ...money, disposition: 'keep' });
+    page.rows.push({
+      ...source,
+      ...(description ? { description } : {}),
+      ...money,
+      disposition: 'keep',
+    });
     page.drafts.push({
       ...dates,
       ...money,

@@ -209,7 +209,11 @@ export class ImportPostingService {
         settlementTotals: reconciliationTotals(
           entries.map((entry) => ({ ...entry, ...entry.settlement })),
         ),
-        entries,
+        entries: entries.map((entry): Omit<typeof entry, 'title'> => {
+          const item = { ...entry };
+          delete item.title;
+          return item;
+        }),
         links,
         proposals: [
           ...new Map(
@@ -514,6 +518,7 @@ export class ImportPostingService {
         type: entry.type,
         amount: entry.amount,
         date: postingDate(entry.date).toISOString(),
+        ...(entry.title ? { title: entry.title } : {}),
         categoryId: targetId(entry.category),
         payerPersonId: entry.type === 'TRANSFER' ? undefined : payerPersonId,
         accountId,

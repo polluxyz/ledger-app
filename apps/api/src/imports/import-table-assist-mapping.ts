@@ -42,7 +42,10 @@ const mappingSchema = z.strictObject({
   transferAccount: column.optional(),
 });
 
+const manualMappingSchema = mappingSchema.extend({ description: column.optional() });
+
 export type ImportTableAssistMapping = z.input<typeof mappingSchema>;
+export type ManualImportTableMapping = z.input<typeof manualMappingSchema>;
 type TransactionKind = 'INCOME' | 'EXPENSE' | 'TRANSFER';
 type DateColumn = z.infer<typeof dateColumn>;
 type TypedAmount = z.infer<typeof typedAmount>;
@@ -67,13 +70,14 @@ function typeLookup(amount: TypedAmount): Map<string, TransactionKind> {
   ]);
 }
 
-function validatedMapping(
-  mapping: ImportTableAssistMapping,
+function validatedMapping<T extends ManualImportTableMapping>(
+  mapping: T,
   columns: ReadonlySet<number>,
-): ImportTableAssistMapping | undefined {
+): T | undefined {
   const { dates, currency, amount } = mapping;
   const used = [
     mapping.reference,
+    mapping.description,
     mapping.account,
     mapping.category,
     mapping.transferAccount,
@@ -126,13 +130,13 @@ export function parseImportTableAssistResponse(
 export function validateManualImportTableAssistMapping(
   table: ImportTable,
   input: unknown,
-): ImportTableAssistMapping | undefined {
-  const parsed = mappingSchema.safeParse(input);
+): ManualImportTableMapping | undefined {
+  const parsed = manualMappingSchema.safeParse(input);
   if (parsed.success)
     return validatedMapping(parsed.data, new Set(table.headers.map((_, index) => index + 1)));
 }
 
-function canonicalMapping(mapping: ImportTableAssistMapping): ImportTableMapping {
+function canonicalMapping(mapping: ManualImportTableMapping): ImportTableMapping {
   const { dates, amount, ...fields } = mapping;
   return {
     ...fields,
@@ -183,6 +187,7 @@ function mappingColumns(mapping: ImportTableMapping, typed: TypedAmount | undefi
   return new Set(
     [
       mapping.reference,
+      mapping.description,
       mapping.account,
       mapping.category,
       mapping.transferAccount,
@@ -297,7 +302,7 @@ export function convertWithImportTableAssist(
 export function applyImportTableAssistMapping(
   table: ImportTable,
   formulaCells: readonly ImportTableFormulaCell[],
-  mapping: ImportTableAssistMapping,
+  mapping: ManualImportTableMapping,
 ): ImportTableAssistPreview {
   return convertWithImportTableAssist(table, formulaCells, canonicalMapping(mapping), mapping);
 }

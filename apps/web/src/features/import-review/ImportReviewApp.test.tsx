@@ -174,6 +174,31 @@ describe('隔離匯入審核', () => {
     expect(sessionStorage).toHaveLength(0);
   });
 
+  it('空白摘要用來源位置定位，編輯欄保持空白', async () => {
+    const createService = (identity: string): ImportReviewService => {
+      const service = createFixtureReviewService(identity);
+      return {
+        ...service,
+        review: async (request) => {
+          const view = await service.review(request);
+          return {
+            ...view,
+            rows: view.rows.map((row) =>
+              row.title === '山丘旅店'
+                ? { ...row, title: '', positions: ['第 2 頁・第 1 列'] }
+                : row,
+            ),
+          };
+        },
+      };
+    };
+    render(<ImportReviewApp identity="虛構使用者甲" createService={createService} />);
+    await openExample();
+    await user.click(await screen.findByRole('button', { name: '核對 第 2 頁・第 1 列' }));
+    await user.click(screen.getByRole('button', { name: '修正草稿' }));
+    expect(screen.getByLabelText('摘要')).toHaveValue('');
+  });
+
   it('來源無總額時，須逐筆複核後再明選', async () => {
     openApp();
     await user.click(screen.getByRole('button', { name: '上傳附件' }));

@@ -353,15 +353,15 @@ export class ImportPostingFixture {
     return this.pick(this.selectedRows.slice(0, options.selected ?? count));
   }
 
-  async prepareReceipt(mode: ReceiptControl['mode']) {
+  async prepareReceipt(mode: ReceiptControl['mode'], description?: string) {
     const account = await this.createAccount('虛構收據帳戶');
     const food = await this.createCategory('虛構食品');
     const supplies = await this.createCategory('虛構日用品');
     const documentId = await this.publish({
       page: 1,
       rows: [
-        postingSource(1, 50_000, 'subtotal'),
-        postingSource(2, 10_000, 'receipt-component'),
+        { ...postingSource(1, 50_000, 'subtotal'), description },
+        { ...postingSource(2, 10_000, 'receipt-component'), description: '虛構品項' },
         postingSource(3, 8_000, 'receipt-component'),
         postingSource(4, 12_000, 'receipt-component'),
         postingSource(5, 21_000, 'receipt-component'),
@@ -399,7 +399,10 @@ export class ImportPostingFixture {
     return { documentId, receipt, sources, preview: await this.pick(sources) };
   }
 
-  async prepareTransfer(existing: boolean) {
+  async prepareTransfer(
+    existing: boolean,
+    titles?: { debit?: string; credit?: string; editedDebit?: string },
+  ) {
     const from = await this.createAccount('虛構銀行');
     const to = await this.createAccount('虛構信用卡', true);
     const prior = existing
@@ -418,8 +421,8 @@ export class ImportPostingFixture {
     const documentId = await this.publish({
       page: 1,
       rows: [
-        postingSource(1, -1_500_000),
-        postingSource(2, 1_500_000),
+        { ...postingSource(1, -1_500_000), description: titles?.debit },
+        { ...postingSource(2, 1_500_000), description: titles?.credit },
         postingSource(3, 0, 'subtotal'),
       ],
       drafts: [
@@ -436,6 +439,13 @@ export class ImportPostingFixture {
     });
     await this.control(documentId, 3);
     const { rows } = await this.posting.reviewSession().preview(this.scope, all);
+    if (titles?.editedDebit !== undefined)
+      await this.decide({
+        documentId,
+        draftId: rows[0]!.draftIds[0]!,
+        kind: 'DETAIL',
+        detail: { merchant: titles.editedDebit },
+      });
     await this.decide({
       documentId,
       kind: 'TRANSFER',
@@ -449,6 +459,7 @@ export class ImportPostingFixture {
         { documentId, ordinal: 2 },
       ]),
       prior,
+      documentId,
     };
   }
 

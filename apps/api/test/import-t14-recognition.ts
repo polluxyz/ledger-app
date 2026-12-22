@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve, win32 } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { z } from 'zod';
+import { trimImportDescription } from '../src/imports/import-description';
 import {
   ImportDocumentService,
   type OfflineDocumentBatchRecognizer,
@@ -641,7 +642,7 @@ async function requireCredential(
 }
 
 /** 草稿引用本次的來源列序。只有續行提供金額時，才建立跨頁草稿。 */
-function stagingPages(pages: readonly RecognitionPage[]): ImportPage[] {
+export function stagingPages(pages: readonly RecognitionPage[]): ImportPage[] {
   let ordinal = 0;
   let head: { ordinal: number; date?: string } | undefined;
   return pages.map(({ page, rows }) => {
@@ -655,9 +656,11 @@ function stagingPages(pages: readonly RecognitionPage[]): ImportPage[] {
       const date = row.date ?? undefined;
       const currency = row.currency ?? undefined;
       const amountMinor = row.amountMinor?.toString();
+      const description = trimImportDescription(row.rawDescription, 300);
       result.rows.push({
         ordinal,
         reference: String(ordinal),
+        ...(description ? { description } : {}),
         positions: row.positions.map((position) => ({ ...position })),
         disposition: row.continuation === 'HEAD' ? 'continuation' : 'keep',
         currency,

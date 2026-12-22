@@ -147,13 +147,14 @@ function editDecisions(
     });
   }
   const title = fields.title.trim();
-  if (fields.settlement || title !== (draft.merchant ?? sourceTitle(row.source))) {
+  const titleChanged = title !== row.title;
+  if (fields.settlement || titleChanged) {
     const settlementCurrency = review.ledgerCurrency;
     decisions.push({
       ...base,
       kind: 'DETAIL',
       detail: {
-        merchant: title,
+        merchant: titleChanged ? title : draft.merchant,
         kind: draft.kind,
         installment: draft.installment,
         original: draft.original,

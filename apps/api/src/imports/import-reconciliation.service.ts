@@ -1,6 +1,7 @@
 /** 直接核對 S3 草稿或 S2 快照。只回傳預覽與來源關聯。 */
 import { HttpStatus } from '@nestjs/common';
 import { AppException } from '../common/exceptions/app.exception';
+import { trimImportDescription } from './import-description';
 import { requiresIndividualReview } from './import-individual-review';
 import {
   matchingPage,
@@ -259,6 +260,10 @@ export function reconciliationTotals(
   }));
 }
 
+function entryTitle(draft?: CheckedDraft, fallback?: CheckedDraft): string {
+  return trimImportDescription(draft?.merchant ?? fallback?.merchant, 100);
+}
+
 function normalEntry(
   draft: CheckedDraft,
   sources = draftPointers(draft),
@@ -272,6 +277,7 @@ function normalEntry(
   return {
     kind: amount < 0n ? 'EXPENSE' : 'INCOME',
     date: date!,
+    title: entryTitle(draft) || undefined,
     dateBasis,
     currency: currency!,
     minorUnitDigits,
@@ -303,6 +309,7 @@ function transferEntry(from: CheckedDraft, destination: string, to?: CheckedDraf
   return {
     ...entry,
     kind: 'TRANSFER',
+    title: entryTitle(from, to) || undefined,
     categoryId: undefined,
     draftIds: to ? [...entry.draftIds, to.data.id] : entry.draftIds,
     sources: to ? [...entry.sources, ...draftPointers(to)] : entry.sources,
@@ -508,6 +515,8 @@ function reconcile(
     doc.rows.map((source): ReviewRow => {
       const pointer = { documentId: doc.documentId, ordinal: source.ordinal };
       const drafts = byOrdinal.get(source.ordinal) ?? [];
+      const draft = drafts[0];
+      const pair = draft && pairs.get(draft.data.id);
       const issues = new Map(drafts.flatMap((draft) => [...draft.issues]));
       const exclusion =
         source.disposition === 'keep' || (source.disposition === 'continuation' && drafts.length)
@@ -539,6 +548,7 @@ function reconcile(
       return {
         ...pointer,
         source,
+        title: entryTitle(pair?.from ?? draft, pair?.to),
         draftIds: drafts.map(({ data }) => data.id),
         drafts: drafts.map(({ data }) => data),
         exclusion,
