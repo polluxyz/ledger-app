@@ -171,7 +171,7 @@ Branch from `main`, commit, run `git push -u origin <branch>`, then `gh pr creat
 Keep the repo private while a developer-hosted runner is registered: untrusted fork PRs could run code on that machine.
 <!-- workflow:end 11 -->
 
-- CI (`.github/workflows/ci.yml`, GitHub-hosted `ubuntu-latest`) checks format, lint, types, unit tests, build and both end-to-end suites; `codeql.yml` scans the code. Both run on PRs to `main` and pushes to `main`; neither has a manual trigger. No developer-hosted runner is registered; the repo is public.
+- CI (`.github/workflows/ci.yml`, GitHub-hosted `ubuntu-latest`) checks format, lint, types, unit tests, build, both end-to-end suites and production dependency advisories (critical fails, high is listed); `codeql.yml` scans the code. Both run on PRs to `main` and pushes to `main`; neither has a manual trigger. No developer-hosted runner is registered; the repo is public.
 - Never bypass protection with `--admin`. Link the spec section and self-review before submission.
 - In each PR state the impact on: Prisma migration, API interface (DTOs, OpenAPI), Web/App, environment variables and `.worktreeinclude`, dependencies. Give acceptance evidence for money and ledger isolation when touched. Mask `JWT_SECRET` and email. Describe restoring data separately from rolling back code.
 

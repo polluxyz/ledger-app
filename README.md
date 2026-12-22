@@ -153,9 +153,9 @@ Before running database commands or e2e, follow the [test environment guide](doc
   pnpm --filter @ledger/web test:e2e
   ```
 
-> ⚠️ **Do not run the two e2e suites at the same time locally.** They share the `ledger_test` database and each wipes it before every test, so running them concurrently makes both fail in confusing ways. CI runs them as sequential steps, so it is unaffected.
+> ⚠️ **Do not run the two e2e suites at the same time locally.** They share the `ledger_test` database and each wipes it before every test, so running them concurrently makes both fail in confusing ways. CI runs them in separate jobs, each with its own PostgreSQL, so it is unaffected.
 
-CI runs formatting, lint, type check, unit tests, build, and both e2e suites (against a PostgreSQL service container) on every pull request. When the Playwright suite fails, its HTML report is uploaded as a build artifact.
+CI runs formatting, lint, type check, unit tests, build, both e2e suites (each against its own PostgreSQL service container) and a production dependency audit on every pull request. The audit fails on critical advisories and only lists high ones. When the Playwright suite fails, its HTML report is uploaded as a build artifact.
 
 ## Documentation
 
