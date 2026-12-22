@@ -3,9 +3,8 @@ import { INSTITUTION_IDS } from '@ledger/shared';
 import { AppException } from '../common/exceptions/app.exception';
 import { assertLedgerWritable } from '../debts/debt-ledger-access';
 import { Prisma } from '../generated/prisma/client';
-import { currencyDigits } from './import-reconciliation-amounts';
 import { reviewSnapshotConflict } from './import-reconciliation.service';
-import type { ReconciliationReference } from './import-reconciliation.types';
+import { postingCandidateFields, postingDuplicateReferences } from './import-posting-duplicates';
 import {
   catalogTargets,
   matchConflict,
@@ -141,26 +140,11 @@ async function candidates(tx: Client, scope: BatchScope, relevant?: Prisma.Trans
       ...relevant,
       ledgerId: scope.ledgerId,
       deletedAt: null,
-      type: { in: ['INCOME', 'EXPENSE', 'TRANSFER'] },
       account: { userId: scope.uploaderId, isTemporary: false },
       OR: [{ toAccountId: null }, { toAccount: { userId: scope.uploaderId, isTemporary: false } }],
       importGroupLinks: { none: { ...batchWhere(scope), disposition: 'CREATED' } },
     },
-    select: {
-      id: true,
-      accountId: true,
-      toAccountId: true,
-      amount: true,
-      date: true,
-      type: true,
-      title: true,
-      updatedAt: true,
-      importGroupLinks: {
-        where: { ledgerId: scope.ledgerId, disposition: 'CREATED' },
-        select: { groupId: true },
-        take: 1,
-      },
-    },
+    select: postingCandidateFields(scope),
     orderBy: { id: 'asc' },
   });
 }
@@ -170,28 +154,7 @@ export type PostingCatalog = Awaited<ReturnType<typeof postingCatalog>>;
 
 export async function postingReferences(tx: Client, scope: BatchScope, currency: string) {
   const rows = await candidates(tx, scope);
-  const digits = currencyDigits(currency);
-  const references: ReconciliationReference[] = rows.flatMap((row) => {
-    if (!row.accountId || digits === undefined) return [];
-    const amount = BigInt(row.amount) * 10n ** BigInt(digits);
-    if (amount % 100n !== 0n) return [];
-    return [
-      {
-        id: row.id,
-        origin: 'EXISTING',
-        ledgerId: scope.ledgerId,
-        visibleTo: scope.uploaderId,
-        accountId: row.accountId,
-        transferAccountId: row.toAccountId ?? undefined,
-        date: row.date.toISOString().slice(0, 10),
-        currency,
-        merchant: row.title ?? undefined,
-        amountMinor: ((row.type === 'INCOME' ? amount : -amount) / 100n).toString(),
-        matchAmountDate: row.importGroupLinks.length ? true : undefined,
-      },
-    ];
-  });
-  return { rows, references };
+  return { rows, references: postingDuplicateReferences(rows, scope, currency) };
 }
 
 export function groupEvidence(
@@ -203,6 +166,7 @@ export function groupEvidence(
   const dates = new Set(group.draftDates);
   const accountIds = new Set(targets.accounts.map(({ id }) => id));
   const links = new Set(group.links.map(({ id }) => id));
+  // 保留同帳戶同日的分帳與借還列，鎖內用同一份欄位重讀。
   const related = rows.filter(
     ({ id, accountId, date }) =>
       links.has(id) ||

@@ -1,6 +1,7 @@
 /** 核對已含轉帳兩端的表格列，並與同批和既有紀錄比對。 */
 import type { DraftValues } from './import-staging.types';
 import { absolute, money } from './import-reconciliation-amounts';
+import { duplicateDetails, reconciliationDates } from './import-reconciliation-candidates';
 import { posted, selectedMatchId } from './import-reconciliation-drafts';
 import type {
   CheckedDraft,
@@ -39,10 +40,8 @@ function completeTransferRow(draft: CheckedDraft): CompleteTransferRow | undefin
 }
 
 function sharesDate(left: DraftValues, right: DraftValues): boolean {
-  const dates = [right.date, right.purchaseDate, right.postingDate];
-  return [left.date, left.purchaseDate, left.postingDate].some(
-    (date) => !!date && dates.includes(date),
-  );
+  const dates = reconciliationDates(right);
+  return reconciliationDates(left).some((date) => dates.includes(date));
 }
 
 function participates(draft: CheckedDraft): boolean {
@@ -93,6 +92,7 @@ function addDuplicate(
       documentId: other.documentId,
       origin: draft.documentId === other.documentId ? 'SAME_DOCUMENT' : 'SAME_BATCH',
       reasons,
+      details: duplicateDetails(other.data),
     });
   }
   draft.issues.set('POSSIBLE_DUPLICATE', 'DUPLICATE');

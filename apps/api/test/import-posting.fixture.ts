@@ -179,6 +179,7 @@ export class ImportPostingFixture {
           await tx.transaction.deleteMany({
             where: { ledgerId: { in: [this.ledgerId, this.otherLedgerId] } },
           });
+          await tx.split.deleteMany({ where: { ledgerId: this.ledgerId } });
           await tx.ledger.deleteMany({
             where: { id: { in: [this.ledgerId, this.otherLedgerId] } },
           });

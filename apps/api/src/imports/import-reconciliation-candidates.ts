@@ -13,6 +13,12 @@ interface Candidate extends DraftValues {
   documentId?: string;
   accountKey?: string;
   merchant?: string;
+  categoryId?: string;
+  categoryName?: string;
+  transactionType?: ReconciliationReference['transactionType'];
+  pastImport?: true;
+  manualExpense?: true;
+  usage?: ReconciliationReference['usage'];
   references: string[];
   amount?: bigint;
 }
@@ -41,14 +47,29 @@ function referenceKey(
   return JSON.stringify([reference, currency, amount?.toString(), account]);
 }
 
-function signature(candidate: Candidate): string {
-  return JSON.stringify([
-    candidate.accountKey,
-    candidate.currency,
-    candidate.amount?.toString(),
-    candidate.date,
-    normalize(candidate.merchant),
-  ]);
+export function reconciliationDates({ date, purchaseDate, postingDate }: DraftValues): string[] {
+  return [
+    ...new Set([date, purchaseDate, postingDate].filter((value): value is string => !!value)),
+  ];
+}
+
+function merchantKey({ accountKey, currency, merchant }: Candidate): string {
+  return JSON.stringify([accountKey, currency, normalize(merchant)]);
+}
+
+export function duplicateDetails(
+  values: DuplicateCandidate['details'] & { kind?: string },
+  date = reconciliationDates(values)[0],
+): DuplicateCandidate['details'] {
+  return {
+    date,
+    currency: values.currency,
+    amountMinor: values.amountMinor,
+    merchant: values.merchant,
+    categoryId: values.categoryId,
+    categoryName: values.categoryName,
+    transactionType: values.kind === 'TRANSFER' ? 'TRANSFER' : values.transactionType,
+  };
 }
 
 function origin(candidate: Candidate, doc: string): DuplicateCandidate['origin'] {
@@ -70,19 +91,19 @@ export function visibleReferences(
   );
 }
 
-/** 同店同額只產生候選。即使來源編號相同也等人工處理。 */
+/** 重複提示等人工處理。退款與轉帳沿用各自的配對條件。 */
 export function findCandidates(drafts: CheckedDraft[], history: ReconciliationReference[]) {
   const byReference = new Map<string, Candidate[]>();
   const bySource = new Map<string, Candidate[]>();
-  const bySignature = new Map<string, Candidate[]>();
-  const importedWithoutMerchant = new Map<string, Candidate[]>();
-  const amountDateKey = (candidate: Candidate): string =>
-    signature({ ...candidate, merchant: undefined });
+  const byAmountDate = new Map<string, Candidate[]>();
+  const manualByMerchantDate = new Map<string, Candidate[]>();
   const transfers = new Map<string, CheckedDraft[]>();
   const purchases = new Map<string, Candidate[]>();
   const byDraft = new Map<string, Candidate>();
-  const merchantKey = ({ accountKey, currency, merchant }: Candidate): string =>
-    JSON.stringify([accountKey, currency, normalize(merchant)]);
+  const amountDateKey = ({ accountKey, currency, amount }: Candidate, date: string): string =>
+    JSON.stringify([accountKey, currency, amount?.toString(), date]);
+  const merchantDateKey = (candidate: Candidate, date: string): string =>
+    JSON.stringify([merchantKey(candidate), date]);
 
   function add(candidate: Candidate): void {
     for (const ref of candidate.references) {
@@ -96,16 +117,20 @@ export function findCandidates(drafts: CheckedDraft[], history: ReconciliationRe
       if (candidate.origin === 'DRAFT')
         put(bySource, referenceKey(ref, candidate.currency, candidate.amount), candidate);
     }
-    if (
-      candidate.accountKey &&
-      candidate.currency &&
-      candidate.amount !== undefined &&
-      candidate.date &&
-      normalize(candidate.merchant)
-    ) {
-      put(bySignature, signature(candidate), candidate);
-      if (candidate.amount < 0n) put(purchases, merchantKey(candidate), candidate);
+    if (!candidate.accountKey || !candidate.currency || candidate.amount === undefined) return;
+    const hasMerchant = !!normalize(candidate.merchant);
+    for (const date of reconciliationDates(candidate)) {
+      put(byAmountDate, amountDateKey(candidate, date), candidate);
+      if (
+        candidate.origin === 'EXISTING' &&
+        candidate.manualExpense &&
+        hasMerchant &&
+        candidate.amount < 0n
+      )
+        put(manualByMerchantDate, merchantDateKey(candidate, date), candidate);
     }
+    if (candidate.usage !== 'duplicates' && candidate.amount < 0n && candidate.date && hasMerchant)
+      put(purchases, merchantKey(candidate), candidate);
   }
 
   for (const draft of drafts) {
@@ -140,14 +165,12 @@ export function findCandidates(drafts: CheckedDraft[], history: ReconciliationRe
       references: [normalize(entry.reference)],
     };
     add(candidate);
-    if (entry.matchAmountDate && !normalize(entry.merchant))
-      put(importedWithoutMerchant, amountDateKey(candidate), candidate);
   }
 
   for (const draft of drafts) {
     const { data, amount, documentId } = draft;
     const candidate = byDraft.get(data.id)!;
-    const matches = new Map<Candidate, DuplicateCandidate['reasons']>();
+    const matches = new Map<Candidate, Pick<DuplicateCandidate, 'reasons' | 'details'>>();
     for (const ref of candidate.references) {
       if (!ref) continue;
       const sameAccount = candidate.accountKey
@@ -158,23 +181,48 @@ export function findCandidates(drafts: CheckedDraft[], history: ReconciliationRe
         bySource.get(referenceKey(ref, candidate.currency, amount)) ?? []
       ).filter((other) => other.documentId === documentId);
       for (const other of [...sameAccount, ...sameDocument]) {
-        if (other !== candidate) matches.set(other, ['SOURCE_REFERENCE']);
+        if (other !== candidate)
+          matches.set(other, { reasons: ['SOURCE_REFERENCE'], details: duplicateDetails(other) });
       }
     }
-    const sameTransaction = new Set([
-      ...(bySignature.get(signature(candidate)) ?? []),
-      ...(importedWithoutMerchant.get(amountDateKey(candidate)) ?? []),
-    ]);
-    for (const other of sameTransaction) {
-      if (other === candidate) continue;
-      const reasons = matches.get(other) ?? [];
-      matches.set(other, [...reasons, 'SAME_TRANSACTION']);
+    const merchant = normalize(candidate.merchant);
+    for (const date of reconciliationDates(candidate)) {
+      for (const other of byAmountDate.get(amountDateKey(candidate, date)) ?? []) {
+        if (other === candidate) continue;
+        const sameMerchant = !!merchant && merchant === normalize(other.merchant);
+        if (data.kind === 'TRANSFER') {
+          // 保留轉帳原有的收支查重條件，避免改變轉帳審核與連結。
+          if (
+            other.usage !== undefined ||
+            date !== candidate.date ||
+            date !== other.date ||
+            !(sameMerchant || (other.pastImport && !normalize(other.merchant)))
+          )
+            continue;
+        } else if (other.usage === 'refunds' || (other.documentId === documentId && !sameMerchant))
+          continue;
+        const reasons = matches.get(other)?.reasons ?? [];
+        if (!reasons.includes('SAME_TRANSACTION'))
+          matches.set(other, {
+            reasons: [...reasons, 'SAME_TRANSACTION'],
+            details: duplicateDetails(other, date),
+          });
+      }
+      if (data.kind !== 'TRANSFER' && merchant && amount !== undefined && amount < 0n) {
+        for (const other of manualByMerchantDate.get(merchantDateKey(candidate, date)) ?? []) {
+          if (other.amount !== amount && !matches.has(other))
+            matches.set(other, {
+              reasons: ['DIFFERENT_AMOUNT'],
+              details: duplicateDetails(other, date),
+            });
+        }
+      }
     }
-    draft.duplicates = [...matches].map(([other, reasons]) => ({
+    draft.duplicates = [...matches].map(([other, match]) => ({
       id: other.id,
       documentId: other.documentId,
       origin: origin(other, documentId),
-      reasons,
+      ...match,
     }));
     if (draft.duplicates.length && !draft.decision)
       draft.issues.set('POSSIBLE_DUPLICATE', 'DUPLICATE');
@@ -218,6 +266,7 @@ export function findCandidates(drafts: CheckedDraft[], history: ReconciliationRe
         documentId: other.documentId,
         origin: origin(other, documentId),
         reasons: ['SOURCE_REFERENCE'],
+        details: duplicateDetails(other),
       }));
   };
 }
