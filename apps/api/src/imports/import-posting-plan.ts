@@ -57,7 +57,8 @@ export interface PostingGroup {
 export const matchConflict = () =>
   new AppException(409, 'IMPORT_MATCH_CONFLICT', '配對資料已變更，請重新核對');
 
-export function postingDate(value: string): Date {
+/** 歷史查詢與正式入帳共用資料庫可接受的日期。 */
+export function parsePostingDay(value: string): Date | undefined {
   const date = new Date(value + 'T00:00:00.000Z');
   if (
     !/^\d{4}-\d{2}-\d{2}$/.test(value) ||
@@ -65,7 +66,13 @@ export function postingDate(value: string): Date {
     !Number.isFinite(date.getTime()) ||
     date.toISOString().slice(0, 10) !== value
   )
-    throw reviewSnapshotConflict();
+    return;
+  return date;
+}
+
+export function postingDate(value: string): Date {
+  const date = parsePostingDay(value);
+  if (!date) throw reviewSnapshotConflict();
   return date;
 }
 

@@ -895,6 +895,57 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
     expect(result[4]?.issues).toContain('REFUND_RULE_REQUIRED');
   });
 
+  it('西元 0000 年的草稿可預覽，且同批有效日期仍提示重複', async () => {
+    const account = await fixture.createAccount('虛構付款帳戶');
+    const category = await fixture.createCategory('虛構支出');
+    const day = '2026-05-01';
+    const existing = await fixture.prisma.transaction.create({
+      data: {
+        ledgerId: fixture.ledgerId,
+        creatorId: fixture.uploaderId,
+        accountId: account.id,
+        categoryId: category.id,
+        type: 'EXPENSE',
+        amount: 100,
+        date: new Date(day),
+      },
+    });
+    const publish = (date: string, amount: number) =>
+      fixture.publish({
+        page: 1,
+        rows: [postingSource(1, amount)],
+        drafts: [
+          {
+            date,
+            currency: 'TWD',
+            amountMinor: String(amount),
+            rowOrdinals: [1],
+            issueCodes: [],
+            candidateGroups: [fixture.match(account.id), fixture.categoryMatch(category.id)],
+          },
+        ],
+      });
+    const validDocument = await publish(day, -100);
+    const session = fixture.posting.reviewSession();
+    const query = { filter: 'ALL' } as const;
+    const before = await session.preview(fixture.scope, query);
+    const valid = before.rows.find(({ documentId }) => documentId === validDocument);
+    expect(valid?.duplicates.map(({ id }) => id)).toEqual([existing.id]);
+
+    const invalidDate = '0000-05-01';
+    const invalidDocument = await publish(invalidDate, -200);
+    const after = await session.preview(fixture.scope, query);
+    expect(after.rows.find(({ documentId }) => documentId === validDocument)).toMatchObject({
+      statuses: valid!.statuses,
+      issues: valid!.issues,
+      duplicates: valid!.duplicates,
+      selectable: valid!.selectable,
+    });
+    const invalid = after.rows.find(({ documentId }) => documentId === invalidDocument);
+    expect(invalid?.drafts[0]?.date).toBe(invalidDate);
+    expect(invalid?.issues).not.toContain('DATE_REQUIRED');
+  });
+
   it('IMP-06：鎖內重查抓到只符合入帳日的新借出，第二組寫入 0 筆', async () => {
     const account = await fixture.createAccount('虛構付款帳戶');
     const category = await fixture.createCategory('虛構支出');

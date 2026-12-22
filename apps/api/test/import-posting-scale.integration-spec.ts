@@ -333,6 +333,61 @@ describe('T13c 正式入帳驗收', () => {
     fixture = undefined;
   });
 
+  it('同帳戶同日有 33,500 筆既有交易時仍可預覽並入帳', async () => {
+    const fixture = await start();
+    const { prisma, scope, ledgerId, uploaderId } = fixture;
+    const account = await fixture.createAccount('虛構付款帳戶');
+    const category = await fixture.createCategory('虛構支出');
+    const documentId = await fixture.publish({
+      page: 1,
+      rows: [postingSource(1, -200), postingSource(2, -200, 'subtotal')],
+      drafts: [
+        expenseDraft(1, '-200', [fixture.match(account.id), fixture.categoryMatch(category.id)]),
+      ],
+    });
+    await fixture.control(documentId, 2);
+    const session = fixture.posting.reviewSession();
+    const ready = { filter: 'READY' } as const;
+    const { version } = await session.preview(scope, ready);
+    await session.select(scope, {
+      ...ready,
+      version,
+      mode: 'EXPLICIT',
+      rows: [{ documentId, ordinal: 1 }],
+    });
+
+    // 歷史列都符合鎖內查詢範圍，且筆數超過一次可傳給資料庫的參數上限。
+    const historyCount = 33_500;
+    const batchSize = 2_000;
+    const history = {
+      ledgerId,
+      creatorId: uploaderId,
+      accountId: account.id,
+      categoryId: category.id,
+      type: 'EXPENSE' as const,
+      date: new Date(day),
+      amount: 100,
+    };
+    for (let inserted = 0; inserted < historyCount; inserted += batchSize) {
+      await prisma.transaction.createMany({
+        data: Array.from({ length: Math.min(batchSize, historyCount - inserted) }, () => history),
+      });
+    }
+    expect((await fixture.counts()).transactions).toBe(historyCount);
+
+    const review = await session.preview(scope, ready);
+    expect(review.rows[0]?.duplicates).toEqual([]);
+    const preview = await fixture.posting.preview(uploaderId, scope, {
+      ...ready,
+      version: review.version,
+    });
+    expect(preview.summary.counts.plannedEntries).toBe(1);
+    const result = await fixture.confirm(preview);
+    expect(result.groups.map(({ status }) => status)).toEqual(['POSTED']);
+    expect(await fixture.counts()).toMatchObject({ transactions: historyCount + 1, claims: 1 });
+    expect(await prisma.transaction.count({ where: { ledgerId, amount: 200 } })).toBe(1);
+  });
+
   it.each(cases)(
     'IMP-03 $sample.name 原始 $total 筆、預計入帳 $posted 筆',
     async ({ sample, total, posted, holds }) => {

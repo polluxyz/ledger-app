@@ -11,6 +11,7 @@ import { postingCandidateFields, postingDuplicateReferences } from './import-pos
 import {
   catalogTargets,
   matchConflict,
+  parsePostingDay,
   postingDate,
   type PostingGroup,
 } from './import-posting-plan';
@@ -201,12 +202,6 @@ function dayRange(day: Date): Prisma.TransactionWhereInput {
   return { date: { gte: day, lt: endOfDay(day) } };
 }
 
-function historyDay(value: string): Date | undefined {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return;
-  const day = new Date(value + 'T00:00:00.000Z');
-  if (Number.isFinite(day.getTime()) && day.toISOString().slice(0, 10) === value) return day;
-}
-
 export async function postingReferences(
   tx: Client,
   scope: BatchScope,
@@ -225,7 +220,7 @@ export async function postingReferences(
 ) {
   const dates = new Set(drafts.flatMap(reconciliationDates));
   const ranges = [...dates].flatMap((value) => {
-    const day = historyDay(value);
+    const day = parsePostingDay(value);
     return day ? [dayRange(day)] : [];
   });
   const byId = new Map<string, PostingCandidates[number]>();
@@ -261,7 +256,7 @@ export async function postingReferences(
   }
   // 商家比對沿用核對的正規化規則。退款可往前找到該帳戶的任何原消費。
   const refundRanges = [...refundDates].map(([accountId, value]) => {
-    const day = historyDay(value);
+    const day = parsePostingDay(value);
     return { accountId, ...(day && { date: { lt: endOfDay(day) } }) };
   });
   for (const batch of filterBatches(refundRanges)) {
