@@ -13,7 +13,7 @@ On takeover first read [handoff.md](handoff.md) and your `handoff/<工作區>.md
 
 Read by operation: [部署手冊](operations/dev-deployment.md), [測試環境](operations/test-environment.md), [匯入規劃](operations/import-planning.md), [正式環境](operations/production.md), [備份與還原](operations/backup-restore.md).
 
-規範文件另外放：根目錄的 `AGENTS.md`（怎麼做）、[`multi-agent.md`](multi-agent.md)（多代理派工與交接，由工作流管理）、[`multi-agent-roles.md`](multi-agent-roles.md)（角色表）、[`multi-agent-local.md`](multi-agent-local.md)（本專案的多代理規則）、[`decisions.md`](decisions.md)（當初為何這樣決定）、`README.md`（怎麼跑起來）。分層規範在 `apps/api/AGENTS.md` 與 `apps/web/AGENTS.md`。舊檔名與舊節號見[舊引用對照](#舊引用對照)。
+規範文件另外放：根目錄的 `AGENTS.md`（怎麼做）、[`multi-agent.md`](multi-agent.md)（多代理派工，由工作流管理）、[`multi-agent-tools.md`](multi-agent-tools.md)（各工具的注意事項，由工作流管理）、[`multi-agent-handoff.md`](multi-agent-handoff.md)（session 交接，由工作流管理）、[`multi-agent-roles.md`](multi-agent-roles.md)（角色表）、[`multi-agent-local.md`](multi-agent-local.md)（本專案的多代理規則）、[`decisions.md`](decisions.md)（當初為何這樣決定）、`README.md`（怎麼跑起來）。分層規範在 `apps/api/AGENTS.md` 與 `apps/web/AGENTS.md`。舊檔名與舊節號見[舊引用對照](#舊引用對照)。
 
 ---
 
@@ -122,7 +122,7 @@ Before generation read these rules and `AGENTS.md` §14. Use only `docs/artifact
 
 ## 程式碼檢索（codebase-memory-mcp）
 
-Read when the index is stale or results disagree with files (`AGENTS.md` §13). Reindex in Bash, never PowerShell:
+Read when the index is missing, stale or disagrees with files (`AGENTS.md` §13). Only if the main checkout has no index, create it once in Bash, never PowerShell:
 
 ```bash
 ~/.local/bin/codebase-memory-mcp.exe cli index_repository \
@@ -131,7 +131,7 @@ Read when the index is stale or results disagree with files (`AGENTS.md` §13). 
 
 - Use `--repo-path`. Passing `--path` can silently crash the indexing worker.
 - `trace_path --function-name <NestJS Class>` returns no callers for constructor injection. Use `search_graph` and `in_degree` for class relationships.
-- Reindex after large changes before relying on the graph.
+- Never rebuild an existing index or index a worktree path. If the index is stale, verify results against the files.
 - In a worktree the index may point to main. Check `index_status` before first use.
 
 ## 舊引用對照
@@ -147,7 +147,9 @@ Read when the index is stale or results disagree with files (`AGENTS.md` §13). 
 | [`docs/orca-multi-agent.md`](https://github.com/polluxyz/ledger-app/blob/7d9bf45/docs/orca-multi-agent.md) §0 | [`multi-agent-roles.md`](multi-agent-roles.md)                                           |
 | `docs/orca-multi-agent.md` §1                                                                                 | [`multi-agent.md`](multi-agent.md) §1                                                    |
 | `docs/orca-multi-agent.md` §1.1                                                                               | `multi-agent.md` §2.1                                                                    |
-| `docs/orca-multi-agent.md` §2、§3、§5、§6、§7                                                                 | `multi-agent.md` 的同號節，本專案的補充在 [`multi-agent-local.md`](multi-agent-local.md) |
+| `docs/orca-multi-agent.md` §5                                                                                 | [`multi-agent-tools.md`](multi-agent-tools.md)                                           |
+| `docs/orca-multi-agent.md` §6                                                                                 | [`multi-agent-handoff.md`](multi-agent-handoff.md)                                       |
+| `docs/orca-multi-agent.md` §2、§3、§7                                                                         | `multi-agent.md` 的同號節，本專案的補充在 [`multi-agent-local.md`](multi-agent-local.md) |
 | `docs/orca-multi-agent.md` §4.1                                                                               | `multi-agent-local.md` 的「Project resource measurements」與「Dated notes」              |
 | `docs/orca-multi-agent.md` §4.2                                                                               | `multi-agent.md` §4                                                                      |
 | `docs/orca-multi-agent.md` §7.1                                                                               | `multi-agent-local.md` 的「Machine environment」                                         |

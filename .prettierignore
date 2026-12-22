@@ -25,6 +25,7 @@ apps/api/src/generated
 .agents/skills/systematic-debugging/defense-in-depth.md
 .agents/skills/systematic-debugging/root-cause-tracing.md
 .agents/skills/workflow-setup/SKILL.md
+.agents/skills/workflow-setup/agents/openai.yaml
 .claude/hooks/compact-status.mjs
 .claude/output-styles/plain-tech.md
 .claude/settings.local.json.example
@@ -37,4 +38,6 @@ apps/api/src/generated
 .claude/skills/workflow-setup/SKILL.md
 .githooks/pre-push
 .github/pull_request_template.md
+docs/multi-agent-handoff.md
+docs/multi-agent-tools.md
 docs/multi-agent.md

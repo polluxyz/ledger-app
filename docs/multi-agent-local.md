@@ -5,7 +5,7 @@ This file is project-owned and is never overwritten by the workflow update. It h
 ## Project resource measurements
 
 - Context cost measurements: none recorded yet. Add measured figures here with their date.
-- Session-switch threshold: no project-specific value. Use `AGENTS.md` §5 (about 120,000 context tokens) and `docs/multi-agent.md` §6.3.
+- Session-switch threshold: no project-specific value. Use `AGENTS.md` §5 (about 120,000 context tokens) and [`docs/multi-agent-handoff.md` §6.3](multi-agent-handoff.md#63-switch-when-a-work-unit-finishes).
 - To read Codex usage without printing account details, run this on the planning host. Extract only usage and reset times. Never output the full response or account info. Mark missing or null windows 「未知」.
 
 ```bash
