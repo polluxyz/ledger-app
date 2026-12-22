@@ -63,6 +63,7 @@ import {
   transactionDraft,
   uploadedDocument,
 } from './import-staging.responses';
+import { ImportThrottle } from './import-user-throttle.guard';
 
 type RawHeader = string | string[] | undefined;
 
@@ -229,6 +230,7 @@ export class ImportStagingController {
   }
 
   @Post(':id/documents')
+  @ImportThrottle('upload')
   @UseInterceptors(ImportStagingUploadInterceptor)
   @writeHeaders(true, 'optional')
   @ApiConsumes('multipart/form-data')
@@ -284,6 +286,7 @@ export class ImportStagingController {
   }
 
   @Post(':id/documents/:documentId/retries')
+  @ImportThrottle('retry')
   @HttpCode(202)
   @writeHeaders(true, 'required')
   @ApiResponse({ status: 202, description: 'Document queued for retry', schema: queuedDocument })

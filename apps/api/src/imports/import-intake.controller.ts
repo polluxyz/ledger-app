@@ -63,6 +63,7 @@ import {
 import { ImportIntakeService } from './import-intake.service';
 import { ImportBatchParams, ImportDocumentParams } from './import-staging.dto';
 import { importErrorResponse } from './import-staging.responses';
+import { ImportThrottle } from './import-user-throttle.guard';
 
 function batch(params: ImportBatchParams, user: JwtPayload) {
   return { ledgerId: params.ledgerId, uploaderId: user.sub, batchId: params.id };
@@ -195,6 +196,7 @@ export class ImportIntakeController {
   }
 
   @Get('documents/:documentId/pages')
+  @ImportThrottle('preview')
   @ApiResponse({
     status: 200,
     description: 'Rebuilt page for the approved scope',
@@ -209,6 +211,7 @@ export class ImportIntakeController {
   }
 
   @Post('documents/:documentId/redactions')
+  @ImportThrottle('redactions')
   @HttpCode(200)
   @ApiResponse({
     status: 200,
@@ -224,6 +227,7 @@ export class ImportIntakeController {
   }
 
   @Post('documents/:documentId/consents')
+  @ImportThrottle('consent')
   @HttpCode(200)
   @ApiResponse({ status: 200, description: 'Recognition consent result', schema: consentResponse })
   consent(
@@ -235,6 +239,7 @@ export class ImportIntakeController {
   }
 
   @Get('documents/:documentId/columns')
+  @ImportThrottle('columns')
   @ApiResponse({
     status: 200,
     description: 'Local column preview and limited sharing sample',
@@ -252,6 +257,7 @@ export class ImportIntakeController {
   }
 
   @Post('documents/:documentId/columns')
+  @ImportThrottle('columns', true)
   @HttpCode(200)
   @ApiResponse({
     status: 200,
