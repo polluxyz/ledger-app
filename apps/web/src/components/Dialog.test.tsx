@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
+import { CategoryPicker } from '../features/transactions/CategoryPicker';
 import { Dialog } from './Dialog';
 
 /**
@@ -149,6 +150,29 @@ describe('Dialog panel variant', () => {
 
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it.each(['trigger', 'option'])(
+    'closes only the category picker from its %s on the first Escape',
+    async (target) => {
+      const onClose = vi.fn();
+      const user = userEvent.setup();
+      render(
+        <Dialog open variant="panel" title="編輯交易" onClose={onClose}>
+          <CategoryPicker categories={[]} value="" onChange={vi.fn()} allowClear />
+        </Dialog>,
+      );
+      const trigger = screen.getByRole('combobox', { name: '分類' });
+      await user.click(trigger);
+      if (target === 'option') screen.getByRole('option', { name: '不選' }).focus();
+
+      await user.keyboard('{Escape}');
+      expect(onClose).not.toHaveBeenCalled();
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+      expect(trigger).toHaveFocus();
+      await user.keyboard('{Escape}');
+      expect(onClose).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('moves focus to the first field and returns it to the trigger on close', async () => {
     const user = userEvent.setup();

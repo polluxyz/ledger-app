@@ -139,6 +139,7 @@ export function DebtEntryForm({
     }
   }, [categoryType]);
   const amountCents = parseMoneyInput(amount);
+  const dateTimestamp = Date.parse(date);
   const repaymentOverage =
     kind === 'REPAYMENT' &&
     counterparty &&
@@ -151,6 +152,7 @@ export function DebtEntryForm({
     normalizedName === '' ||
     amountCents === null ||
     amountCents <= 0 ||
+    !Number.isFinite(dateTimestamp) ||
     accountId === '' ||
     (kind === 'REPAYMENT' && !repaymentAvailable) ||
     repaymentExceedsBalance ||
@@ -260,7 +262,7 @@ export function DebtEntryForm({
       counterparty: counterparty ? { id: counterparty.id } : { name: normalizedName },
       kind,
       amount: amountCents,
-      date: new Date(date).toISOString(),
+      date: new Date(dateTimestamp).toISOString(),
       record: { ledgerId: ledger.id, accountId },
       ...(title.trim() === '' ? {} : { title: title.trim() }),
       ...(categoryId === '' ? {} : { categoryId }),
@@ -274,6 +276,9 @@ export function DebtEntryForm({
         onSuccess: (response) => {
           setIdempotencyKey(createIdempotencyKey());
           // 一個對象常會連續記多筆；保留對象與種類，只清掉每筆通常不同的內容。
+          setSelectedCounterparty((current) =>
+            current?.id === response.counterparty.id ? response.counterparty : current,
+          );
           setAmount('');
           setTitle('');
           setCategoryId('');

@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../App';
@@ -107,7 +107,12 @@ describe('Transactions page', () => {
       }
       if (url.includes('/transactions')) {
         // `total` 刻意大於 `limit`：只有不只一頁時分頁列才會出現。
-        return json({ items: transactionDeleted ? [] : [lunch], page: 1, limit: 20, total: 42 });
+        return json({
+          items: transactionDeleted ? [] : [lunch],
+          page: 1,
+          limit: 20,
+          total: transactionDeleted ? 0 : 42,
+        });
       }
       if (url.includes('/categories')) {
         return json([expenseCategory]);
@@ -204,6 +209,82 @@ describe('Transactions page', () => {
     expect(within(panel).getByLabelText('金額')).toHaveValue('120');
   });
 
+  it('reopens a cancelled edit with the stored amount', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    const row = await screen.findByText('午餐', undefined, WAIT);
+    await user.click(row);
+    const editor = within(await screen.findByRole('dialog', { name: '編輯交易' }));
+    await user.clear(editor.getByLabelText('金額'));
+    await user.type(editor.getByLabelText('金額'), '999');
+    await user.click(editor.getByRole('button', { name: '取消' }));
+    await user.click(row);
+    expect(
+      within(screen.getByRole('dialog', { name: '編輯交易' })).getByLabelText('金額'),
+    ).toHaveValue('120');
+  });
+
+  it('returns to the previous page after deleting the last row on the final page', async () => {
+    const user = userEvent.setup();
+    const defaultFetch = fetchMock.getMockImplementation() as (
+      url: string,
+      init?: RequestInit,
+    ) => Promise<Response>;
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      const request = new URL(url);
+      if (request.pathname.endsWith('/transactions') && request.searchParams.has('page')) {
+        const requestedPage = Number(request.searchParams.get('page'));
+        const items =
+          requestedPage === 1 ? [{ ...lunch, title: '早餐' }] : transactionDeleted ? [] : [lunch];
+        return Promise.resolve(
+          Response.json({
+            items,
+            page: requestedPage,
+            limit: 20,
+            total: transactionDeleted ? 20 : 21,
+          }),
+        );
+      }
+      return defaultFetch(url, init);
+    });
+    render(<App />);
+
+    await user.click(await screen.findByRole('button', { name: '下一頁' }, WAIT));
+    await user.click(await screen.findByText('午餐'));
+    const editor = within(screen.getByRole('dialog', { name: '編輯交易' }));
+    await user.click(editor.getByRole('button', { name: '刪除' }));
+    const confirm = within(screen.getByRole('dialog', { name: '刪除交易' }));
+    await user.click(confirm.getByRole('button', { name: '刪除' }));
+
+    expect(transactionDeleted).toBe(true);
+    expect(await screen.findByText('早餐', undefined, { timeout: 1000 })).toBeInTheDocument();
+    expect(screen.queryByText(/還沒有任何交易/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('navigation', { name: '分頁' })).not.toBeInTheDocument();
+  });
+
+  it('shows an error when marking a transaction fails', async () => {
+    const user = userEvent.setup();
+    const defaultFetch = fetchMock.getMockImplementation() as (
+      url: string,
+      init?: RequestInit,
+    ) => Promise<Response>;
+    fetchMock.mockImplementation((url: string, init?: RequestInit) =>
+      url.endsWith('/mark') && init?.method === 'PUT'
+        ? Promise.resolve(Response.json({ message: '無法標註交易' }, { status: 500 }))
+        : defaultFetch(url, init),
+    );
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: /更多交易動作/ }, WAIT));
+    await user.click(screen.getByRole('menuitem', { name: '標註' }));
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringMatching(/\/mark$/),
+      expect.objectContaining({ method: 'PUT' }),
+    );
+    expect(await screen.findByRole('alert', undefined, { timeout: 1000 })).toHaveTextContent(
+      '無法標註交易',
+    );
+  });
+
   it('deletes from the editor, confirms, refreshes the list, and closes the panel', async () => {
     const user = userEvent.setup();
     render(<App />);
@@ -281,6 +362,7 @@ describe('Transactions page', () => {
   });
 
   it('imports valid filters from a statistics URL after selecting its ledger', async () => {
+    const user = userEvent.setup();
     const sharedLedger = { ...ledger, id: 'ledger-2', name: '家用', kind: 'SHARED' };
     localStorage.setItem('ledger.activeLedgerId', ledger.id);
     fetchMock.mockImplementation((url: string) => {
@@ -330,6 +412,19 @@ describe('Transactions page', () => {
       expect(query.get('to')).toBe(new Date('2026-10-20T23:59:59.999').toISOString());
     });
     expect(screen.getByRole('navigation', { name: '分頁' })).toHaveTextContent('第 1 / 3 頁');
+
+    const switcher = within(screen.getByRole('group', { name: '作用中帳本' }));
+    await user.click(switcher.getByRole('button', { name: /家用/ }));
+    await user.click(switcher.getByRole('option', { name: /我的帳本/ }));
+    expect(screen.getByRole('button', { name: /我的帳本/ })).toBeInTheDocument();
+    expect(localStorage.getItem('ledger.activeLedgerId')).toBe(ledger.id);
+
+    act(() => {
+      window.history.pushState({ key: 'no-ledger' }, '', '/transactions');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    window.history.back();
+    expect(await screen.findByRole('button', { name: /家用/ })).toBeInTheDocument();
   });
 
   it('reapplies a new location key, resets the page, and leaves manual filter edits alone', async () => {

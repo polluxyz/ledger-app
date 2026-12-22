@@ -68,19 +68,30 @@ export default function TransactionsPage() {
   } = useActiveLedger();
   const location = useLocation();
   const routeParams = new URLSearchParams(location.search);
-  const routeFiltersPresent = hasRouteFilterParams(routeParams);
   const requestedLedgerId = routeParams.get('ledger')?.trim();
   const requestedLedger = requestedLedgerId
     ? ledgers.find((item) => item.id === requestedLedgerId)
     : undefined;
+  const [appliedLedgerLocationKey, setAppliedLedgerLocationKey] = useState<string | null>(null);
+  const pendingLedgerLocation = !ledgerLoading && appliedLedgerLocationKey !== location.key;
   const switchToRouteLedger =
-    routeFiltersPresent && requestedLedger !== undefined && requestedLedger.id !== ledger?.id;
+    pendingLedgerLocation && requestedLedger !== undefined && requestedLedger.id !== ledger?.id;
 
   useEffect(() => {
-    if (switchToRouteLedger && requestedLedger) {
+    if (!pendingLedgerLocation) return;
+    if (switchToRouteLedger) {
       setActiveLedgerId(requestedLedger.id);
     }
-  }, [requestedLedger, setActiveLedgerId, switchToRouteLedger]);
+    // 每次導覽只採用一次網址的帳本，後續由使用者決定。
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setAppliedLedgerLocationKey(location.key);
+  }, [
+    location.key,
+    pendingLedgerLocation,
+    requestedLedger,
+    setActiveLedgerId,
+    switchToRouteLedger,
+  ]);
 
   if (switchToRouteLedger) {
     return (
@@ -183,6 +194,18 @@ function LedgerTransactions({ ledger }: { ledger: LedgerSummary }) {
     pendingImport ? null : ledger.id,
     toListQuery(filters, page),
   );
+  const transactionPage = transactions.data;
+  const lastPage = transactionPage
+    ? Math.max(1, Math.ceil(transactionPage.total / transactionPage.limit))
+    : page;
+  // 換頁時查詢會先保留舊資料。只根據目前頁的新回應更正頁碼。
+  if (!pendingImport && !transactions.isPlaceholderData && transactionPage && page > lastPage) {
+    setPage(lastPage);
+  }
+  const isReturningToLastPage =
+    transactions.isPlaceholderData &&
+    transactionPage !== undefined &&
+    transactionPage.page > lastPage;
   const setTransactionMark = useSetTransactionMark();
   // 面板顯示的目標：新增表單（預設）、編輯一般交易或檢視債務詳情（plan §2.5）。
   const [panelTarget, setPanelTarget] = useState<PanelTarget>({ kind: 'new' });
@@ -473,9 +496,10 @@ function LedgerTransactions({ ledger }: { ledger: LedgerSummary }) {
             />
 
             <section className={styles.listCard}>
+              <FormError error={setTransactionMark.error} />
               <TransactionList
                 transactions={transactions.data?.items ?? []}
-                isLoading={transactions.isLoading || pendingImport}
+                isLoading={transactions.isLoading || pendingImport || isReturningToLastPage}
                 error={transactions.error}
                 isFiltered={hasAnyFilter(filters)}
                 onEdit={startEditing}

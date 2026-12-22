@@ -24,8 +24,9 @@ export function CategoryPicker({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const selectedCategory = categories.find((category) => category.id === value);
 
-  function handleOptionsKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.key === 'Escape') {
+  function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key === 'Escape' && isOpen) {
+      event.preventDefault();
       setIsOpen(false);
       triggerRef.current?.focus();
     }
@@ -38,7 +39,7 @@ export function CategoryPicker({
   }
 
   return (
-    <div className={`${fieldStyles.field} ${styles.categoryField}`}>
+    <div className={`${fieldStyles.field} ${styles.categoryField}`} onKeyDown={handleKeyDown}>
       <span className={fieldStyles.label}>分類</span>
       <button
         ref={triggerRef}
@@ -57,13 +58,7 @@ export function CategoryPicker({
         <ChevronDown aria-hidden="true" className={styles.categoryChevron} size={16} />
       </button>
       {isOpen && (
-        <div
-          id={pickerId}
-          role="listbox"
-          aria-label="分類"
-          className={styles.categoryOptions}
-          onKeyDown={handleOptionsKeyDown}
-        >
+        <div id={pickerId} role="listbox" aria-label="分類" className={styles.categoryOptions}>
           {allowClear && (
             <button
               type="button"

@@ -595,6 +595,38 @@ describe('DebtEntryForm', () => {
     expect('note' in body).toBe(false);
   });
 
+  it('uses the saved balance for the next entry without reselecting the counterparty', async () => {
+    const user = userEvent.setup();
+    renderForm();
+    await user.click(screen.getByRole('combobox', { name: '對象' }));
+    await user.click(await screen.findByRole('option', { name: '小美' }));
+    await user.selectOptions(await screen.findByLabelText('從哪個帳戶借出'), 'acc-bank');
+    await user.type(screen.getByLabelText('金額'), '11');
+    await user.click(screen.getByRole('button', { name: '新增' }));
+    await waitFor(() => expect(screen.getByLabelText('金額')).toHaveValue(''));
+
+    const repayment = screen.getByRole('button', { name: '還款' });
+    expect(repayment).toBeEnabled();
+    await user.click(repayment);
+    await user.type(screen.getByLabelText('金額'), '2');
+    expect(screen.getByText('記完後：小美欠你 $9')).toBeInTheDocument();
+  });
+
+  it('blocks submission when the date is cleared', async () => {
+    const user = userEvent.setup();
+    renderForm(ledger, '小美');
+    const bank = await screen.findByRole('option', { name: '銀行' });
+    await user.selectOptions(screen.getByLabelText('從哪個帳戶借出'), bank);
+    await user.type(screen.getByLabelText('金額'), '11');
+    const submit = screen.getByRole('button', { name: '新增' });
+    expect(submit).toBeEnabled();
+
+    fireEvent.change(screen.getByLabelText('日期'), { target: { value: '' } });
+    expect(submit).toBeDisabled();
+    fireEvent.submit(submit.closest('form')!);
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+  });
+
   it('defaults the selectable account and excludes temporary accounts', async () => {
     renderForm();
 

@@ -1,9 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { AuthTokenResponse, AuthUser, LoginRequest, RegisterRequest } from '@ledger/shared';
 import { apiRequest } from '../../lib/api-client';
 import { clearActiveLedgerId } from '../../lib/active-ledger-storage';
-import { clearToken, onTokenExpired, readToken, writeToken } from '../../lib/token-storage';
+import {
+  clearToken,
+  onTokenExpired,
+  onTokenStorageChange,
+  readToken,
+  writeToken,
+} from '../../lib/token-storage';
 import { homeLayoutEditStore } from '../../app/home-layout-edit-store';
 import { AuthContext, type AuthContextValue } from './auth-context';
 
@@ -14,6 +20,7 @@ import { AuthContext, type AuthContextValue } from './auth-context';
  */
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [token, setToken] = useState<string | null>(() => readToken());
+  const [sessionVersion, setSessionVersion] = useState(0);
   const queryClient = useQueryClient();
   const logoutInProgress = useRef(false);
 
@@ -40,19 +47,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [login],
   );
 
-  const clearLocalSession = useCallback(
-    (expectedToken?: string | null) => {
-      // 登出會使這位使用者的未完成版面與所有晚到請求失效。
-      homeLayoutEditStore.clearAll();
-      if (expectedToken === undefined || readToken() === expectedToken) clearToken();
-      setToken(null);
-      // 作用中帳本只是偏好設定，但它是別人帳本的 id，沒有理由留在瀏覽器裡。
-      clearActiveLedgerId();
-      // 清掉快取，避免下一位登入者看到上一位的資料。
-      queryClient.clear();
-    },
-    [queryClient],
-  );
+  const clearSessionData = useCallback(() => {
+    homeLayoutEditStore.clearAll();
+    clearActiveLedgerId();
+    queryClient.clear();
+  }, [queryClient]);
+
+  const clearLocalSession = useCallback(() => {
+    clearToken();
+    setToken(null);
+    clearSessionData();
+  }, [clearSessionData]);
 
   const logout = useCallback(async () => {
     if (logoutInProgress.current) return;
@@ -68,12 +73,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // 離線或伺服器失敗時仍清除本機，不顯示訊息。
     } finally {
       clearTimeout(timeout);
-      clearLocalSession(tokenAtClick);
+      if (readToken() === tokenAtClick) clearLocalSession();
       logoutInProgress.current = false;
     }
   }, [clearLocalSession]);
 
   useEffect(() => onTokenExpired(() => clearLocalSession()), [clearLocalSession]);
+  useEffect(
+    () =>
+      onTokenStorageChange((nextToken) => {
+        clearSessionData();
+        setToken(nextToken);
+        // 重新掛載既有查詢，避免畫面沿用上一位使用者的資料。
+        setSessionVersion((version) => version + 1);
+      }),
+    [clearSessionData],
+  );
 
   const value = useMemo<AuthContextValue>(
     () => ({
@@ -88,5 +103,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [token, login, register, logout],
   );
 
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  return (
+    <AuthContext.Provider value={value}>
+      <Fragment key={sessionVersion}>{children}</Fragment>
+    </AuthContext.Provider>
+  );
 }
