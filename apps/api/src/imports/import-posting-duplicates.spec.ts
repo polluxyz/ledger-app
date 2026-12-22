@@ -70,6 +70,25 @@ describe('匯入查重的付款還原', () => {
     ]);
   });
 
+  it('單筆合併收款以全額查重，無從核對原份額的借出和借入仍排除', () => {
+    const merge = {
+      mergeId: 'merge',
+      merge: { userId: scope.uploaderId },
+    };
+    const receipt = candidate('settlement', 'COLLECT', 80000, {
+      ...merge,
+      mergedFromId: 'old-receipt',
+    });
+    const advance = candidate('advance', 'LEND', 80000, { ...merge, mergedFromId: 'old-advance' });
+    const borrowed = candidate('borrowed', 'BORROW', 60000, {
+      ...merge,
+      mergedFromId: 'old-borrowed',
+    });
+    expect(postingDuplicateReferences([receipt, advance, borrowed], scope, 'TWD')).toMatchObject([
+      { id: 'settlement', amountMinor: '80000', usage: 'duplicates' },
+    ]);
+  });
+
   it.each([
     ['REPAY', 'INCOME', '-80000'],
     ['REPAY', 'EXPENSE', '-120000'],
@@ -121,6 +140,18 @@ describe('匯入查重的付款還原', () => {
     const references = postingDuplicateReferences([row], scope, 'TWD');
     expect(references).toMatchObject([{ amountMinor, usage: 'duplicates' }]);
     expect(references[0]?.manualExpense).toBeUndefined();
+  });
+
+  it.each(['EXPENSE', 'INCOME', 'TRANSFER'] as const)('保留本人帳戶上由他人建立的 %s', (type) => {
+    const row = candidate('recorded-for-me', type, 40000, {
+      creatorId: 'another-member',
+      title: '虛構餐館',
+      toAccountId: type === 'TRANSFER' ? 'savings' : null,
+    });
+    const [reference] = postingDuplicateReferences([row], scope, 'TWD');
+    expect(reference).toMatchObject({ id: row.id, accountId: 'cash', transactionType: type });
+    expect(reference?.usage).toBeUndefined();
+    expect(reference?.manualExpense).toBe(type === 'EXPENSE' ? true : undefined);
   });
 
   it('只把手動的一般支出納入同店不同金額比對', () => {

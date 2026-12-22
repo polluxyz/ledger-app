@@ -4,7 +4,7 @@ import { currencyDigits } from './import-reconciliation-amounts';
 import type { ReconciliationReference } from './import-reconciliation.types';
 import type { BatchScope } from './import-staging.types';
 
-export function postingCandidateFields({ ledgerId, uploaderId }: BatchScope) {
+export function postingCandidateFields({ ledgerId }: BatchScope) {
   return {
     id: true,
     creatorId: true,
@@ -48,8 +48,8 @@ export function postingCandidateFields({ ledgerId, uploaderId }: BatchScope) {
     _count: {
       select: {
         importGroupLinks: {
-          // 交易移到別本帳時，匯入關聯仍留在原帳本。
-          where: { disposition: 'CREATED', group: { confirmation: { batch: { uploaderId } } } },
+          // 改付款人或搬帳本不會把匯入交易變成手動支出。
+          where: { disposition: 'CREATED' },
         },
       },
     },
@@ -152,6 +152,17 @@ function restoredPayments(rows: readonly CandidateRow[], scope: BatchScope): Res
   }
 
   for (const group of merges.values()) {
+    if (group.length === 1) {
+      const [only] = group;
+      // 合併收款來自結清全額。再次退出共用帳本可能只帶走借出或借入的代墊列。
+      if (
+        only?.type === 'COLLECT' &&
+        only.merge?.userId === scope.uploaderId &&
+        samePayment(group, only, scope.uploaderId)
+      )
+        payments.push({ anchor: only, rows: group, amount: signed(only) });
+      continue;
+    }
     // 退出共用帳本時，一筆原交易最多產生 1 筆收支與 1 筆代墊。
     if (group.length !== 2) continue;
     const share = group.find(({ type }) => isOrdinary(type));
@@ -203,8 +214,8 @@ export function postingDuplicateReferences(
     const candidate = reference(row, signed(row));
     if (!candidate) continue;
     if (isOrdinary(row.type) || row.type === 'TRANSFER') {
-      if (restoredIds.has(row.id) || row.creatorId !== scope.uploaderId)
-        candidate.usage = 'refunds';
+      // 一般收支可由別人代記。查詢已限定付款帳戶屬於本人。
+      if (restoredIds.has(row.id)) candidate.usage = 'refunds';
       else if (
         row.type === 'EXPENSE' &&
         row._count.importGroupLinks === 0 &&
