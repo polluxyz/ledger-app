@@ -134,9 +134,10 @@ export function findCandidates(drafts: CheckedDraft[], history: ReconciliationRe
   }
 
   for (const draft of drafts) {
-    const { data, documentId, amount, sources } = draft;
+    const { data, documentId, amount, sources, merchant } = draft;
     const candidate: Candidate = {
       ...data,
+      merchant,
       documentId,
       origin: 'DRAFT',
       amount,
@@ -196,7 +197,7 @@ export function findCandidates(drafts: CheckedDraft[], history: ReconciliationRe
             other.usage !== undefined ||
             date !== candidate.date ||
             date !== other.date ||
-            !(sameMerchant || (other.pastImport && !normalize(other.merchant)))
+            !(sameMerchant || other.pastImport)
           )
             continue;
         } else if (other.usage === 'refunds' || (other.documentId === documentId && !sameMerchant))

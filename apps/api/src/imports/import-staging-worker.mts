@@ -632,9 +632,10 @@ function collection(request: Extract<WorkerRequest, { operation: 'collection' }>
     if (table === 'documents') return documentSummary(record as Document);
     const payload = JSON.parse(record.payload as string) as object;
     if (table === 'source_rows') {
-      const { callEndPage: _callEndPage, ...source } = payload as StoredSource;
+      const { callEndPage: _callEndPage, description, ...source } = payload as StoredSource;
       return {
         ...source,
+        ...(includeReviewExpiry && description !== undefined ? { description } : {}),
         documentId: record.documentId,
         ordinal: record.ordinal,
         disposition: record.disposition,
@@ -1646,6 +1647,7 @@ function putPageRows(
   const rowFields = new Set([
     'ordinal',
     'reference',
+    'description',
     'positions',
     'disposition',
     'currency',
@@ -1659,6 +1661,8 @@ function putPageRows(
       Object.keys(row).some((field) => !rowFields.has(field)) ||
       row.ordinal !== next++ ||
       typeof row.reference !== 'string' ||
+      (row.description !== undefined &&
+        (typeof row.description !== 'string' || row.description.length > 300)) ||
       typeof row.disposition !== 'string' ||
       !Array.isArray(row.positions) ||
       row.positions.length === 0 ||
@@ -1666,13 +1670,13 @@ function putPageRows(
       !validMoneyFields(row)
     )
       throw invalidPage();
-    const { ordinal, positions, disposition, ...payload } = row;
+    const { ordinal, positions, disposition, description, ...payload } = row;
     run(
       'INSERT INTO source_rows VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       ...document(job),
       ordinal,
       disposition,
-      JSON.stringify({ ...payload, callEndPage }),
+      JSON.stringify({ ...payload, description: description?.trim() || undefined, callEndPage }),
       expiresAt,
     );
     for (const [index, position] of positions.entries()) {

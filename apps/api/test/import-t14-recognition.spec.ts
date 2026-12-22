@@ -16,6 +16,7 @@ import {
   runRecognitionCli,
   runRecognitionTrial,
   serializeRecognitionRequest,
+  stagingPages,
   type RecognitionLaunch,
   type RecognitionTransport,
   type TrialOptions,
@@ -131,6 +132,28 @@ describe('T14j 既有格式', () => {
 
 // 走暫存與核可流程，核對補頁、交付頁碼、計分和整輪停止。
 describe('T14k 離線準備', () => {
+  it('把辨識說明帶入暫存，截斷長文字並省略空白', () => {
+    const head = { page: 1, row: 2, continuation: 'HEAD' as const };
+    const tail = { page: 2, row: 2, continuation: 'TAIL' as const };
+    const blank = { page: 2, row: 3 };
+    const pages = stagingPages([
+      {
+        page: 1,
+        rows: [{ ...head, positions: [head], rawDescription: `  ${'店'.repeat(305)}  ` }],
+      },
+      {
+        page: 2,
+        rows: [
+          { ...tail, positions: [tail], rawDescription: '  虛構續行  ' },
+          { ...blank, positions: [blank], rawDescription: '  ' },
+        ],
+      },
+    ]);
+    expect(pages[0]?.rows[0]).toMatchObject({ reference: '1', description: '店'.repeat(300) });
+    expect(pages[1]?.rows[0]).toMatchObject({ reference: '2', description: '虛構續行' });
+    expect(pages[1]?.rows[1]).not.toHaveProperty('description');
+    expect(pages[1]?.drafts?.[0]?.rowOrdinals).toEqual([1, 2]);
+  });
   it('保留快取用量，缺少及 null 都可通過', () => {
     const reply = (usage: object | null | undefined) =>
       parseRecognitionReply(stream(init, { ...success, usage }), true, 1).telemetry.usage;

@@ -236,7 +236,7 @@ function DraftList({ view, busy, inspected, onScope, onAction, onInspect }: Work
               <td>
                 <input
                   type="checkbox"
-                  aria-label={`選取 ${row.title}`}
+                  aria-label={`選取 ${row.title || row.positions[0]}`}
                   checked={row.selected}
                   disabled={busy || row.selection === 'none'}
                   onChange={(event) =>
@@ -248,17 +248,19 @@ function DraftList({ view, busy, inspected, onScope, onAction, onInspect }: Work
                 <button
                   type="button"
                   className={styles.rowTitle}
-                  aria-label={`核對 ${row.title}`}
+                  aria-label={`核對 ${row.title || row.positions[0]}`}
                   aria-pressed={inspected?.id === row.id}
                   onClick={() => onInspect(row.id)}
                 >
-                  {row.title}
+                  {row.title || <span className={styles.muted}>{row.positions[0]}</span>}
                 </button>
                 <small>
                   {row.date || '日期待補'} ·{' '}
                   {documents.find((doc) => doc.id === row.documentId)?.name}
                 </small>
-                <small>{row.positions.join('、')}</small>
+                {(row.title || row.positions.length > 1) && (
+                  <small>{row.positions.slice(row.title ? 0 : 1).join('、')}</small>
+                )}
               </td>
               <td className={styles.number} data-direction={row.direction}>
                 {showAmount(row.money)}
@@ -426,7 +428,7 @@ function DraftInspection({
         <span className={styles.status} data-status={row.status}>
           {REVIEW_FILTERS[row.status]}
         </span>
-        <h3>{row.title}</h3>
+        <h3>{row.title || <span className={styles.muted}>{row.positions[0]}</span>}</h3>
         <dl className={styles.details}>
           <dt>來源位置</dt>
           <dd>

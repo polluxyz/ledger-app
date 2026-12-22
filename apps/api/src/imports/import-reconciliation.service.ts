@@ -1,6 +1,7 @@
 /** 直接核對 S3 草稿或 S2 快照。只回傳預覽與來源關聯。 */
 import { HttpStatus } from '@nestjs/common';
 import { AppException } from '../common/exceptions/app.exception';
+import { trimImportDescription } from './import-description';
 import { requiresIndividualReview } from './import-individual-review';
 import {
   matchingPage,
@@ -19,6 +20,7 @@ import {
 import { canPair, findCandidates, visibleReferences } from './import-reconciliation-candidates';
 import { checkDraft, checkFeeLink, posted } from './import-reconciliation-drafts';
 import { checkSingleTransfers } from './import-reconciliation-transfers';
+import { hasReceiptComponents } from './import-review-receipt';
 import type { ImportStagingService } from './import-staging.service';
 import type { BatchScope, Collection, ImportPage, SourceRow } from './import-staging.types';
 import type {
@@ -259,6 +261,12 @@ export function reconciliationTotals(
   }));
 }
 
+function entryTitle(draft?: CheckedDraft, fallback?: CheckedDraft): string {
+  // 人工值優先，空字串也代表使用者已清空名稱。
+  const merchant = draft?.data.merchant ?? fallback?.data.merchant;
+  return trimImportDescription(merchant ?? draft?.merchant ?? fallback?.merchant, 100);
+}
+
 function normalEntry(
   draft: CheckedDraft,
   sources = draftPointers(draft),
@@ -272,6 +280,7 @@ function normalEntry(
   return {
     kind: amount < 0n ? 'EXPENSE' : 'INCOME',
     date: date!,
+    title: entryTitle(draft) || undefined,
     dateBasis,
     currency: currency!,
     minorUnitDigits,
@@ -303,6 +312,7 @@ function transferEntry(from: CheckedDraft, destination: string, to?: CheckedDraf
   return {
     ...entry,
     kind: 'TRANSFER',
+    title: entryTitle(from, to) || undefined,
     categoryId: undefined,
     draftIds: to ? [...entry.draftIds, to.data.id] : entry.draftIds,
     sources: to ? [...entry.sources, ...draftPointers(to)] : entry.sources,
@@ -363,6 +373,7 @@ function reconcile(
   const prepared = snapshot.documents.map((doc) => {
     if (documentIds.has(doc.documentId)) throw reviewSnapshotConflict();
     documentIds.add(doc.documentId);
+    const isReceipt = Boolean(options.receipts?.[doc.documentId]) || hasReceiptComponents(doc);
     const sourceRows = new Map<number, SourceRow>();
     const byOrdinal = new Map<number, CheckedDraft[]>();
     for (const row of doc.rows) {
@@ -374,7 +385,7 @@ function reconcile(
     }
     const drafts = doc.drafts.map((draft) => {
       if (byId.has(draft.id)) throw reviewSnapshotConflict();
-      const checked = checkDraft(doc, draft, sourceRows, access, options);
+      const checked = checkDraft(doc, draft, sourceRows, access, options, isReceipt);
       byId.set(draft.id, checked);
       for (const ordinal of draft.sourceOrdinals) {
         const related = byOrdinal.get(ordinal) ?? [];
@@ -383,18 +394,17 @@ function reconcile(
       }
       return checked;
     });
-    return { doc, drafts, byOrdinal, sourceRows };
+    return { doc, drafts, byOrdinal, sourceRows, isReceipt };
   });
   const allDrafts = [...byId.values()];
   // 費用可以跨文件配對。核算各份帳單前要先看到兩端草稿。
   for (const draft of allDrafts) checkFeeLink(draft, byId);
 
-  const documents = prepared.map(({ doc, drafts, byOrdinal, sourceRows }) => {
+  const documents = prepared.map(({ doc, drafts, byOrdinal, sourceRows, isReceipt }) => {
     const receiptSpec = options.receipts?.[doc.documentId];
     const receiptDraft = receiptSpec && drafts.find(({ data }) => data.id === receiptSpec.draftId);
     const receipt = receiptSpec && checkReceipt(doc, receiptSpec, sourceRows, receiptDraft);
-    const unknownReceipt =
-      !receipt && doc.rows.some(({ disposition }) => disposition === 'receipt-component');
+    const unknownReceipt = !receipt && isReceipt;
     const unrepresented = [...sourceRows.values()].filter(
       (row) =>
         !byOrdinal.has(row.ordinal) &&
@@ -508,6 +518,8 @@ function reconcile(
     doc.rows.map((source): ReviewRow => {
       const pointer = { documentId: doc.documentId, ordinal: source.ordinal };
       const drafts = byOrdinal.get(source.ordinal) ?? [];
+      const draft = drafts[0];
+      const pair = draft && pairs.get(draft.data.id);
       const issues = new Map(drafts.flatMap((draft) => [...draft.issues]));
       const exclusion =
         source.disposition === 'keep' || (source.disposition === 'continuation' && drafts.length)
@@ -539,6 +551,7 @@ function reconcile(
       return {
         ...pointer,
         source,
+        title: entryTitle(pair?.from ?? draft, pair?.to),
         draftIds: drafts.map(({ data }) => data.id),
         drafts: drafts.map(({ data }) => data),
         exclusion,

@@ -195,7 +195,7 @@ export function reviewRowView(review: DesktopReview, row: SessionReviewRow) {
   return {
     id: rowId(row),
     documentId: row.documentId,
-    title: draft?.merchant ?? sourceTitle(row.source),
+    title: row.title,
     status,
     date: draft?.date ?? '',
     amount: decimalText(money),

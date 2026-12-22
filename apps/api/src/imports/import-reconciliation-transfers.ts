@@ -92,7 +92,7 @@ function addDuplicate(
       documentId: other.documentId,
       origin: draft.documentId === other.documentId ? 'SAME_DOCUMENT' : 'SAME_BATCH',
       reasons,
-      details: duplicateDetails(other.data),
+      details: duplicateDetails({ ...other.data, merchant: other.merchant }),
     });
   }
   draft.issues.set('POSSIBLE_DUPLICATE', 'DUPLICATE');

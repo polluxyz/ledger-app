@@ -125,14 +125,19 @@ export function checkDraft(
   rows: ReadonlyMap<number, SourceRow>,
   access: ReconciliationAccess,
   options: ReconciliationOptions,
+  isReceipt: boolean,
 ): CheckedDraft {
   const data = reviewDraftValues(draft, options);
   const sources = draft.sourceOrdinals.flatMap((ordinal) => rows.get(ordinal) ?? []);
+  const receipt = options.receipts?.[doc.documentId];
+  // 收據的來源文字是品項或金額標籤。店名只取人工值。
+  const description = isReceipt ? undefined : sources[0]?.description;
   const amount = money(data);
   const result: CheckedDraft = {
     documentId: doc.documentId,
     data,
     sources,
+    merchant: (data.merchant ?? description)?.trim() || undefined,
     amount,
     issues: new Map(),
     duplicates: [],
@@ -142,7 +147,6 @@ export function checkDraft(
     decision: options.decisions?.[draft.id],
   };
   const issues = result.issues;
-  const receipt = options.receipts?.[doc.documentId];
   const needsCategory =
     data.kind !== 'TRANSFER' && (!receipt || !receipt.mode || receipt.mode === 'TOTAL');
   const accountProposalId = selectedMatchId(draft, 'ACCOUNT', 'PROPOSAL');

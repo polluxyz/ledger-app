@@ -380,10 +380,17 @@ test('混合文件、表格建議、失效同意與隔離邊界', async ({ page,
     );
     await expect(reopened.getByRole('button', { name: '核對 虛構圖片收據' })).toHaveCount(0);
     await sources.selectOption('');
-    const panel = await inspect(reopened, '虛構圖片收據');
+    // 同一筆草稿的 2 列共用店名。點第 1 列就能看到整組。
+    await filter(reopened, '全部');
+    const grouped = reopened.getByRole('button', { name: '核對 虛構圖片收據', exact: true });
+    await expect(grouped).toHaveCount(2);
+    await grouped.first().click();
+    const panel = reopened.getByRole('region', { name: '逐列核對' });
     await expect(panel).toContainText('整組 2 列');
     await panel.getByRole('button', { name: '逐筆複核' }).click();
-    const rowSelection = reopened.getByLabel('選取 虛構圖片收據', { exact: true });
+    const groupSelection = reopened.getByLabel('選取 虛構圖片收據', { exact: true });
+    await expect(groupSelection).toHaveCount(2);
+    const rowSelection = groupSelection.first();
     await expect(rowSelection).toBeEnabled();
     await rowSelection.click();
     await expect(reopened.getByRole('alert')).toContainText('請在可見範圍內核對並明選整組');
@@ -434,13 +441,28 @@ test('供應商錯誤保留原文且只呼叫一次', async ({ page, context }) 
   expect(harness.reports[0]).toEqual({ recognized: 1, suggested: 0, writes: 0, outgoing: 0 });
 });
 
-const sourceCases = [
+// title 是清單顯示的名稱，省略時與 reference 相同。沒有店名的列改顯示來源位置。
+const sourceCases: {
+  name: string;
+  file: string;
+  pages?: number;
+  drafts: number;
+  reference: string;
+  title?: string;
+  /** 有多列同名時，列出總列數與要點開的列（從 0 起算）。 */
+  rows?: { count: number; index: number };
+  positions: object[];
+  labels: string[];
+}[] = [
   {
     name: '銀行對帳單',
     file: 'historical-bank.pdf',
     pages: 2,
     drafts: 11,
     reference: 'B06+',
+    // 跨頁的同一筆交易用第一段的文字，因此 2 段同名。
+    title: 'B06',
+    rows: { count: 2, index: 1 },
     positions: [
       { page: 1, row: 8 },
       { page: 2, row: 2 },
@@ -470,6 +492,7 @@ const sourceCases = [
     file: 'bank-export.csv',
     drafts: 3,
     reference: 'E01',
+    title: 'Transfer, incoming',
     positions: [{ sheet: '1', row: 2 }],
     labels: ['1・第 2 列'],
   },
@@ -478,6 +501,7 @@ const sourceCases = [
     file: 'app-export.json',
     drafts: 3,
     reference: 'A02',
+    title: '1・第 3 列',
     positions: [{ sheet: '1', row: 3 }],
     labels: ['1・第 3 列'],
   },
@@ -496,6 +520,8 @@ const sourceCases = [
     pages: 1,
     drafts: 1,
     reference: 'Milk',
+    title: '第 1 頁・影像標記區',
+    rows: { count: 8, index: 1 },
     positions: [{ page: 1, region: { x: 24, y: 120, width: 200, height: 24 } }],
     labels: ['第 1 頁・影像標記區'],
   },
@@ -504,12 +530,15 @@ const sourceCases = [
     file: 'app-export.xlsx',
     drafts: 3,
     reference: '000001',
+    title: '匯出・第 4 列',
     positions: [{ sheet: '匯出', row: 4 }],
     labels: ['匯出・第 4 列'],
   },
 ];
 
-for (const { name, file, pages, drafts, reference, positions, labels } of sourceCases) {
+for (const source of sourceCases) {
+  const { name, file, pages, drafts, reference, title = reference } = source;
+  const { positions, labels, rows = { count: 1, index: 0 } } = source;
   test(`共用入口處理${name} ${file}`, async ({ page, context, request }) => {
     const harness = await startImportReviewHarness();
     const blocked = await restrictNetwork(context, harness);
@@ -562,7 +591,9 @@ for (const { name, file, pages, drafts, reference, positions, labels } of source
         'aria-busy',
         'false',
       );
-      await page.getByRole('button', { name: `核對 ${reference}`, exact: true }).click();
+      const buttons = page.getByRole('button', { name: `核對 ${title}`, exact: true });
+      await expect(buttons).toHaveCount(rows.count);
+      await buttons.nth(rows.index).click();
       const panel = page.getByRole('region', { name: '逐列核對' });
       for (const label of labels) await expect(panel).toContainText(label);
       expect(await batch.documents()).toEqual([

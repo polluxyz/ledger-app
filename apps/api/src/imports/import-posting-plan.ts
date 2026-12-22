@@ -19,6 +19,7 @@ type Target = { id: string; proposal: false } | { id: string; proposal: true };
 export interface PostingEntry {
   type: EntryPreview['kind'];
   date: string;
+  title?: string;
   amount: number;
   account: Target;
   toAccount?: Target;
@@ -124,6 +125,7 @@ function postingEntry(entry: EntryPreview, currency: string): PostingEntry {
   return {
     type: entry.kind,
     date: entry.date,
+    ...(entry.title ? { title: entry.title } : {}),
     amount,
     account: movementTarget(from),
     toAccount: to && movementTarget(to),

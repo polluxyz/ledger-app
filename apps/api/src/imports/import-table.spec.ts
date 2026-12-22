@@ -74,6 +74,7 @@ describe('本機匯入的實檔與欄位對應', () => {
         if (currency === undefined || amount === undefined) throw new Error('S1 答案缺少金額');
         expect(page.rows[index]).toEqual({
           reference,
+          ...(format === 'CSV' ? { description: data[index]?.[2] } : {}),
           currency,
           amountMinor: String(amount),
           minorUnitDigits: 2,
@@ -94,6 +95,17 @@ describe('本機匯入的實檔與欄位對應', () => {
       expect(totals).toEqual(expectedTotals);
     },
   );
+
+  it('銀行說明有公式時標記待核對，保留其他欄位的轉換', () => {
+    const table = read(`${bankHeader}\nE01,2026-01-01,假店名,TWD,75,\n`);
+    const page = mapped({
+      ...table,
+      rows: [{ ...table.rows[0]!, formulaColumns: [3] }],
+    });
+    expect(page.rows[0]).toMatchObject({ reference: 'E01', amountMinor: '-7500' });
+    expect(page.rows[0]).not.toHaveProperty('description');
+    expect(page.drafts?.[0]?.issueCodes).toContain('TABLE_FORMULA_REVIEW_REQUIRED');
+  });
 
   it('保留 CSV 引號、逗號、換行與前置零，公式只當文字', () => {
     const table = read(

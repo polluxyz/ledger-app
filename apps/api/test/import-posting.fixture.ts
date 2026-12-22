@@ -353,15 +353,15 @@ export class ImportPostingFixture {
     return this.pick(this.selectedRows.slice(0, options.selected ?? count));
   }
 
-  async prepareReceipt(mode: ReceiptControl['mode']) {
+  async prepareReceipt(mode: ReceiptControl['mode'], merchant?: string) {
     const account = await this.createAccount('虛構收據帳戶');
     const food = await this.createCategory('虛構食品');
     const supplies = await this.createCategory('虛構日用品');
     const documentId = await this.publish({
       page: 1,
       rows: [
-        postingSource(1, 50_000, 'subtotal'),
-        postingSource(2, 10_000, 'receipt-component'),
+        { ...postingSource(1, 50_000, 'subtotal'), reference: 'Paid', description: '實付' },
+        { ...postingSource(2, 10_000, 'receipt-component'), description: '虛構品項' },
         postingSource(3, 8_000, 'receipt-component'),
         postingSource(4, 12_000, 'receipt-component'),
         postingSource(5, 21_000, 'receipt-component'),
@@ -380,8 +380,10 @@ export class ImportPostingFixture {
         },
       ],
     });
-    const { rows } = await this.posting.reviewSession().preview(this.scope, all);
-    const draftId = rows[0]!.draftIds[0]!;
+    const beforeReceipt = await this.posting.reviewSession().preview(this.scope, all);
+    const draftId = beforeReceipt.rows[0]!.draftIds[0]!;
+    if (merchant !== undefined)
+      await this.decide({ documentId, draftId, kind: 'DETAIL', detail: { merchant } });
     const receipt = {
       draftId,
       paidOrdinal: 1,
@@ -396,10 +398,13 @@ export class ImportPostingFixture {
     };
     await this.decide({ documentId, kind: 'RECEIPT', receipt });
     const sources = Array.from({ length: 6 }, (_, index) => ({ documentId, ordinal: index + 1 }));
-    return { documentId, receipt, sources, preview: await this.pick(sources) };
+    return { documentId, receipt, sources, beforeReceipt, preview: await this.pick(sources) };
   }
 
-  async prepareTransfer(existing: boolean) {
+  async prepareTransfer(
+    existing: boolean,
+    titles?: { debit?: string; credit?: string; editedDebit?: string; editedCredit?: string },
+  ) {
     const from = await this.createAccount('虛構銀行');
     const to = await this.createAccount('虛構信用卡', true);
     const prior = existing
@@ -418,8 +423,8 @@ export class ImportPostingFixture {
     const documentId = await this.publish({
       page: 1,
       rows: [
-        postingSource(1, -1_500_000),
-        postingSource(2, 1_500_000),
+        { ...postingSource(1, -1_500_000), description: titles?.debit },
+        { ...postingSource(2, 1_500_000), description: titles?.credit },
         postingSource(3, 0, 'subtotal'),
       ],
       drafts: [
@@ -443,12 +448,22 @@ export class ImportPostingFixture {
       toDraftId: rows[1]!.draftIds[0]!,
       existingId: prior?.id,
     });
+    for (const [index, merchant] of [titles?.editedDebit, titles?.editedCredit].entries()) {
+      if (merchant !== undefined)
+        await this.decide({
+          documentId,
+          draftId: rows[index]!.draftIds[0]!,
+          kind: 'DETAIL',
+          detail: { merchant },
+        });
+    }
     return {
       preview: await this.pick([
         { documentId, ordinal: 1 },
         { documentId, ordinal: 2 },
       ]),
       prior,
+      documentId,
     };
   }
 

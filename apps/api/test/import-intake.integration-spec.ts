@@ -997,6 +997,7 @@ describe('正式匯入暫存及審核', () => {
       client.get(`${base}/${batch.id}/reviews`).set(auth).expect(200),
     );
     expect(view.rows.map((row) => row.money?.minor)).toEqual(['-200', '-300']);
+    expect(view.rows.map(({ title }) => title)).toEqual(['private-sample', 'secret-other-row']);
   });
 
   test('欄位建議只送出核可副本，套用前不發布草稿', async () => {

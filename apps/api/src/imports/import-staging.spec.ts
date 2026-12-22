@@ -35,6 +35,7 @@ import {
   type ImportJob,
   type Operation,
   type SourcePosition,
+  type SourceRow,
   type SourceType,
   type StagingCapacity,
 } from './import-staging.types';
@@ -1827,10 +1828,21 @@ describe('離線匯入批次', () => {
       batchId: id,
       documentId: payload(added).documentId,
     });
-    const row = { ordinal: 1, reference: 'T1', disposition: 'keep', positions: [position] };
+    const row = {
+      ordinal: 1,
+      reference: 'T1',
+      description: '  虛構摘要  ',
+      disposition: 'keep',
+      positions: [position],
+    };
     await expect(
       service.publishPage(job, { page: 1, rows: [{ ...row, positions: [{ page: 1, row: 0 }] }] }),
     ).rejects.toMatchObject({ errorCode: 'VALIDATION_FAILED' });
+    for (const description of [42 as unknown as string, '長'.repeat(301)]) {
+      await expect(
+        service.publishPage(job, { page: 1, rows: [{ ...row, description }] }),
+      ).rejects.toMatchObject({ errorCode: 'VALIDATION_FAILED' });
+    }
     if (type === 'XLSX') {
       await expect(
         service.publishPage(job, {
@@ -1839,12 +1851,21 @@ describe('離線匯入批次', () => {
         }),
       ).rejects.toMatchObject({ errorCode: 'VALIDATION_FAILED' });
     }
-    await service.publishPage(job, { page: 1, rows: [row] });
+    await service.publishPage(job, {
+      page: 1,
+      rows: [row, { ...row, ordinal: 2, description: '  ' }],
+    });
+    const review = (await service.reviewCollection(job, 'source-rows', { page: 1, limit: 2 })) as {
+      items: SourceRow[];
+    };
+    expect(review.items[0]).toHaveProperty('description', '虛構摘要');
+    expect(review.items[1]).not.toHaveProperty('description');
     const list = await http()
       .get(base + '/' + id + '/source-rows')
       .set(authorization())
       .expect(200);
     expect(payload(list).items[0]).toMatchObject({ positions: [position] });
+    expect(payload(list).items[0]).not.toHaveProperty('description');
   });
 
   it('有效來源與欠缺、精度衝突、金額超界的草稿一併保存', async () => {

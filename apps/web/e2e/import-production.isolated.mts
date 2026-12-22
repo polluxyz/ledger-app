@@ -276,6 +276,7 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
     const record = page.getByRole('region', { name: '匯入紀錄' });
     await record.getByRole('link', { name: /^查看交易/ }).click();
     await expect(page.getByRole('region', { name: '交易內容' })).toContainText('TWD $12');
+    await expect(page.getByRole('region', { name: '交易內容' })).toContainText('虛構餐費');
     await page.getByText('匯入來源', { exact: true }).click();
     const backlink = page.getByRole('link', { name: '回查匯入紀錄' });
     await expect(backlink).toHaveAttribute(
@@ -447,7 +448,8 @@ for (const protect of [false, true]) {
       await dialog.getByRole('button', { name: '套用至 1 筆' }).click();
       await expect(dialog).toBeHidden();
 
-      const openReceipt = page.getByRole('button', { name: '核對 Paid', exact: true });
+      // 收據沒有店名，清單改以來源位置標示。Paid 是收據的付款列，草稿掛在這一列。
+      const openReceipt = page.getByRole('button', { name: /^核對 第 1 頁/ }).last();
       await openReceipt.click();
       const receipt = page.getByRole('region', { name: '收據核對' });
       await expect(receipt).toContainText('TWD 500.00');

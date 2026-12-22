@@ -11,7 +11,9 @@ import {
 } from '../src/imports/import-posting-duplicates';
 import { createStagedReviewSession } from '../src/imports/import-review-staging';
 import { reviewRowView } from '../src/imports/import-review-view';
-import { convertImportTable } from '../src/imports/import-table';
+import { ImportReviewViewService } from '../src/imports/import-review-view.service';
+import { convertImportTable, readLocalImportTable } from '../src/imports/import-table';
+import { applyImportTableAssistMapping } from '../src/imports/import-table-assist-mapping';
 import { readImportXlsx } from '../src/imports/import-xlsx';
 import { xlsxAppRows, xlsxFixtureParts, zipFixture } from '../src/imports/import-xlsx.fixture-spec';
 import { makePdf } from '../src/imports/import-test-pdf.fixture-spec';
@@ -30,6 +32,207 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
 
   afterEach(async () => {
     await fixture?.close();
+  });
+
+  it('銀行說明、手選摘要及 app JSON 的核對名稱與實際入帳一致', async () => {
+    const bank = await readLocalImportTable(
+      Buffer.from('Ref,Date,Details,CCY,Debit,Credit\nE01,2026-01-01,  虛構書店  ,TWD,10,\n'),
+      'CSV',
+    );
+    const manual = await readLocalImportTable(
+      Buffer.from('Recorded,Amount,Memo\n2026-01-02,-20,自選摘要\n'),
+      'CSV',
+    );
+    const app = await readLocalImportTable(
+      Buffer.from(
+        JSON.stringify([
+          {
+            id: 'A01',
+            date: '2026-01-03',
+            category: '虛構分類',
+            currency: 'TWD',
+            signedAmount: '-30',
+            account: '虛構帳戶',
+            toAccount: '',
+          },
+        ]),
+      ),
+      'JSON',
+    );
+    const bankConversion = convertImportTable(bank.table);
+    const appConversion = convertImportTable(app.table);
+    if (bankConversion.status !== 'MAPPED' || appConversion.status !== 'MAPPED')
+      throw new Error('虛構樣本應可自動轉換');
+    const { page: manualPage } = applyImportTableAssistMapping(manual.table, [], {
+      dates: { column: 1, format: 'ISO' },
+      currency: { fixed: 'TWD' },
+      amount: { signed: 2, positive: 'CREDIT' },
+      description: 3,
+      numberFormat: { decimal: 'DOT', grouping: false },
+    });
+    const account = await fixture.createAccount('虛構帳戶');
+    const category = await fixture.createCategory('虛構分類');
+    const matches = [fixture.match(account.id), fixture.categoryMatch(category.id)];
+    const view = new ImportReviewViewService(
+      fixture.stage(),
+      fixture.posting.reviewSession(),
+      () => false,
+    );
+    for (const { page, expected } of [
+      { page: bankConversion.page, expected: '虛構書店' },
+      { page: manualPage, expected: '自選摘要' },
+      { page: appConversion.page, expected: '' },
+    ]) {
+      const documentId = await fixture.publish({
+        ...page,
+        proposals: [],
+        rows: [...page.rows, postingSource(2, Number(page.rows[0]!.amountMinor), 'subtotal')],
+        drafts: page.drafts!.map((draft) => ({
+          ...draft,
+          candidateGroups: matches,
+          issueCodes: [],
+        })),
+      });
+      await fixture.control(documentId, 2);
+      const review = await view.view(fixture.scope, { filter: 'all', documentId, page: 1 });
+      expect(review.rows[0]?.title).toBe(expected);
+      const preview = await fixture.pick([{ documentId, ordinal: 1 }]);
+      expect(preview.summary.entries[0]).not.toHaveProperty('title');
+      await fixture.confirm(preview);
+      expect(await fixture.transactions()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            date: new Date(page.drafts![0]!.date!),
+            title: expected || null,
+          }),
+        ]),
+      );
+    }
+  });
+
+  it('只補結算額不存商家，手改後用修改值，清空或舊來源留白', async () => {
+    const account = await fixture.createAccount('虛構外幣帳戶');
+    const category = await fixture.createCategory('虛構分類');
+    const rows = [
+      { ...postingSource(1, -500), reference: 'E01', currency: 'USD' },
+      { ...postingSource(2, -600), description: '原始店名', currency: 'USD' },
+      { ...postingSource(3, -700), description: '要清空的店名', currency: 'USD' },
+    ];
+    const documentId = await fixture.publish({
+      page: 1,
+      rows,
+      drafts: rows.map(({ ordinal, amountMinor }) => ({
+        date: `2026-01-0${ordinal}`,
+        currency: 'USD',
+        amountMinor,
+        rowOrdinals: [ordinal],
+        issueCodes: [],
+        candidateGroups: [fixture.match(account.id), fixture.categoryMatch(category.id)],
+      })),
+    });
+    await fixture.decide({
+      kind: 'CONTROL',
+      documentId,
+      origin: 'MANUAL',
+      reason: '虛構帳單核對',
+      control: { kind: 'NET', currency: 'USD', expectedMinor: '-1800' },
+    });
+    const session = fixture.posting.reviewSession();
+    const view = new ImportReviewViewService(fixture.stage(), session, () => false);
+    const query = { filter: 'all', documentId, page: 1 } as const;
+    for (const [index, title, expected] of [
+      [0, '', ''],
+      [1, '  人工店名  ', '人工店名'],
+      [2, '', ''],
+    ] as const) {
+      const current = await view.view(fixture.scope, query);
+      const { id, amount, date, account, category } = current.rows[index]!;
+      const saved = await view.apply(fixture.scope, query, current.version, {
+        kind: 'edit',
+        id,
+        fields: {
+          title,
+          amount,
+          date,
+          account,
+          category,
+          direction: '支出',
+          keepDuplicate: false,
+          settlement: String(150 + index),
+        },
+      });
+      expect(saved.rows[index]?.title).toBe(expected);
+    }
+    const checked = await session.preview(fixture.scope, { filter: 'ALL' });
+    expect(checked.rows.map(({ drafts }) => drafts[0]?.merchant)).toEqual([
+      undefined,
+      '人工店名',
+      '',
+    ]);
+    await fixture.confirm(await fixture.pick(rows.map(({ ordinal }) => ({ documentId, ordinal }))));
+    const transactions = await fixture.transactions();
+    expect(transactions.sort((a, b) => a.amount - b.amount).map(({ title }) => title)).toEqual([
+      null,
+      '人工店名',
+      null,
+    ]);
+  });
+
+  it.each([
+    ['兩端都有來源文字', { debit: '虛構轉出', credit: '虛構轉入' }, '虛構轉出'],
+    ['僅轉入有來源文字', { credit: '虛構轉入' }, '虛構轉入'],
+    ['已清空轉出', { debit: '虛構轉出', credit: '虛構轉入', editedDebit: '' }, null],
+    ['已修改轉入', { debit: '虛構轉出', credit: '虛構轉入', editedCredit: '人工轉入' }, '人工轉入'],
+    ['已清空轉入', { debit: '虛構轉出', credit: '虛構轉入', editedCredit: '' }, null],
+    ['兩端都已修改', { editedDebit: '人工轉出', editedCredit: '人工轉入' }, '人工轉出'],
+    ['皆空白', {}, null],
+    ['超過 100 字', { debit: '字'.repeat(101) }, '字'.repeat(100)],
+    ['截斷處是表情符號', { debit: `${'字'.repeat(99)}😀尾` }, '字'.repeat(99)],
+  ] as const)('配對轉帳名稱採用對應文字（%s）', async (_name, titles, title) => {
+    const { preview, documentId } = await fixture.prepareTransfer(false, titles);
+    const review = await fixture.posting
+      .reviewSession()
+      .preview(fixture.scope, { filter: 'ALL', documentId });
+    expect(review.rows.slice(0, 2).map((row) => reviewRowView(review, row).title)).toEqual([
+      title ?? '',
+      title ?? '',
+    ]);
+    await fixture.confirm(preview);
+    expect(await fixture.transactions()).toEqual([
+      expect.objectContaining({ type: 'TRANSFER', title }),
+    ]);
+  });
+
+  it.each(['虛構匯款', null])('單列轉帳入帳保留來源說明 %s', async (title) => {
+    const from = await fixture.createAccount('虛構轉出帳戶');
+    const to = await fixture.createAccount('虛構轉入帳戶');
+    const documentId = await fixture.publish({
+      page: 1,
+      rows: [
+        { ...postingSource(1, -500), description: title ?? undefined },
+        postingSource(2, -500, 'subtotal'),
+      ],
+      drafts: [
+        {
+          rowOrdinals: [1],
+          amountMinor: '-500',
+          currency: 'TWD',
+          date: '2026-01-01',
+          issueCodes: [],
+          candidateGroups: [fixture.match(from.id), fixture.match(to.id, 'TRANSFER_ACCOUNT')],
+        },
+      ],
+    });
+    await fixture.control(documentId, 2);
+    const session = fixture.posting.reviewSession();
+    const { rows } = await session.preview(fixture.scope, { filter: 'ALL' });
+    const subject = { documentId, draftId: rows[0]!.draftIds[0]! };
+    await fixture.decide({ ...subject, kind: 'SINGLE_TRANSFER' });
+    await fixture.decide({ ...subject, kind: 'REVIEWED' });
+    await fixture.confirm(await fixture.pick([{ documentId, ordinal: 1 }]));
+    expect(await fixture.transactions()).toEqual([
+      expect.objectContaining({ type: 'TRANSFER', title }),
+    ]);
   });
 
   it('IMP-04：36 選 30 留 6，正式帳戶與分類各建立 1 個', async () => {
@@ -142,13 +345,29 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
   ] as const)(
     'IMP-08：收據 %s 記 %i 筆，合計 500 元並占用同樣 6 列',
     async (mode, count, amounts) => {
-      const { documentId, receipt, sources, preview } = await fixture.prepareReceipt(mode);
+      const title = mode === 'ITEMS' ? '虛構收據店名' : null;
+      const { documentId, receipt, sources, beforeReceipt, preview } = await fixture.prepareReceipt(
+        mode,
+        title ?? undefined,
+      );
+      const [paid] = beforeReceipt.rows;
+      expect(paid?.source.description).toBe('實付');
+      expect(reviewRowView(beforeReceipt, paid!).title).toBe('');
+      const review = await fixture.posting
+        .reviewSession()
+        .preview(fixture.scope, { filter: 'ALL', documentId });
+      expect(review.rows.map((row) => reviewRowView(review, row).title)).toEqual(
+        Array(sources.length).fill(title ?? ''),
+      );
       expect(preview.summary.counts.plannedEntries).toBe(count);
       const key = randomUUID();
       const posted = await fixture.confirm(preview, key);
       expect(posted.groups).toHaveLength(1);
       expect(posted.groups[0]).toMatchObject({ status: 'POSTED' });
       const transactions = await fixture.transactions();
+      expect(transactions.map((transaction) => transaction.title)).toEqual(
+        Array(count).fill(title),
+      );
       expect(transactions.map(({ amount }) => amount).sort((a, b) => a - b)).toEqual(amounts);
       const payer = await fixture.prisma.ledgerPerson.findFirstOrThrow({
         where: { ledgerId: fixture.ledgerId, userId: fixture.uploaderId },
