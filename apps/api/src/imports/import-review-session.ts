@@ -7,9 +7,12 @@ import {
   type SavedMatchingDecision,
 } from './import-matching.service';
 import { currencyDigits } from './import-reconciliation-amounts';
-import { visibleReferences } from './import-reconciliation-candidates';
 import { postedSourceConflict, reviewSnapshotConflict } from './import-reconciliation.service';
-import type { ReviewStatus } from './import-reconciliation.types';
+import type {
+  ReconciliationReference,
+  ReviewedDraft,
+  ReviewStatus,
+} from './import-reconciliation.types';
 import { reconcileImportReview, type ReviewInputs } from './import-review-integration';
 import { hasReceiptComponents, reviewReceipts } from './import-review-receipt';
 import {
@@ -45,9 +48,14 @@ const filters: readonly ReviewStatus[] = [
   'POSTED',
 ];
 
-export interface ReviewSessionInputs extends ReviewInputs {
+export interface ReviewSessionInputs extends Omit<ReviewInputs, 'references'> {
   store: ReviewSessionStore;
   readLedgerCurrency(scope: BatchScope): string | Promise<string>;
+  references?(
+    scope: BatchScope,
+    drafts: readonly ReviewedDraft[],
+    currency: string,
+  ): readonly ReconciliationReference[] | Promise<readonly ReconciliationReference[]>;
   hasPostedReceiptSource?(scope: BatchScope, documentId: string): Promise<boolean>;
   serializeReceiptEdit?(scope: BatchScope, run: () => Promise<void>): Promise<void>;
 }
@@ -396,14 +404,12 @@ export class ImportReviewSession {
     if (documentId && !snapshot.documents.some((doc) => doc.documentId === documentId))
       throw new AppException(404, 'NOT_FOUND', '找不到匯入文件');
     const now = this.now();
-    const [rawCatalog, ledgerCurrency, rawReferences] = await Promise.all([
+    const [rawCatalog, ledgerCurrency] = await Promise.all([
       this.inputs.readCatalog(scope),
       this.inputs.readLedgerCurrency(scope),
-      this.inputs.references?.(scope) ?? [],
     ]);
     if (currencyDigits(ledgerCurrency) === undefined) throw reviewSnapshotConflict();
     const catalog = scopedCatalog(scope, rawCatalog);
-    const references = structuredClone(visibleReferences(scope, rawReferences));
     const matchingRecords = state.matching.filter(({ expiresAt }) => expiresAt > now);
     const matching = restoreMatching(snapshot, catalog, matchingRecords, now);
     const decisions = state.decisions
@@ -448,9 +454,17 @@ export class ImportReviewSession {
       ...applyReviewDecisions(records.map(({ decision }) => decision)),
       selectedDraftIds: [...matching.expiries.keys()],
     });
+    // 待重核的決定只影響保留、略過及複核，兩次核對共用相同的既有交易。
+    let references: Promise<readonly ReconciliationReference[]> | undefined;
     const reconcile = (options: ReturnType<typeof optionsFor>) =>
       reconcileImportReview(
-        { canEdit: this.inputs.canEdit.bind(this.inputs), references: () => references },
+        {
+          canEdit: this.inputs.canEdit.bind(this.inputs),
+          references: (requested, drafts) =>
+            (references ??= Promise.resolve(
+              this.inputs.references?.(requested, drafts, ledgerCurrency) ?? [],
+            ).then((rows) => structuredClone(rows))),
+        },
         snapshot,
         matching.review,
         catalog,

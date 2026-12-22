@@ -100,15 +100,12 @@ function reportedIssues(draft: CheckedDraft, corrected: DraftValues, matched: bo
   }
 }
 
-export function checkDraft(
-  doc: ReconciliationDocument,
+/** 查詢既有交易與逐列核對共用同一份套用修正後的值。 */
+export function reviewDraftValues(
   draft: ReconciliationDraft,
-  rows: ReadonlyMap<number, SourceRow>,
-  access: ReconciliationAccess,
   options: ReconciliationOptions,
-): CheckedDraft {
+): ReviewedDraft {
   const correction = options.corrections?.[draft.id];
-  const detail = options.details?.[draft.id];
   const data: ReviewedDraft = {
     ...draft,
     ...effectiveValues(draft, correction),
@@ -116,9 +113,20 @@ export function checkDraft(
     accountId: selectedMatchId(draft, 'ACCOUNT', 'ACCOUNT'),
     categoryId: selectedMatchId(draft, 'CATEGORY', 'CATEGORY'),
     transferAccountId: selectedMatchId(draft, 'TRANSFER_ACCOUNT', 'ACCOUNT'),
-    ...detail,
+    ...options.details?.[draft.id],
   };
   if (!data.kind && data.transferAccountId) data.kind = 'TRANSFER';
+  return data;
+}
+
+export function checkDraft(
+  doc: ReconciliationDocument,
+  draft: ReconciliationDraft,
+  rows: ReadonlyMap<number, SourceRow>,
+  access: ReconciliationAccess,
+  options: ReconciliationOptions,
+): CheckedDraft {
+  const data = reviewDraftValues(draft, options);
   const sources = draft.sourceOrdinals.flatMap((ordinal) => rows.get(ordinal) ?? []);
   const amount = money(data);
   const result: CheckedDraft = {
@@ -179,11 +187,7 @@ export function checkDraft(
     )
       issues.set('CATEGORY_DIRECTION_MISMATCH', 'NEEDS_MATCH');
   }
-  reportedIssues(
-    result,
-    { ...draft.correction, ...correction },
-    ![...issues.values()].includes('NEEDS_MATCH'),
-  );
+  reportedIssues(result, data.correction ?? {}, ![...issues.values()].includes('NEEDS_MATCH'));
   if (!validDate(data.date)) issues.set('DATE_REQUIRED', 'NEEDS_DATA');
   const recognizedSource = sources.filter(({ amountMinor }) => amountMinor !== undefined);
   if (!sources.length || sources.length !== draft.sourceOrdinals.length || !recognizedSource.length)

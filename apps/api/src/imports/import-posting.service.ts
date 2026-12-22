@@ -130,8 +130,8 @@ export class ImportPostingService {
     return this.createReview({
       readCatalog: (scope) => postingCatalog(this.prisma, scope),
       readLedgerCurrency: (scope) => this.ledgerCurrency(scope),
-      references: async (scope) =>
-        (await postingReferences(this.prisma, scope, await this.ledgerCurrency(scope))).references,
+      references: async (scope, drafts, currency) =>
+        (await postingReferences(this.prisma, scope, currency, drafts)).references,
       hasPostedReceiptSource: (scope, documentId) =>
         hasPostedReceiptSource(this.prisma, scope, documentId),
     });
@@ -308,20 +308,22 @@ export class ImportPostingService {
 
   private async prepare(scope: BatchScope, review: ReviewVersion) {
     const currency = await this.ledgerCurrency(scope);
-    const [catalog, history] = await Promise.all([
-      postingCatalog(this.prisma, scope),
-      postingReferences(this.prisma, scope, currency),
-    ]);
+    const catalog = await postingCatalog(this.prisma, scope);
+    let rows: Awaited<ReturnType<typeof postingReferences>>['rows'] = [];
     const session = this.createReview({
       readCatalog: () => catalog,
       readLedgerCurrency: () => currency,
-      references: () => history.references,
+      references: async (requested, drafts) => {
+        const history = await postingReferences(this.prisma, requested, currency, drafts);
+        rows = history.rows;
+        return history.references;
+      },
     });
     try {
       const selection = await session.postingSelection(scope, review);
       const groups = postingGroups(selection).map((group) => ({
         group,
-        evidence: groupEvidence(group, catalog, history.rows),
+        evidence: groupEvidence(group, catalog, rows),
       }));
       return { selection, groups };
     } catch (error) {

@@ -4,7 +4,12 @@ import { Readable } from 'node:stream';
 import { setTimeout } from 'node:timers/promises';
 import { CategoriesService } from '../src/categories/categories.service';
 import { IdempotencyService } from '../src/idempotency/idempotency.service';
-import { postingReferences } from '../src/imports/import-posting-data';
+import { postingCatalog, postingReferences } from '../src/imports/import-posting-data';
+import {
+  postingCandidateFields,
+  postingDuplicateReferences,
+} from '../src/imports/import-posting-duplicates';
+import { createStagedReviewSession } from '../src/imports/import-review-staging';
 import { reviewRowView } from '../src/imports/import-review-view';
 import { convertImportTable } from '../src/imports/import-table';
 import { readImportXlsx } from '../src/imports/import-xlsx';
@@ -710,9 +715,184 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
         },
       });
     }
-    const { references } = await postingReferences(fixture.prisma, fixture.scope, 'TWD');
+    const { references } = await postingReferences(fixture.prisma, fixture.scope, 'TWD', [
+      { date: '2026-01-31' },
+    ]);
     expect(references.map(({ id }) => id).sort()).toEqual(shares.sort());
     expect(references.map(({ amountMinor }) => amountMinor)).toEqual(['-40000', '-40000']);
+  });
+
+  it('縮小交易讀取範圍後，核對結果與整本歷史相同', async () => {
+    const { prior: transfer } = await fixture.prepareTransfer(true);
+    const { prisma, scope } = fixture;
+    const account = await fixture.createAccount('虛構付款帳戶');
+    const otherAccount = await fixture.createAccount('虛構另一帳戶');
+    const foreignAccount = await prisma.account.create({
+      data: { userId: fixture.strangerId, name: '虛構他人帳戶', type: 'CASH' },
+    });
+    const category = await fixture.createCategory('虛構支出');
+    const day = '2026-01-31';
+    const correctedDay = '2024-03-22';
+    const priorDay = new Date('2015-05-06');
+    const common = {
+      ledgerId: scope.ledgerId,
+      creatorId: scope.uploaderId,
+      accountId: account.id,
+      date: new Date(day + 'T18:00:00Z'),
+    };
+    const split = await prisma.split.create({
+      data: {
+        ledgerId: scope.ledgerId,
+        ownerId: scope.uploaderId,
+        accountId: account.id,
+        categoryId: category.id,
+        date: common.date,
+        type: 'EXPENSE',
+        total: 1200,
+        method: 'AMOUNT',
+        title: '虛構分帳',
+      },
+    });
+    const merge = await prisma.ledgerMerge.create({
+      data: {
+        userId: scope.uploaderId,
+        sourceLedgerId: fixture.otherLedgerId,
+        sourceLedgerName: '虛構舊帳本',
+        targetLedgerId: scope.ledgerId,
+      },
+    });
+    const mergeGroup = { mergeId: merge.id, mergedFromId: randomUUID() };
+    const shareId = randomUUID();
+    const ordinaryId = randomUUID();
+    const olderId = randomUUID();
+    const originalId = randomUUID();
+    const repaymentId = randomUUID();
+    await prisma.transaction.createMany({
+      data: [
+        { ...common, id: shareId, type: 'EXPENSE', amount: 400, splitId: split.id },
+        {
+          ...common,
+          id: ordinaryId,
+          type: 'EXPENSE',
+          amount: 730,
+          title: '虛構分帳',
+          categoryId: category.id,
+        },
+        { ...common, id: olderId, type: 'EXPENSE', amount: 650, date: new Date(correctedDay) },
+        {
+          ...common,
+          id: originalId,
+          type: 'EXPENSE',
+          amount: 100,
+          date: priorDay,
+          title: '  虛構 Ａ 商店 ',
+        },
+        { ...common, id: repaymentId, type: 'REPAY', amount: 2200 },
+        { ...common, type: 'LEND', amount: 800, splitId: split.id },
+        { ...common, type: 'COLLECT', amount: 900, ...mergeGroup },
+        {
+          ...common,
+          type: 'BORROW',
+          amount: 200,
+          ...mergeGroup,
+          date: priorDay,
+          accountId: otherAccount.id,
+        },
+        { ...common, type: 'INCOME', amount: 200, differenceOfId: repaymentId },
+        { ...common, type: 'INCOME', amount: 900, date: priorDay },
+        { ...common, type: 'EXPENSE', amount: 1200, accountId: foreignAccount.id },
+        { ...common, type: 'EXPENSE', amount: 1200, ledgerId: fixture.otherLedgerId },
+      ],
+    });
+    const amounts = [-1200, -2000, 900, -650, 100];
+    const rows = amounts.map((amount, index) => postingSource(index + 1, amount));
+    const documentId = await fixture.publish({
+      page: 1,
+      rows,
+      drafts: rows.map(({ ordinal, amountMinor }) => ({
+        date: day,
+        currency: 'TWD',
+        amountMinor,
+        rowOrdinals: [ordinal],
+        issueCodes: [],
+        candidateGroups: [fixture.match(account.id), fixture.categoryMatch(category.id)],
+      })),
+    });
+    // 保留舊查詢的可見範圍與排序，作為同一份資料的對照。
+    const history = await prisma.transaction.findMany({
+      where: {
+        ledgerId: scope.ledgerId,
+        deletedAt: null,
+        account: { userId: scope.uploaderId, isTemporary: false },
+        OR: [
+          { toAccountId: null },
+          { toAccount: { userId: scope.uploaderId, isTemporary: false } },
+        ],
+        importGroupLinks: {
+          none: { ledgerId: scope.ledgerId, batchId: scope.batchId, disposition: 'CREATED' },
+        },
+      },
+      select: postingCandidateFields(scope),
+      orderBy: { id: 'asc' },
+    });
+    const full = createStagedReviewSession(fixture.stage(), {
+      canEdit: () => true,
+      clock: () => fixture.now,
+      hints: () => [],
+      readCatalog: () => postingCatalog(prisma, scope),
+      readLedgerCurrency: () => 'TWD',
+      references: () => postingDuplicateReferences(history, scope, 'TWD'),
+    });
+    const session = fixture.posting.reviewSession();
+    const query = { filter: 'ALL' } as const;
+    const first = await session.preview(scope, query);
+    expect(first).toEqual(await full.preview(scope, query));
+    expect(
+      first.rows.some(({ existingTransferCandidates }) =>
+        existingTransferCandidates.includes(transfer!.id),
+      ),
+    ).toBe(true);
+    const before = first.rows.filter((row) => row.documentId === documentId);
+    expect(before.map(({ duplicates }) => duplicates.map(({ id }) => id))).toEqual([
+      [shareId],
+      [repaymentId],
+      [],
+      [],
+      [],
+    ]);
+    const { rows: narrow } = await postingReferences(prisma, scope, 'TWD', [{ date: day }]);
+    expect(narrow.map(({ id }) => id)).not.toContain(olderId);
+    expect(narrow.map(({ id }) => id)).not.toContain(originalId);
+
+    await fixture.decide({
+      documentId,
+      draftId: before[0]!.draftIds[0]!,
+      kind: 'DETAIL',
+      detail: { merchant: '虛構分帳' },
+    });
+    await fixture.decide({
+      documentId,
+      draftId: before[3]!.draftIds[0]!,
+      kind: 'CORRECTION',
+      values: { date: correctedDay },
+    });
+    await fixture.decide({
+      documentId,
+      draftId: before[4]!.draftIds[0]!,
+      kind: 'DETAIL',
+      detail: { kind: 'REFUND', merchant: '虛構 A 商店' },
+    });
+    const after = await session.preview(scope, query);
+    expect(after).toEqual(await full.preview(scope, query));
+    const result = after.rows.filter((row) => row.documentId === documentId);
+    expect(result[0]!.duplicates.map(({ id, reasons }) => [id, reasons])).toEqual([
+      [shareId, ['SAME_TRANSACTION']],
+      [ordinaryId, ['DIFFERENT_AMOUNT']],
+    ]);
+    expect(reviewRowView(after, result[0]!).duplicateReference).toContain('金額不同，可能漏記代付');
+    expect(result[3]!.duplicates.map(({ id }) => id)).toEqual([olderId]);
+    expect(result[4]?.refundCandidates).toEqual([{ id: originalId, extent: 'FULL' }]);
+    expect(result[4]?.issues).toContain('REFUND_RULE_REQUIRED');
   });
 
   it('IMP-06：鎖內重查抓到只符合入帳日的新借出，第二組寫入 0 筆', async () => {
