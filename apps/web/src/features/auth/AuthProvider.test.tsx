@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { act, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -11,6 +11,17 @@ import { useAuth } from './use-auth';
 function LogoutButton() {
   const { logout } = useAuth();
   return <button onClick={logout}>登出</button>;
+}
+
+function SessionData() {
+  const { isAuthenticated } = useAuth();
+  const { data } = useQuery({
+    queryKey: ['private'],
+    queryFn: () => apiRequest<string>('/private'),
+    enabled: isAuthenticated,
+    staleTime: Infinity,
+  });
+  return <p>{data ?? (isAuthenticated ? '載入中' : '未登入')}</p>;
 }
 
 function setupSession() {
@@ -45,6 +56,43 @@ describe('AuthProvider', () => {
     localStorage.clear();
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  });
+
+  it('replaces cached private data when another tab signs in', async () => {
+    const oldToken = 'first-test-session';
+    const newToken = 'second-test-session';
+    localStorage.setItem('ledger.accessToken', oldToken);
+    const client = new QueryClient();
+    client.setQueryData(['private'], '舊使用者資料');
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(Response.json('新使用者資料'));
+    vi.stubGlobal('fetch', fetchMock);
+    render(
+      <QueryClientProvider client={client}>
+        <AuthProvider>
+          <SessionData />
+        </AuthProvider>
+      </QueryClientProvider>,
+    );
+    expect(screen.getByText('舊使用者資料')).toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    act(() => {
+      localStorage.setItem('ledger.accessToken', newToken);
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: 'ledger.accessToken',
+          oldValue: oldToken,
+          newValue: newToken,
+          storageArea: localStorage,
+        }),
+      );
+    });
+
+    expect(screen.queryByText('舊使用者資料')).not.toBeInTheDocument();
+    expect(await screen.findByText('新使用者資料')).toBeInTheDocument();
+    expect(fetchMock.mock.calls[0]?.[1]?.headers).toEqual({
+      Authorization: `Bearer ${newToken}`,
+    });
   });
 
   it.each([204, 500])('clears the session after logout returns %s', async (status) => {

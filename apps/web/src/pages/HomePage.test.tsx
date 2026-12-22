@@ -792,6 +792,49 @@ describe('Home dashboard', () => {
     expect(await screen.findByRole('dialog', { name: '編輯交易' }, WAIT)).toBeInTheDocument();
   });
 
+  it('reopens a closed recent transaction editor with the stored amount', async () => {
+    const user = userEvent.setup();
+    signIn();
+    render(<App />);
+    const recent = await recentRegion();
+    const row = recent.getAllByRole('button', { name: /^編輯/ })[0]!;
+    await user.click(row);
+    const editor = within(await screen.findByRole('dialog', { name: '編輯交易' }));
+    await user.clear(editor.getByLabelText('金額'));
+    await user.type(editor.getByLabelText('金額'), '999');
+    await user.click(editor.getByRole('button', { name: '關閉' }));
+    await user.click(row);
+    expect(
+      within(screen.getByRole('dialog', { name: '編輯交易' })).getByLabelText('金額'),
+    ).toHaveValue('101');
+  });
+
+  it('shows an error when marking a recent transaction fails', async () => {
+    const user = userEvent.setup();
+    signIn();
+    const defaultFetch = fetchMock.getMockImplementation() as (
+      url: string,
+      init?: RequestInit,
+    ) => Promise<Response>;
+    fetchMock.mockImplementation((url: string, init?: RequestInit) =>
+      url.endsWith('/mark') && init?.method === 'PUT'
+        ? Promise.resolve(response({ message: '無法標註交易' }, 500))
+        : defaultFetch(url, init),
+    );
+    render(<App />);
+
+    const recent = await recentRegion();
+    await user.click(recent.getAllByRole('button', { name: /更多交易動作/ })[0]!);
+    await user.click(screen.getByRole('menuitem', { name: '標註' }));
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringMatching(/\/mark$/),
+      expect.objectContaining({ method: 'PUT' }),
+    );
+    expect(await screen.findByRole('alert', undefined, { timeout: 1000 })).toHaveTextContent(
+      '無法標註交易',
+    );
+  });
+
   it('edits linked debt rows from recent activity and leaves another persons debt read-only', async () => {
     const user = userEvent.setup();
     signIn();

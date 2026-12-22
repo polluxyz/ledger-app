@@ -471,7 +471,12 @@ function Dashboard({
     activity: {
       headerContent: <ActivityCardHeader {...activityProps} />,
       ariaLabel: '最近與標註',
-      children: <ActivityCardPanel {...activityProps} />,
+      children: (
+        <>
+          <FormError error={setTransactionMark.error} />
+          <ActivityCardPanel {...activityProps} />
+        </>
+      ),
     },
     accounts: {
       action: <Link to="/accounts">管理</Link>,

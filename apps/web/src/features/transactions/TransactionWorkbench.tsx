@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import {
   actualAmountOf,
   type Cents,
@@ -94,6 +94,12 @@ export function TransactionWorkbench({
   const amountFieldId = useId();
   // 初值就是目前的計數，所以「第一次 render」永遠不算一次 focus 要求。
   const seenFocusRequest = useRef(focusRequest);
+  const [panelOpening, setPanelOpening] = useState({ isOpen, count: 0 });
+  // 收起時保留表單供動畫顯示。重開時才重建編輯表單，避免沿用未儲存的欄位。
+  if (panelOpening.isOpen !== isOpen) {
+    setPanelOpening({ isOpen, count: panelOpening.count + (isOpen ? 1 : 0) });
+  }
+  const editSessionKey = panelOpening.count;
 
   const handleClose = onClose ?? onEditDone ?? noop;
   const activeTarget: PanelTarget =
@@ -178,7 +184,7 @@ export function TransactionWorkbench({
       )}
       {activeTarget.kind === 'transaction' && (
         <TransactionDialog
-          key={`${activeTarget.transaction.id}:${activeTarget.initialDeleteOpen ? 'delete' : 'edit'}`}
+          key={`${editSessionKey}:${activeTarget.transaction.id}:${activeTarget.initialDeleteOpen ? 'delete' : 'edit'}`}
           ledger={ledger}
           transaction={activeTarget.transaction}
           initialDeleteOpen={activeTarget.initialDeleteOpen}
@@ -186,12 +192,24 @@ export function TransactionWorkbench({
         />
       )}
       {activeTarget.kind === 'split' && (
-        <Dialog open={true} title="編輯交易" variant="panel" onClose={handleClose}>
+        <Dialog
+          key={editSessionKey}
+          open={true}
+          title="編輯交易"
+          variant="panel"
+          onClose={handleClose}
+        >
           <SplitEditPanel ledger={ledger} splitId={activeTarget.splitId} onClose={handleClose} />
         </Dialog>
       )}
       {activeTarget.kind === 'debtTransaction' && activeTarget.transaction.debt && (
-        <Dialog open={true} title="編輯交易" variant="panel" onClose={handleClose}>
+        <Dialog
+          key={editSessionKey}
+          open={true}
+          title="編輯交易"
+          variant="panel"
+          onClose={handleClose}
+        >
           {ledgers.isLoading ? (
             <p>載入中…</p>
           ) : ledgers.error ? (
@@ -222,7 +240,7 @@ export function TransactionWorkbench({
         </Dialog>
       )}
       {activeTarget.kind === 'settlement' && (
-        <Dialog open={true} title="結清" variant="panel" onClose={handleClose}>
+        <Dialog key={editSessionKey} open={true} title="結清" variant="panel" onClose={handleClose}>
           <SettlementForm
             key={
               activeTarget.settlement?.id ??
@@ -239,7 +257,13 @@ export function TransactionWorkbench({
         </Dialog>
       )}
       {activeTarget.kind === 'fillAccount' && (
-        <Dialog open={true} title="補帳戶" variant="panel" onClose={handleClose}>
+        <Dialog
+          key={editSessionKey}
+          open={true}
+          title="補帳戶"
+          variant="panel"
+          onClose={handleClose}
+        >
           <FillAccountForm
             key={activeTarget.transaction.id}
             ledger={ledger}
