@@ -86,6 +86,10 @@ const postingScopeKey = (scope: BatchScope): string =>
 const accessDenied = (error: unknown): boolean =>
   error instanceof AppException &&
   ['FORBIDDEN', 'NOT_FOUND', 'LEDGER_ARCHIVED'].includes(error.errorCode);
+const jobAlreadyReleased = (error: unknown): boolean =>
+  accessDenied(error) ||
+  (error instanceof AppException &&
+    ['IMPORT_VERSION_CONFLICT', 'IMPORT_DOCUMENT_REQUIRED'].includes(error.errorCode));
 const expiredFile = () =>
   new AppException(409, 'IMPORT_DOCUMENT_REQUIRED', 'Upload the original document.');
 
@@ -115,7 +119,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   private expiry: number | null = null;
   private processing = false;
   private active?: { job: ImportJob; stop: AbortController };
-  private interruptedJob?: ImportJob;
+  private readonly interruptedJobs = new Set<ImportJob>();
   private readonly incoming = new Map<string, IncomingUpload>();
   private readonly posting = new Map<string, Promise<void>>();
 
@@ -301,12 +305,21 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private async releaseInterruptedJob(): Promise<void> {
-    const job = this.interruptedJob;
-    if (!job) return;
+  private async releaseInterruptedJob(job: ImportJob): Promise<void> {
     // 只作廢這次領件。來源仍保留，且 PAUSED 不會被自動重領。
     await this.sendAfterPosting(job, { operation: 'invalidate', job });
-    this.interruptedJob = undefined;
+    this.interruptedJobs.delete(job);
+  }
+
+  private async releaseInterruptedJobs(): Promise<void> {
+    for (const job of this.interruptedJobs) await this.releaseInterruptedJob(job);
+  }
+
+  private async recoverInterruptedJob(job: ImportJob): Promise<void> {
+    if (this.failed || this.closing) return;
+    this.interruptedJobs.add(job);
+    // 保留原錯誤。若暫存也失敗，下次領件前再釋放同一份工作。
+    await this.releaseInterruptedJob(job).catch(() => undefined);
   }
 
   async mutate(mutation: Exclude<Mutation, { action: 'upload' }>, key: string): Promise<unknown> {
@@ -434,11 +447,10 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  claim(scope: DocumentScope): Promise<ImportJob> {
+  async claim(scope: DocumentScope): Promise<ImportJob> {
     if (this.active)
-      return Promise.reject(
-        new AppException(409, 'IMPORT_VERSION_CONFLICT', 'An import is already processing.'),
-      );
+      throw new AppException(409, 'IMPORT_VERSION_CONFLICT', 'An import is already processing.');
+    if (this.interruptedJobs.size) await this.releaseInterruptedJobs();
     return this.authorized(scope, { operation: 'claim', scope });
   }
 
@@ -462,7 +474,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     if (this.processing) return false;
     this.processing = true;
     try {
-      if (this.interruptedJob) await this.releaseInterruptedJob();
+      if (this.interruptedJobs.size) await this.releaseInterruptedJobs();
       const scope = await this.send<DocumentScope | null>({ operation: 'next' });
       if (!scope) return false;
       let job: ImportJob;
@@ -521,23 +533,12 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
         }
       } catch (error) {
         // 記錄失敗時也可能失去權限或遇到文件已由別處釋放。
-        if (
-          !accessDenied(error) &&
-          !(
-            error instanceof AppException &&
-            ['IMPORT_VERSION_CONFLICT', 'IMPORT_DOCUMENT_REQUIRED'].includes(error.errorCode)
-          )
-        )
-          throw error;
+        if (!jobAlreadyReleased(error)) throw error;
         released = true;
       } finally {
         this.active = undefined;
         this.schedule();
-        if (!released && !this.failed && !this.closing) {
-          this.interruptedJob = job;
-          // 保留原錯誤。若暫存也失敗，下次領件前再釋放同一份工作。
-          await this.releaseInterruptedJob().catch(() => undefined);
-        }
+        if (!released) await this.recoverInterruptedJob(job);
       }
       return true;
     } finally {
@@ -546,14 +547,25 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   }
 
   pause(job: ImportJob): Promise<void> {
-    return this.authorized(job, { operation: 'pause', job });
+    return this.releaseJob(job, { operation: 'pause', job });
   }
 
   fail(
     job: ImportJob,
     failureCode: 'IMPORT_DECODE_FAILED' | 'IMPORT_PROCESSING_FAILED',
   ): Promise<void> {
-    return this.authorized(job, { operation: 'fail', job, failureCode });
+    return this.releaseJob(job, { operation: 'fail', job, failureCode });
+  }
+
+  private async releaseJob(job: ImportJob, operation: Operation): Promise<void> {
+    try {
+      await this.authorized(job, operation);
+    } catch (error) {
+      // 排隊工作由 processNext 統一收尾，直接領件才在此補做釋放。
+      if (this.active?.job !== job && !jobAlreadyReleased(error))
+        await this.recoverInterruptedJob(job);
+      throw error;
+    }
   }
 
   async readOriginal(job: ImportJob): Promise<Buffer> {

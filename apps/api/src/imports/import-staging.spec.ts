@@ -2156,6 +2156,7 @@ describe('匯入暫存入帳鎖', () => {
       pagesDone: 0,
     }));
     private readonly locks = new Set<string>();
+    rejectNextInvalidation = false;
 
     postMessage({ id, request }: { id: number; request: Operation | null }): void {
       queueMicrotask(() => {
@@ -2175,6 +2176,32 @@ describe('匯入暫存入帳鎖', () => {
               status: 409,
               code: 'IMPORT_POSTING_LOCKED',
               message: 'Import confirmation is active.',
+            },
+          });
+          return;
+        }
+        if (
+          request?.operation === 'claim' &&
+          this.documents.some(({ status }) => status === 'PROCESSING')
+        ) {
+          this.emit('message', {
+            id,
+            error: {
+              status: 409,
+              code: 'IMPORT_VERSION_CONFLICT',
+              message: 'An import is already processing.',
+            },
+          });
+          return;
+        }
+        if (request?.operation === 'invalidate' && this.rejectNextInvalidation) {
+          this.rejectNextInvalidation = false;
+          this.emit('message', {
+            id,
+            error: {
+              status: 503,
+              code: 'IMPORT_STORAGE_UNAVAILABLE',
+              message: 'Import storage unavailable.',
             },
           });
           return;
@@ -2379,6 +2406,36 @@ describe('匯入暫存入帳鎖', () => {
     await expect(staging.processNext(recognize)).resolves.toBe(true);
     expect(worker.documents[1]).toMatchObject({ status: 'REVIEW_READY', pagesDone: 1 });
     expect(processor).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['pause', 'fail'] as const)(
+    '直接領件後 %s 驗權失敗，佇列仍能領取下一份',
+    async (operation) => {
+      const job = await staging.claim(first);
+      const unavailable = new Error('Synthetic authorization lookup failed');
+      ledger.mockRejectedValueOnce(unavailable);
+      const release =
+        operation === 'pause' ? staging.pause(job) : staging.fail(job, 'IMPORT_PROCESSING_FAILED');
+      await expect(release).rejects.toBe(unavailable);
+
+      await expect(staging.processNext(recognize)).resolves.toBe(true);
+      expect(worker.documents[0]).toMatchObject({ status: 'PAUSED', pagesDone: 0 });
+      expect(worker.documents[1]).toMatchObject({ status: 'REVIEW_READY', pagesDone: 1 });
+    },
+  );
+
+  it('第一次作廢中斷的工作失敗，直接領件前會再釋放一次', async () => {
+    const job = await staging.claim(first);
+    const unavailable = new Error('Synthetic authorization lookup failed');
+    ledger.mockRejectedValueOnce(unavailable);
+    worker.rejectNextInvalidation = true;
+    await expect(staging.pause(job)).rejects.toBe(unavailable);
+    expect(worker.documents[0]).toMatchObject({ status: 'PROCESSING', pagesDone: 0 });
+
+    await expect(staging.claim(second)).resolves.toMatchObject(second);
+    expect(worker.rejectNextInvalidation).toBe(false);
+    expect(worker.documents[0]).toMatchObject({ status: 'PAUSED', pagesDone: 0 });
+    expect(worker.documents[1]).toMatchObject({ status: 'PROCESSING', pagesDone: 0 });
   });
 
   it.each(['claim', 'skip'] as const)('排隊驗權期間鎖定入帳，解鎖後執行 %s', async (operation) => {
