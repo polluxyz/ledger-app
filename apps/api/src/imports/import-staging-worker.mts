@@ -571,14 +571,7 @@ function documentSummary(record: Document) {
   };
 }
 
-function list<T>(
-  sql: string,
-  args: SQLInputValue[],
-  order: string,
-  query: PageQuery,
-  map: (record: Row) => T,
-  fields = '*',
-) {
+function list(sql: string, args: SQLInputValue[], order: string, query: PageQuery, fields = '*') {
   const { page, limit } = query;
   const total = get(`SELECT COUNT(*) AS total ${sql}`, ...args)?.total;
   const items = all(
@@ -586,7 +579,7 @@ function list<T>(
     ...args,
     limit,
     (page - 1) * limit,
-  ).map(map);
+  );
   return { page, limit, total, items };
 }
 
@@ -619,6 +612,22 @@ function collection(request: Extract<WorkerRequest, { operation: 'collection' }>
     SELECT max(d.expiresAt) ${linkedSourceDrafts}
   ), 0)) AS reviewExpiresAt`
     : '*';
+  const result = list(sql, args, order, query, fields);
+  const sourceOrdinals = new Map<string, number[]>();
+  if (table === 'drafts' && result.items.length > 0) {
+    // 先取草稿頁，再以單一參數傳入該頁 ID，維持分頁與快取查詢的形狀。
+    const sources = all<{ draftId: string; ordinal: number }>(
+      `SELECT draftId, ordinal FROM draft_sources WHERE ${scoped}
+      AND draftId IN (SELECT value FROM json_each(?)) ORDER BY draftId, ordinal`,
+      ...batch(scope),
+      JSON.stringify(result.items.map(({ id }) => id)),
+    );
+    for (const { draftId, ordinal } of sources) {
+      const ordinals = sourceOrdinals.get(draftId);
+      if (ordinals) ordinals.push(ordinal);
+      else sourceOrdinals.set(draftId, [ordinal]);
+    }
+  }
   const mapRecord = (record: Row) => {
     if (table === 'documents') return documentSummary(record as Document);
     const payload = JSON.parse(record.payload as string) as object;
@@ -660,11 +669,7 @@ function collection(request: Extract<WorkerRequest, { operation: 'collection' }>
       issueCodes: draft.issueCodes,
       groupId: record.groupId,
       createdAt: record.createdAt,
-      sourceOrdinals: all(
-        `SELECT ordinal FROM draft_sources WHERE ${scoped} AND draftId = ? ORDER BY ordinal`,
-        ...batch(scope),
-        record.id as string,
-      ).map(({ ordinal }) => ordinal),
+      sourceOrdinals: sourceOrdinals.get(record.id as string) ?? [],
       matches: all(
         `SELECT role, targetKind, targetId, proposalId, reason, selectionReason FROM matches
         WHERE ${scoped} AND draftId = ? ORDER BY role, targetKind, targetId`,
@@ -681,8 +686,7 @@ function collection(request: Extract<WorkerRequest, { operation: 'collection' }>
       })),
     };
   };
-  const result = list(sql, args, order, query, mapRecord, fields);
-  return { version: entry.version, ...result };
+  return { version: entry.version, ...result, items: result.items.map(mapRecord) };
 }
 
 function retireFile(scope: DocumentScope, changes: FileChanges): void {
@@ -2359,13 +2363,13 @@ function handle(request: WorkerRequest): unknown {
     case 'batches': {
       const { scope, query } = request;
       const args: SQLInputValue[] = [...owner(scope), day, now];
-      return list(
+      const result = list(
         `FROM batches WHERE ${owned} AND ${visible}`,
         args,
         'updatedAt DESC, batchId',
         query,
-        (record) => summary(record as Batch),
       );
+      return { ...result, items: result.items.map((record) => summary(record as Batch)) };
     }
     case 'batch': {
       const { scope } = request;
