@@ -177,6 +177,139 @@ jobs:
           path: apps/web/playwright-report/
           retention-days: 7
 
+  import-integration:
+    name: Import integration (Jest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+
+    # 匯入測試只接受這個資料庫名稱，並要求沒有其他連線，所以不和 API E2E 共用。
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: ledger
+          POSTGRES_PASSWORD: ledger
+          POSTGRES_DB: ledger_import_post_empty_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DATABASE_URL: postgresql://ledger:ledger@localhost:5432/ledger_import_post_empty_test
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.3.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build shared package
+        run: pnpm --filter @ledger/shared build
+
+      # 匯入測試會核對兩份環境檔都指向測試庫。CI 沒有這兩份檔案，因此在這裡產生。
+      # 測試本身不套用資料庫遷移，要先執行。
+      - name: Prepare import test database
+        run: |
+          printf 'DATABASE_URL=%s\n' "$DATABASE_URL" | tee apps/api/.env > apps/api/.env.test
+          pnpm --filter @ledger/api exec prisma migrate deploy
+
+      # 4 套共用一個資料庫，依序執行。任一套失敗就停止。
+      - name: Import integration (Jest)
+        shell: bash
+        run: |
+          for suite in posting undo intake accounting; do
+            echo "::group::import-$suite"
+            pnpm --filter @ledger/api exec jest --config "test/import-$suite.jest.json" --runInBand
+            echo '::endgroup::'
+          done
+        env:
+          NODE_OPTIONS: --experimental-vm-modules
+
+  import-web-e2e:
+    name: Import Web E2E (Playwright)
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: ledger
+          POSTGRES_PASSWORD: ledger
+          POSTGRES_DB: ledger_import_post_empty_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DATABASE_URL: postgresql://ledger:ledger@localhost:5432/ledger_import_post_empty_test
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.3.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build shared package
+        run: pnpm --filter @ledger/shared build
+
+      # 理由同 import-integration：產生兩份環境檔，並先套用資料庫遷移。
+      - name: Prepare import test database
+        run: |
+          printf 'DATABASE_URL=%s\n' "$DATABASE_URL" | tee apps/api/.env > apps/api/.env.test
+          pnpm --filter @ledger/api exec prisma migrate deploy
+
+      # 快取 key 與 Web E2E 相同，共用同一份瀏覽器。
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install Chromium
+        run: pnpm --filter @ledger/web exec playwright install --with-deps chromium
+
+      # 從正式入口驗收，會寫入測試庫。
+      - name: Production import flow
+        run: pnpm --filter @ledger/web exec playwright test -c e2e/import-production.config.mts
+
+      # 隔離驗收不連資料庫。前一步失敗時仍執行，一次看完兩套結果。
+      - name: Isolated import review
+        if: ${{ !cancelled() }}
+        run: pnpm --filter @ledger/web exec playwright test -c e2e/import-review.isolated.config.mts
+
   dependency-audit:
     name: Production dependency audit
     runs-on: ubuntu-latest
@@ -233,7 +366,13 @@ jobs:
   ci:
     # 發版腳本用這個檢查名稱查結果。即使前一個工作失敗，也必須給出總結結果。
     name: Lint, typecheck, test, build
-    needs: [static-checks, api-e2e, web-e2e, dependency-audit]
+    needs:
+      - static-checks
+      - api-e2e
+      - web-e2e
+      - import-integration
+      - import-web-e2e
+      - dependency-audit
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -245,10 +384,12 @@ jobs:
           STATIC_CHECKS: ${{ needs.static-checks.result }}
           API_E2E: ${{ needs.api-e2e.result }}
           WEB_E2E: ${{ needs.web-e2e.result }}
+          IMPORT_INTEGRATION: ${{ needs.import-integration.result }}
+          IMPORT_WEB_E2E: ${{ needs.import-web-e2e.result }}
           DEPENDENCY_AUDIT: ${{ needs.dependency-audit.result }}
         run: |
           status=0
-          for job in STATIC_CHECKS API_E2E WEB_E2E DEPENDENCY_AUDIT; do
+          for job in STATIC_CHECKS API_E2E WEB_E2E IMPORT_INTEGRATION IMPORT_WEB_E2E DEPENDENCY_AUDIT; do
             printf '%s: %s\n' "$job" "${!job}"
             if [[ "${!job}" != success ]]; then
               status=1
