@@ -283,13 +283,16 @@ test('桌機逐筆核對 7 類來源，辨識排隊時仍可記帳', async ({ pa
     const sendBank = await prepareConsent(page, bank.name, 2);
     expect(await harness.recognitionState()).toEqual(idle);
     await harness.holdRecognition();
+    // 同意後立即回覆，辨識在背景進行。第 1 份辨識中，第 2 份仍可完成同意並排隊。
     const finishBank = await sendBank();
-    const held = { ...idle, active: 1, peak: 1, started: 1, consentsInFlight: 1, held: true };
+    await finishBank();
+    const held = { ...idle, active: 1, peak: 1, started: 1, held: true };
     await expect.poll(harness.recognitionState).toEqual(held);
     const finishCard = await sendCard();
-    const overlap = { ...held, consentsInFlight: 2 };
-    await expect.poll(harness.recognitionState).toEqual(overlap);
+    await finishCard();
+    await expect.poll(harness.recognitionState).toEqual(held);
     expect((await readReview(bank.file)).documents[0]!.state).toBe('reading');
+    expect((await readReview(card.file)).documents[0]!.state).toBe('queued');
 
     const transactions = `${base}/transactions`;
     const balance = async () => {
@@ -303,7 +306,7 @@ test('桌機逐筆核對 7 類來源，辨識排隊時仍可記帳', async ({ pa
       expect(response.status()).toBe(200);
       return ((await response.json()) as { total: number }).total;
     };
-    expect(await harness.recognitionState()).toEqual(overlap);
+    expect(await harness.recognitionState()).toEqual(held);
     expect(await transactionCount()).toBe(0);
     expect(await balance()).toBe(10000);
     const data = {
@@ -330,10 +333,8 @@ test('桌機逐筆核對 7 類來源，辨識排隊時仍可記帳', async ({ pa
     });
     expect(await transactionCount()).toBe(1);
     expect(await balance()).toBe(7700);
-    expect(await harness.recognitionState()).toEqual(overlap);
+    expect(await harness.recognitionState()).toEqual(held);
     await harness.releaseRecognition();
-    await finishBank();
-    await finishCard();
     await otherPage.close();
     await leave.click();
     for (const sample of recognitionCases.slice(2)) {
