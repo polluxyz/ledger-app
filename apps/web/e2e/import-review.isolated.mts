@@ -633,7 +633,7 @@ test('未同意、漏頁、改遮蔽及換檔都不能交付副本', async ({ pa
     await expect(disclosure).toBeDisabled();
     const missing = await send(incomplete.revision);
     expect(missing.status()).toBe(400);
-    expect(await missing.json()).toMatchObject({ message: '請先逐頁遮蔽並檢查' });
+    expect(await missing.json()).toMatchObject({ message: '請先逐頁預覽並檢查' });
     await dialog.getByRole('button', { name: '稍後處理' }).click();
     await preview.click();
     await dialog.getByRole('button', { name: '下一頁' }).click();

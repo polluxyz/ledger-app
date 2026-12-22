@@ -25,6 +25,7 @@ export const IMPORT_INTAKE_OPTIONS = Symbol('import-intake-options');
 const notFound = () => new AppException(404, 'NOT_FOUND', '找不到匯入文件');
 const expired = () => new AppException(409, 'IMPORT_DOCUMENT_REQUIRED', '請補上原始匯入文件');
 const noSession = () => new AppException(401, 'UNAUTHORIZED', '登入已失效');
+const lostAccess = new Set(['FORBIDDEN', 'NOT_FOUND', 'LEDGER_ARCHIVED', 'UNAUTHORIZED']);
 
 /** 全部工作共用一個領件者。SQLite 保留實際工作與審核狀態。 */
 @Injectable()
@@ -32,8 +33,11 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
   private readonly files: ImportDocumentReview;
   private readonly views: ImportReviewViewService;
   private readonly clock: () => number;
-  private turn: Promise<unknown> = Promise.resolve();
-  private drainScheduled = false;
+  private readonly turns = new Map<string, Promise<unknown>>();
+  private readonly pendingResponses = new Set<{ scope: DocumentScope; cancelled: boolean }>();
+  private providerTurn: Promise<unknown> = Promise.resolve();
+  private drainRequested = false;
+  private draining = false;
   private closed = false;
 
   constructor(
@@ -47,6 +51,7 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
       ...options.tableSuggestion,
       accessVersion: (scope) => this.accessVersion(scope),
       clock: this.clock,
+      documentTurn: (scope, run) => this.serialize(scope, () => this.serializeProvider(run)),
     });
     const ledgerCurrency = async ({ ledgerId }: BatchScope) => {
       const ledger = await prisma.ledger.findUnique({
@@ -85,22 +90,46 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
   }
 
   processQueued(): void {
-    if (this.closed || this.drainScheduled) return;
-    this.drainScheduled = true;
-    void this.serialize(async () => {
-      this.drainScheduled = false;
-      if (!this.closed) await this.files.drain();
-    }).catch(() => {
-      // 失敗的文件或暫存服務會各自保留固定狀態。背景程序不記原始錯誤內容。
-    });
+    if (this.closed) return;
+    this.drainRequested = true;
+    if (!this.draining) void this.drain();
+  }
+
+  private async drain(): Promise<void> {
+    this.draining = true;
+    try {
+      while (!this.closed && this.drainRequested) {
+        this.drainRequested = false;
+        await this.files.drain().catch(() => {
+          // 暫存保存固定的失敗狀態。背景程序不記錄原始錯誤。
+        });
+      }
+    } finally {
+      this.draining = false;
+    }
   }
 
   removeBatch(scope: BatchScope): void {
+    this.cancelResponses(scope);
     this.files.invalidateBatch(scope);
   }
 
   cancelDocument(scope: DocumentScope): void {
+    this.cancelResponses(scope);
     this.files.invalidate(scope);
+  }
+
+  private cancelResponses(scope: BatchScope & { documentId?: string }): void {
+    for (const response of this.pendingResponses) {
+      const candidate = response.scope;
+      if (
+        candidate.uploaderId === scope.uploaderId &&
+        candidate.ledgerId === scope.ledgerId &&
+        candidate.batchId === scope.batchId &&
+        (scope.documentId === undefined || candidate.documentId === scope.documentId)
+      )
+        response.cancelled = true;
+    }
   }
 
   review(scope: BatchScope, query: ReviewViewScope) {
@@ -169,6 +198,7 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
         return (await this.viewer(scope, actor)) === viewer;
       });
     });
+    if (input.consent) this.processQueued();
     return { consent: input.consent };
   }
 
@@ -177,11 +207,13 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
     actor: JwtPayload,
     input: { sheet?: string; headerRow?: number; suggestRevision?: string },
   ) {
-    return this.withDocument(scope, actor, (document, viewer) =>
-      this.files.readColumns(scope, document, viewer, input, async () => {
-        return (await this.viewer(scope, actor)) === viewer;
-      }),
-    );
+    return this.withDocument(scope, actor, (document, viewer) => {
+      const read = () =>
+        this.files.readColumns(scope, document, viewer, input, async () => {
+          return (await this.viewer(scope, actor)) === viewer;
+        });
+      return input.suggestRevision ? this.serializeProvider(read) : read();
+    });
   }
 
   async applyColumns(
@@ -190,7 +222,9 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
     input: { revision: string; fields: ColumnFields },
   ) {
     await this.withDocument(scope, actor, (document, viewer) =>
-      this.files.applyColumns(scope, document, viewer, input),
+      this.files.applyColumns(scope, document, viewer, input, async () => {
+        return (await this.viewer(scope, actor)) === viewer;
+      }),
     );
     return { published: true };
   }
@@ -228,36 +262,71 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
     ) => Promise<T>,
   ): Promise<T> {
     if (scope.uploaderId !== actor.sub) throw notFound();
-    return this.serialize(async () => {
-      const documents = await this.views.documents(scope);
-      const document = documents.find((item) => item.documentId === scope.documentId);
-      if (!document || document.status === 'CANCELLED') {
-        this.files.invalidate(scope);
-        throw notFound();
+    return this.serialize(scope, async () => {
+      const response = { scope, cancelled: false };
+      this.pendingResponses.add(response);
+      try {
+        const document = await this.currentDocument(scope);
+        const viewer = await this.viewer(scope, actor);
+        if (!viewer) {
+          await requireLedgerAccess(this.prisma, scope.uploaderId, scope.ledgerId, 'EDITOR', false);
+          throw noSession();
+        }
+        if (response.cancelled) throw notFound();
+        const result = await run(document, viewer);
+        const current = await this.currentDocument(scope);
+        if (
+          (await this.viewer(scope, actor)) !== viewer ||
+          current.contentVersion !== document.contentVersion
+        ) {
+          this.files.invalidate(scope);
+          await requireLedgerAccess(this.prisma, scope.uploaderId, scope.ledgerId, 'EDITOR', false);
+          throw new AppException(409, 'IMPORT_VERSION_CONFLICT', '匯入授權已變更');
+        }
+        if (response.cancelled) throw notFound();
+        if (current.expiresAt <= this.clock()) {
+          this.files.invalidate(scope);
+          throw expired();
+        }
+        return result;
+      } catch (error) {
+        if (error instanceof AppException && lostAccess.has(error.errorCode))
+          this.files.invalidate(scope);
+        throw error;
+      } finally {
+        this.pendingResponses.delete(response);
       }
-      if (document.expiresAt <= this.clock()) {
-        this.files.invalidate(scope);
-        throw expired();
-      }
-      const viewer = await this.viewer(scope, actor);
-      if (!viewer) {
-        this.files.invalidate(scope);
-        await requireLedgerAccess(this.prisma, scope.uploaderId, scope.ledgerId, 'EDITOR', false);
-        throw noSession();
-      }
-      const result = await run(document, viewer);
-      if ((await this.viewer(scope, actor)) !== viewer) {
-        this.files.invalidate(scope);
-        await requireLedgerAccess(this.prisma, scope.uploaderId, scope.ledgerId, 'EDITOR', false);
-        throw new AppException(409, 'IMPORT_VERSION_CONFLICT', '匯入授權已變更');
-      }
-      return result;
     });
   }
 
-  private serialize<T>(run: () => Promise<T>): Promise<T> {
-    const result = this.turn.then(run);
-    this.turn = result.catch(() => undefined);
+  private async currentDocument(scope: DocumentScope) {
+    const documents = await this.views.documents(scope);
+    const document = documents.find((item) => item.documentId === scope.documentId);
+    if (!document || document.status === 'CANCELLED') {
+      this.files.invalidate(scope);
+      throw notFound();
+    }
+    if (document.expiresAt <= this.clock()) {
+      this.files.invalidate(scope);
+      throw expired();
+    }
+    return document;
+  }
+
+  private serialize<T>(scope: DocumentScope, run: () => Promise<T>): Promise<T> {
+    const key = JSON.stringify([scope.uploaderId, scope.ledgerId, scope.batchId, scope.documentId]);
+    const result = (this.turns.get(key) ?? Promise.resolve()).then(run);
+    const turn = result.catch(() => undefined);
+    this.turns.set(key, turn);
+    return result.finally(() => {
+      if (this.turns.get(key) === turn) this.turns.delete(key);
+    });
+  }
+
+  /** 圖片辨識和表格建議共用模型名額，本機預覽及套用不必等。 */
+  private serializeProvider<T>(run: () => Promise<T>): Promise<T> {
+    const result = this.providerTurn.then(run);
+    this.providerTurn = result.catch(() => undefined);
     return result;
   }
 }

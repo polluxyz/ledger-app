@@ -8,7 +8,7 @@ import { join, resolve } from 'node:path';
 export const MAX_PAGE_PIXELS = (32 * 1024 * 1024) / 4;
 const MAX_PAGES = 64;
 const MAX_INPUT = 16 * 1024 * 1024;
-const MAX_OUTPUT = 64 * 1024 * 1024;
+export const MAX_OUTPUT = 64 * 1024 * 1024;
 const PNG_SIGNATURE = Buffer.from('89504e470d0a1a0a', 'hex');
 const PNG_END = Buffer.from('0000000049454e44ae426082', 'hex');
 
@@ -169,7 +169,8 @@ export async function decodeImportFile(
     )
       return;
     return {
-      pages: await readPages(directory, pageCount),
+      // 上傳驗證只用子程序確認過的逐頁摘要，不必把像素讀進 API 程序。
+      pages: pageProof ? [] : await readPages(directory, pageCount),
       peakRssKiB,
       ...(pageProof ? { pageDigests: pageDigests as string[] } : {}),
     };

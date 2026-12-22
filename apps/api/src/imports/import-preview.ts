@@ -1,6 +1,6 @@
 /** 管理單份匯入文件的預覽、逐頁確認與離線外送驗證。 */
 import { createHash, randomUUID } from 'node:crypto';
-import { decodeImportFile } from './import-decode';
+import { decodeImportFile, MAX_OUTPUT } from './import-decode';
 import type { DecodedImportPage } from './import-decode';
 import { renderImportPage, snapshotRectangles } from './import-preview-image';
 import type { RedactionRectangle } from './import-preview-image';
@@ -56,6 +56,7 @@ export class ImportPreview {
   readonly #redactions = new Map<number, readonly RedactionRectangle[] | undefined>();
   #hasInvalidRedactionPage = false;
   #pages?: readonly DecodedImportPage[];
+  #sourceDigest?: string;
   #review?: Review;
   #revision = 0;
 
@@ -72,15 +73,49 @@ export class ImportPreview {
   /** 即使換檔失敗，也不能沿用舊副本。 */
   async replace(scope: ImportPreviewScope, input: unknown): Promise<boolean> {
     if (!this.isAllowed(scope)) return false;
+    this.#sourceDigest = undefined;
+    this.releasePixels();
+    this.resetReview();
+    return this.restore(scope, input);
+  }
+
+  get pixelBytes(): number {
+    return this.#pages?.reduce((bytes, { png }) => bytes + png.length, 0) ?? 0;
+  }
+
+  get version(): string | undefined {
+    return this.#review?.version;
+  }
+
+  releasePixels(): void {
+    this.#pages = undefined;
+  }
+
+  revokeConsent(): void {
+    if (this.#review) this.#review.confirmed = false;
+  }
+
+  private resetReview(): void {
     this.#review = undefined;
     this.#redactions.clear();
-    this.#pages = undefined;
-    const revision = ++this.#revision;
+    this.#hasInvalidRedactionPage = false;
+    this.#revision += 1;
+  }
+
+  /** 同一原檔重製後，只有摘要一致才保留框選及同意。 */
+  async restore(scope: ImportPreviewScope, input: unknown): Promise<boolean> {
+    if (!this.isAllowed(scope)) return false;
+    const revision = this.#revision;
     try {
       const decoded = await (this.decode ?? decodeImportFile)(input);
       if (!decoded || !this.isAllowed(scope) || revision !== this.#revision) return false;
+      const pages = decoded.pages.map(({ png }) => png);
+      const bytes = pages.reduce((total, png) => total + png.length, 0);
+      if (!bytes || bytes > MAX_OUTPUT) return false;
+      const digest = digestPages(pages);
+      if (this.#sourceDigest !== undefined && this.#sourceDigest !== digest) this.resetReview();
+      this.#sourceDigest = digest;
       this.#pages = decoded.pages;
-      this.#hasInvalidRedactionPage = false;
       return true;
     } catch {
       return false;
@@ -115,8 +150,8 @@ export class ImportPreview {
     const pages = await this.renderPages(revision);
     if (!pages || !this.isAllowed(scope) || revision !== this.#revision) return;
     const digest = digestPages(pages);
-    this.#review ??= { version: randomUUID(), digest, confirmed: false };
-    if (this.#review.digest !== digest) return;
+    if (this.#review?.digest !== digest)
+      this.#review = { version: randomUUID(), digest, confirmed: false };
     return { version: this.#review.version, pages };
   }
 
