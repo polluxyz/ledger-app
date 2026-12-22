@@ -83,6 +83,9 @@ const unavailable = () =>
 const badFile = () => new AppException(400, 'VALIDATION_FAILED', 'Invalid import document.');
 const postingScopeKey = (scope: BatchScope): string =>
   JSON.stringify([scope.ledgerId, scope.uploaderId, scope.batchId]);
+const accessDenied = (error: unknown): boolean =>
+  error instanceof AppException &&
+  ['FORBIDDEN', 'NOT_FOUND', 'LEDGER_ARCHIVED'].includes(error.errorCode);
 const expiredFile = () =>
   new AppException(409, 'IMPORT_DOCUMENT_REQUIRED', 'Upload the original document.');
 
@@ -112,6 +115,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   private expiry: number | null = null;
   private processing = false;
   private active?: { job: ImportJob; stop: AbortController };
+  private interruptedJob?: ImportJob;
   private readonly incoming = new Map<string, IncomingUpload>();
   private readonly posting = new Map<string, Promise<void>>();
 
@@ -161,7 +165,12 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     // 第一個訊息也核對 SQLite 初始化結果，未就緒就停止測試入口。
     await this.send({ operation: 'initialize' });
     for (const scope of await this.send<DocumentScope[]>({ operation: 'queued' })) {
-      await this.checkQueuedAccess(scope);
+      try {
+        await this.access(scope);
+      } catch (error) {
+        if (!accessDenied(error)) throw error;
+        await this.sendAfterPosting(scope, { operation: 'skip', scope });
+      }
     }
     this.ready = true;
   }
@@ -244,24 +253,44 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   private async authorized<T>(scope: OwnerScope, operation: Operation): Promise<T> {
     if (!this.ready || this.failed || this.closing) throw unavailable();
     if ('job' in operation) {
+      const { job } = operation;
       // 進行中的離線工作可在本次確認後繼續發布，不必重新領件。
       if (operation.operation !== 'read' && operation.operation !== 'verify')
-        await this.posting.get(postingScopeKey(operation.job));
-      await this.checkJobAccess(operation.job);
+        return this.sendAfterPosting(job, operation, () => this.checkJobAccess(job));
+      await this.checkJobAccess(job);
     } else await this.access(scope);
     return this.send(operation);
+  }
+
+  private async sendAfterPosting<T>(
+    scope: BatchScope,
+    operation: Operation,
+    checkAccess?: () => Promise<void>,
+  ): Promise<T> {
+    const key = postingScopeKey(scope);
+    for (;;) {
+      const posting = this.posting.get(key);
+      if (posting) {
+        await posting;
+        continue;
+      }
+      if (checkAccess) {
+        await checkAccess();
+        // 查詢期間可能開始入帳。等到解鎖再驗權，最後一次檢查後直接送出。
+        if (this.posting.has(key)) continue;
+      }
+      return this.send(operation);
+    }
   }
 
   private async checkJobAccess(job: ImportJob): Promise<void> {
     try {
       await this.access(job);
     } catch (error) {
-      if (
-        error instanceof AppException &&
-        ['FORBIDDEN', 'NOT_FOUND', 'LEDGER_ARCHIVED'].includes(error.errorCode)
-      ) {
+      if (accessDenied(error)) {
+        if (this.active?.job === job) this.active.stop.abort();
         try {
-          await this.send({ operation: 'invalidate', job });
+          await this.sendAfterPosting(job, { operation: 'invalidate', job });
         } catch {
           // 無法確認舊工作已失效時，關閉此暫存服務。
           this.failed = true;
@@ -272,19 +301,12 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private async checkQueuedAccess(scope: DocumentScope): Promise<boolean> {
-    try {
-      await this.access(scope);
-      return true;
-    } catch (error) {
-      if (
-        !(error instanceof AppException) ||
-        !['FORBIDDEN', 'NOT_FOUND', 'LEDGER_ARCHIVED'].includes(error.errorCode)
-      )
-        throw error;
-      await this.send({ operation: 'skip', scope });
-      return false;
-    }
+  private async releaseInterruptedJob(): Promise<void> {
+    const job = this.interruptedJob;
+    if (!job) return;
+    // 只作廢這次領件。來源仍保留，且 PAUSED 不會被自動重領。
+    await this.sendAfterPosting(job, { operation: 'invalidate', job });
+    this.interruptedJob = undefined;
   }
 
   async mutate(mutation: Exclude<Mutation, { action: 'upload' }>, key: string): Promise<unknown> {
@@ -440,16 +462,21 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     if (this.processing) return false;
     this.processing = true;
     try {
+      if (this.interruptedJob) await this.releaseInterruptedJob();
       const scope = await this.send<DocumentScope | null>({ operation: 'next' });
       if (!scope) return false;
-      if (!(await this.checkQueuedAccess(scope))) return true;
       let job: ImportJob;
       try {
-        job = await this.send<ImportJob>({ operation: 'claim', scope });
+        job = await this.sendAfterPosting(scope, { operation: 'claim', scope }, () =>
+          this.access(scope),
+        );
       } catch (error) {
-        if (!(error instanceof AppException)) throw error;
-        if (error.errorCode === 'IMPORT_DOCUMENT_REQUIRED' || error.errorCode === 'NOT_FOUND')
+        if (accessDenied(error)) {
+          await this.sendAfterPosting(scope, { operation: 'skip', scope });
           return true;
+        }
+        if (!(error instanceof AppException)) throw error;
+        if (error.errorCode === 'IMPORT_DOCUMENT_REQUIRED') return true;
         if (['IMPORT_VERSION_CONFLICT', 'IMPORT_POSTING_LOCKED'].includes(error.errorCode))
           return false;
         throw error;
@@ -458,49 +485,59 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
       this.active = { job, stop };
       this.schedule();
       let pageNumber = job.pagesDone;
+      let released = false;
       try {
-        const original = await this.readOriginal(job);
-        for await (const result of processorPages(processor, {
-          job,
-          original,
-          signal: stop.signal,
-        })) {
-          if (stop.signal.aborted || this.closing) break;
-          if (Array.isArray(result)) {
-            await this.publishPages(job, result, true);
-            pageNumber = result.at(-1)!.page;
-          } else {
-            await this.publishPage(job, result);
-            pageNumber = result.page;
+        try {
+          const original = await this.readOriginal(job);
+          for await (const result of processorPages(processor, {
+            job,
+            original,
+            signal: stop.signal,
+          })) {
+            if (stop.signal.aborted || this.closing) break;
+            if (Array.isArray(result)) {
+              await this.publishPages(job, result, true);
+              pageNumber = result.at(-1)!.page;
+            } else {
+              await this.publishPage(job, result);
+              pageNumber = result.page;
+            }
+            if (pageNumber === job.pageCount) break;
           }
-          if (pageNumber === job.pageCount) break;
+          if (!stop.signal.aborted && pageNumber < job.pageCount) await this.pause(job);
+          released = !stop.signal.aborted || pageNumber === job.pageCount;
+        } catch (error) {
+          const documentFailure =
+            error instanceof OfflineProcessorError ||
+            (error instanceof AppException &&
+              ['VALIDATION_FAILED', 'IMPORT_CAPACITY'].includes(error.errorCode));
+          if (!documentFailure) throw error;
+          if (!stop.signal.aborted && !this.closing && pageNumber < job.pageCount) {
+            stop.abort();
+            await this.fail(job, 'IMPORT_PROCESSING_FAILED');
+            released = true;
+            throw new RecordedImportFailure();
+          }
         }
-        if (!stop.signal.aborted && pageNumber < job.pageCount) await this.pause(job);
       } catch (error) {
+        // 記錄失敗時也可能失去權限或遇到文件已由別處釋放。
         if (
-          error instanceof AppException &&
-          [
-            'FORBIDDEN',
-            'NOT_FOUND',
-            'LEDGER_ARCHIVED',
-            'IMPORT_VERSION_CONFLICT',
-            'IMPORT_DOCUMENT_REQUIRED',
-          ].includes(error.errorCode)
+          !accessDenied(error) &&
+          !(
+            error instanceof AppException &&
+            ['IMPORT_VERSION_CONFLICT', 'IMPORT_DOCUMENT_REQUIRED'].includes(error.errorCode)
+          )
         )
-          return true;
-        const documentFailure =
-          error instanceof OfflineProcessorError ||
-          (error instanceof AppException &&
-            ['VALIDATION_FAILED', 'IMPORT_CAPACITY'].includes(error.errorCode));
-        if (!documentFailure) throw error;
-        if (!stop.signal.aborted && !this.closing && pageNumber < job.pageCount) {
-          stop.abort();
-          await this.fail(job, 'IMPORT_PROCESSING_FAILED');
-          throw new RecordedImportFailure();
-        }
+          throw error;
+        released = true;
       } finally {
         this.active = undefined;
         this.schedule();
+        if (!released && !this.failed && !this.closing) {
+          this.interruptedJob = job;
+          // 保留原錯誤。若暫存也失敗，下次領件前再釋放同一份工作。
+          await this.releaseInterruptedJob().catch(() => undefined);
+        }
       }
       return true;
     } finally {
