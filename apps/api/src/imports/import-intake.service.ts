@@ -70,8 +70,8 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
       // 與 T10 共用目錄與可見交易查詢，人工核對及入帳使用同一份版本依據。
       readCatalog: (scope) => postingCatalog(prisma, scope),
       readLedgerCurrency: ledgerCurrency,
-      references: async (scope) =>
-        (await postingReferences(prisma, scope, await ledgerCurrency(scope))).references,
+      references: async (scope, drafts, currency) =>
+        (await postingReferences(prisma, scope, currency, drafts)).references,
       hasPostedReceiptSource: (scope, documentId) =>
         hasPostedReceiptSource(prisma, scope, documentId),
     });

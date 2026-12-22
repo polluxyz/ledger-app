@@ -16,10 +16,12 @@ import {
   readStagedSnapshot,
   reviewSnapshotConflict,
 } from './import-reconciliation.service';
+import { reviewDraftValues } from './import-reconciliation-drafts';
 import type {
   ReconciliationOptions,
   ReconciliationReference,
   ReconciliationReview,
+  ReviewedDraft,
 } from './import-reconciliation.types';
 import type { ImportStagingService } from './import-staging.service';
 import type { BatchScope, ImportPage } from './import-staging.types';
@@ -39,6 +41,7 @@ export interface ImportReviewSnapshot extends ImportMatchingSnapshot {
 export interface ReviewInputs extends ImportMatchingInputs<ImportReviewSnapshot> {
   references?: (
     scope: BatchScope,
+    drafts: readonly ReviewedDraft[],
   ) => readonly ReconciliationReference[] | Promise<readonly ReconciliationReference[]>;
 }
 
@@ -243,26 +246,34 @@ export async function reconcileImportReview(
     );
     return [{ ...doc, rows, drafts }];
   });
-  return new ImportReconciliationService(async (requested) => {
-    if (!(await inputs.canEdit(requested)))
-      throw new AppException(403, 'FORBIDDEN', '目前沒有帳本編輯權限');
-    return {
-      ledgerCurrency,
-      ownedAccountIds: catalog.accounts.map(({ id }) => id),
-      categoryIds: catalog.categories.map(({ id }) => id),
-      categoryTypes: new Map(catalog.categories.map(({ id, type }) => [id, type])),
-      accountProposalIds: matching.proposals.flatMap(({ kind, id }) =>
-        kind === 'ACCOUNT' ? [id] : [],
-      ),
-      categoryProposalTypes: new Map(
-        matching.proposals.flatMap(({ kind, id, type }) =>
-          kind === 'CATEGORY' ? [[id, type]] : [],
+  const options = { ...command, details };
+  const { references } = inputs;
+  return new ImportReconciliationService(
+    async (requested) => {
+      if (!(await inputs.canEdit(requested)))
+        throw new AppException(403, 'FORBIDDEN', '目前沒有帳本編輯權限');
+      return {
+        ledgerCurrency,
+        ownedAccountIds: catalog.accounts.map(({ id }) => id),
+        categoryIds: catalog.categories.map(({ id }) => id),
+        categoryTypes: new Map(catalog.categories.map(({ id, type }) => [id, type])),
+        accountProposalIds: matching.proposals.flatMap(({ kind, id }) =>
+          kind === 'ACCOUNT' ? [id] : [],
         ),
-      ),
-    };
-  }, inputs.references).review(
-    scope,
-    { scope, version: snapshot.version, documents },
-    { ...command, details },
-  );
+        categoryProposalTypes: new Map(
+          matching.proposals.flatMap(({ kind, id, type }) =>
+            kind === 'CATEGORY' ? [[id, type]] : [],
+          ),
+        ),
+      };
+    },
+    references &&
+      ((requested) =>
+        references(
+          requested,
+          documents.flatMap(({ drafts }) =>
+            drafts.map((draft) => reviewDraftValues(draft, options)),
+          ),
+        )),
+  ).review(scope, { scope, version: snapshot.version, documents }, options);
 }

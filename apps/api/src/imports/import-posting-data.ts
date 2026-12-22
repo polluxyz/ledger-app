@@ -3,11 +3,15 @@ import { INSTITUTION_IDS } from '@ledger/shared';
 import { AppException } from '../common/exceptions/app.exception';
 import { assertLedgerWritable } from '../debts/debt-ledger-access';
 import { Prisma } from '../generated/prisma/client';
+import { money } from './import-reconciliation-amounts';
+import { reconciliationDates } from './import-reconciliation-candidates';
 import { reviewSnapshotConflict } from './import-reconciliation.service';
+import type { ReviewedDraft } from './import-reconciliation.types';
 import { postingCandidateFields, postingDuplicateReferences } from './import-posting-duplicates';
 import {
   catalogTargets,
   matchConflict,
+  parsePostingDay,
   postingDate,
   type PostingGroup,
 } from './import-posting-plan';
@@ -134,27 +138,158 @@ export async function postingCatalog(tx: Client, scope: BatchScope) {
   };
 }
 
-async function candidates(tx: Client, scope: BatchScope, relevant?: Prisma.TransactionWhereInput) {
+function candidateWhere(
+  scope: BatchScope,
+  relevant: Prisma.TransactionWhereInput,
+  after?: string,
+): Prisma.TransactionWhereInput {
+  return {
+    AND: [relevant, ...(after === undefined ? [] : [{ id: { gt: after } }])],
+    ledgerId: scope.ledgerId,
+    deletedAt: null,
+    account: { userId: scope.uploaderId, isTemporary: false },
+    OR: [{ toAccountId: null }, { toAccount: { userId: scope.uploaderId, isTemporary: false } }],
+    importGroupLinks: { none: { ...batchWhere(scope), disposition: 'CREATED' } },
+  };
+}
+
+function candidatePage(
+  tx: Client,
+  scope: BatchScope,
+  relevant: Prisma.TransactionWhereInput,
+  after?: string,
+) {
   return tx.transaction.findMany({
-    where: {
-      ...relevant,
-      ledgerId: scope.ledgerId,
-      deletedAt: null,
-      account: { userId: scope.uploaderId, isTemporary: false },
-      OR: [{ toAccountId: null }, { toAccount: { userId: scope.uploaderId, isTemporary: false } }],
-      importGroupLinks: { none: { ...batchWhere(scope), disposition: 'CREATED' } },
-    },
+    where: candidateWhere(scope, relevant, after),
     select: postingCandidateFields(scope),
     orderBy: { id: 'asc' },
+    take: candidatePageSize,
   });
 }
 
-export type PostingCandidates = Awaited<ReturnType<typeof candidates>>;
+const candidatePageSize = 2_000;
+const filterBatchSize = 256;
+
+function* filterBatches<T>(items: readonly T[]): Generator<T[]> {
+  for (let offset = 0; offset < items.length; offset += filterBatchSize)
+    yield items.slice(offset, offset + filterBatchSize);
+}
+
+export type PostingCandidates = Awaited<ReturnType<typeof candidatePage>>;
 export type PostingCatalog = Awaited<ReturnType<typeof postingCatalog>>;
 
-export async function postingReferences(tx: Client, scope: BatchScope, currency: string) {
-  const rows = await candidates(tx, scope);
+async function candidates(
+  tx: Client,
+  scope: BatchScope,
+  relevant: Prisma.TransactionWhereInput,
+): Promise<PostingCandidates> {
+  const rows: PostingCandidates = [];
+  let after: string | undefined;
+  // Prisma 載入關聯時用交易識別碼當參數。限制每頁交易數，避免參數超限。
+  for (;;) {
+    const page = await candidatePage(tx, scope, relevant, after);
+    rows.push(...page);
+    if (page.length < candidatePageSize) return rows;
+    after = page.at(-1)!.id;
+  }
+}
+
+function endOfDay(day: Date): Date {
+  return new Date(day.getTime() + 86_400_000);
+}
+
+function dayRange(day: Date): Prisma.TransactionWhereInput {
+  return { date: { gte: day, lt: endOfDay(day) } };
+}
+
+export async function postingReferences(
+  tx: Client,
+  scope: BatchScope,
+  currency: string,
+  drafts: readonly Pick<
+    ReviewedDraft,
+    | 'date'
+    | 'purchaseDate'
+    | 'postingDate'
+    | 'kind'
+    | 'accountId'
+    | 'currency'
+    | 'amountMinor'
+    | 'minorUnitDigits'
+  >[],
+) {
+  const dates = new Set(drafts.flatMap(reconciliationDates));
+  const ranges = [...dates].flatMap((value) => {
+    const day = parsePostingDay(value);
+    return day ? [dayRange(day)] : [];
+  });
+  const byId = new Map<string, PostingCandidates[number]>();
+  const mergeGroups = new Map<string, Prisma.TransactionWhereInput>();
+  for (const batch of filterBatches(ranges)) {
+    for (const row of await candidates(tx, scope, { OR: batch })) {
+      byId.set(row.id, row);
+      if (!row.splitId && row.mergeId && row.mergedFromId)
+        mergeGroups.set(JSON.stringify([row.mergeId, row.mergedFromId]), {
+          mergeId: row.mergeId,
+          mergedFromId: row.mergedFromId,
+        });
+    }
+  }
+  // 同組有跨日或跨帳戶的列時，也要用整組判斷能否還原付款。
+  for (const batch of filterBatches([...mergeGroups.values()])) {
+    for (const row of await candidates(tx, scope, { splitId: null, OR: batch }))
+      byId.set(row.id, row);
+  }
+  const refundDates = new Map<string, string>();
+  for (const draft of drafts) {
+    const { accountId, date, kind } = draft;
+    if (
+      kind !== 'REFUND' ||
+      draft.currency !== currency ||
+      !accountId ||
+      !date ||
+      (money(draft) ?? 0n) <= 0n
+    )
+      continue;
+    const latest = refundDates.get(accountId);
+    if (latest === undefined || date > latest) refundDates.set(accountId, date);
+  }
+  // 商家比對沿用核對的正規化規則。退款可往前找到該帳戶的任何原消費。
+  const refundRanges = [...refundDates].map(([accountId, value]) => {
+    const day = parsePostingDay(value);
+    return { accountId, ...(day && { date: { lt: endOfDay(day) } }) };
+  });
+  for (const batch of filterBatches(refundRanges)) {
+    for (const row of await candidates(tx, scope, {
+      type: { in: ['EXPENSE', 'TRANSFER'] },
+      toAccountId: null,
+      amount: { gt: 0 },
+      title: { not: null },
+      OR: batch,
+    }))
+      byId.set(row.id, row);
+  }
+  // 各批合併後維持既有查詢順序，避免提示次序與版本摘要改變。
+  const rows = [...byId.values()].sort((left, right) =>
+    left.id === right.id ? 0 : left.id < right.id ? -1 : 1,
+  );
   return { rows, references: postingDuplicateReferences(rows, scope, currency) };
+}
+
+function relatedCandidates<T extends Pick<PostingCandidates[number], 'id' | 'accountId' | 'date'>>(
+  group: PostingGroup,
+  targets: ReturnType<typeof catalogTargets>,
+  rows: readonly T[],
+): T[] {
+  const dates = new Set(group.draftDates);
+  const accountIds = new Set(targets.accounts.map(({ id }) => id));
+  const links = new Set(group.links.map(({ id }) => id));
+  // 保留同帳戶同日的分帳與借還列，鎖內用同一份欄位重讀。
+  return rows.filter(
+    ({ id, accountId, date }) =>
+      links.has(id) ||
+      (accountId && accountIds.has(accountId) && dates.has(date.toISOString().slice(0, 10))),
+  );
 }
 
 export function groupEvidence(
@@ -163,15 +298,7 @@ export function groupEvidence(
   rows: PostingCandidates,
 ) {
   const targets = catalogTargets(group, catalog);
-  const dates = new Set(group.draftDates);
-  const accountIds = new Set(targets.accounts.map(({ id }) => id));
-  const links = new Set(group.links.map(({ id }) => id));
-  // 保留同帳戶同日的分帳與借還列，鎖內用同一份欄位重讀。
-  const related = rows.filter(
-    ({ id, accountId, date }) =>
-      links.has(id) ||
-      (accountId && accountIds.has(accountId) && dates.has(date.toISOString().slice(0, 10))),
-  );
+  const related = relatedCandidates(group, targets, rows);
   return { targets, related, digest: reviewDigest([targets, related]) };
 }
 
@@ -196,20 +323,21 @@ export async function recheckCandidates(
     await tx.$queryRaw`SELECT id FROM "Category" WHERE "ledgerId" = ${scope.ledgerId}
       AND id IN (${Prisma.join(categoryIds)}) ORDER BY id FOR UPDATE`;
   const catalog = await postingCatalog(tx, scope);
-  const ranges = group.draftDates.map((value) => {
-    const day = postingDate(value);
-    return { date: { gte: day, lt: new Date(day.getTime() + 86_400_000) } };
-  });
+  const ranges = group.draftDates.map((value) => dayRange(postingDate(value)));
   const relevant = {
     AND: [{ OR: [{ id: { in: [...linkIds] } }, { accountId: { in: accountIds }, OR: ranges }] }],
   };
-  const before = await candidates(tx, scope, relevant);
-  const ids = groupEvidence(group, catalog, before).related.map(({ id }) => id);
+  // 鎖定前只找出要鎖的交易。關聯資料在鎖定後讀一次，供版本摘要比對。
+  const before = await tx.transaction.findMany({
+    where: candidateWhere(scope, relevant),
+    select: { id: true, accountId: true, date: true },
+  });
+  const ids = relatedCandidates(group, catalogTargets(group, catalog), before).map(({ id }) => id);
   if (ids.length)
     await tx.$queryRaw`SELECT id FROM "Transaction" WHERE "ledgerId" = ${scope.ledgerId}
-      AND id IN (${Prisma.join(ids)}) ORDER BY id FOR UPDATE`;
+      AND id = ANY(${ids}::text[]) ORDER BY id FOR UPDATE`;
   if (
-    groupEvidence(group, catalog, ids.length ? await candidates(tx, scope, relevant) : before)
+    groupEvidence(group, catalog, ids.length ? await candidates(tx, scope, relevant) : [])
       .digest !== expected.digest
   )
     throw matchConflict();
