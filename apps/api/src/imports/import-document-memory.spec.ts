@@ -199,4 +199,26 @@ describe('匯入預覽記憶體', () => {
       service.close();
     }
   });
+
+  it('重製的頁面摘要變動時必須重新核對', async () => {
+    const document = scope('1');
+    const preview = new ImportPreview(
+      document,
+      now,
+      () => true,
+      () => now,
+      (input) => Promise.resolve(decoded(Buffer.alloc(64, Number(String(input))))),
+    );
+    expect(await preview.restore(document, Buffer.from('1'))).toBe(true);
+    const before = (await preview.preview(document))!;
+    expect(preview.confirm(document, before.version, [0], true)).toBe(true);
+    preview.releasePixels();
+    expect(await preview.restore(document, Buffer.from('2'))).toBe(true);
+    const after = (await preview.preview(document))!;
+    expect(after.version).not.toBe(before.version);
+    expect(preview.confirm(document, before.version, [0], true)).toBe(false);
+    const send = jest.fn(() => undefined);
+    expect(await preview.simulateSend(document, after, send)).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+  });
 });

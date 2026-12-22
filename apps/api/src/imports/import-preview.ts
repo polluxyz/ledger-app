@@ -91,6 +91,10 @@ export class ImportPreview {
     this.#pages = undefined;
   }
 
+  revokeConsent(): void {
+    if (this.#review) this.#review.confirmed = false;
+  }
+
   private resetReview(): void {
     this.#review = undefined;
     this.#redactions.clear();

@@ -1144,6 +1144,14 @@ function readOriginal(scope: DocumentScope, current: Document, now: number): Buf
   }
 }
 
+function currentOriginal(scope: DocumentScope, contentVersion: number, now: number) {
+  const entry = getBatch(scope, now);
+  const current = getDocument(scope);
+  if (current.contentVersion !== contentVersion) throw conflict(entry.version);
+  if (current.expiresAt <= now) throw needed();
+  return { entry, current };
+}
+
 function validPosition(position: SourcePosition, current: Document): boolean {
   if (!position || typeof position !== 'object') return false;
   const keys = Object.keys(position).length;
@@ -1431,7 +1439,7 @@ interface SavedSelection extends Row {
 }
 
 function putMatches(
-  job: ImportJob,
+  job: DocumentScope,
   draftId: string,
   groups: DraftMatch[],
   proposals: { id: string; kind: 'ACCOUNT' | 'CATEGORY' }[],
@@ -1550,7 +1558,7 @@ function putMatches(
 }
 
 function putDraft(
-  job: ImportJob,
+  job: DocumentScope,
   input: DraftInput,
   proposals: { id: string; kind: 'ACCOUNT' | 'CATEGORY' }[],
   now: number,
@@ -1623,7 +1631,7 @@ function putDraft(
 }
 
 function putPageRows(
-  job: ImportJob,
+  job: DocumentScope,
   page: ImportPage,
   current: Document,
   next: number,
@@ -1676,7 +1684,7 @@ function putPageRows(
 }
 
 function putPage(
-  job: ImportJob,
+  job: DocumentScope & { executionId: string | null },
   page: ImportPage,
   rowsDone: number,
   done: boolean,
@@ -1998,13 +2006,26 @@ function reconcileContinuations(
 }
 
 function publishPages(
-  job: ImportJob,
+  target: ImportJob | { scope: DocumentScope; contentVersion: number },
   pages: readonly ImportPage[],
   now: number,
   callPlan?: true,
 ): void {
+  const job = 'scope' in target ? { ...target.scope, executionId: null } : target;
   const done = transaction((changes) => {
-    const current = verifyJob(job, now);
+    let current: Document;
+    if ('scope' in target) {
+      const original = currentOriginal(target.scope, target.contentVersion, now);
+      current = original.current;
+      if (
+        !['CSV', 'JSON', 'XLSX'].includes(current.sourceType) ||
+        !['QUEUED', 'PAUSED'].includes(current.status) ||
+        current.pageCount !== 1 ||
+        current.pagesDone !== 0
+      )
+        throw conflict(original.entry.version);
+      requireFile(target.scope, current, now);
+    } else current = verifyJob(target, now);
     if (!pages.length) throw invalidPage();
     let lastPage = current.pagesDone;
     let bytes = 0;
@@ -2045,8 +2066,8 @@ function publishPages(
       if (done || page.rows.length || page.drafts?.length || page.proposals?.length)
         increment(job, now);
     }
-    if (callPlan) {
-      reconcileContinuations(job, current.pagesDone, pages, now);
+    if (callPlan && !('scope' in target)) {
+      reconcileContinuations(target, current.pagesDone, pages, now);
       reserveCapacity(job, 0);
     }
     return lastPage === current.pageCount;
@@ -2065,6 +2086,7 @@ function checkPostingMutation(request: WorkerRequest): void {
     case 'saveReviewState':
     case 'claim':
     case 'skip':
+    case 'publishMappedTable':
       scope = request.scope;
       break;
     case 'correct':
@@ -2434,10 +2456,7 @@ function handle(request: WorkerRequest): unknown {
       return readOriginal(request.job, verifyJob(request.job, now), now);
     case 'readPreviewOriginal': {
       const { scope, contentVersion } = request;
-      const entry = getBatch(scope, now);
-      const current = getDocument(scope);
-      if (current.contentVersion !== contentVersion) throw conflict(entry.version);
-      if (current.expiresAt <= now) throw needed();
+      const { current } = currentOriginal(scope, contentVersion, now);
       try {
         if (!request.verifyOnly) return readOriginal(scope, current, now);
         requireFile(scope, current, now);
@@ -2450,6 +2469,9 @@ function handle(request: WorkerRequest): unknown {
     }
     case 'publish':
       publishPages(request.job, request.pages, now, request.callPlan);
+      return null;
+    case 'publishMappedTable':
+      publishPages(request, [request.page], now);
       return null;
   }
 }

@@ -7,7 +7,11 @@ import type { decodeImportFile } from './import-decode';
 import { ImportPreview, type ImportPreviewCopy } from './import-preview';
 import { importPreviewPixels } from './import-preview-pixels';
 import type { RedactionRectangle } from './import-preview-image';
-import type { ImportStagingService, OfflineProcessor } from './import-staging.service';
+import type {
+  DocumentTurn,
+  ImportStagingService,
+  OfflineProcessor,
+} from './import-staging.service';
 import { convertImportTable, readLocalImportTable } from './import-table';
 import {
   DAY,
@@ -195,11 +199,31 @@ export class ImportDocumentService {
     return this.simulatedUsage.used(scope.uploaderId);
   }
 
-  async preview(scope: DocumentScope): Promise<ImportPreviewCopy | undefined> {
+  async preview(scope: DocumentScope, initialize = false): Promise<ImportPreviewCopy | undefined> {
+    if (initialize && !(await this.reviewFor(scope))) {
+      const document = await this.document(scope);
+      if (
+        !this.closed &&
+        document &&
+        ['QUEUED', 'PAUSED'].includes(document.status) &&
+        document.expiresAt > this.clock() &&
+        !this.reviews.has(documentKey(scope))
+      ) {
+        this.createReview({ ...scope, contentVersion: document.contentVersion }, document);
+      }
+    }
     return this.withPixels(scope, async (review) => {
       const copy = await review.preview?.preview(scope);
       if (copy && (await this.reviewFor(scope))?.review === review) return copy;
     });
+  }
+
+  revokeConsent(scope: DocumentScope): void {
+    const review = this.reviews.get(documentKey(scope));
+    if (review) {
+      review.approved = undefined;
+      review.preview?.revokeConsent();
+    }
   }
 
   async setRedactions(
@@ -349,14 +373,20 @@ export class ImportDocumentService {
     }
   }
 
-  async drain(processTable?: OfflineProcessor, reportTo?: ProviderErrorReport): Promise<number> {
+  async drain(
+    processTable?: OfflineProcessor,
+    reportTo?: ProviderErrorReport,
+    documentTurn?: DocumentTurn,
+  ): Promise<number> {
     let failure: { error: unknown; contentVersion: number } | undefined;
-    const handled = await this.staging.drain((input) =>
-      this.process(input, processTable, (job, error) => {
-        if (reportTo && documentKey(reportTo.scope) === documentKey(job)) {
-          failure = { error, contentVersion: job.contentVersion };
-        }
-      }),
+    const handled = await this.staging.drain(
+      (input) =>
+        this.process(input, processTable, (job, error) => {
+          if (reportTo && documentKey(reportTo.scope) === documentKey(job)) {
+            failure = { error, contentVersion: job.contentVersion };
+          }
+        }),
+      documentTurn,
     );
     if (failure && reportTo) {
       const document = await this.document(reportTo.scope);
@@ -470,11 +500,23 @@ export class ImportDocumentService {
     return importPreviewPixels.acquire(
       preview,
       async () => {
-        const bytes = original ?? (await this.staging.readPreviewOriginal(scope, contentVersion));
-        const version = preview.version;
-        const restored = await preview.restore(scope, bytes);
-        if (version !== preview.version) review.approved = undefined;
-        return restored;
+        try {
+          const bytes = original ?? (await this.staging.readPreviewOriginal(scope, contentVersion));
+          const version = preview.version;
+          const restored = await preview.restore(scope, bytes);
+          if (!restored && original === undefined && current()) this.forget(key);
+          if (version !== preview.version) review.approved = undefined;
+          return restored;
+        } catch (error) {
+          if (
+            current() &&
+            error instanceof AppException &&
+            (accessLost(error) ||
+              ['IMPORT_DOCUMENT_REQUIRED', 'IMPORT_VERSION_CONFLICT'].includes(error.errorCode))
+          )
+            this.forget(key);
+          throw error;
+        }
       },
       current,
     );
@@ -560,6 +602,14 @@ export class ImportDocumentService {
     const revoke = () => {
       if (this.reviews.get(key) === review) this.forget(key);
     };
+    // 入帳鎖可能延後發布。解鎖後也須檢查核可時的登入與帳本權限。
+    const stillAuthorized = approval.stillAuthorized;
+    if (stillAuthorized)
+      input.setPublishAuthorization?.(async () => {
+        if (await stillAuthorized()) return true;
+        revoke();
+        return false;
+      });
     signal.addEventListener('abort', revoke, { once: true });
     let release: (() => void) | undefined;
     try {
@@ -589,6 +639,19 @@ export class ImportDocumentService {
       this.reviews.get(key) === review &&
       review.approved === approval &&
       this.clock() < document.expiresAt;
+    const canPublish = async () => {
+      if (!current()) return false;
+      try {
+        if (!approval.stillAuthorized || (await approval.stillAuthorized())) {
+          await this.checkAccess(job);
+          return current();
+        }
+      } catch (error) {
+        if (!accessLost(error)) throw error;
+      }
+      if (this.reviews.get(key) === review) this.forget(key);
+      return false;
+    };
     let pages: readonly Buffer[] | undefined;
     {
       const preview = review.preview;
@@ -632,8 +695,7 @@ export class ImportDocumentService {
           report(job, error);
           throw new Error('文件離線辨識失敗');
         }
-        if (!current() || (approval.stillAuthorized && !(await approval.stillAuthorized()))) return;
-        if (!current()) return;
+        if (!(await canPublish())) return;
         const result = convertBatchPages(
           reply,
           start,
@@ -679,7 +741,7 @@ export class ImportDocumentService {
         report(job, error);
         throw new Error('文件離線辨識失敗');
       }
-      if (!current() || (approval.stillAuthorized && !(await approval.stillAuthorized()))) return;
+      if (!(await canPublish())) return;
       validatePage(result, page, pages, job.originalPageOffset);
       if (page === job.pageCount) this.forget(key);
       yield structuredClone(result);

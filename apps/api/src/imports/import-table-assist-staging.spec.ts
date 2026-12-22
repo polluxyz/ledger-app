@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
+import { AppException } from '../common/exceptions/app.exception';
 import type { PrismaService } from '../prisma/prisma.service';
 import { ImportDocumentService } from './import-document.service';
 import { ImportStagingService } from './import-staging.service';
@@ -11,7 +12,6 @@ import {
   DAY,
   type BatchScope,
   type DocumentScope,
-  type ImportJob,
   type ImportPage,
   type SourceRow,
   type SourceType,
@@ -166,16 +166,25 @@ const expiryResponse = JSON.stringify({ status: 'MAPPING', mapping: expiryMappin
 function expirySetup(fixed = true, duration = 300) {
   const state = { expiresAt: Date.now() + duration };
   const summary = () => ({
-    items: [{ documentId: expiryScope.documentId, sourceType: 'CSV', contentVersion: 1, ...state }],
+    items: [
+      {
+        documentId: expiryScope.documentId,
+        sourceType: 'CSV',
+        status: 'PAUSED',
+        pagesDone: 0,
+        pageCount: 1,
+        contentVersion: 1,
+        ...state,
+      },
+    ],
     total: 1,
   });
   const publish = jest
-    .fn<Promise<void>, [job: ImportJob, page: ImportPage]>()
+    .fn<Promise<void>, [scope: DocumentScope, page: ImportPage]>()
     .mockResolvedValue(undefined);
   const staging = {
     collection: jest.fn(() => Promise.resolve(summary())),
-    claim: () => Promise.resolve({ ...expiryScope, contentVersion: 1, pagesDone: 0, pageCount: 1 }),
-    readOriginal: () =>
+    readPreviewOriginal: () =>
       Promise.resolve(
         Buffer.from(
           fixed
@@ -183,8 +192,17 @@ function expirySetup(fixed = true, duration = 300) {
             : 'Day,Value\n2024-02-29,1.25\n',
         ),
       ),
-    pause: () => Promise.resolve(),
-    publishPage: publish,
+    publishMappedTable: async (
+      scope: DocumentScope,
+      _version: number,
+      readPage: () => ImportPage | undefined,
+      stillAuthorized: () => Promise<boolean>,
+    ) => {
+      const page = (await stillAuthorized()) ? readPage() : undefined;
+      if (!page)
+        throw new AppException(409, 'IMPORT_VERSION_CONFLICT', 'Test confirmation is stale.');
+      await publish(scope, page);
+    },
   };
   const suggest = jest
     .fn<Promise<string>, Parameters<ImportTableAssistTransport['suggest']>>()
