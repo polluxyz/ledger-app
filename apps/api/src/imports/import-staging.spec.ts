@@ -1,9 +1,11 @@
-﻿/** 以本機 HTTP、虛構資料與獨立暫存驗證離線介面。 */
+/** 以本機 HTTP、虛構資料與獨立暫存驗證離線介面。 */
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import { setImmediate } from 'node:timers/promises';
+import workerThreads from 'node:worker_threads';
 import { PassThrough, Readable } from 'node:stream';
 import type { Server } from 'node:http';
 import {
@@ -27,9 +29,11 @@ import { makePdf } from './import-test-pdf.fixture-spec';
 import { xlsxAppRows, xlsxFixtureParts, zipFixture } from './import-xlsx.fixture-spec';
 import {
   MAX_IMPORT_BYTES,
+  type DocumentScope,
   type DraftInput,
   type DraftMatch,
   type ImportJob,
+  type Operation,
   type SourcePosition,
   type SourceType,
   type StagingCapacity,
@@ -471,6 +475,35 @@ describe('離線匯入批次', () => {
     ).toBe(1);
   });
 
+  it('只剩入帳鎖定批次時，解鎖後繼續領取排隊文件', async () => {
+    const { id } = await create();
+    const source = Buffer.from('name,amount\nsynthetic,50\n');
+    await uploadSynthetic(id, source, 'CSV').expect(201);
+    const service = app!.get(ImportStagingService);
+    let signalLocked!: () => void;
+    let unlock!: () => void;
+    const locked = new Promise<void>((resolve) => {
+      signalLocked = resolve;
+    });
+    const canFinish = new Promise<void>((resolve) => {
+      unlock = resolve;
+    });
+    const posting = service.withPostingLock(
+      { ledgerId: ledger, uploaderId: first, batchId: id },
+      () => {
+        signalLocked();
+        return canFinish;
+      },
+    );
+    await Promise.race([locked, posting]);
+
+    // next 與解鎖送到同一個執行緒。next 會先看到仍在入帳的批次。
+    const draining = service.drain(() => [{ page: 1, rows: [] }]);
+    unlock();
+    await posting;
+    await expect(draining).resolves.toBe(1);
+  });
+
   it.each(['storage', 'permission'])('排空遇到 %s 故障時回報錯誤並停止領件', async (fault) => {
     const { id } = await create();
     const source = Buffer.from('name,amount\nsynthetic,50\n');
@@ -504,8 +537,17 @@ describe('離線匯入批次', () => {
       .set(authorization())
       .expect(200);
     expect(payload(docs).items).toMatchObject([
-      { status: 'PROCESSING', failureCode: null },
+      { status: fault === 'storage' ? 'PROCESSING' : 'PAUSED', failureCode: null },
       { status: 'QUEUED', failureCode: null },
+    ]);
+    await expect(service.drain(() => [{ page: 1, rows: [] }])).resolves.toBe(1);
+    const recovered = await http()
+      .get(base + '/' + id + '/documents')
+      .set(authorization())
+      .expect(200);
+    expect(payload(recovered).items).toMatchObject([
+      { status: 'PAUSED', pagesDone: 0 },
+      { status: 'REVIEW_READY', pagesDone: 1 },
     ]);
   });
 
@@ -2085,4 +2127,338 @@ describe('離線匯入批次', () => {
     },
     60000,
   );
+});
+
+// 讓權限查詢與入帳鎖依指定順序完成，並核對下一批是否可領件。
+describe('匯入暫存入帳鎖', () => {
+  const first = { ledgerId: 'ledger', uploaderId: 'first', batchId: 'first', documentId: 'first' };
+  const second = { ...first, uploaderId: 'second', batchId: 'second', documentId: 'second' };
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((done) => {
+      resolve = done;
+    });
+    return { promise, resolve };
+  }
+
+  interface StagedDocument {
+    scope: DocumentScope;
+    status: 'QUEUED' | 'PROCESSING' | 'PAUSED' | 'FAILED' | 'REVIEW_READY';
+    pagesDone: number;
+  }
+
+  /** 模擬 SQLite 的領件條件與入帳鎖，保留實際服務的送件順序。 */
+  class StagingWorkerStub extends EventEmitter {
+    readonly documents: StagedDocument[] = [first, second].map((scope) => ({
+      scope,
+      status: 'QUEUED',
+      pagesDone: 0,
+    }));
+    private readonly locks = new Set<string>();
+    rejectNextInvalidation = false;
+
+    postMessage({ id, request }: { id: number; request: Operation | null }): void {
+      queueMicrotask(() => {
+        const scope =
+          request && ('job' in request ? request.job : 'scope' in request && request.scope);
+        if (
+          request &&
+          scope &&
+          'batchId' in scope &&
+          typeof scope.batchId === 'string' &&
+          this.locks.has(scope.batchId) &&
+          ['publish', 'pause', 'fail', 'invalidate', 'claim', 'skip'].includes(request.operation)
+        ) {
+          this.emit('message', {
+            id,
+            error: {
+              status: 409,
+              code: 'IMPORT_POSTING_LOCKED',
+              message: 'Import confirmation is active.',
+            },
+          });
+          return;
+        }
+        if (
+          request?.operation === 'claim' &&
+          this.documents.some(({ status }) => status === 'PROCESSING')
+        ) {
+          this.emit('message', {
+            id,
+            error: {
+              status: 409,
+              code: 'IMPORT_VERSION_CONFLICT',
+              message: 'An import is already processing.',
+            },
+          });
+          return;
+        }
+        if (request?.operation === 'invalidate' && this.rejectNextInvalidation) {
+          this.rejectNextInvalidation = false;
+          this.emit('message', {
+            id,
+            error: {
+              status: 503,
+              code: 'IMPORT_STORAGE_UNAVAILABLE',
+              message: 'Import storage unavailable.',
+            },
+          });
+          return;
+        }
+        this.emit('message', { id, value: this.handle(request) });
+      });
+    }
+
+    terminate(): Promise<number> {
+      return Promise.resolve(0);
+    }
+
+    private handle(request: Operation | null): unknown {
+      switch (request?.operation) {
+        case 'queued':
+          return [];
+        case 'next':
+          if (this.documents.some(({ status }) => status === 'PROCESSING')) return null;
+          return (
+            this.documents.find(
+              ({ scope, status }) => status === 'QUEUED' && !this.locks.has(scope.batchId),
+            )?.scope ?? null
+          );
+        case 'lockPosting':
+          this.locks.add(request.scope.batchId);
+          return null;
+        case 'unlockPosting':
+          this.locks.delete(request.scope.batchId);
+          return null;
+        case 'claim': {
+          const document = this.document(request.scope);
+          document.status = 'PROCESSING';
+          return {
+            ...document.scope,
+            generation: 'test',
+            executionId: document.scope.documentId,
+            contentVersion: 1,
+            pageCount: 1,
+            pagesDone: document.pagesDone,
+            originalPageOffset: 0,
+          } satisfies ImportJob;
+        }
+        case 'read':
+          return Buffer.from('synthetic');
+        case 'publish': {
+          const document = this.document(request.job);
+          document.pagesDone += request.pages.length;
+          document.status = 'REVIEW_READY';
+          return null;
+        }
+        case 'fail':
+          this.document(request.job).status = 'FAILED';
+          return null;
+        case 'pause':
+        case 'invalidate': {
+          const document = this.document(request.job);
+          if (document.status === 'PROCESSING') document.status = 'PAUSED';
+          return null;
+        }
+        case 'skip':
+          this.document(request.scope).status = 'PAUSED';
+          return null;
+        default:
+          return null;
+      }
+    }
+
+    private document(scope: DocumentScope): StagedDocument {
+      return this.documents.find(
+        ({ scope: document }) => document.documentId === scope.documentId,
+      )!;
+    }
+  }
+
+  const page = { page: 1, rows: [] };
+  const recognize = () => [page];
+
+  let staging: ImportStagingService;
+  let worker: StagingWorkerStub;
+  let firstRole: 'EDITOR' | 'VIEWER';
+  const membership = jest.fn(({ where }: { where: { ledgerId_userId: { userId: string } } }) =>
+    Promise.resolve({
+      role: where.ledgerId_userId.userId === first.uploaderId ? firstRole : 'EDITOR',
+    }),
+  );
+  const ledger = jest.fn(() => Promise.resolve({ archivedAt: null }));
+
+  function holdAccess() {
+    const started = deferred<void>();
+    const result = deferred<{ archivedAt: null }>();
+    ledger.mockImplementationOnce(() => {
+      started.resolve();
+      return result.promise;
+    });
+    return { started: started.promise, allow: () => result.resolve({ archivedAt: null }) };
+  }
+
+  async function holdPosting() {
+    const started = deferred<void>();
+    const release = deferred<void>();
+    const posting = staging.withPostingLock(first, () => {
+      started.resolve();
+      return release.promise;
+    });
+    await Promise.race([started.promise, posting]);
+    return async () => {
+      release.resolve();
+      await posting;
+    };
+  }
+
+  beforeEach(async () => {
+    firstRole = 'EDITOR';
+    worker = new StagingWorkerStub();
+    jest.spyOn(workerThreads, 'Worker').mockReturnValue(worker as unknown as workerThreads.Worker);
+    const prisma = { ledgerMember: { findUnique: membership }, ledger: { findUnique: ledger } };
+    staging = new ImportStagingService(
+      { root: 'unused', generation: 'test', clock: () => 0 },
+      prisma as unknown as PrismaService,
+    );
+    await staging.onModuleInit();
+  });
+
+  afterEach(async () => {
+    await staging.onModuleDestroy();
+    jest.restoreAllMocks();
+  });
+
+  it.each([
+    ['publish', 'REVIEW_READY', 1],
+    ['pause', 'PAUSED', 0],
+    ['fail', 'FAILED', 0],
+  ] as const)('驗權期間鎖定入帳，解鎖後才送出 %s', async (operation, status, pagesDone) => {
+    const checking = deferred<ReturnType<typeof holdAccess>>();
+    const result = staging
+      .processNext(() => {
+        checking.resolve(holdAccess());
+        if (operation === 'fail') throw new Error('Synthetic recognition error');
+        return operation === 'publish' ? [page] : [];
+      })
+      .catch((error: unknown) => error);
+    const access = await checking.promise;
+    await access.started;
+    const unlock = await holdPosting();
+    access.allow();
+    // 讓已完成的查詢走完 Promise 回呼，同時保留入帳鎖。
+    await setImmediate();
+    expect(worker.documents[0]).toMatchObject({ status: 'PROCESSING', pagesDone: 0 });
+    await unlock();
+    if (operation === 'fail') {
+      expect(await result).toMatchObject({ errorCode: 'IMPORT_PROCESSING_FAILED' });
+    } else {
+      expect(await result).toBe(true);
+    }
+    expect(worker.documents[0]).toMatchObject({ status, pagesDone });
+    await expect(staging.processNext(recognize)).resolves.toBe(true);
+    expect(worker.documents[1]).toMatchObject({ status: 'REVIEW_READY', pagesDone: 1 });
+  });
+
+  it('入帳期間偵測撤權，解鎖後作廢工作並讓另一位使用者領件', async () => {
+    const job = await staging.claim(first);
+    const unlock = await holdPosting();
+    firstRole = 'VIEWER';
+    const result = staging.readOriginal(job).catch((error: unknown) => error);
+    await setImmediate();
+    await unlock();
+    expect(await result).toMatchObject({ errorCode: 'FORBIDDEN' });
+    expect(worker.documents[0]).toMatchObject({ status: 'PAUSED', pagesDone: 0 });
+    await expect(staging.processNext(recognize)).resolves.toBe(true);
+    expect(worker.documents[1]).toMatchObject({ status: 'REVIEW_READY', pagesDone: 1 });
+  });
+
+  it('驗權完成後等入帳解鎖，期間撤權時保存 0 頁', async () => {
+    const checking = deferred<ReturnType<typeof holdAccess>>();
+    const result = staging
+      .processNext(() => {
+        checking.resolve(holdAccess());
+        return [page];
+      })
+      .catch((error: unknown) => error);
+    const access = await checking.promise;
+    await access.started;
+    const unlock = await holdPosting();
+    access.allow();
+    await setImmediate();
+    firstRole = 'VIEWER';
+    await unlock();
+    expect(await result).toBe(true);
+    expect(worker.documents[0]).toMatchObject({ status: 'PAUSED', pagesDone: 0 });
+    await expect(staging.processNext(recognize)).resolves.toBe(true);
+    expect(worker.documents[1]).toMatchObject({ status: 'REVIEW_READY', pagesDone: 1 });
+  });
+
+  it('領件後查權限短暫失敗，釋放文件且不重送辨識', async () => {
+    const unavailable = new Error('Synthetic authorization lookup failed');
+    const processor = jest.fn(() => {
+      ledger.mockRejectedValueOnce(unavailable);
+      return [page];
+    });
+    await expect(staging.processNext(processor)).rejects.toBe(unavailable);
+    expect(worker.documents[0]).toMatchObject({ status: 'PAUSED', pagesDone: 0 });
+    await expect(staging.processNext(recognize)).resolves.toBe(true);
+    expect(worker.documents[1]).toMatchObject({ status: 'REVIEW_READY', pagesDone: 1 });
+    expect(processor).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['pause', 'fail'] as const)(
+    '直接領件後 %s 驗權失敗，佇列仍能領取下一份',
+    async (operation) => {
+      const job = await staging.claim(first);
+      const unavailable = new Error('Synthetic authorization lookup failed');
+      ledger.mockRejectedValueOnce(unavailable);
+      const release =
+        operation === 'pause' ? staging.pause(job) : staging.fail(job, 'IMPORT_PROCESSING_FAILED');
+      await expect(release).rejects.toBe(unavailable);
+
+      await expect(staging.processNext(recognize)).resolves.toBe(true);
+      expect(worker.documents[0]).toMatchObject({ status: 'PAUSED', pagesDone: 0 });
+      expect(worker.documents[1]).toMatchObject({ status: 'REVIEW_READY', pagesDone: 1 });
+    },
+  );
+
+  it('第一次作廢中斷的工作失敗，直接領件前會再釋放一次', async () => {
+    const job = await staging.claim(first);
+    const unavailable = new Error('Synthetic authorization lookup failed');
+    ledger.mockRejectedValueOnce(unavailable);
+    worker.rejectNextInvalidation = true;
+    await expect(staging.pause(job)).rejects.toBe(unavailable);
+    expect(worker.documents[0]).toMatchObject({ status: 'PROCESSING', pagesDone: 0 });
+
+    await expect(staging.claim(second)).resolves.toMatchObject(second);
+    expect(worker.rejectNextInvalidation).toBe(false);
+    expect(worker.documents[0]).toMatchObject({ status: 'PAUSED', pagesDone: 0 });
+    expect(worker.documents[1]).toMatchObject({ status: 'PROCESSING', pagesDone: 0 });
+  });
+
+  it.each(['claim', 'skip'] as const)('排隊驗權期間鎖定入帳，解鎖後執行 %s', async (operation) => {
+    const started = deferred<void>();
+    const access = deferred<{ role: 'EDITOR' | 'VIEWER' }>();
+    membership.mockImplementationOnce(() => {
+      started.resolve();
+      return access.promise;
+    });
+    const result = staging.drain(recognize).catch((error: unknown) => error);
+    await started.promise;
+    const unlock = await holdPosting();
+    if (operation === 'skip') firstRole = 'VIEWER';
+    access.resolve({ role: firstRole });
+    await setImmediate();
+    expect(worker.documents[0]).toMatchObject({ status: 'QUEUED' });
+    await unlock();
+
+    expect(await result).toBe(2);
+    expect(worker.documents[0]).toMatchObject({
+      status: operation === 'skip' ? 'PAUSED' : 'REVIEW_READY',
+      pagesDone: operation === 'skip' ? 0 : 1,
+    });
+    expect(worker.documents[1]).toMatchObject({ status: 'REVIEW_READY', pagesDone: 1 });
+  });
 });

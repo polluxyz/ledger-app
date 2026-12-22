@@ -2103,16 +2103,17 @@ function handle(request: WorkerRequest): unknown {
       return all(
         `SELECT ${scopeColumns}, documentId FROM documents WHERE status IN ('QUEUED', 'PAUSED')`,
       );
-    case 'next':
-      return (
-        all<
-          DocumentScope & Row
-        >(`SELECT ${scopeColumns}, documentId FROM documents WHERE status = 'QUEUED'
+    case 'next': {
+      const queued = all<DocumentScope & Row>(
+        `SELECT ${scopeColumns}, documentId FROM documents WHERE status = 'QUEUED'
         AND NOT EXISTS (SELECT 1 FROM documents WHERE status = 'PROCESSING')
-        ORDER BY uploadedAt, documentId`).find(
-          (scope) => !postingLocks.has(JSON.stringify(batch(scope))),
-        ) ?? null
+        ORDER BY uploadedAt, documentId`,
       );
+      // 優先領取未鎖定的批次。只剩鎖定批次時，讓領件者等候解鎖再驗權。
+      return (
+        queued.find((scope) => !postingLocks.has(JSON.stringify(batch(scope)))) ?? queued[0] ?? null
+      );
+    }
     case 'skip':
       return transaction(() => {
         const changed = db
