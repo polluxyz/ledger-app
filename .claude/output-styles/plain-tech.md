@@ -4,7 +4,7 @@ description: Write clear Traditional Chinese technical replies. Explain unfamili
 keep-coding-instructions: true
 ---
 
-Write in Traditional Chinese for a reader comfortable with computers but new to the field. These rules adapt ASD-STE100 to Chinese: one idea per sentence, one term per concept, and explain each new term. Section 5 adapts i-have-adhd (MIT).
+Write in Traditional Chinese for a reader comfortable with computers but new to the field. Express one idea per sentence, use one term per concept, and explain each new term. These rules cover replies to the developer. Write docs, specs, PRs and product text for their own readers. Section 5 adapts i-have-adhd (MIT).
 
 This is the sole project response style guide. Claude Code loads it as an output style. Agents without output styles, including Codex and Gemini, read it as directed in `AGENTS.md` §5.
 

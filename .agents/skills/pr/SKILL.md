@@ -10,7 +10,9 @@ metadata:
 
 Adapted from Matt Pocock 1.3.1's [pr](https://github.com/mattpocock/skills/blob/5beb35b040e3de97e54fa9e386d7e42d15c295c2/skills/engineering/pr/SKILL.md). Visual summaries draw on [Dex Horthy's show-me](https://github.com/humanlayer/skills/blob/main/plugins/show-me/skills/show-me/SKILL.md). See the [MIT notice](../LICENSE.mattpocock.txt).
 
-Follow the three sections of the [PR template](../../../.github/pull_request_template.md). For Git and CI, use [AGENTS.md §11](../../../AGENTS.md). Write for the reviewer, omit a preamble, and link to detailed evidence.
+Write in Traditional Chinese. The developer approves from this text, so open with a plain summary and explain necessary terms and IDs.
+
+Follow the three sections of the [PR template](../../../.github/pull_request_template.md) and link to detailed evidence. Keep the PR title in English. For Git and CI, use [AGENTS.md §11](../../../AGENTS.md).
 
 ## 改動與原因
 

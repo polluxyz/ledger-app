@@ -1,0 +1,5 @@
+interface:
+  display_name: "Workflow setup"
+  short_description: "檢查並補齊目前專案的開發工作流"
+policy:
+  allow_implicit_invocation: false
