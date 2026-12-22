@@ -95,6 +95,7 @@ function demoPage(page: number, image: boolean): ImportPage {
     ({ value: [reference, minor, currency = 'TWD'], ordinal }): SourceRow => ({
       ordinal,
       reference,
+      description: reference,
       disposition: 'keep',
       currency,
       amountMinor: String(-minor),

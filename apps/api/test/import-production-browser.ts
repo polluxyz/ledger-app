@@ -131,6 +131,7 @@ async function run(): Promise<void> {
       ...['虛構餐費', '虛構車資'].map((reference, index) => ({
         ordinal: index + 1,
         reference,
+        description: reference,
         currency: 'TWD',
         amountMinor: index === 0 ? '-1200' : '-2300',
         disposition: 'keep' as const,

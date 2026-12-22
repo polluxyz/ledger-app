@@ -76,7 +76,8 @@ function samplePages(file: Sample): ImportPage[] {
         disposition: fate ?? 'keep',
         currency,
         amountMinor,
-        ...(file === 'receipt.png' ? { minorUnitDigits: 2 } : {}),
+        // 收據列的文字是品項，不提供店名。其他來源以說明欄帶入交易名稱。
+        ...(file === 'receipt.png' ? { minorUnitDigits: 2 } : { description }),
       };
     });
     if (file === 'receipt.png') {
