@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { PrismaService } from '../prisma/prisma.service';
 import { ImportDocumentService } from './import-document.service';
+import { currencyDigits } from './import-reconciliation-amounts';
 import {
   ImportReconciliationService,
   documentFromImportPages,
@@ -1053,5 +1054,15 @@ describe('T08 離線逐列核對', () => {
     });
     await expect(service.review(scope, { scope, documents: [] })).rejects.toThrow('失去權限');
     expect(loadReferences).toHaveBeenCalledTimes(1);
+  });
+});
+
+// 小數位數會保存供後續查詢。重複查詢須得到相同結果，清單外的代碼仍視為無法辨識。
+describe('幣別小數位數', () => {
+  it('重複查詢結果相同，清單外的代碼一律不接受', () => {
+    for (let round = 0; round < 2; round += 1) {
+      expect(['TWD', 'USD', 'JPY', 'KWD'].map(currencyDigits)).toEqual([2, 2, 0, 3]);
+      expect(['ZZZ', 'twd', '', undefined].map(currencyDigits)).toEqual(Array(4).fill(undefined));
+    }
   });
 });

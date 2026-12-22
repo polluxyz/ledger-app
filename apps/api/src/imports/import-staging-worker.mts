@@ -34,7 +34,7 @@ import type {
 const reviewModule = import.meta.url.endsWith('.mts')
   ? './import-review-store.mts'
   : './import-review-store.mjs';
-const { ReviewStore, ReviewStoreError, reviewDeadlines, reviewSchema } = (await import(
+const { ReviewStore, ReviewStoreError, reviewDeadlines, reviewSchema, statement } = (await import(
   reviewModule
 )) as typeof import('./import-review-store.mjs');
 
@@ -261,13 +261,13 @@ const unavailable = () =>
 const capacityExceeded = () => new ImportError(413, 'IMPORT_CAPACITY', 'Import limit exceeded.');
 
 function get<T extends Row>(sql: string, ...args: SQLInputValue[]): T | undefined {
-  return db.prepare(sql).get(...args) as T | undefined;
+  return statement(db, sql).get(...args) as T | undefined;
 }
 function all<T extends Row>(sql: string, ...args: SQLInputValue[]): T[] {
-  return db.prepare(sql).all(...args) as T[];
+  return statement(db, sql).all(...args) as T[];
 }
 function run(sql: string, ...args: SQLInputValue[]): void {
-  db.prepare(sql).run(...args);
+  statement(db, sql).run(...args);
 }
 const owner = (scope: OwnerScope) => [scope.ledgerId, scope.uploaderId];
 const batch = (scope: BatchScope) => [...owner(scope), scope.batchId];
@@ -2153,12 +2153,11 @@ function handle(request: WorkerRequest): unknown {
     }
     case 'skip':
       return transaction(() => {
-        const changed = db
-          .prepare(
-            `UPDATE documents SET status = 'PAUSED'
+        const changed = statement(
+          db,
+          `UPDATE documents SET status = 'PAUSED'
           WHERE ${documentScoped} AND status = 'QUEUED'`,
-          )
-          .run(...document(request.scope));
+        ).run(...document(request.scope));
         if (changed.changes) increment(request.scope, now);
         return null;
       });
@@ -2335,12 +2334,11 @@ function handle(request: WorkerRequest): unknown {
       return transaction(() => {
         const { job } = request;
         if (job.generation !== generation) return null;
-        const changed = db
-          .prepare(
-            `UPDATE documents SET status = 'PAUSED', executionId = NULL
+        const changed = statement(
+          db,
+          `UPDATE documents SET status = 'PAUSED', executionId = NULL
           WHERE ${documentScoped} AND status = 'PROCESSING' AND contentVersion = ? AND executionId = ?`,
-          )
-          .run(...document(job), job.contentVersion, job.executionId);
+        ).run(...document(job), job.contentVersion, job.executionId);
         if (changed.changes) increment(job, now);
         return null;
       }, true);
