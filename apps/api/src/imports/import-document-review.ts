@@ -6,7 +6,7 @@ import { ImportDocumentService, type OfflineDocumentRecognizer } from './import-
 import type { ColumnFields } from './import-review-view.types';
 import type { RedactionRectangle } from './import-preview-image';
 import { invalidDesktop, staleDesktop } from './import-review-view';
-import type { ImportStagingService } from './import-staging.service';
+import type { DocumentTurn, ImportStagingService } from './import-staging.service';
 import type { BatchScope, DocumentScope, SourceType } from './import-staging.types';
 import { previewImportTable, readLocalImportTable, type ImportTableMapping } from './import-table';
 import { ImportTableAssistStaging } from './import-table-assist-staging';
@@ -51,6 +51,7 @@ export interface DocumentReviewOptions {
     requireMask: boolean;
   };
   reportProviderError?: (error: unknown) => void;
+  documentTurn?: DocumentTurn;
   accessVersion(scope: DocumentScope): Promise<number | undefined>;
   clock: () => number;
 }
@@ -254,6 +255,7 @@ export class ImportDocumentReview {
         scope && this.options.reportProviderError
           ? { scope, report: this.options.reportProviderError }
           : undefined,
+        this.options.documentTurn,
       );
     const draining = this.draining.then(run);
     this.draining = draining.catch(() => 0);
@@ -284,12 +286,7 @@ export class ImportDocumentReview {
   }
 
   private async image(scope: DocumentScope, rebuild: boolean) {
-    let copy = await this.images.preview(scope);
-    if (!copy && rebuild) {
-      await this.images.resume(scope);
-      await this.drain(scope);
-      copy = await this.images.preview(scope);
-    }
+    const copy = await this.images.preview(scope, rebuild);
     if (!copy) throw staleDesktop();
     return copy;
   }
@@ -312,6 +309,7 @@ export class ImportDocumentReview {
     let progress = this.pages.get(this.key(scope));
     if (!progress || progress.viewer !== viewer || progress.version !== copy.version) {
       if (change) throw staleDesktop();
+      if (progress?.viewer !== viewer) this.images.revokeConsent(scope);
       // 換身分或重開頁面後須重新檢查。保留既有像素遮蔽供再次預覽。
       progress = {
         scope,
@@ -356,6 +354,7 @@ export class ImportDocumentReview {
             scope,
             index,
             rectangles.filter((rectangle) => rectangle !== undefined),
+            copy.version,
           ))
         )
           throw staleDesktop();
@@ -430,18 +429,11 @@ export class ImportDocumentReview {
     }
 
     const xlsx = op.sheet ? { sheet: op.sheet, headerRow: op.headerRow ?? 1 } : undefined;
-    const job = await this.staging.claim(scope);
-    const loaded = await (async () => {
-      try {
-        return await readLocalImportTable(
-          await this.staging.readOriginal(job),
-          document.sourceType as 'CSV' | 'JSON' | 'XLSX',
-          xlsx,
-        );
-      } finally {
-        await this.staging.pause(job);
-      }
-    })();
+    const loaded = await readLocalImportTable(
+      await this.staging.readPreviewOriginal(scope, document.contentVersion),
+      document.sourceType,
+      xlsx,
+    );
     const { table, preview, needsSelection } = loaded;
     const revision = randomUUID();
     const view = tableView(table.headers, revision, xlsx, preview?.availableSheets);
@@ -506,6 +498,7 @@ export class ImportDocumentReview {
     doc: StagedReviewDocument,
     viewer: string,
     action: { revision: string; fields: ColumnFields },
+    stillAuthorized?: () => Promise<boolean>,
   ) {
     this.prune();
     const pending = this.columns.get(this.key(scope));
@@ -535,7 +528,7 @@ export class ImportDocumentReview {
           ? result.confirmationId
           : undefined;
     if (!confirmationId) throw invalidDesktop('欄位對應無法產生可核對的草稿');
-    if ((await this.tables.confirm(scope, confirmationId)).status !== 'PUBLISHED')
+    if ((await this.tables.confirm(scope, confirmationId, stillAuthorized)).status !== 'PUBLISHED')
       throw staleDesktop();
     this.columns.delete(this.key(scope));
   }
@@ -575,7 +568,10 @@ export class ImportDocumentReview {
       throw invalidDesktop('請先逐頁預覽並檢查');
     if (!(await this.images.confirm(scope, copy.version, checked, true, stillAuthorized)))
       throw staleDesktop();
-    await this.drain(scope);
-    this.pages.delete(this.key(scope));
+    // 桌機替身回傳本次辨識結果。正式入口在回覆同意後由背景佇列處理。
+    if (!this.options.documentTurn) {
+      await this.drain(scope);
+      this.pages.delete(this.key(scope));
+    }
   }
 }

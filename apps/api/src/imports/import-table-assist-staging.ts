@@ -32,6 +32,9 @@ interface SourceVersion {
 interface StagedSource extends SourceVersion {
   documentId: string;
   sourceType: SourceType;
+  status: string;
+  pageCount: number;
+  pagesDone: number;
 }
 
 interface Confirmation {
@@ -84,7 +87,7 @@ function sameVersion(left: SourceVersion, right: SourceVersion): boolean {
   );
 }
 
-/** 呼叫端提供已驗證的上傳者身分。讀完原檔即釋放領件，等待核可時不佔排隊名額。 */
+/** 呼叫端提供已驗證的上傳者身分。讀取原檔及手動對應不佔排隊名額。 */
 export class ImportTableAssistStaging {
   private readonly attempts = new Map<string, Attempt>();
   private readonly clock: () => number;
@@ -138,6 +141,7 @@ export class ImportTableAssistStaging {
   async confirm(
     scope: DocumentScope,
     confirmationId: string,
+    stillAuthorized?: () => Promise<boolean>,
   ): Promise<{ status: 'PUBLISHED' | 'DENIED' }> {
     const currentScope = { ...scope };
     const key = scopeKey(currentScope);
@@ -147,22 +151,25 @@ export class ImportTableAssistStaging {
     // 先鎖定確認再等待驗權。保留識別碼讓當次確認仍可取消。
     attempt.confirming = true;
     try {
-      const published = await this.withOriginal(
-        currentScope,
-        async (_bytes, _format, source, publish) => {
-          const verifiedSource = attempt.confirmation?.source;
-          if (
-            this.current(key) !== attempt ||
-            !verifiedSource ||
-            !sameVersion(source, verifiedSource)
-          )
-            return false;
-          // 最後一次驗權完成後才取得草稿，到期時可清除等待中請求的草稿引用。
-          return publish(() =>
-            this.current(key) === attempt ? attempt.confirmation?.page : undefined,
-          );
-        },
-      );
+      const published = await this.withOriginal(currentScope, async (_bytes, _format, source) => {
+        const verifiedSource = attempt.confirmation?.source;
+        if (
+          this.current(key) !== attempt ||
+          !verifiedSource ||
+          !sameVersion(source, verifiedSource)
+        )
+          return false;
+        // 最後一次驗權完成後才取得草稿，到期時可清除等待中請求的草稿引用。
+        await this.options.staging.publishMappedTable(
+          currentScope,
+          source.contentVersion,
+          () => (this.current(key) === attempt ? attempt.confirmation?.page : undefined),
+          async () =>
+            (!stillAuthorized || (await stillAuthorized())) &&
+            (await this.options.accessVersion(currentScope)) === source.accessVersion,
+        );
+        return true;
+      });
       return published ? { status: 'PUBLISHED' } : denied;
     } finally {
       this.retire(key, attempt);
@@ -314,6 +321,7 @@ export class ImportTableAssistStaging {
         selected,
       );
       if (needsSelection || (format === 'XLSX' && preview?.headerRow === undefined)) return;
+      if ((await this.options.accessVersion(scope)) !== source.accessVersion) return;
       const formulaCells = table.rows.flatMap(({ row, formulaColumns }) =>
         (formulaColumns ?? []).map((column) => ({ row, column })),
       );
@@ -352,49 +360,29 @@ export class ImportTableAssistStaging {
       bytes: Buffer,
       format: ImportTableFormat,
       source: SourceVersion,
-      publish: (readPage: () => ImportPage | undefined) => Promise<boolean>,
     ) => Promise<T | undefined>,
   ): Promise<T | undefined> {
     const { staging, accessVersion } = this.options;
     try {
       const document = await this.document(scope);
-      if (!document || !isTable(document.sourceType) || document.expiresAt <= this.clock()) return;
+      if (
+        !document ||
+        !isTable(document.sourceType) ||
+        document.expiresAt <= this.clock() ||
+        !['QUEUED', 'PAUSED'].includes(document.status) ||
+        document.pagesDone !== 0 ||
+        document.pageCount !== 1
+      )
+        return;
       const version = await accessVersion(scope);
       if (version === undefined || !Number.isSafeInteger(version) || version < 1) return;
-      const job = await staging.claim(scope);
-      let published = false;
-      let result: T | undefined;
-      try {
-        if (
-          job.contentVersion !== document.contentVersion ||
-          job.pagesDone !== 0 ||
-          job.pageCount !== 1
-        )
-          return;
-        const bytes = await staging.readOriginal(job);
-        if ((await accessVersion(scope)) !== version) return;
-        result = await run(
-          bytes,
-          document.sourceType,
-          {
-            contentVersion: job.contentVersion,
-            accessVersion: version,
-            expiresAt: document.expiresAt,
-          },
-          async (readPage) => {
-            if ((await accessVersion(scope)) !== version) return false;
-            const page = readPage();
-            if (!page) return false;
-            await staging.publishPage(job, page);
-            published = true;
-            return true;
-          },
-        );
-      } finally {
-        if (!published) await staging.pause(job);
-      }
-      if (!published && (await accessVersion(scope)) !== version) return;
-      return result;
+      const bytes = await staging.readPreviewOriginal(scope, document.contentVersion);
+      if ((await accessVersion(scope)) !== version) return;
+      return await run(bytes, document.sourceType, {
+        contentVersion: document.contentVersion,
+        accessVersion: version,
+        expiresAt: document.expiresAt,
+      });
     } catch (error) {
       if (
         error instanceof ImportTableError ||

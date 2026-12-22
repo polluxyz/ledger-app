@@ -229,7 +229,8 @@ describe('T14f 文件合送', () => {
         expect(item.png).toEqual(preview.pages[item.page - 1]);
       }
     }
-    expect(checks).toHaveBeenCalledTimes(10);
+    // 7 頁交付前各查 1 次。3 次呼叫在辨識回覆後及寫入草稿前各再查 1 次。
+    expect(checks).toHaveBeenCalledTimes(13);
     expect(await service.usage(scope)).toBe(7);
     await service.resume(scope);
     expect(await service.drain()).toBe(1);

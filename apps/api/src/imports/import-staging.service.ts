@@ -40,11 +40,16 @@ export type OfflineProcessor<Result = ImportPage> = (input: {
   job: ImportJob;
   original: Buffer;
   signal: AbortSignal;
+  setPublishAuthorization?: (check: () => Promise<boolean>) => void;
 }) => AsyncIterable<Result> | Iterable<Result>;
 
 type PublishablePages = ImportPage | ImportPage[];
 
+/** 同份文件的領件到發布，與人工操作共用順序。 */
+export type DocumentTurn = <T>(scope: DocumentScope, run: () => Promise<T>) => Promise<T>;
+
 class OfflineProcessorError extends Error {}
+class ImportPublicationDenied extends Error {}
 
 class RecordedImportFailure extends AppException {
   constructor() {
@@ -268,7 +273,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
 
   private async sendAfterPosting<T>(
     scope: BatchScope,
-    operation: Operation,
+    operation: Operation | (() => Operation | undefined),
     checkAccess?: () => Promise<void>,
   ): Promise<T> {
     const key = postingScopeKey(scope);
@@ -283,7 +288,9 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
         // 查詢期間可能開始入帳。等到解鎖再驗權，最後一次檢查後直接送出。
         if (this.posting.has(key)) continue;
       }
-      return this.send(operation);
+      const request = typeof operation === 'function' ? operation() : operation;
+      if (request) return this.send(request);
+      throw new AppException(409, 'IMPORT_VERSION_CONFLICT', 'Import confirmation is stale.');
     }
   }
 
@@ -455,11 +462,14 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** 按佇列順序逐件處理，每次領件都重新驗權。 */
-  async drain(processor: OfflineProcessor<PublishablePages>): Promise<number> {
+  async drain(
+    processor: OfflineProcessor<PublishablePages>,
+    documentTurn?: DocumentTurn,
+  ): Promise<number> {
     let handled = 0;
     for (;;) {
       try {
-        if (!(await this.processNext(processor))) return handled;
+        if (!(await this.processNext(processor, documentTurn))) return handled;
       } catch (error) {
         // 只有已提交 FAILED 的文件算完成一輪，讓下一份可以領件。
         if (!(error instanceof RecordedImportFailure)) throw error;
@@ -469,7 +479,10 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** 辨識替身每次可回傳一頁或一組須一起寫入的頁面。 */
-  async processNext(processor: OfflineProcessor<PublishablePages>): Promise<boolean> {
+  async processNext(
+    processor: OfflineProcessor<PublishablePages>,
+    documentTurn?: DocumentTurn,
+  ): Promise<boolean> {
     if (!this.ready || this.failed || this.closing) throw unavailable();
     if (this.processing) return false;
     this.processing = true;
@@ -477,73 +490,96 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
       if (this.interruptedJobs.size) await this.releaseInterruptedJobs();
       const scope = await this.send<DocumentScope | null>({ operation: 'next' });
       if (!scope) return false;
-      let job: ImportJob;
-      try {
-        job = await this.sendAfterPosting(scope, { operation: 'claim', scope }, () =>
-          this.access(scope),
-        );
-      } catch (error) {
-        if (accessDenied(error)) {
-          await this.sendAfterPosting(scope, { operation: 'skip', scope });
-          return true;
-        }
-        if (!(error instanceof AppException)) throw error;
-        if (error.errorCode === 'IMPORT_DOCUMENT_REQUIRED') return true;
-        if (['IMPORT_VERSION_CONFLICT', 'IMPORT_POSTING_LOCKED'].includes(error.errorCode))
-          return false;
-        throw error;
-      }
-      const stop = new AbortController();
-      this.active = { job, stop };
-      this.schedule();
-      let pageNumber = job.pagesDone;
-      let released = false;
-      try {
-        try {
-          const original = await this.readOriginal(job);
-          for await (const result of processorPages(processor, {
-            job,
-            original,
-            signal: stop.signal,
-          })) {
-            if (stop.signal.aborted || this.closing) break;
-            if (Array.isArray(result)) {
-              await this.publishPages(job, result, true);
-              pageNumber = result.at(-1)!.page;
-            } else {
-              await this.publishPage(job, result);
-              pageNumber = result.page;
-            }
-            if (pageNumber === job.pageCount) break;
-          }
-          if (!stop.signal.aborted && pageNumber < job.pageCount) await this.pause(job);
-          released = !stop.signal.aborted || pageNumber === job.pageCount;
-        } catch (error) {
-          const documentFailure =
-            error instanceof OfflineProcessorError ||
-            (error instanceof AppException &&
-              ['VALIDATION_FAILED', 'IMPORT_CAPACITY'].includes(error.errorCode));
-          if (!documentFailure) throw error;
-          if (!stop.signal.aborted && !this.closing && pageNumber < job.pageCount) {
-            stop.abort();
-            await this.fail(job, 'IMPORT_PROCESSING_FAILED');
-            released = true;
-            throw new RecordedImportFailure();
-          }
-        }
-      } catch (error) {
-        // 記錄失敗時也可能失去權限或遇到文件已由別處釋放。
-        if (!jobAlreadyReleased(error)) throw error;
-        released = true;
-      } finally {
-        this.active = undefined;
-        this.schedule();
-        if (!released) await this.recoverInterruptedJob(job);
-      }
-      return true;
+      const run = () => this.processDocument(scope, processor);
+      return await (documentTurn ? documentTurn(scope, run) : run());
     } finally {
       this.processing = false;
     }
+  }
+
+  private async processDocument(
+    scope: DocumentScope,
+    processor: OfflineProcessor<PublishablePages>,
+  ): Promise<boolean> {
+    if (this.closing) return false;
+    let job: ImportJob;
+    try {
+      job = await this.sendAfterPosting(scope, { operation: 'claim', scope }, () =>
+        this.access(scope),
+      );
+    } catch (error) {
+      if (accessDenied(error)) {
+        await this.sendAfterPosting(scope, { operation: 'skip', scope });
+        return true;
+      }
+      if (!(error instanceof AppException)) throw error;
+      if (error.errorCode === 'IMPORT_DOCUMENT_REQUIRED') return true;
+      if (error.errorCode === 'IMPORT_VERSION_CONFLICT') {
+        // 等待人工操作時，文件可能已完成欄位套用。接著處理其他待辦文件。
+        const next = await this.send<DocumentScope | null>({ operation: 'next' });
+        return (
+          next !== null &&
+          (postingScopeKey(next) !== postingScopeKey(scope) || next.documentId !== scope.documentId)
+        );
+      }
+      if (error.errorCode === 'IMPORT_POSTING_LOCKED') return false;
+      throw error;
+    }
+    const stop = new AbortController();
+    this.active = { job, stop };
+    this.schedule();
+    let pageNumber = job.pagesDone;
+    let released = false;
+    try {
+      try {
+        const original = await this.readOriginal(job);
+        let canPublish: (() => Promise<boolean>) | undefined;
+        for await (const result of processorPages(processor, {
+          job,
+          original,
+          signal: stop.signal,
+          setPublishAuthorization: (check) => {
+            canPublish = check;
+          },
+        })) {
+          if (stop.signal.aborted || this.closing) break;
+          if (canPublish) {
+            if (!(await this.publishAuthorized(job, result, canPublish))) break;
+            pageNumber = Array.isArray(result) ? result.at(-1)!.page : result.page;
+          } else if (Array.isArray(result)) {
+            await this.publishPages(job, result, true);
+            pageNumber = result.at(-1)!.page;
+          } else {
+            await this.publishPage(job, result);
+            pageNumber = result.page;
+          }
+          if (pageNumber === job.pageCount) break;
+        }
+        if (!stop.signal.aborted && pageNumber < job.pageCount) await this.pause(job);
+        released = !stop.signal.aborted || pageNumber === job.pageCount;
+      } catch (error) {
+        const documentFailure =
+          error instanceof OfflineProcessorError ||
+          (error instanceof AppException &&
+            ['VALIDATION_FAILED', 'IMPORT_CAPACITY'].includes(error.errorCode));
+        if (!documentFailure) throw error;
+        if (!stop.signal.aborted && !this.closing && pageNumber < job.pageCount) {
+          stop.abort();
+          await this.fail(job, 'IMPORT_PROCESSING_FAILED');
+          released = true;
+          throw new RecordedImportFailure();
+        }
+      }
+    } catch (error) {
+      // 記錄失敗時也可能失去權限或遇到文件已由別處釋放。
+      if (!jobAlreadyReleased(error)) throw error;
+      released = true;
+    } finally {
+      this.active = undefined;
+      this.schedule();
+      if (!released) await this.recoverInterruptedJob(job);
+    }
+    return true;
   }
 
   pause(job: ImportJob): Promise<void> {
@@ -574,8 +610,58 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     return Buffer.from(bytes);
   }
 
+  /** 預覽只讀指定版本的隔離原檔，讀完再驗權及核對是否仍有效。 */
+  async readPreviewOriginal(scope: DocumentScope, contentVersion: number): Promise<Buffer> {
+    const request = { operation: 'readPreviewOriginal', scope, contentVersion } as const;
+    const bytes = await this.authorized<Uint8Array>(scope, request);
+    await this.authorized(scope, { ...request, verifyOnly: true });
+    return Buffer.from(bytes);
+  }
+
   publishPage(job: ImportJob, page: ImportPage): Promise<void> {
     return this.publishPages(job, [page]);
+  }
+
+  private async publishAuthorized(
+    job: ImportJob,
+    result: PublishablePages,
+    canPublish: () => Promise<boolean>,
+  ): Promise<boolean> {
+    const request: Operation = Array.isArray(result)
+      ? { operation: 'publish', job, pages: result, callPlan: true }
+      : { operation: 'publish', job, pages: [result] };
+    try {
+      await this.sendAfterPosting(job, request, async () => {
+        await this.checkJobAccess(job);
+        if (!(await canPublish())) throw new ImportPublicationDenied();
+      });
+      return true;
+    } catch (error) {
+      if (error instanceof ImportPublicationDenied) return false;
+      throw error;
+    }
+  }
+
+  /** 單頁表格只提交已核對的本機草稿，無須等待其他文件辨識。 */
+  async publishMappedTable(
+    scope: DocumentScope,
+    contentVersion: number,
+    readPage: () => ImportPage | undefined,
+    stillAuthorized: () => Promise<boolean>,
+  ): Promise<void> {
+    if (!this.ready || this.failed || this.closing) throw unavailable();
+    return this.sendAfterPosting(
+      scope,
+      () => {
+        const page = readPage();
+        if (page) return { operation: 'publishMappedTable', scope, contentVersion, page };
+      },
+      async () => {
+        await this.access(scope);
+        if (!(await stillAuthorized()))
+          throw new AppException(409, 'IMPORT_VERSION_CONFLICT', 'Import confirmation is stale.');
+      },
+    );
   }
 
   private publishPages(
