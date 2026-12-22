@@ -7,55 +7,39 @@ on:
   push:
     branches: [main] # 合併進 main 之後再驗一次
 
-jobs:
-  ci:
-    name: Lint, typecheck, test, build
-    runs-on: ubuntu-latest # GitHub 提供的 Linux runner
+# 同一個 PR 只保留最新執行。main 的每次執行各用一組，避免排隊時被取代。
+concurrency:
+  group: ledger-ci-${{ github.event_name }}-${{ github.event.pull_request.number || format('{0}-{1}', github.run_id, github.run_attempt) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-    # e2e 測試需要真的 PostgreSQL；用 service container 起一顆，附帶 ledger_test 資料庫
-    services:
-      postgres:
-        image: postgres:18
-        env:
-          POSTGRES_USER: ledger
-          POSTGRES_PASSWORD: ledger
-          POSTGRES_DB: ledger_test
-        ports:
-          - 5432:5432
-        # 等 Postgres 就緒再往下跑
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
+jobs:
+  static-checks:
+    name: Static checks, unit tests, build
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
 
     steps:
-      # 1. 把這個 repo 的程式碼抓進 runner
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. 安裝 pnpm（版本與 package.json 的 packageManager 一致）
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
           version: 11.3.0
 
-      # 3. 安裝 Node（版本讀 .node-version），並開啟 pnpm 相依快取
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version-file: .node-version
           cache: pnpm
 
-      # 4. 依 lockfile 安裝相依（--frozen-lockfile：lockfile 與 package.json 不符就直接失敗）
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      # 5. 先建置 shared：它的型別宣告在 dist/，api 的 typecheck 與 test 都依賴它
+      # 型別檢查和單元測試都會讀取 shared 的建置產物。
       - name: Build shared package
         run: pnpm --filter @ledger/shared build
 
-      # 6.~10. 由快到慢、由淺到深，任一步失敗就中止並回報
       - name: Check formatting
         run: pnpm format:check
 
@@ -71,17 +55,99 @@ jobs:
       - name: Build
         run: pnpm build
 
-      # e2e 有兩套，都對上面的 Postgres service 跑，而且共用同一個 ledger_test。
-      # 這裡是**序列**步驟，不會互相清資料；本機則不可同時跑（見 README）。
-      # 兩套的 globalSetup 都會先套用 migration；DATABASE_URL / JWT_SECRET 由各步
-      # 注入（本地則讀 .env.test）。
+  api-e2e:
+    name: API E2E (supertest)
+    runs-on: ubuntu-latest
+    # API 測試實測 314～400 秒，另留時間啟動資料庫、安裝相依套件和建置 shared。
+    timeout-minutes: 12
 
-      # 第一套：supertest 打 NestJS 應用程式，不開瀏覽器。
+    # 兩套測試各用獨立的 PostgreSQL，清除測試資料時才不會互相干擾。
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: ledger
+          POSTGRES_PASSWORD: ledger
+          POSTGRES_DB: ledger_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.3.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      # API 的 postinstall 會產生 Prisma client，供測試載入。
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build shared package
+        run: pnpm --filter @ledger/shared build
+
+      # Jest 用 ts-jest 編譯 API 原始碼，並在測試前套用資料庫遷移。
       - name: API E2E (supertest)
         run: pnpm --filter @ledger/api test:e2e
         env:
           DATABASE_URL: postgresql://ledger:ledger@localhost:5432/ledger_test
           JWT_SECRET: ci-e2e-secret-not-used-in-production
+
+  web-e2e:
+    name: Web E2E (Playwright)
+    runs-on: ubuntu-latest
+    # Web 測試實測 523～623 秒，另留時間安裝 Chromium 和準備測試環境。
+    timeout-minutes: 18
+
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: ledger
+          POSTGRES_PASSWORD: ledger
+          POSTGRES_DB: ledger_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.3.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      # API 的 postinstall 會產生 Prisma client，供 Playwright 啟動的 API 使用。
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build shared package
+        run: pnpm --filter @ledger/shared build
 
       # 瀏覽器約 150 MB，每次重下載會讓 CI 明顯變慢。key 掛 lockfile 的 hash：
       # Playwright 版本記在 lockfile 裡，版本一變就自然換一個 key。
@@ -95,8 +161,7 @@ jobs:
       - name: Install Chromium
         run: pnpm --filter @ledger/web exec playwright install --with-deps chromium
 
-      # 第二套：真的開 Chromium 打真的 API。Playwright 自己起兩個伺服器
-      # （API 3100、web 5273），跑完自動關掉。
+      # Playwright 啟動 Nest 時會編譯 API。Web preview 也會先建置，再驗證正式產物。
       - name: Web E2E (Playwright)
         run: pnpm --filter @ledger/web test:e2e
         env:
@@ -111,3 +176,82 @@ jobs:
           name: playwright-report
           path: apps/web/playwright-report/
           retention-days: 7
+
+  dependency-audit:
+    name: Production dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.3.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+
+      # pnpm 直接查鎖定檔。部分 high 公告尚無修正版或只經 Prisma CLI 引入，因此先記錄。
+      - name: Audit production dependencies
+        shell: bash
+        run: |
+          audit_status=0
+          report=$(pnpm audit --prod --audit-level high --json 2>/dev/null) || audit_status=$?
+          # 公告與查詢錯誤都可能回傳 1。先確認報告格式，再依嚴重程度決定結果。
+          printf '%s' "$report" | node -e '
+            const { readFileSync } = require("node:fs");
+            const status = Number(process.argv[1]);
+            let report;
+            try {
+              report = JSON.parse(readFileSync(0, "utf8"));
+            } catch {
+              // 登錄服務或 pnpm 出錯時，輸出可能不是 JSON。
+            }
+            const { high, critical } = report?.metadata?.vulnerabilities ?? {};
+            const validCounts = [high, critical].every(count => Number.isInteger(count) && count >= 0);
+            if (report?.error || !report?.advisories || !validCounts || status !== (high + critical > 0 ? 1 : 0)) {
+              const errorCode = report?.error?.code;
+              const detail = /^ERR_PNPM_[A-Z0-9_]+$/.test(errorCode) ? errorCode : "invalid report";
+              console.error(`Production dependency audit failed to obtain a valid registry report (${detail}; pnpm exit ${status}).`);
+              process.exit(1);
+            }
+            for (const advisory of Object.values(report.advisories)) {
+              const { severity, module_name: name, github_advisory_id: id } = advisory;
+              if (severity === "high" || severity === "critical") {
+                console.log(JSON.stringify({ severity, package: name, id }));
+              }
+            }
+            console.log(`Production dependency advisories: high=${high}, critical=${critical}`);
+            process.exitCode = critical > 0 ? 1 : 0;
+          ' "$audit_status"
+
+  ci:
+    # 發版腳本用這個檢查名稱查結果。即使前一個工作失敗，也必須給出總結結果。
+    name: Lint, typecheck, test, build
+    needs: [static-checks, api-e2e, web-e2e, dependency-audit]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+
+    steps:
+      - name: Require all CI jobs to succeed
+        shell: bash
+        env:
+          STATIC_CHECKS: ${{ needs.static-checks.result }}
+          API_E2E: ${{ needs.api-e2e.result }}
+          WEB_E2E: ${{ needs.web-e2e.result }}
+          DEPENDENCY_AUDIT: ${{ needs.dependency-audit.result }}
+        run: |
+          status=0
+          for job in STATIC_CHECKS API_E2E WEB_E2E DEPENDENCY_AUDIT; do
+            printf '%s: %s\n' "$job" "${!job}"
+            if [[ "${!job}" != success ]]; then
+              status=1
+            fi
+          done
+          exit "$status"
