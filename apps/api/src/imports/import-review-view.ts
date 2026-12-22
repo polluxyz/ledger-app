@@ -3,7 +3,7 @@ import { AppException } from '../common/exceptions/app.exception';
 import { requiresIndividualReview } from './import-individual-review';
 import type { ReviewViewScope } from './import-review-view.types';
 import { currencyDigits, integer, money as exactMoney } from './import-reconciliation-amounts';
-import type { MoneyAmount, RowPointer } from './import-reconciliation.types';
+import type { DuplicateCandidate, MoneyAmount, RowPointer } from './import-reconciliation.types';
 import type { SourceRow } from './import-staging.types';
 import type { ImportReviewSession } from './import-review-session';
 import type { SessionReviewRow, SessionSelectionSummary } from './import-review-session.types';
@@ -102,6 +102,41 @@ function decimalText(value: ReturnType<typeof displayMoney>): string {
   return `${digits.slice(0, -value.decimalPlaces)}.${digits.slice(-value.decimalPlaces)}`;
 }
 
+const duplicateTypeLabels = {
+  EXPENSE: '支出',
+  INCOME: '收入',
+  TRANSFER: '轉帳',
+  LEND: '借出',
+  BORROW: '借入',
+  COLLECT: '收款',
+  REPAY: '還款',
+};
+
+function describeDuplicate(
+  review: DesktopReview,
+  { details, reasons }: DuplicateCandidate,
+): string {
+  const amount = displayMoney(details);
+  const direction = amount?.minor.startsWith('-') ? '支出' : '收入';
+  const category =
+    details.categoryId &&
+    review.matching.categoryOptions.find(({ id }) => id === details.categoryId);
+  const typeName = details.transactionType && duplicateTypeLabels[details.transactionType];
+  const name =
+    details.merchant?.trim() ||
+    details.categoryName ||
+    (category ? category.name : undefined) ||
+    typeName ||
+    direction;
+  const description = [
+    details.date || '日期未明',
+    name,
+    amount ? `${direction} ${amount.currency} ${decimalText(amount)}` : '金額未明',
+  ];
+  if (reasons.includes('DIFFERENT_AMOUNT')) description.push('金額不同，可能漏記代付');
+  return description.join(' · ');
+}
+
 function sourcePositions({ positions }: SourceRow, showRegion = false): string[] {
   return positions.map((position) => {
     if ('sheet' in position) return `${position.sheet}・第 ${position.row} 列`;
@@ -179,7 +214,7 @@ export function reviewRowView(review: DesktopReview, row: SessionReviewRow) {
     canSkip: editable || !!(receiptAnchor?.draftId && !receiptAnchor.posted),
     canReviewIndividually: editable && (staleReview || row.issues.some(requiresIndividualReview)),
     duplicateReference:
-      row.duplicates.map(({ origin, id }) => `${origin} · ${id}`).join('、') || null,
+      row.duplicates.map((duplicate) => describeDuplicate(review, duplicate)).join('、') || null,
     keepDuplicate: false,
     group: (row.groupSize ?? 0) > 1 ? `整組 ${row.groupSize} 列，請一起核對` : null,
     staged: true,

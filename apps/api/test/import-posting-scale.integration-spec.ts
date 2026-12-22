@@ -642,23 +642,27 @@ describe('T13c 正式入帳驗收', () => {
     expect(candidates).toHaveLength(3);
     for (const row of candidates) {
       expect(row.status).toBe('DUPLICATE');
-      expect(row.duplicates).toContainEqual({
-        id: prior.id,
-        origin: 'EXISTING',
-        documentId: undefined,
-        reasons: ['SAME_TRANSACTION'],
-      });
+      expect(row.duplicates).toContainEqual(
+        expect.objectContaining({
+          id: prior.id,
+          origin: 'EXISTING',
+          documentId: undefined,
+          reasons: ['SAME_TRANSACTION'],
+        }),
+      );
     }
     const overlap = candidates.find(({ documentId }) => documentId === lower)!;
     const overlappingId = candidates.find(
       ({ documentId, ordinal }) => documentId === top && ordinal === 1,
     )!.draftIds[0];
-    expect(overlap.duplicates).toContainEqual({
-      id: overlappingId,
-      origin: 'SAME_BATCH',
-      documentId: top,
-      reasons: ['SOURCE_REFERENCE', 'SAME_TRANSACTION'],
-    });
+    expect(overlap.duplicates).toContainEqual(
+      expect.objectContaining({
+        id: overlappingId,
+        origin: 'SAME_BATCH',
+        documentId: top,
+        reasons: ['SOURCE_REFERENCE', 'SAME_TRANSACTION'],
+      }),
+    );
     await session.setDecisions(
       fixture.scope,
       { ...all, version: duplicated.version },

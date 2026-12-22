@@ -450,7 +450,7 @@ function DraftInspection({
           )}
           {row.duplicateReference && (
             <>
-              <dt>既有紀錄</dt>
+              <dt>比對對象</dt>
               <dd>{row.duplicateReference}</dd>
             </>
           )}

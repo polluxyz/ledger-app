@@ -2,11 +2,17 @@
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { setTimeout } from 'node:timers/promises';
+import { CategoriesService } from '../src/categories/categories.service';
+import { IdempotencyService } from '../src/idempotency/idempotency.service';
+import { postingReferences } from '../src/imports/import-posting-data';
+import { reviewRowView } from '../src/imports/import-review-view';
 import { convertImportTable } from '../src/imports/import-table';
 import { readImportXlsx } from '../src/imports/import-xlsx';
 import { xlsxAppRows, xlsxFixtureParts, zipFixture } from '../src/imports/import-xlsx.fixture-spec';
 import { makePdf } from '../src/imports/import-test-pdf.fixture-spec';
 import { DAY } from '../src/imports/import-staging.types';
+import { LedgerPeopleService } from '../src/ledger-people/ledger-people.service';
+import { TransactionsService } from '../src/transactions/transactions.service';
 import { ImportPostingFixture, postingSource } from './import-posting.fixture';
 
 describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
@@ -435,6 +441,325 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
       duplicates: [{ id: prior!.id, origin: 'EXISTING', reasons: ['SAME_TRANSACTION'] }],
     });
     expect(await fixture.counts()).toMatchObject({ transactions: 1, groups: 1, keys: 1 });
+  });
+
+  it('IMP-06：成員代記的支出移到本人正式帳戶後，符合規則一與規則三', async () => {
+    const { prisma, uploaderId, strangerId, ledgerId } = fixture;
+    const payer = await prisma.ledgerPerson.findUniqueOrThrow({
+      where: { ledgerId_userId: { ledgerId, userId: uploaderId } },
+    });
+    await prisma.ledgerPerson.create({ data: { ledgerId, userId: strangerId } });
+    const temporary = await prisma.account.create({
+      data: { userId: uploaderId, name: '虛構臨時帳戶', isTemporary: true },
+    });
+    await prisma.account.create({
+      data: { userId: strangerId, name: '虛構代記者臨時帳戶', isTemporary: true },
+    });
+    const account = await fixture.createAccount('虛構付款帳戶');
+    const category = await fixture.createCategory('虛構餐飲');
+    const transactions = new TransactionsService(
+      prisma,
+      new IdempotencyService(prisma),
+      new LedgerPeopleService(prisma),
+      new CategoriesService(prisma),
+    );
+    const date = '2026-01-31';
+    const title = '虛構餐館';
+    const prior = await transactions.create(
+      ledgerId,
+      strangerId,
+      {
+        type: 'EXPENSE',
+        payerPersonId: payer.id,
+        categoryId: category.id,
+        date,
+        amount: 600,
+        title,
+      },
+      randomUUID(),
+    );
+    expect((await fixture.transactions())[0]).toMatchObject({
+      id: prior.id,
+      creatorId: strangerId,
+      payerPersonId: payer.id,
+      accountId: temporary.id,
+    });
+
+    const rows = [postingSource(1, -600), postingSource(2, -800)];
+    const documentId = await fixture.publish({
+      page: 1,
+      rows: [...rows, postingSource(3, -1400, 'subtotal')],
+      drafts: rows.map(({ ordinal, amountMinor }) => ({
+        date,
+        currency: 'TWD',
+        amountMinor,
+        rowOrdinals: [ordinal],
+        issueCodes: [],
+        candidateGroups: [fixture.match(account.id), fixture.categoryMatch(category.id)],
+      })),
+    });
+    await fixture.control(documentId, 3);
+    const session = fixture.posting.reviewSession();
+    const all = { filter: 'ALL' } as const;
+    const pending = await session.preview(fixture.scope, all);
+    await fixture.decide({
+      documentId,
+      draftId: pending.rows[1]!.draftIds[0]!,
+      kind: 'DETAIL',
+      detail: { merchant: title },
+    });
+    const before = await session.preview(fixture.scope, all);
+    expect(before.rows.slice(0, 2).map(({ status }) => status)).toEqual(['READY', 'READY']);
+
+    await transactions.setAccount(ledgerId, prior.id, uploaderId, account.id);
+    const saved = await fixture.transactions();
+    expect(saved[0]).toMatchObject({
+      id: prior.id,
+      creatorId: strangerId,
+      payerPersonId: payer.id,
+      accountId: account.id,
+    });
+    const after = await session.preview(fixture.scope, all);
+    expect(after.rows.slice(0, 2)).toMatchObject([
+      { status: 'DUPLICATE', duplicates: [{ id: prior.id, reasons: ['SAME_TRANSACTION'] }] },
+      { status: 'DUPLICATE', duplicates: [{ id: prior.id, reasons: ['DIFFERENT_AMOUNT'] }] },
+    ]);
+    expect(await fixture.transactions()).toEqual(saved);
+
+    // 模擬原匯入帳本保留來源關聯。改付款帳戶後，過往匯入仍不能觸發規則三。
+    await prisma.importBatch.create({
+      data: {
+        id: randomUUID(),
+        ledgerId: fixture.otherLedgerId,
+        uploaderId: strangerId,
+        confirmations: {
+          create: {
+            acceptedVersion: 1,
+            groups: {
+              create: {
+                groupId: 'fictional-import-group',
+                expectedTransactionCount: 1,
+                transactions: {
+                  create: {
+                    disposition: 'CREATED',
+                    transaction: { connect: { id: prior.id } },
+                    confirmedUpdatedAt: saved[0]!.updatedAt,
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+    const imported = await session.preview(fixture.scope, all);
+    expect(imported.rows.slice(0, 2)).toMatchObject([
+      { status: 'DUPLICATE', duplicates: [{ id: prior.id, reasons: ['SAME_TRANSACTION'] }] },
+      { status: 'READY', duplicates: [] },
+    ]);
+  });
+
+  it('IMP-06：個人分帳只提示實付總額，手動同店支出另標金額不同', async () => {
+    const account = await fixture.createAccount('虛構付款帳戶');
+    const category = await fixture.createCategory('餐飲');
+    const common = {
+      ledgerId: fixture.ledgerId,
+      creatorId: fixture.uploaderId,
+      accountId: account.id,
+      date: new Date('2026-01-31'),
+    };
+    const split = await fixture.prisma.split.create({
+      data: {
+        ledgerId: common.ledgerId,
+        ownerId: common.creatorId,
+        accountId: common.accountId,
+        categoryId: category.id,
+        date: common.date,
+        method: 'AMOUNT',
+        type: 'EXPENSE',
+        total: 120000,
+        title: '虛構聚餐',
+      },
+    });
+    await fixture.prisma.transaction.createMany({
+      data: [
+        { ...common, splitId: split.id, type: 'EXPENSE', amount: 40000, categoryId: category.id },
+        { ...common, splitId: split.id, type: 'LEND', amount: 80000 },
+        { ...common, type: 'EXPENSE', amount: 35000, categoryId: category.id, title: '虛構聚餐' },
+        {
+          ...common,
+          creatorId: fixture.strangerId,
+          type: 'LEND',
+          amount: 120000,
+          title: '他人交易',
+        },
+        {
+          ...common,
+          ledgerId: fixture.otherLedgerId,
+          type: 'LEND',
+          amount: 120000,
+          title: '另一本帳',
+        },
+      ],
+    });
+    const before = await fixture.transactions();
+    const documentId = await fixture.publish({
+      page: 1,
+      rows: [
+        postingSource(1, -120000),
+        postingSource(2, -40000),
+        postingSource(3, -160000, 'subtotal'),
+      ],
+      drafts: [-120000, -40000].map((amount, index) => ({
+        date: '2026-01-31',
+        currency: 'TWD',
+        amountMinor: String(amount),
+        rowOrdinals: [index + 1],
+        issueCodes: [],
+        candidateGroups: [fixture.match(account.id), fixture.categoryMatch(category.id)],
+      })),
+    });
+    await fixture.control(documentId, 3);
+    const session = fixture.posting.reviewSession();
+    let current = await session.preview(fixture.scope, { filter: 'ALL' });
+    expect(current.rows[0]).toMatchObject({ status: 'DUPLICATE' });
+    expect(current.rows[0]?.duplicates).toHaveLength(1);
+    expect(current.rows[0]?.selectable.allFiltered).toBe(false);
+    expect(current.rows[1]).toMatchObject({ status: 'READY', duplicates: [] });
+    await fixture.decide({
+      documentId,
+      draftId: current.rows[0]!.draftIds[0]!,
+      kind: 'DETAIL',
+      detail: { merchant: '虛構聚餐' },
+    });
+    current = await session.preview(fixture.scope, { filter: 'ALL' });
+    const first = current.rows[0]!;
+    expect(first.duplicates).toHaveLength(2);
+    const description = reviewRowView(current, first).duplicateReference;
+    expect(description).toContain('2026-01-31 · 虛構聚餐 · 支出 TWD 1200.00');
+    expect(description).toContain('2026-01-31 · 虛構聚餐 · 支出 TWD 350.00');
+    expect(description).toContain('金額不同，可能漏記代付');
+    for (const { id } of before) expect(description).not.toContain(id);
+    expect(await fixture.transactions()).toEqual(before);
+    const decision = { documentId, draftId: first.draftIds[0]!, kind: 'DUPLICATE' } as const;
+    await fixture.decide({ ...decision, keep: true });
+    current = await session.preview(fixture.scope, { filter: 'ALL' });
+    expect(current.rows[0]?.status).toBe('READY');
+    const keep = await fixture.pick([{ documentId, ordinal: 1 }]);
+    const late = await fixture.prisma.transaction.create({
+      data: { ...common, type: 'LEND', amount: 120000, title: '虛構借出' },
+    });
+    const beforeSkip = await fixture.transactions();
+    await expect(fixture.confirm(keep)).rejects.toMatchObject({
+      errorCode: 'IMPORT_SNAPSHOT_CHANGED',
+    });
+    current = await session.preview(fixture.scope, { filter: 'ALL' });
+    expect(current.rows[0]?.issues).toEqual(
+      expect.arrayContaining(['POSSIBLE_DUPLICATE', 'IMPORT_DECISION_REVIEW_REQUIRED']),
+    );
+    expect(current.rows[0]?.duplicates.map(({ id }) => id)).toContain(late.id);
+    await fixture.decide({ ...decision, keep: false });
+    current = await session.preview(fixture.scope, { filter: 'ALL' });
+    expect(current.rows[0]?.status).toBe('SKIPPED');
+    expect(await fixture.transactions()).toEqual(beforeSkip);
+  });
+
+  it('IMP-06：分帳的代付列已刪除或使用臨時帳戶，只比對原份額', async () => {
+    const account = await fixture.createAccount('虛構付款帳戶');
+    const temporary = await fixture.prisma.account.create({
+      data: { userId: fixture.uploaderId, name: '虛構臨時帳戶', isTemporary: true },
+    });
+    const category = await fixture.createCategory('餐飲');
+    const shares: string[] = [];
+    for (const deleted of [true, false]) {
+      const split = await fixture.prisma.split.create({
+        data: {
+          ledgerId: fixture.ledgerId,
+          ownerId: fixture.uploaderId,
+          accountId: account.id,
+          categoryId: category.id,
+          date: new Date('2026-01-31'),
+          method: 'AMOUNT',
+          type: 'EXPENSE',
+          total: 120000,
+        },
+      });
+      const common = {
+        ledgerId: split.ledgerId,
+        creatorId: split.ownerId,
+        splitId: split.id,
+        date: split.date,
+      };
+      const share = await fixture.prisma.transaction.create({
+        data: {
+          ...common,
+          accountId: account.id,
+          type: 'EXPENSE',
+          categoryId: category.id,
+          amount: 40000,
+        },
+      });
+      shares.push(share.id);
+      await fixture.prisma.transaction.create({
+        data: {
+          ...common,
+          accountId: deleted ? account.id : temporary.id,
+          type: 'LEND',
+          amount: 80000,
+          deletedAt: deleted ? new Date() : null,
+        },
+      });
+    }
+    const { references } = await postingReferences(fixture.prisma, fixture.scope, 'TWD');
+    expect(references.map(({ id }) => id).sort()).toEqual(shares.sort());
+    expect(references.map(({ amountMinor }) => amountMinor)).toEqual(['-40000', '-40000']);
+  });
+
+  it('IMP-06：鎖內重查抓到只符合入帳日的新借出，第二組寫入 0 筆', async () => {
+    const account = await fixture.createAccount('虛構付款帳戶');
+    const category = await fixture.createCategory('虛構支出');
+    const rows = [postingSource(1, -100), postingSource(2, -200)];
+    const documentId = await fixture.publish({
+      page: 1,
+      rows: [...rows, postingSource(3, -300, 'subtotal')],
+      drafts: rows.map(({ ordinal, amountMinor }) => ({
+        purchaseDate: `2026-01-0${ordinal}`,
+        postingDate: `2026-02-0${ordinal}`,
+        currency: 'TWD',
+        amountMinor,
+        rowOrdinals: [ordinal],
+        issueCodes: [],
+        candidateGroups: [fixture.match(account.id), fixture.categoryMatch(category.id)],
+      })),
+    });
+    await fixture.control(documentId, 3);
+    const preview = await fixture.pick(rows.map(({ ordinal }) => ({ ordinal, documentId })));
+    const lateIds: string[] = [];
+    fixture.at('afterCommit', async () => {
+      // 不依賴組別提交順序。兩筆都加在入帳日，讓尚未提交的組必須重核。
+      for (const { ordinal } of rows) {
+        const late = await fixture.prisma.transaction.create({
+          data: {
+            ledgerId: fixture.ledgerId,
+            creatorId: fixture.uploaderId,
+            accountId: account.id,
+            date: new Date(`2026-02-0${ordinal}`),
+            type: 'LEND',
+            amount: ordinal * 100,
+          },
+        });
+        lateIds.push(late.id);
+      }
+    });
+    const result = await fixture.confirm(preview);
+    expect(result.groups.map(({ status }) => status)).toEqual(['POSTED', 'FAILED']);
+    expect(result.groups[1]).toMatchObject({ code: 'IMPORT_MATCH_CONFLICT' });
+    expect(await fixture.counts()).toMatchObject({ transactions: 3, sourceLinks: 1, claims: 1 });
+    const session = fixture.posting.reviewSession();
+    const review = await session.preview(fixture.scope, { filter: 'ALL' });
+    const blocked = review.rows.find(({ status }) => status === 'DUPLICATE')!;
+    expect(blocked.duplicates.map(({ id }) => id)).toEqual([lateIds[blocked.ordinal - 1]]);
+    expect(reviewRowView(review, blocked).duplicateReference).toContain('借出 · 支出');
   });
 
   it.each(['afterLock', 'beforeCommit', 'afterCommit', 'afterProgress'] as const)(

@@ -241,12 +241,15 @@ describe('T08 記帳匯出單列轉帳', () => {
     const service = openService();
     const blocked = await service.review(scope, snapshot, settings);
     expect(blocked.entries).toHaveLength(0);
-    expect(blocked.rows.find(({ draftIds }) => draftIds.includes(first.id))?.duplicates).toEqual([
+    expect(
+      blocked.rows.find(({ draftIds }) => draftIds.includes(first.id))?.duplicates,
+    ).toMatchObject([
       {
         origin: 'SAME_BATCH',
         id: second.id,
         documentId: 'other',
         reasons: ['SOURCE_REFERENCE', 'SAME_TRANSACTION'],
+        details: { transactionType: 'TRANSFER', date: '2023-03-02', amountMinor: '-300000' },
       },
     ]);
     const unpairedCopy = {
@@ -623,6 +626,48 @@ describe('T08 離線逐列核對', () => {
     expect(corrected.rows[0]?.source.amountMinor).toBe('38000');
   });
 
+  it('跨文件和既有交易以等額比對，任一日期相同即可', async () => {
+    const main = document('main', {
+      rows: [row(1, '-12500'), row(2, '-12500')],
+      drafts: [draft('one', 1, '-12500', { postingDate: '2026-12-03' }), draft('two', 2, '-12500')],
+    });
+    const other = document('other', {
+      rows: [row(1, '-12500')],
+      drafts: [draft('three', 1, '-12500')],
+    });
+    const review = await openService([
+      reference('different-merchant', { merchant: '別家店' }),
+      reference('no-merchant', { merchant: undefined, date: '2026-12-03' }),
+      reference('different-day', { date: '2026-12-04' }),
+      reference('different-account', { accountId: 'bank' }),
+      reference('different-currency', { currency: 'USD' }),
+      reference('different-direction', { amountMinor: '12500' }),
+      reference('different-amount', { amountMinor: '-12300' }),
+      reference('other-user', { visibleTo: 'other' }),
+      reference('other-ledger', { ledgerId: 'other' }),
+    ]).review(
+      scope,
+      { scope, documents: [main, other] },
+      {
+        details: {
+          one: { accountId: 'cash', categoryId: 'food', merchant: '甲店' },
+          two: { accountId: 'cash', categoryId: 'food', merchant: '乙店' },
+          three: { accountId: 'cash', categoryId: 'food' },
+        },
+      },
+    );
+    expect(review.rows[0]?.duplicates.map(({ id }) => id).sort()).toEqual([
+      'different-merchant',
+      'no-merchant',
+      'three',
+    ]);
+    expect(review.rows[0]?.status).toBe('DUPLICATE');
+    expect(review.rows[1]?.duplicates.map(({ id }) => id).sort()).toEqual([
+      'different-merchant',
+      'three',
+    ]);
+  });
+
   it('保留 2 筆同店同額的消費，列出同文件、過往及既有候選', async () => {
     const main = document('top', {
       rows: [row(1, '-12500', { reference: 'O01' }), row(2, '-12500', { reference: 'O02' })],
@@ -846,7 +891,21 @@ describe('T08 離線逐列核對', () => {
         'card-2': [{ kind: 'CARD', currency: 'TWD', openingMinor: '0', closingMinor: '29300' }],
       },
     };
-    const service = openService([reference('original', { accountId: 'card', date: '2026-11-30' })]);
+    const service = openService([
+      reference('original', { accountId: 'card', date: '2026-11-30' }),
+      reference('restored-split', {
+        accountId: 'card',
+        date: '2026-11-30',
+        amountMinor: '-50000',
+        usage: 'duplicates',
+      }),
+      reference('loan', {
+        accountId: 'card',
+        date: '2026-11-30',
+        usage: 'duplicates',
+        transactionType: 'LEND',
+      }),
+    ]);
     const blocked = await service.review(scope, { scope, documents: [fixture] }, options);
     expect(blocked.entries).toHaveLength(0);
     expect(blocked.rows[3]?.issues).toEqual(
@@ -909,11 +968,11 @@ describe('T08 離線逐列核對', () => {
     );
     const screenshot = document('screen', {
       rows: [
-        row(1, '-100'),
+        row(1, '-101'),
         row(2, undefined, { disposition: 'clipped' }),
         row(3, '-200', { disposition: 'pending' }),
       ],
-      drafts: [draft('screen', 1, '-100')],
+      drafts: [draft('screen', 1, '-101')],
     });
     const service = openService();
     const snapshot = { scope, documents: [partial, screenshot] };

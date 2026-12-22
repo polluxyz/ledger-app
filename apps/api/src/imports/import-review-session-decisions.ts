@@ -303,7 +303,11 @@ export function duplicateBasis(
   const candidates = review.rows.flatMap((row) =>
     row.draftIds.includes(draftId) ? row.duplicates : [],
   );
-  return reviewDigest([attestation, [...new Set(candidates.map(reviewDigest))].sort()]);
+  // 顯示資料不參與舊決定的比對。對象或理由改變時仍須重選。
+  const digests = candidates.map(({ id, documentId, origin, reasons }) =>
+    reviewDigest({ id, ...(documentId !== undefined && { documentId }), origin, reasons }),
+  );
+  return reviewDigest([attestation, [...new Set(digests)].sort()]);
 }
 
 export function applyReviewDecisions(active: readonly ReviewDecision[]): ReconciliationOptions {

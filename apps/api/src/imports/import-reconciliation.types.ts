@@ -1,5 +1,6 @@
 /** 離線核對的輸入與預覽形狀。來源列與草稿欄位沿用暫存型別。 */
 import type { CategoryType } from '@ledger/shared';
+import type { TransactionType } from '../generated/prisma/client';
 import type {
   BatchScope,
   DraftInput,
@@ -54,9 +55,13 @@ export interface ReconciliationReference extends DraftValues {
   accountId: string;
   transferAccountId?: string;
   merchant?: string;
+  categoryName?: string;
+  transactionType?: TransactionType;
   reference?: string;
-  /** 已有匯入交易可能沒有商家。等日等額只列為可見候選。 */
-  matchAmountDate?: true;
+  pastImport?: true;
+  manualExpense?: true;
+  /** 還原總額與借還帳只供查重。已還原的收支份額仍可供退款核對。 */
+  usage?: 'duplicates' | 'refunds';
 }
 
 export interface MoneyAmount {
@@ -133,7 +138,13 @@ export interface DuplicateCandidate {
   origin: 'SAME_DOCUMENT' | 'SAME_BATCH' | ReconciliationReference['origin'];
   id: string;
   documentId?: string;
-  reasons: ('SOURCE_REFERENCE' | 'SAME_TRANSACTION')[];
+  reasons: ('SOURCE_REFERENCE' | 'SAME_TRANSACTION' | 'DIFFERENT_AMOUNT')[];
+  details: DraftValues & {
+    merchant?: string;
+    categoryId?: string;
+    categoryName?: string;
+    transactionType?: TransactionType;
+  };
 }
 
 export interface RefundCandidate {

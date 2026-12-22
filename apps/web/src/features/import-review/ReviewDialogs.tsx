@@ -292,7 +292,7 @@ export function DraftEditDialog({
         </fieldset>
         {row.duplicateReference && (
           <div className={styles.callout}>
-            <p>既有紀錄 · {row.duplicateReference}</p>
+            <p>比對對象 · {row.duplicateReference}</p>
             <label className={styles.checkLine}>
               <input
                 type="checkbox"

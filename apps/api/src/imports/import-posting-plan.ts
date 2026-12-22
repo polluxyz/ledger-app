@@ -3,6 +3,7 @@ import { AppException } from '../common/exceptions/app.exception';
 import type { Prisma } from '../generated/prisma/client';
 import type { ImportMatchingCatalog } from './import-matching.service';
 import { currencyDigits, exactTransactionAmount, money } from './import-reconciliation-amounts';
+import { reconciliationDates } from './import-reconciliation-candidates';
 import { reviewSnapshotConflict } from './import-reconciliation.service';
 import type { EntryPreview, MoneyAmount, RowPointer } from './import-reconciliation.types';
 import type { ImportReviewSession } from './import-review-session';
@@ -179,11 +180,9 @@ export function postingGroups(selection: Selection): PostingGroup[] {
       const sourceType = documents.get(documentId)?.sourceType;
       if (!sourceType || source.positions.length === 0) throw reviewSnapshotConflict();
       for (const draft of drafts) {
-        for (const date of [draft.date, draft.purchaseDate, draft.postingDate]) {
-          if (date) {
-            postingDate(date);
-            draftDates.add(date);
-          }
+        for (const date of reconciliationDates(draft)) {
+          postingDate(date);
+          draftDates.add(date);
         }
       }
       const draft = drafts.length === 1 ? drafts[0] : undefined;
