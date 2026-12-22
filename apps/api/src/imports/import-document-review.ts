@@ -356,6 +356,7 @@ export class ImportDocumentReview {
             scope,
             index,
             rectangles.filter((rectangle) => rectangle !== undefined),
+            copy.version,
           ))
         )
           throw staleDesktop();

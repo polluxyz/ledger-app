@@ -263,6 +263,12 @@ export type Operation =
       includeReviewExpiry?: true;
     }
   | { operation: 'claim'; scope: DocumentScope }
+  | {
+      operation: 'readPreviewOriginal';
+      scope: DocumentScope;
+      contentVersion: number;
+      verifyOnly?: true;
+    }
   | { operation: 'read' | 'pause' | 'verify'; job: ImportJob }
   | { operation: 'invalidate'; job: ImportJob }
   | { operation: 'correct'; job: ImportJob; draftId: string; correction: DraftValues }

@@ -5,6 +5,7 @@ import { requireLedgerAccess } from '../ledgers/require-ledger-access';
 import type { PrismaService } from '../prisma/prisma.service';
 import type { decodeImportFile } from './import-decode';
 import { ImportPreview, type ImportPreviewCopy } from './import-preview';
+import { importPreviewPixels } from './import-preview-pixels';
 import type { RedactionRectangle } from './import-preview-image';
 import type { ImportStagingService, OfflineProcessor } from './import-staging.service';
 import { convertImportTable, readLocalImportTable } from './import-table';
@@ -195,21 +196,25 @@ export class ImportDocumentService {
   }
 
   async preview(scope: DocumentScope): Promise<ImportPreviewCopy | undefined> {
-    const review = await this.reviewFor(scope);
-    if (!review) return;
-    const copy = await review.preview?.preview(scope);
-    if (copy && (await this.reviewFor(scope)) === review) return copy;
+    return this.withPixels(scope, async (review) => {
+      const copy = await review.preview?.preview(scope);
+      if (copy && (await this.reviewFor(scope))?.review === review) return copy;
+    });
   }
 
   async setRedactions(
     scope: DocumentScope,
     pageIndex: number,
     rectangles: readonly RedactionRectangle[],
+    version?: string,
   ): Promise<boolean> {
-    const review = await this.reviewFor(scope);
-    if (!review) return false;
-    review.approved = undefined;
-    return review.preview?.setRedactions(scope, pageIndex, rectangles) ?? false;
+    return (
+      (await this.withPixels(scope, (review) => {
+        if (version !== undefined && review.preview?.version !== version) return false;
+        review.approved = undefined;
+        return review.preview?.setRedactions(scope, pageIndex, rectangles) ?? false;
+      })) ?? false
+    );
   }
 
   /** 確認所有頁後才重新排入辨識。原有 PAUSED 狀態也用於等候核可。 */
@@ -222,8 +227,9 @@ export class ImportDocumentService {
     callPlan?: readonly number[],
   ): Promise<boolean> {
     if (consent === false) {
-      const review = await this.reviewFor(scope);
-      if (review) {
+      const state = await this.reviewFor(scope);
+      if (state) {
+        const { review } = state;
         review.approved = undefined;
         review.preview?.confirm(scope, version, [], false);
       }
@@ -235,12 +241,25 @@ export class ImportDocumentService {
     const sizes = callPlan && [...callPlan];
     const suppliedReview: unknown = reviewedPages;
     const reviewed = Array.isArray(suppliedReview) ? [...reviewedPages] : [];
-    const review = await this.reviewFor(scope);
-    if (!review) return false;
-    const document = await this.document(scope);
+    return (
+      (await this.withPixels(scope, (review, document) =>
+        this.approve(scope, review, document, version, reviewed, stillAuthorized, sizes),
+      )) ?? false
+    );
+  }
+
+  private async approve(
+    scope: DocumentScope,
+    review: DocumentReview,
+    document: StagedDocument,
+    version: string,
+    reviewed: readonly number[],
+    stillAuthorized?: () => Promise<boolean>,
+    sizes?: readonly number[],
+  ): Promise<boolean> {
     if (
       this.reviews.get(documentKey(scope)) !== review ||
-      document?.contentVersion !== review.contentVersion
+      document.contentVersion !== review.contentVersion
     ) {
       return false;
     }
@@ -252,9 +271,9 @@ export class ImportDocumentService {
         sizes.reduce((sum, size) => sum + size, 0) > document.pageCount - document.pagesDone)
     )
       return false;
-    if (consent && ((!sizes && !this.recognize) || document.status === 'PROCESSING')) return false;
+    if ((!sizes && !this.recognize) || document.status === 'PROCESSING') return false;
     review.approved = undefined;
-    if (!review.preview?.confirm(scope, version, reviewed, consent)) return false;
+    if (!review.preview?.confirm(scope, version, reviewed, true)) return false;
     const approved = {
       version,
       stillAuthorized,
@@ -396,17 +415,18 @@ export class ImportDocumentService {
 
   private forget(key: string): void {
     const review = this.reviews.get(key);
+    this.reviews.delete(key);
     if (review) {
       clearTimeout(review.expiry);
-      if (review.approved?.plan) {
-        review.approved = undefined;
-        review.preview = undefined;
-      }
+      review.approved = undefined;
+      if (review.preview) importPreviewPixels.discard(review.preview);
+      review.preview = undefined;
     }
-    this.reviews.delete(key);
   }
 
-  private async reviewFor(scope: DocumentScope): Promise<DocumentReview | undefined> {
+  private async reviewFor(
+    scope: DocumentScope,
+  ): Promise<{ review: DocumentReview; document: StagedDocument } | undefined> {
     const key = documentKey(scope);
     const review = this.reviews.get(key);
     if (!review) return;
@@ -416,19 +436,54 @@ export class ImportDocumentService {
       !document ||
       document.contentVersion !== review.contentVersion ||
       document.expiresAt <= this.clock() ||
+      document.status === 'CANCELLED' ||
       document.status === 'REVIEW_READY'
     ) {
       this.forget(key);
       return;
     }
-    return review;
+    return { review, document };
   }
 
-  private async createReview(
-    job: ImportJob,
-    original: Buffer,
+  private async withPixels<T>(
+    scope: DocumentScope,
+    use: (review: DocumentReview, document: StagedDocument) => T | Promise<T>,
+  ): Promise<T | undefined> {
+    const state = await this.reviewFor(scope);
+    if (!state) return;
+    const { review } = state;
+    const release = await this.acquirePixels(review);
+    if (!release) return;
+    try {
+      const current = await this.reviewFor(scope);
+      if (current?.review === review) return await use(review, current.document);
+    } finally {
+      release();
+    }
+  }
+
+  private acquirePixels(review: DocumentReview, original?: Buffer) {
+    const { scope, preview, contentVersion } = review;
+    if (!preview) return;
+    const key = documentKey(scope);
+    const current = () => this.reviews.get(key) === review;
+    return importPreviewPixels.acquire(
+      preview,
+      async () => {
+        const bytes = original ?? (await this.staging.readPreviewOriginal(scope, contentVersion));
+        const version = preview.version;
+        const restored = await preview.restore(scope, bytes);
+        if (version !== preview.version) review.approved = undefined;
+        return restored;
+      },
+      current,
+    );
+  }
+
+  private createReview(
+    job: DocumentScope & { contentVersion: number },
     document: StagedDocument,
-  ): Promise<void> {
+  ): DocumentReview {
     const key = documentKey(job);
     const scope = {
       uploaderId: job.uploaderId,
@@ -449,11 +504,9 @@ export class ImportDocumentService {
       Math.max(0, document.expiresAt - this.clock()),
     );
     expiry.unref();
-    this.reviews.set(key, { scope, contentVersion: job.contentVersion, preview, expiry });
-    if (!(await preview.replace(scope, original))) {
-      this.forget(key);
-      throw new Error('無法建立文件預覽');
-    }
+    const review = { scope, contentVersion: job.contentVersion, preview, expiry };
+    this.reviews.set(key, review);
+    return review;
   }
 
   private async *process(
@@ -493,8 +546,13 @@ export class ImportDocumentService {
     const review = this.reviews.get(key);
     if (!review || review.contentVersion !== job.contentVersion) {
       this.forget(key);
-      await this.createReview(job, original, document);
-      if (signal.aborted) this.forget(key);
+      const created = this.createReview(job, document);
+      const release = await this.acquirePixels(created, original);
+      release?.();
+      if (this.reviews.get(key) === created && (!release || signal.aborted)) {
+        this.forget(key);
+        if (!signal.aborted) throw new Error('無法建立文件預覽');
+      }
       return;
     }
     const approval = review.approved;
@@ -503,9 +561,12 @@ export class ImportDocumentService {
       if (this.reviews.get(key) === review) this.forget(key);
     };
     signal.addEventListener('abort', revoke, { once: true });
+    let release: (() => void) | undefined;
     try {
-      yield* this.recognizeReviewed(job, signal, document, review, approval, report);
+      release = await this.acquirePixels(review, original);
+      if (release) yield* this.recognizeReviewed(job, signal, document, review, approval, report);
     } finally {
+      release?.();
       signal.removeEventListener('abort', revoke);
       // 呼叫可能已交付但尚未暫存。中途停止時須重新核可，避免沿用原計畫重送。
       if (approval.plan && this.reviews.get(key) === review && review.approved === approval)

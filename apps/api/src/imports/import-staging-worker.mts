@@ -1129,6 +1129,21 @@ function verifyJob(job: ImportJob, now: number): Document {
   return item;
 }
 
+function readOriginal(scope: DocumentScope, current: Document, now: number): Buffer {
+  const path = requireFile(scope, current, now);
+  const file = getFile(scope)!;
+  try {
+    if (lstatSync(path).size !== file.bytes) throw new MissingOriginal(scope, current);
+    const bytes = readFileSync(path);
+    if (!matchesFile(file, bytes)) throw new MissingOriginal(scope, current);
+    return bytes;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+      throw new MissingOriginal(scope, current);
+    throw error;
+  }
+}
+
 function validPosition(position: SourcePosition, current: Document): boolean {
   if (!position || typeof position !== 'object') return false;
   const keys = Object.keys(position).length;
@@ -2093,7 +2108,7 @@ function handle(request: WorkerRequest): unknown {
     reconcileMissingFiles(now);
     return null;
   }
-  clean(now);
+  if (request.operation !== 'readPreviewOriginal') clean(now);
   checkPostingMutation(request);
   switch (request.operation) {
     case 'sweep':
@@ -2415,18 +2430,21 @@ function handle(request: WorkerRequest): unknown {
     case 'verify':
       verifyJob(request.job, now);
       return null;
-    case 'read': {
-      const current = verifyJob(request.job, now);
-      const file = getFile(request.job)!;
-      const path = requireFile(request.job, current, now);
+    case 'read':
+      return readOriginal(request.job, verifyJob(request.job, now), now);
+    case 'readPreviewOriginal': {
+      const { scope, contentVersion } = request;
+      const entry = getBatch(scope, now);
+      const current = getDocument(scope);
+      if (current.contentVersion !== contentVersion) throw conflict(entry.version);
+      if (current.expiresAt <= now) throw needed();
       try {
-        if (lstatSync(path).size !== file.bytes) throw new MissingOriginal(request.job, current);
-        const bytes = readFileSync(path);
-        if (!matchesFile(file, bytes)) throw new MissingOriginal(request.job, current);
-        return bytes;
+        if (!request.verifyOnly) return readOriginal(scope, current, now);
+        requireFile(scope, current, now);
+        return null;
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT')
-          throw new MissingOriginal(request.job, current);
+        // 唯讀操作只回報缺檔，由背景整理程序更新狀態。
+        if (error instanceof MissingOriginal) throw needed();
         throw error;
       }
     }

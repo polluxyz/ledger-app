@@ -574,6 +574,14 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     return Buffer.from(bytes);
   }
 
+  /** 預覽只讀指定版本的隔離原檔，讀完再驗權及核對是否仍有效。 */
+  async readPreviewOriginal(scope: DocumentScope, contentVersion: number): Promise<Buffer> {
+    const request = { operation: 'readPreviewOriginal', scope, contentVersion } as const;
+    const bytes = await this.authorized<Uint8Array>(scope, request);
+    await this.authorized(scope, { ...request, verifyOnly: true });
+    return Buffer.from(bytes);
+  }
+
   publishPage(job: ImportJob, page: ImportPage): Promise<void> {
     return this.publishPages(job, [page]);
   }
