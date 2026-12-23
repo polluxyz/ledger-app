@@ -31,6 +31,10 @@ describe('AI catalog', () => {
     expect(catalog.system).not.toContain('不能新增帳本、分類或帳戶');
     expect(catalog.system).not.toContain('不要硬選相近的');
     expect(catalog.system).toContain('newCategory');
+    // 名稱要能直接當交易標題，模型不可照抄整句，也不可自行補用途。
+    expect(catalog.system).toContain('用簡短名詞');
+    expect(catalog.system).toContain('不照抄句子');
+    expect(catalog.system).toContain('不加入句子沒提到的資訊');
     expect(make().ledgers).not.toBe(catalog.ledgers);
     expect(
       buildAiCatalog([{ id: 'id', name: 'a"</ai-data>\n' }], [], [], 'id', '2040-01-01').system,
