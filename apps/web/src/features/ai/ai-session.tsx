@@ -85,7 +85,7 @@ interface AiSessionValue extends AiSessionState {
   setDraftEdit: (key: string, values: DraftEditFields) => void;
   hasPendingWrite: () => boolean;
   markDraftSaving: (key: string, saving: boolean) => boolean;
-  removeSavedDraft: (key: string) => void;
+  removeSavedDraft: (key: string) => boolean;
   replaceDraftType: (key: string, type: ManualTransactionType) => string | null;
   updateReviewedDraft: (key: string, draft: TransactionDraft, note: string) => boolean;
 }
@@ -603,11 +603,24 @@ export function AiSessionProvider({
   );
 
   const removeSavedDraft = useCallback(
-    (key: string) => {
+    (key: string): boolean => {
+      const lock = writeLockRef.current;
+      const identity = identityRef.current;
+      // 表單可先卸載，但只有送出時的登入狀態可以結清草稿。
+      if (
+        lock?.owner !== 'form' ||
+        lock.key !== key ||
+        lock.generation !== identity.generation ||
+        readToken() !== identity.token ||
+        !stateRef.current.drafts.some((item) => item.key === key)
+      ) {
+        return false;
+      }
       updateState((current) => ({
         ...current,
         drafts: current.drafts.filter((item) => item.key !== key),
       }));
+      return true;
     },
     [updateState],
   );

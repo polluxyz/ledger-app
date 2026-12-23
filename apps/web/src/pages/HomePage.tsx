@@ -600,8 +600,12 @@ function Dashboard({
         target={panelTarget}
         onClose={closeWorkbench}
         onDraftSaved={(key) => {
-          aiSession.removeSavedDraft(key);
-          setCurrentPanelTarget({ kind: 'new' });
+          if (!aiSession.removeSavedDraft(key)) return;
+          setPanelTargetState((current) =>
+            current.target.kind === 'draft' && current.target.item.key === key
+              ? { ...current, target: { kind: 'new' } }
+              : current,
+          );
         }}
         onDraftSavingChange={aiSession.markDraftSaving}
         onDraftReview={aiSession.updateReviewedDraft}

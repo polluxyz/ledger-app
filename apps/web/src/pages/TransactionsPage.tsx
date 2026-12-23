@@ -296,7 +296,7 @@ function LedgerTransactions({ ledger }: { ledger: LedgerSummary }) {
   }
 
   function handleDraftSaved(key: string) {
-    aiSession.removeSavedDraft(key);
+    if (!aiSession.removeSavedDraft(key)) return;
     setPanelTarget((current) =>
       current.kind === 'draft' && current.item.key === key ? { kind: 'new' } : current,
     );

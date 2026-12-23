@@ -1135,6 +1135,108 @@ describe('AI drafts on the transactions page', () => {
     expect(newForm().getByLabelText('金額')).toHaveValue('60');
   }, 15000);
 
+  describe('修正 7｜離開窄版草稿表單後才收到成功回應', () => {
+    async function submitDraft(user: ReturnType<typeof userEvent.setup>, draft: TransactionDraft) {
+      const pending = deferredResponse();
+      transactionResponses.push(pending.promise);
+      await user.click(screen.getByRole('button', { name: `編輯草稿：${draft.title}` }));
+      const form = newForm();
+      const amount = form.getByLabelText('金額');
+      const submit = form.getByRole('button', { name: '新增' });
+      await waitFor(() => expect(submit).toBeEnabled(), WAIT);
+      await user.click(submit);
+      await waitFor(() => expect(transactionRequests).toHaveLength(1), WAIT);
+      return { pending, amount };
+    }
+
+    it.each([
+      { page: '明細', origin: '/transactions', previous: '/', destination: '總覽' },
+      { page: '首頁', origin: '/', previous: '/transactions', destination: '交易' },
+    ])(
+      '$page 送出後上一頁，成功只移除已入帳的草稿',
+      async ({ origin, previous, destination }) => {
+        const user = userEvent.setup();
+        window.history.replaceState({ idx: 0 }, '', previous);
+        window.history.pushState({ idx: 1 }, '', origin);
+        const draft = makeDraft();
+        const remaining = makeDraft({ title: '晚餐', amount: 21000 });
+        render(<App />);
+        await parseDrafts(user, [draft, remaining]);
+        const { pending, amount } = await submitDraft(user, draft);
+        try {
+          window.history.back();
+          await screen.findByRole('heading', { name: destination }, WAIT);
+          expect(amount).not.toBeInTheDocument();
+          const savedDraft = await screen.findByRole('button', { name: '編輯草稿：早餐' }, WAIT);
+          const otherDraft = screen.getByRole('button', { name: '編輯草稿：晚餐' });
+          expect(savedDraft).toBeDisabled();
+          await resolveResponse(pending, { ...lunch, title: draft.title });
+          await waitFor(() => expect(otherDraft).toBeEnabled(), WAIT);
+          expect(screen.queryByRole('button', { name: '編輯草稿：早餐' })).not.toBeInTheDocument();
+          expect(screen.getAllByRole('button', { name: /^編輯草稿/ })).toEqual([otherDraft]);
+          expect(transactionRequests).toHaveLength(1);
+          expect(transactionRequests[0]?.path).toBe('/ledgers/ledger-1/transactions');
+          expect(transactionRequests[0]?.body).toMatchObject({ title: '早餐', amount: 6000 });
+        } finally {
+          await resolveResponse(pending, lunch);
+        }
+      },
+      15000,
+    );
+
+    it('上一頁後換帳號，晚到回應保留新使用者的同名草稿和編輯表單', async () => {
+      const user = userEvent.setup();
+      window.history.replaceState({ idx: 0 }, '', '/transactions');
+      window.history.pushState({ idx: 1 }, '', '/');
+      const draft = makeDraft();
+      render(<App />);
+      await parseDrafts(user, [draft]);
+      const { pending, amount } = await submitDraft(user, draft);
+      try {
+        window.history.back();
+        await screen.findByRole('heading', { name: '交易' }, WAIT);
+        expect(amount).not.toBeInTheDocument();
+
+        currentUserResponse = () => Promise.resolve({ id: 'user-2', name: '小明' });
+        listedTransactions = [lunch];
+        act(() => {
+          localStorage.setItem('ledger.accessToken', 'jwt-other');
+          window.dispatchEvent(
+            new StorageEvent('storage', {
+              key: 'ledger.accessToken',
+              storageArea: localStorage,
+            }),
+          );
+        });
+        await waitFor(
+          () =>
+            expect(
+              screen.queryByRole('button', { name: '編輯草稿：早餐' }),
+            ).not.toBeInTheDocument(),
+          WAIT,
+        );
+        await parseDrafts(user, [makeDraft({ amount: 21000 })]);
+        const otherDraft = screen.getByRole('button', { name: '編輯草稿：早餐' });
+        await user.click(await screen.findByText('午餐', undefined, WAIT));
+        const newAmount = editForm().getByLabelText('金額');
+        await user.clear(newAmount);
+        await user.type(newAmount, '725');
+
+        // 等舊回應觸發列表重取後再檢查，避免提早判定表單保留。
+        listedTransactions = [lunch, { ...lunch, id: 'txn-supper', title: '晚餐' }];
+        await resolveResponse(pending, lunch);
+        await screen.findByText('晚餐', undefined, WAIT);
+        expect(editForm().getByLabelText('金額')).toBe(newAmount);
+        expect(newAmount).toHaveValue('725');
+        expect(newAmount.closest('[inert]')).toBeNull();
+        expect(otherDraft).toBeInTheDocument();
+        expect(transactionRequests).toHaveLength(1);
+      } finally {
+        await resolveResponse(pending, lunch);
+      }
+    }, 15000);
+  });
+
   it('修正 2 R3a 編輯只改類型也需詢問，拒絕保留原表單', async () => {
     const user = userEvent.setup();
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);

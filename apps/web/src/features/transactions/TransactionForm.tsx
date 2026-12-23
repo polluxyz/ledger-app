@@ -1237,6 +1237,8 @@ function TransactionFormContent({
 
   async function writeTransactionOrSplit() {
     setSubmissionError(null);
+    // 草稿由跨頁狀態管理，入帳成功後即使原表單已卸載也要結清。
+    const onDraftSaved = onSavedProp;
     async function resolveName(name: string): Promise<string> {
       const normalized = name.trim();
       // 重試時沿用已建立的對象，讓同一筆交易送出相同的對象 id。
@@ -1321,7 +1323,7 @@ function TransactionFormContent({
       };
       await createTransaction.mutateAsync(input, draftIdempotencyKey ?? idempotencyKey);
       if (draft !== undefined) {
-        onSaved();
+        onDraftSaved?.();
         return;
       }
 
@@ -1422,7 +1424,7 @@ function TransactionFormContent({
           idempotencyKey: draftIdempotencyKey ?? idempotencyKey,
         });
         if (draft !== undefined) {
-          onSaved();
+          onDraftSaved?.();
           return;
         }
         if (isEdit) onSaved();
@@ -1477,7 +1479,7 @@ function TransactionFormContent({
       draftIdempotencyKey ?? idempotencyKey,
     );
     if (draft !== undefined) {
-      onSaved();
+      onDraftSaved?.();
       return;
     }
     setIdempotencyKey(createIdempotencyKey());

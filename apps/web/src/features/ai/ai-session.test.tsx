@@ -5,7 +5,7 @@ import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ParseTransactionResponse } from '@ledger/shared';
 import { ApiError } from '../../lib/api-client';
-import { writeToken } from '../../lib/token-storage';
+import { clearToken, writeToken } from '../../lib/token-storage';
 import { AiSessionProvider, useAiSession } from './ai-session';
 
 const mocks = vi.hoisted(() => ({
@@ -81,7 +81,7 @@ function snapshot() {
   };
 }
 
-function SessionControls() {
+function SessionControls({ formKey = 'form-draft' }: { formKey?: string } = {}) {
   const session = useAiSession();
   return (
     <>
@@ -115,10 +115,10 @@ function SessionControls() {
       <button type="button" onClick={() => session.removeSavedDraft('ai-draft-1')}>
         儲存第一筆
       </button>
-      <button type="button" onClick={() => session.markDraftSaving('form-draft', true)}>
+      <button type="button" onClick={() => session.markDraftSaving(formKey, true)}>
         表單開始送出
       </button>
-      <button type="button" onClick={() => session.markDraftSaving('form-draft', false)}>
+      <button type="button" onClick={() => session.markDraftSaving(formKey, false)}>
         表單送出結束
       </button>
       <output data-testid="ai-session-state">
@@ -343,6 +343,30 @@ describe('AI session', () => {
     await user.click(screen.getByRole('button', { name: '確認第一筆' }));
     await waitFor(() => expect(mocks.mutateAsync).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(snapshot().drafts).toEqual([]));
+  });
+
+  it.each([
+    { action: '登出', nextToken: null },
+    { action: '換帳號', nextToken: 'token-b' },
+  ])('修正 7｜其他分頁$action後，事件抵達前也不採用舊的表單成功回應', async ({ nextToken }) => {
+    const user = userEvent.setup();
+    setParseDrafts(firstDraft);
+    render(
+      <Harness>
+        <SessionControls formKey="ai-draft-1" />
+      </Harness>,
+    );
+    await user.click(screen.getByRole('button', { name: '解析' }));
+    await waitFor(() => expect(snapshot().drafts).toEqual(['ai-draft-1']));
+    await user.click(screen.getByRole('button', { name: '表單開始送出' }));
+    expect(snapshot().writingKey).toBe('ai-draft-1');
+
+    if (nextToken === null) clearToken();
+    else writeToken(nextToken);
+    await user.click(screen.getByRole('button', { name: '儲存第一筆' }));
+    expect(snapshot().drafts).toEqual(['ai-draft-1']);
+    await user.click(screen.getByRole('button', { name: '表單送出結束' }));
+    expect(snapshot().writingKey).toBeNull();
   });
 
   it('keeps the write lock after its page unmounts until the request ends', async () => {
