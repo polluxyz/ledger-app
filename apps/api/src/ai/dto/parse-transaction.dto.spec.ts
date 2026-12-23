@@ -2,7 +2,7 @@ import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { ParseTransactionDto } from './parse-transaction.dto';
 
-/** 對外輸入先 trim 再判斷字數，並用日曆日拒絕 Date 會自動進位的壞日期。 */
+/** 驗證輸入的字數、日曆日，以及選填類型只接受指定值。 */
 describe('ParseTransactionDto', () => {
   const base = {
     ledgerId: '00000000-0000-4000-8000-000000000000',
@@ -19,6 +19,18 @@ describe('ParseTransactionDto', () => {
       ),
     ).toEqual([]);
   });
+  it.each(['EXPENSE', 'INCOME', 'TRANSFER'] as const)('accepts requestedType %s', async (type) => {
+    const dto = plainToInstance(ParseTransactionDto, { ...base, requestedType: type });
+    expect(await validate(dto)).toEqual([]);
+    expect(dto.requestedType).toBe(type);
+  });
+  it.each([null, '', ['EXPENSE'], 'expense', 'UNKNOWN'].map((value) => ({ value })))(
+    'SC-P7.4: rejects requestedType $value',
+    async ({ value }) => {
+      const dto = plainToInstance(ParseTransactionDto, { ...base, requestedType: value });
+      expect(await validate(dto)).toEqual([expect.objectContaining({ property: 'requestedType' })]);
+    },
+  );
   it.each([
     { text: ' ' },
     { text: 'a'.repeat(201) },

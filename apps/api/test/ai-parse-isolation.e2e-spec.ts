@@ -206,6 +206,23 @@ describe('AI parse transaction — isolation (e2e)', () => {
       expect((res.body as { errorCode: string }).errorCode).toBe(code);
       expect(complete).not.toHaveBeenCalled();
     });
+
+    it('SC-P7.5: checks ledger permissions even when requestedType is given', async () => {
+      const s = await scene();
+      for (const [ledgerId, status, errorCode] of [
+        [s.eve.ledgerId, 404, 'NOT_FOUND'],
+        [s.viewerId, 403, 'FORBIDDEN'],
+        [s.archivedId, 409, 'LEDGER_ARCHIVED'],
+      ] as const) {
+        const res = await request(server())
+          .post('/api/ai/parse-transaction')
+          .set(auth(s.bob.token))
+          .send({ text: TEXT, ledgerId, today: TODAY, requestedType: 'EXPENSE' })
+          .expect(status);
+        expect(res.body).toMatchObject({ errorCode });
+      }
+      expect(complete).not.toHaveBeenCalled();
+    });
   });
 
   describe('decision 253: what is sent to the model', () => {

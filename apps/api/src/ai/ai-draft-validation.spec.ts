@@ -40,6 +40,28 @@ describe('AI draft validation', () => {
   const one = (overrides: Record<string, unknown>) =>
     validate({ drafts: [{ ...base, ...overrides }] })[0]!;
 
+  it.each(['EXPENSE', 'INCOME', 'TRANSFER'] as const)(
+    'SC-P7.2: keeps only %s drafts in their original order',
+    (requestedType) => {
+      const content = {
+        drafts: [
+          { ...base, type: requestedType, title: '第一筆' },
+          { ...base, type: 'EXPENSE', title: '支出' },
+          { ...base, type: 'INCOME', title: '收入' },
+          { ...base, type: 'TRANSFER', title: '轉帳' },
+          { ...base, type: requestedType, title: '最後一筆' },
+        ],
+      };
+      const matchingTitle = { EXPENSE: '支出', INCOME: '收入', TRANSFER: '轉帳' }[requestedType];
+      const { drafts } = validateAiDrafts(content, catalog, defaults, '2040-03-01', requestedType);
+      expect(drafts.map(({ type, title }) => ({ type, title }))).toEqual([
+        { type: requestedType, title: '第一筆' },
+        { type: requestedType, title: matchingTitle },
+        { type: requestedType, title: '最後一筆' },
+      ]);
+    },
+  );
+
   it('projects only allowed fields and resolves exact codes', () => {
     expect(one({ payerPersonId: 'foreign', ledgerSplit: {}, extra: 'ignored' })).toEqual({
       ledgerId: 'daily',

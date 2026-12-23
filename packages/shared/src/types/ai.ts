@@ -22,6 +22,8 @@ export interface ParseTransactionRequest {
   ledgerId: string;
   /** 前端的今天，`YYYY-MM-DD`（決策 241）。用瀏覽器所在時區算，同手動新增的預設日期。 */
   today: string;
+  /** 使用者按「切換類型」後指定的交易類型（決策 239）。 */
+  requestedType?: ManualTransactionType;
 }
 
 /**
