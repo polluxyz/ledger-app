@@ -7,12 +7,12 @@ import {
   readFileSync,
   renameSync,
   rmdirSync,
-  rmSync,
   statfsSync,
-  writeFileSync,
+  unlinkSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
 import { parentPort, workerData } from 'node:worker_threads';
 import type {
   BatchScope,
@@ -38,7 +38,34 @@ const { ReviewStore, ReviewStoreError, reviewDeadlines, reviewSchema, statement 
   reviewModule
 )) as typeof import('./import-review-store.mjs');
 
-const { root, generation, capacity } = workerData as StagingWorkerOptions;
+const diskModule = import.meta.url.endsWith('.mts')
+  ? './import-staging-disk.ts'
+  : './import-staging-disk.js';
+const {
+  decodeWorkIdentity,
+  inspectDirectory,
+  isBusyFile,
+  isImportStorageFault,
+  readGenerationMarker,
+  readImportPermit,
+  readStagingDisk,
+  sameDirectory,
+  sameStagingDisk,
+} = (await import(diskModule)) as typeof import('./import-staging-disk.js');
+const { root, generation, capacity, mountedDisk, permit, allowedUserIds } =
+  workerData as StagingWorkerOptions;
+const allowed = allowedUserIds && new Set(allowedUserIds);
+const inAllowList = ({ uploaderId }: OwnerScope): boolean =>
+  !allowed || allowed.has(uploaderId.toLowerCase());
+let permitId: string | undefined;
+let requestTime = 0;
+const stoppedUploads = new Map<string, boolean>();
+const fileWrites = new Map<string, 'upload' | 'decode'>();
+const deferredOrphans = new Map<
+  string,
+  { area: 'work' | 'files'; name: string; expiresAt: number }
+>();
+const busyThisRequest = new Set<string>();
 const day = 86_400_000;
 const mib = 1024 * 1024;
 const uploadReservation = 16 * mib;
@@ -74,15 +101,21 @@ function ensureDirectory(path: string): void {
   if (!lstatSync(path).isDirectory()) throw new Error('暫存目錄無效');
 }
 
-if (!lstatSync(root).isDirectory()) throw new Error('暫存根目錄無效');
-const marker = join(root, 'generation');
-if (!generation || generation.length > 128) throw new Error('缺少暫存世代');
-if (readdirSync(root).length === 0) {
-  writeFileSync(marker, generation, { flag: 'wx', mode: 0o600 });
+const rootIdentity = inspectDirectory(root);
+const identity = readGenerationMarker(root, generation);
+const areaPaths = ['work', 'files'].map((area) => join(root, area));
+function verifyRoot(): void {
+  const current = readGenerationMarker(root, generation);
+  if (
+    !sameDirectory(rootIdentity, inspectDirectory(root)) ||
+    current.id !== identity.id ||
+    current.createdAt !== identity.createdAt ||
+    (mountedDisk && !sameStagingDisk(mountedDisk, readStagingDisk({ root, generation })))
+  )
+    throw unavailable();
 }
-const markerInfo = lstatSync(marker);
-if (!markerInfo.isFile() || markerInfo.nlink !== 1 || readFileSync(marker, 'utf8') !== generation)
-  throw new Error('暫存世代不符');
+verifyRoot();
+const marker = join(root, 'generation');
 
 const databasePath = join(root, 'staging.sqlite');
 const leasePath = join(root, 'owner.sqlite');
@@ -97,12 +130,77 @@ for (const path of [
   const info = lstatSync(path, { throwIfNoEntry: false });
   if (info && (!info.isFile() || info.nlink !== 1)) throw new Error('暫存資料庫路徑無效');
 }
+
+function verifyIdentity(database: DatabaseSync): boolean {
+  const tables = database.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all();
+  if (!tables.length) return false;
+  if (!tables.some(({ name }) => name === 'staging_identity'))
+    throw new Error('IMPORT_GENERATION_INVALID');
+  const ids = database.prepare('SELECT id, generation FROM staging_identity').all();
+  if (ids.length !== 1 || ids[0]?.id !== identity.id || ids[0]?.generation !== generation)
+    throw new Error('IMPORT_GENERATION_INVALID');
+  return true;
+}
+
+function verifyExistingDatabase(): void {
+  if (!lstatSync(databasePath, { throwIfNoEntry: false })) return;
+  // 日誌沒有資料時用不可變模式，讓唯讀核對也不建立日誌副檔。
+  const path = lstatSync(databasePath + '-wal', { throwIfNoEntry: false })?.size
+    ? databasePath
+    : `${pathToFileURL(databasePath).href}?immutable=1`;
+  const existing = new DatabaseSync(path, { readOnly: true, timeout: 1000 });
+  try {
+    verifyIdentity(existing);
+  } finally {
+    existing.close();
+  }
+}
+
+// 拒絕舊資料前不建目錄、切換日誌或清除資料。
+const hadLease = lstatSync(leasePath, { throwIfNoEntry: false });
+if (!hadLease) verifyExistingDatabase();
 // SQLite 在執行緒結束後釋放這把鎖，因此續辦不依賴程序自行清除鎖檔。
 const lease = new DatabaseSync(leasePath, { timeout: 1000 });
 lease.exec('BEGIN EXCLUSIVE');
-ensureDirectory(join(root, 'work'));
-ensureDirectory(join(root, 'files'));
-const db = new DatabaseSync(databasePath, { timeout: 1000 });
+if (hadLease) verifyExistingDatabase();
+const areas = areaPaths.map((path) => {
+  ensureDirectory(path);
+  return { path, identity: inspectDirectory(path) };
+});
+
+function verifyDisk(): void {
+  try {
+    verifyRoot();
+    for (const area of areas) {
+      if (
+        area.identity.device !== rootIdentity.device ||
+        !sameDirectory(area.identity, inspectDirectory(area.path))
+      )
+        throw unavailable();
+    }
+  } catch {
+    disabled = true;
+    throw unavailable();
+  }
+}
+
+function verifyPermit(): void {
+  if (
+    permitId !== undefined &&
+    (!permit || readImportPermit(permit.disk, permit.location) !== permitId)
+  )
+    throw new ImportError(403, 'IMPORT_NOT_OPEN', 'Import is not open.');
+}
+
+function readStagedFile(path: string): Buffer {
+  verifyDisk();
+  verifyPermit();
+  return readFileSync(path);
+}
+
+const sqliteTimeout = 1000;
+const db = new DatabaseSync(databasePath, { timeout: sqliteTimeout });
+const existingSchema = verifyIdentity(db);
 const reviewStore = new ReviewStore(db, generation, validateValues);
 const postingLocks = new Map<string, string>();
 const postingSchema = `
@@ -126,6 +224,9 @@ db.exec(`
   PRAGMA wal_autocheckpoint = 1;
 `);
 const schema = `
+  CREATE TABLE staging_identity (
+    slot INTEGER PRIMARY KEY CHECK (slot = 1), id TEXT NOT NULL, generation TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS batches (
     ${scopedColumns}, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL, version INTEGER NOT NULL,
     PRIMARY KEY (${scopeColumns})
@@ -314,6 +415,55 @@ function hasFile(path: string): boolean {
   return true;
 }
 
+const retiredWorkName = /^retired-(\d+)-[a-f0-9-]{36}$/;
+
+function pendingFileBytes(): number {
+  const uploads = all<{ fileId: string; decodeBytes: number }>(
+    'SELECT fileId, decodeBytes FROM incoming WHERE receivedAt + ? > ?',
+    day,
+    requestTime,
+  ).filter(({ fileId }) => fileWrites.has(fileId));
+  const decodedBytes = new Map<string, number>();
+  const work = join(root, 'work');
+  if (uploads.some(({ decodeBytes }) => decodeBytes > 0)) {
+    for (const name of readdirSync(work)) {
+      const fileId = decodeWorkIdentity(name)?.fileId;
+      if (!fileId) continue;
+      const directory = join(work, name);
+      const info = lstatSync(directory, { throwIfNoEntry: false });
+      if (!info?.isDirectory() || String(info.dev) !== rootIdentity.device) continue;
+      let size = decodedBytes.get(fileId) ?? 0;
+      let pages: string[];
+      try {
+        pages = readdirSync(directory);
+      } catch (error) {
+        // 解碼器可能已結束並回收它的工作目錄。
+        if (error instanceof Error && 'code' in error && error.code === 'ENOENT') continue;
+        throw error;
+      }
+      for (const page of pages) {
+        if (/^\d+\.png$/.test(page)) size += landedFileSize(join(directory, page));
+      }
+      decodedBytes.set(fileId, size);
+    }
+  }
+  return uploads.reduce((sum, { fileId, decodeBytes }) => {
+    if (fileWrites.get(fileId) === 'decode') {
+      return sum + Math.max(0, decodeBytes - (decodedBytes.get(fileId) ?? 0));
+    }
+    const written = Math.max(
+      landedFileSize(objectPath('work', fileId)),
+      landedFileSize(objectPath('files', fileId)),
+    );
+    return sum + Math.max(0, uploadReservation - written);
+  }, 0);
+}
+
+function landedFileSize(path: string): number {
+  const info = lstatSync(path, { throwIfNoEntry: false });
+  return info?.isFile() && info.nlink === 1 ? info.size : 0;
+}
+
 function requireFile(scope: DocumentScope, current: Document, now: number): string {
   const file = getFile(scope);
   if (!file || file.expiresAt <= now || file.contentVersion !== current.contentVersion)
@@ -407,26 +557,28 @@ class FileChanges {
   private readonly moves: { from: string; to: string; remove: boolean }[] = [];
 
   private move(from: string, to: string, remove: boolean): void {
+    verifyDisk();
     if (hasFile(to)) throw unavailable();
     renameSync(from, to);
     this.moves.push({ from, to, remove });
   }
 
   publish(upload: { fileId: string; bytes: number; contentDigest: string }): void {
+    verifyDisk();
     const path = objectPath('work', upload.fileId);
     if (!hasFile(path)) throw unavailable();
     if (
       lstatSync(path).size !== upload.bytes ||
-      createHash('sha256').update(readFileSync(path)).digest('hex') !== upload.contentDigest
+      createHash('sha256').update(readStagedFile(path)).digest('hex') !== upload.contentDigest
     )
       throw unavailable();
     this.move(path, objectPath('files', upload.fileId), false);
   }
 
-  retire(id: string): void {
+  retire(id: string, expiresAt: number): void {
     try {
       const path = objectPath('files', id);
-      if (hasFile(path)) this.move(path, objectPath('work', randomUUID()), true);
+      if (hasFile(path)) this.move(path, join(root, 'work', `retired-${expiresAt}-${id}`), true);
     } catch {
       disabled = true;
       throw unavailable();
@@ -434,25 +586,51 @@ class FileChanges {
   }
 
   rollback(): void {
+    if (this.moves.length) verifyDisk();
     for (const { from, to } of this.moves.reverse()) renameSync(to, from);
   }
 
   finish(): void {
+    if (this.moves.length) verifyDisk();
     for (const { to, remove } of this.moves) {
-      if (remove) {
-        rmSync(to);
-        if (hasFile(to)) throw unavailable();
-      }
+      if (!remove) continue;
+      const name = basename(to);
+      tryRemoveOrphan('work', name, Number(retiredWorkName.exec(name)![1]));
     }
   }
 }
 
 let disabled = false;
 let schemaReady = false;
+let checkpointPending = false;
+let capacityCheckpointPending = false;
+
+class TemporaryStagingLock extends Error {}
+
+function sqliteErrorCode(error: unknown): number | undefined {
+  if (
+    error instanceof Error &&
+    'code' in error &&
+    error.code === 'ERR_SQLITE_ERROR' &&
+    'errcode' in error &&
+    typeof error.errcode === 'number'
+  )
+    return error.errcode & 0xff;
+}
+
+function isTemporaryLock(error: unknown): boolean {
+  const code = sqliteErrorCode(error);
+  return error instanceof TemporaryStagingLock || code === 5 || code === 6;
+}
 
 // 禁用快取溢寫後，提交前只會在記憶體修改頁面。每頁至多寫一筆 WAL。
 // 一般寫入另外留一輪完整 WAL，供取消、清除及重啟使用。
-function reserveCommit(filesBefore: number, pagesBefore: number, recovery: boolean): void {
+function reserveCommit(
+  filesBefore: number,
+  pagesBefore: number,
+  recovery: boolean,
+  uploadsStopped: boolean,
+): void {
   const pageSize = Number(get('PRAGMA page_size')?.page_size);
   const after = Number(get('PRAGMA page_count')?.page_count);
   const frames = Math.max(pagesBefore, after);
@@ -463,16 +641,26 @@ function reserveCommit(filesBefore: number, pagesBefore: number, recovery: boole
   const shmSize = Math.max(shm, Math.ceil((wal + walGrowth) / ((pageSize + 24) * 4000)) * 32768);
   const growth = Math.max(0, frames * pageSize - main) + walGrowth + shmSize - shm;
   const files = Math.max(filesBefore, reserved('', []));
+  // statfs 已扣除落盤資料。只留尚未寫入的預留量；關閉時的整理沒有執行中的上傳。
+  const pending = schemaReady && !uploadsStopped ? pendingFileBytes() : 0;
   const disk = statfsSync(root);
-  if (databaseSize() + growth + files > limits.total || growth + files > disk.bavail * disk.bsize)
+  if (disk.bavail === 0 || growth + pending > disk.bavail * disk.bsize) {
+    disabled = true;
+    throw unavailable();
+  }
+  if (databaseSize() + growth + files > limits.total) {
+    capacityCheckpointPending = wal > 0;
     throw capacityExceeded();
+  }
 }
 
 function transaction<T>(
   action: (changes: FileChanges) => T,
   recovery = false,
   schemaChange = false,
+  uploadsStopped = false,
 ): T {
+  if (capacityCheckpointPending) checkpoint('capacity');
   db.exec('BEGIN IMMEDIATE');
   const changes = new FileChanges();
   let result: T;
@@ -486,7 +674,9 @@ function transaction<T>(
       schemaChange ||
       changesBefore !== get('SELECT total_changes() AS count')?.count
     )
-      reserveCommit(filesBefore, pagesBefore, recovery);
+      reserveCommit(filesBefore, pagesBefore, recovery, uploadsStopped);
+    verifyDisk();
+    verifyPermit();
     db.exec('COMMIT');
   } catch (error) {
     try {
@@ -507,23 +697,36 @@ function transaction<T>(
   return result;
 }
 
-function checkpoint(): void {
+function checkpoint(mode: 'cleanup' | 'capacity' = 'cleanup'): void {
+  // 預算拒絕後，下一筆寫入先嘗試縮小日誌。讀取交易仍持鎖時保留原本的容量判定。
+  if (mode === 'capacity') db.exec('PRAGMA busy_timeout = 0');
   try {
-    if (db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get()?.busy !== 0) throw unavailable();
-  } catch {
+    const result = db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
+    if (result?.busy === 1) throw new TemporaryStagingLock();
+    if (result?.busy !== 0) throw unavailable();
+    checkpointPending = false;
+    capacityCheckpointPending = false;
+  } catch (error) {
+    if (isTemporaryLock(error)) {
+      if (mode === 'capacity') return;
+      checkpointPending = true;
+      throw error;
+    }
     disabled = true;
     throw unavailable();
+  } finally {
+    if (mode === 'capacity') db.exec(`PRAGMA busy_timeout = ${sqliteTimeout}`);
   }
 }
 
-function increment(scope: BatchScope, now: number): void {
+function increment(scope: BatchScope, now: number, maintenance = false): void {
   run(
     `UPDATE batches SET version = version + 1, updatedAt = ? WHERE ${scoped}`,
     now,
     ...batch(scope),
   );
   reviewStore.sourceChanged(scope, now);
-  run(`DELETE FROM posting_failures WHERE ${scoped}`, ...batch(scope));
+  if (!maintenance) run(`DELETE FROM posting_failures WHERE ${scoped}`, ...batch(scope));
 }
 
 function summary(record: Batch) {
@@ -692,7 +895,7 @@ function collection(request: Extract<WorkerRequest, { operation: 'collection' }>
 
 function retireFile(scope: DocumentScope, changes: FileChanges): void {
   const previous = getFile(scope);
-  if (previous) changes.retire(previous.fileId);
+  if (previous) changes.retire(previous.fileId, previous.expiresAt);
   run(`DELETE FROM files WHERE ${documentScoped}`, ...document(scope));
 }
 
@@ -736,6 +939,7 @@ function reconcileMissingFiles(now: number): void {
     WHERE status IN ('QUEUED', 'PROCESSING', 'PAUSED', 'FAILED')
       AND failureCode IS NOT 'IMPORT_DOCUMENT_REQUIRED'`);
   for (const current of pending) {
+    if (!inAllowList(current)) continue;
     try {
       requireFile(current, current, now);
     } catch (error) {
@@ -745,18 +949,41 @@ function reconcileMissingFiles(now: number): void {
   }
 }
 
-function removeOrphan(path: string, directory: boolean): void {
-  if (directory) {
-    if (!lstatSync(path).isDirectory()) throw unavailable();
-    for (const child of readdirSync(path)) {
-      if (!/^\d+\.png$/.test(child)) throw unavailable();
-      removeOrphan(join(path, child), false);
-    }
-    rmdirSync(path);
-  } else if (hasFile(path)) {
-    rmSync(path);
+/** 解碼器只建立 ledger-import-* 目錄和數字命名的 PNG 頁面。 */
+function removeOrphan(path: string, decoded: boolean): boolean {
+  const info = lstatSync(path, { throwIfNoEntry: false });
+  if (!info) return true;
+  if (info.isFile() || info.isSymbolicLink()) {
+    unlinkOrAbsent(path);
+    return true;
   }
-  if (lstatSync(path, { throwIfNoEntry: false })) throw unavailable();
+  if (!info.isDirectory()) return false;
+  if (decoded && String(info.dev) === rootIdentity.device) {
+    for (const child of readdirSync(path)) {
+      if (!/^\d+\.png$/.test(child)) continue;
+      const entry = join(path, child);
+      const page = lstatSync(entry, { throwIfNoEntry: false });
+      if (page?.isFile() || page?.isSymbolicLink()) unlinkOrAbsent(entry);
+    }
+  }
+  try {
+    rmdirSync(path);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return true;
+    if (code === 'ENOTEMPTY') return false;
+    throw error;
+  }
+}
+
+function unlinkOrAbsent(path: string): void {
+  try {
+    unlinkSync(path);
+  } catch (error) {
+    // 請求端可能剛清除同一個工作檔。只有確定已不存在才可繼續清理。
+    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+  }
 }
 
 const unreferencedSource = `NOT EXISTS (
@@ -769,6 +996,10 @@ const noIncoming = `NOT EXISTS (
   SELECT 1 FROM incoming i WHERE i.ledgerId = batches.ledgerId
     AND i.uploaderId = batches.uploaderId AND i.batchId = batches.batchId
 )`;
+
+function removeExpiredEmptyBatches(now: number): void {
+  run(`DELETE FROM batches WHERE NOT ${visible} AND ${noIncoming}`, day, now);
+}
 
 const noDocumentContent = ['files', 'source_rows', 'drafts', 'proposals']
   .map(
@@ -804,105 +1035,277 @@ function nextExpiry(): number | null {
   return get(`SELECT min(expiresAt) AS at FROM (${cleanupDates})`)?.at as number | null;
 }
 
-function clean(now: number, startup = false): void {
+function clean(now: number, startup = false, maintenance = false): void {
   const deadline = nextExpiry();
-  if (!startup && (deadline == null || Number(deadline) > now)) return;
+  if (!startup && (deadline == null || Number(deadline) > now)) {
+    if (checkpointPending) checkpoint();
+    return;
+  }
   try {
-    transaction((changes) => {
-      const affected = new Map<string, BatchScope>();
-      const mark = (scope: BatchScope): void => {
-        affected.set(JSON.stringify(batch(scope)), scope);
-      };
-      if (startup) {
-        for (const name of readdirSync(join(root, 'work'))) {
-          if (/^ledger-import-[a-zA-Z0-9]{6}$/.test(name))
-            removeOrphan(join(root, 'work', name), true);
-          else removeOrphan(objectPath('work', name), false);
-        }
-        run('DELETE FROM incoming');
-      }
-      const files = all<ScopedFile>(
-        `SELECT files.*, documents.status, documents.contentVersion AS documentVersion
+    transaction(
+      (changes) => {
+        const affected = new Map<string, BatchScope>();
+        const mark = (scope: BatchScope): void => {
+          affected.set(JSON.stringify(batch(scope)), scope);
+        };
+        const files = all<ScopedFile>(
+          `SELECT files.*, documents.status, documents.contentVersion AS documentVersion
         FROM files JOIN documents USING (ledgerId, uploaderId, batchId, documentId)
         ${startup ? '' : 'WHERE files.expiresAt <= ?'}`,
-        ...(startup ? [] : [now]),
-      );
-      for (const file of files) {
-        const path = objectPath('files', file.fileId);
-        const expired = file.expiresAt <= now;
-        const terminal = ['REVIEW_READY', 'CANCELLED'].includes(file.status);
-        if (
-          !expired &&
-          !terminal &&
-          file.contentVersion === file.documentVersion &&
-          hasFile(path) &&
-          lstatSync(path).size === file.bytes &&
-          matchesFile(file, readFileSync(path))
-        )
-          continue;
-        retireFile(file, changes);
-        run(`DELETE FROM requests WHERE ${documentScoped}`, ...document(file));
-        if (!terminal) {
-          run(
-            `UPDATE documents SET status = 'PAUSED', failureCode = 'IMPORT_DOCUMENT_REQUIRED',
+          ...(startup ? [] : [now]),
+        );
+        for (const file of files) {
+          const path = objectPath('files', file.fileId);
+          const expired = file.expiresAt <= now;
+          if (!expired && !inAllowList(file)) continue;
+          const terminal = ['REVIEW_READY', 'CANCELLED'].includes(file.status);
+          if (
+            !expired &&
+            !terminal &&
+            file.contentVersion === file.documentVersion &&
+            hasFile(path) &&
+            lstatSync(path).size === file.bytes &&
+            matchesFile(file, readStagedFile(path))
+          )
+            continue;
+          retireFile(file, changes);
+          if (!maintenance) run(`DELETE FROM requests WHERE ${documentScoped}`, ...document(file));
+          if (!maintenance && !terminal) {
+            run(
+              `UPDATE documents SET status = 'PAUSED', failureCode = 'IMPORT_DOCUMENT_REQUIRED',
             executionId = NULL WHERE ${documentScoped}`,
-            ...document(file),
-          );
-          mark(file);
+              ...document(file),
+            );
+            mark(file);
+          }
         }
-      }
 
-      if (startup) {
-        const referenced = new Set(all('SELECT fileId FROM files').map((row) => row.fileId));
-        for (const fileId of readdirSync(join(root, 'files'))) {
-          if (!referenced.has(fileId)) removeOrphan(objectPath('files', fileId), false);
+        if (startup) {
+          // 即使上傳者不在名單，也要釋放中斷的領件，其他人才能領件。
+          for (const scope of all<DocumentScope & Row>(
+            "SELECT * FROM documents WHERE status = 'PROCESSING'",
+          )) {
+            run(
+              `UPDATE documents SET status = 'QUEUED', executionId = NULL WHERE ${documentScoped}`,
+              ...document(scope),
+            );
+            mark(scope);
+          }
         }
-        for (const scope of all<DocumentScope & Row>(
-          "SELECT * FROM documents WHERE status = 'PROCESSING'",
-        )) {
-          run(
-            `UPDATE documents SET status = 'QUEUED', executionId = NULL WHERE ${documentScoped}`,
-            ...document(scope),
-          );
-          mark(scope);
-        }
-      }
 
-      for (const table of ['drafts', 'proposals', 'source_rows']) {
-        if (table === 'proposals') flagLostProposalSelections(now);
-        const predicate =
-          table === 'source_rows' ? `expiresAt <= ? AND ${unreferencedSource}` : 'expiresAt <= ?';
+        for (const table of ['drafts', 'proposals', 'source_rows']) {
+          if (table === 'proposals') flagLostProposalSelections(now);
+          const predicate =
+            table === 'source_rows' ? `expiresAt <= ? AND ${unreferencedSource}` : 'expiresAt <= ?';
+          for (const scope of all<BatchScope & Row>(
+            `SELECT DISTINCT ${scopeColumns} FROM ${table} WHERE ${predicate}`,
+            now,
+          ))
+            mark(scope);
+          run(`DELETE FROM ${table} WHERE ${predicate}`, now);
+        }
+        run('DELETE FROM requests WHERE expiresAt <= ?', now);
+        run('DELETE FROM posting_failures WHERE expiresAt <= ?', now);
+        const expiredEmptyDocument = `uploadedAt + ? <= ? AND ${noDocumentContent}`;
         for (const scope of all<BatchScope & Row>(
-          `SELECT DISTINCT ${scopeColumns} FROM ${table} WHERE ${predicate}`,
+          `SELECT DISTINCT ${scopeColumns} FROM documents WHERE ${expiredEmptyDocument}`,
+          30 * day,
           now,
         ))
           mark(scope);
-        run(`DELETE FROM ${table} WHERE ${predicate}`, now);
-      }
-      run('DELETE FROM requests WHERE expiresAt <= ?', now);
-      run('DELETE FROM posting_failures WHERE expiresAt <= ?', now);
-      const expiredEmptyDocument = `uploadedAt + ? <= ? AND ${noDocumentContent}`;
-      for (const scope of all<BatchScope & Row>(
-        `SELECT DISTINCT ${scopeColumns} FROM documents WHERE ${expiredEmptyDocument}`,
-        30 * day,
-        now,
-      ))
-        mark(scope);
-      run(`DELETE FROM documents WHERE ${expiredEmptyDocument}`, 30 * day, now);
-      const reviewScopes = new Map(affected);
-      for (const scope of reviewStore.expired(now)) {
-        reviewScopes.set(JSON.stringify(batch(scope)), scope);
-      }
-      for (const scope of reviewScopes.values()) reviewStore.prune(scope, now);
-      for (const scope of reviewStore.removeExpiredState(now)) mark(scope);
-      run(`DELETE FROM batches WHERE NOT ${visible} AND ${noIncoming}`, day, now);
-      for (const scope of affected.values()) increment(scope, now);
-    }, true);
+        run(`DELETE FROM documents WHERE ${expiredEmptyDocument}`, 30 * day, now);
+        if (maintenance) {
+          // 維護時只依各筆的期限刪除。相關決定與選取留到開放後再核對。
+          for (const table of ['review_decisions', 'review_selections']) {
+            for (const scope of all<BatchScope & Row>(
+              `DELETE FROM ${table} WHERE expiresAt <= ? RETURNING ${scopeColumns}`,
+              now,
+            ))
+              mark(scope);
+          }
+        } else {
+          const reviewScopes = new Map(affected);
+          for (const scope of reviewStore.expired(now)) {
+            reviewScopes.set(JSON.stringify(batch(scope)), scope);
+          }
+          for (const scope of reviewScopes.values()) reviewStore.prune(scope, now);
+        }
+        for (const scope of reviewStore.removeExpiredState(now)) mark(scope);
+        removeExpiredEmptyBatches(now);
+        for (const scope of affected.values()) increment(scope, now, maintenance);
+      },
+      true,
+      false,
+      startup || maintenance,
+    );
+    if (startup) {
+      // 不可回滾的孤檔刪除留到有許可的整理交易提交之後。
+      cleanOrphans(now, true);
+    }
     checkpoint();
-  } catch {
+  } catch (error) {
+    if (
+      isTemporaryLock(error) ||
+      (error instanceof ImportError && ['IMPORT_NOT_OPEN', 'IMPORT_CAPACITY'].includes(error.code))
+    )
+      throw error;
     disabled = true;
     throw unavailable();
   }
+}
+
+/** 維護依原檔期限清除。沒有期限的孤檔才以修改時間起算。 */
+function cleanMaintenance(now: number): number | null {
+  clean(now, false, true);
+  return cleanOrphans(now, false);
+}
+
+function cleanOrphans(now: number, startup: boolean): number | null {
+  verifyDisk();
+  let next = Infinity;
+  const retained = new Set(all('SELECT fileId FROM files').map(({ fileId }) => fileId));
+  const uploads = new Map(
+    all<{ fileId: string; receivedAt: number }>('SELECT fileId, receivedAt FROM incoming').map(
+      ({ fileId, receivedAt }) => [fileId, receivedAt + day],
+    ),
+  );
+  if (startup) {
+    // 啟動整理前已停止所有檔案工作。留下的紀錄仍計入總量，但無需預留寫入空間。
+    for (const fileId of uploads.keys()) stoppedUploads.set(fileId, true);
+  }
+  const retainedUploads = new Set<string>();
+  for (const area of ['work', 'files'] as const) {
+    for (const name of readdirSync(join(root, area))) {
+      if (area === 'files' && retained.has(name)) continue;
+      const path = join(root, area, name);
+      const info = lstatSync(path, { throwIfNoEntry: false });
+      if (!info) continue;
+      const decoded = area === 'work' ? decodeWorkIdentity(name) : undefined;
+      const fileId = decoded?.fileId ?? name;
+      const retired = area === 'work' ? retiredWorkName.exec(name)?.[1] : undefined;
+      const expiry =
+        uploads.get(fileId) ??
+        decoded?.expiresAt ??
+        (retired ? Number(retired) : info.mtimeMs + day);
+      if (!startup && expiry > now && !deferredOrphans.has(path)) {
+        next = Math.min(next, expiry);
+        retainedUploads.add(fileId);
+      } else if (!tryRemoveOrphan(area, name, expiry)) retainedUploads.add(fileId);
+    }
+  }
+  const released: string[] = [];
+  for (const [fileId, expiry] of uploads) {
+    if (!startup && expiry > now) next = Math.min(next, expiry);
+    else if (!retainedUploads.has(fileId) && !uploadFileExists(fileId)) released.push(fileId);
+  }
+  if (released.length) {
+    transaction(
+      () => {
+        for (const fileId of released) clearIncomingIfGone(fileId);
+        removeExpiredEmptyBatches(now);
+      },
+      true,
+      false,
+      true,
+    );
+    for (const fileId of released) stoppedUploads.delete(fileId);
+    if (!startup) checkpoint();
+  }
+  next = Math.min(next, nextExpiry() ?? Infinity);
+  return Number.isFinite(next) ? next : null;
+}
+
+function uploadFileExists(fileId: string): boolean {
+  const exists = (area: 'work' | 'files') =>
+    !!lstatSync(objectPath(area, fileId), { throwIfNoEntry: false });
+  return (
+    exists('work') ||
+    (exists('files') && !get('SELECT 1 FROM files WHERE fileId = ?', fileId)) ||
+    readdirSync(join(root, 'work')).some((name) => decodeWorkIdentity(name)?.fileId === fileId)
+  );
+}
+
+function clearIncomingIfGone(fileId: string): boolean {
+  if (uploadFileExists(fileId)) return false;
+  run('DELETE FROM incoming WHERE fileId = ?', fileId);
+  return true;
+}
+
+function tryRemoveOrphan(area: 'work' | 'files', name: string, expiresAt: number): boolean {
+  const path = join(root, area, name);
+  if (busyThisRequest.has(path)) return false;
+  verifyDisk();
+  try {
+    const removed = removeOrphan(path, area === 'work' && !!decodeWorkIdentity(name));
+    if (removed) deferredOrphans.delete(path);
+    return removed;
+  } catch (error) {
+    if (!isBusyFile(error)) throw error;
+    busyThisRequest.add(path);
+    deferredOrphans.set(path, { area, name, expiresAt });
+    return false;
+  }
+}
+
+function deferDecodeCleanup(name: string): void {
+  const decoded = decodeWorkIdentity(name);
+  if (decoded?.expiresAt === undefined) throw unavailable();
+  if (decoded.fileId) fileWrites.delete(decoded.fileId);
+  deferredOrphans.set(join(root, 'work', name), {
+    area: 'work',
+    name,
+    expiresAt: decoded.expiresAt,
+  });
+}
+
+function cleanupBlocked(now: number): boolean {
+  return [...deferredOrphans.values()].some(({ expiresAt }) => expiresAt <= now);
+}
+
+function releaseUpload(fileId: string, removeWork: boolean): void {
+  fileWrites.delete(fileId);
+  const incoming = get<{ receivedAt: number }>(
+    'SELECT receivedAt FROM incoming WHERE fileId = ?',
+    fileId,
+  );
+  const published = get('SELECT 1 FROM files WHERE fileId = ?', fileId);
+  if (removeWork) tryRemoveOrphan('work', fileId, (incoming?.receivedAt ?? requestTime) + day);
+  if (incoming && !published) tryRemoveOrphan('files', fileId, incoming.receivedAt + day);
+  if (!incoming) {
+    stoppedUploads.delete(fileId);
+    return;
+  }
+  if (uploadFileExists(fileId)) return;
+  const released = transaction(() => {
+    if (!clearIncomingIfGone(fileId)) return false;
+    removeExpiredEmptyBatches(requestTime);
+    return true;
+  }, true);
+  if (released) stoppedUploads.delete(fileId);
+}
+
+function startFileWrite<T>(fileId: string, phase: 'upload' | 'decode', reserve: () => T): T {
+  const previous = fileWrites.get(fileId);
+  fileWrites.set(fileId, phase);
+  try {
+    return transaction(reserve);
+  } catch (error) {
+    if (previous) fileWrites.set(fileId, previous);
+    else fileWrites.delete(fileId);
+    throw error;
+  }
+}
+
+function retryOrphans(deadline = Infinity): void {
+  // 只重試解碼已結束或清理時確定無人使用的孤檔。
+  for (const { area, name, expiresAt } of deferredOrphans.values()) {
+    if (expiresAt <= deadline) tryRemoveOrphan(area, name, expiresAt);
+  }
+}
+
+function retryCleanup(): void {
+  retryOrphans();
+  for (const [fileId, removeWork] of stoppedUploads) releaseUpload(fileId, removeWork);
 }
 
 function replay(
@@ -956,8 +1359,11 @@ function update(request: Extract<WorkerRequest, { operation: 'mutate' }>) {
             if (get(`SELECT fileId FROM incoming WHERE ${scoped} LIMIT 1`, ...batch(target))) {
               throw unavailable();
             }
-            for (const file of all(`SELECT fileId FROM files WHERE ${scoped}`, ...batch(target))) {
-              changes.retire(file.fileId as string);
+            for (const file of all<{ fileId: string; expiresAt: number }>(
+              `SELECT fileId, expiresAt FROM files WHERE ${scoped}`,
+              ...batch(target),
+            )) {
+              changes.retire(file.fileId, file.expiresAt);
             }
             run(`DELETE FROM requests WHERE ${scoped}`, ...batch(target));
             run(`DELETE FROM batches WHERE ${scoped}`, ...batch(target));
@@ -1037,7 +1443,6 @@ function update(request: Extract<WorkerRequest, { operation: 'mutate' }>) {
               );
             }
             changes.publish(upload);
-            run('DELETE FROM incoming WHERE fileId = ?', upload.fileId);
             const current = getDocument(fileScope);
             run(
               'INSERT INTO files VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -1048,6 +1453,7 @@ function update(request: Extract<WorkerRequest, { operation: 'mutate' }>) {
               expires,
               upload.contentDigest,
             );
+            clearIncomingIfGone(upload.fileId);
             increment(target, now);
             const { status, contentVersion, uploadedAt } = current;
             result = {
@@ -1139,7 +1545,7 @@ function readOriginal(scope: DocumentScope, current: Document, now: number): Buf
   const file = getFile(scope)!;
   try {
     if (lstatSync(path).size !== file.bytes) throw new MissingOriginal(scope, current);
-    const bytes = readFileSync(path);
+    const bytes = readStagedFile(path);
     if (!matchesFile(file, bytes)) throw new MissingOriginal(scope, current);
     return bytes;
   } catch (error) {
@@ -2113,11 +2519,27 @@ function checkPostingMutation(request: WorkerRequest): void {
 
 function handle(request: WorkerRequest): unknown {
   if (disabled) throw unavailable();
+  verifyDisk();
+  verifyPermit();
   const { now } = request;
+  const needsOpen =
+    request.permitId !== undefined && !['open', 'sweep'].includes(request.operation);
+  const verifyCleanup = () => {
+    if (needsOpen && cleanupBlocked(now))
+      throw new ImportError(403, 'IMPORT_NOT_OPEN', 'Import is not open.');
+  };
+  verifyCleanup();
   if (request.operation === 'initialize') {
-    checkpoint();
-    if (!get("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'batches'")) {
-      transaction(() => db.exec(schema + reviewSchema + postingSchema + postingFailureSchema));
+    try {
+      checkpoint();
+    } catch (error) {
+      if (!existingSchema || !isTemporaryLock(error)) throw error;
+    }
+    if (!existingSchema) {
+      transaction(() => {
+        db.exec(schema + reviewSchema + postingSchema + postingFailureSchema);
+        run('INSERT INTO staging_identity VALUES (1, ?, ?)', identity.id, generation);
+      });
     } else if (
       !get("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'review_state'")
     ) {
@@ -2134,26 +2556,47 @@ function handle(request: WorkerRequest): unknown {
       transaction(() => db.exec(postingFailureSchema));
     }
     schemaReady = true;
+    return areas;
+  }
+  if (request.operation === 'open') {
     clean(now, true);
     reconcileMissingFiles(now);
     return null;
   }
-  if (request.operation !== 'readPreviewOriginal') clean(now);
+  if (request.operation === 'sweepMaintenance') {
+    const next = cleanMaintenance(now);
+    retryCleanup();
+    return next;
+  }
+  if (request.operation === 'deferDecodeCleanup') return deferDecodeCleanup(request.name);
+  if (request.operation === 'finishFileWrite') {
+    fileWrites.delete(request.fileId);
+    return null;
+  }
+  if (
+    !['readPreviewOriginal', 'releaseUpload', 'unlockPosting', 'invalidate'].includes(
+      request.operation,
+    )
+  ) {
+    clean(now);
+    verifyCleanup();
+  }
   checkPostingMutation(request);
   switch (request.operation) {
     case 'sweep':
       reconcileMissingFiles(now);
+      retryCleanup();
       return null;
     case 'queued':
-      return all(
+      return all<DocumentScope & Row>(
         `SELECT ${scopeColumns}, documentId FROM documents WHERE status IN ('QUEUED', 'PAUSED')`,
-      );
+      ).filter(inAllowList);
     case 'next': {
       const queued = all<DocumentScope & Row>(
         `SELECT ${scopeColumns}, documentId FROM documents WHERE status = 'QUEUED'
         AND NOT EXISTS (SELECT 1 FROM documents WHERE status = 'PROCESSING')
         ORDER BY uploadedAt, documentId`,
-      );
+      ).filter(inAllowList);
       // 優先領取未鎖定的批次。只剩鎖定批次時，讓領件者等候解鎖再驗權。
       return (
         queued.find((scope) => !postingLocks.has(JSON.stringify(batch(scope)))) ?? queued[0] ?? null
@@ -2288,7 +2731,7 @@ function handle(request: WorkerRequest): unknown {
       });
     }
     case 'reserveUpload':
-      return transaction(() => {
+      return startFileWrite(request.fileId, 'upload', () => {
         getBatch(request.scope, now);
         if (uploadReservation > documentLimit) throw capacityExceeded();
         reserveCapacity(request.scope, uploadReservation);
@@ -2301,7 +2744,7 @@ function handle(request: WorkerRequest): unknown {
         return now;
       });
     case 'reserveDecode':
-      return transaction(() => {
+      return startFileWrite(request.fileId, 'decode', () => {
         if (
           !get(
             `SELECT fileId FROM incoming WHERE ${scoped} AND fileId = ? AND receivedAt + ? > ?`,
@@ -2322,10 +2765,11 @@ function handle(request: WorkerRequest): unknown {
         return null;
       });
     case 'releaseUpload':
-      return transaction(() => {
-        run('DELETE FROM incoming WHERE fileId = ?', request.fileId);
-        return null;
-      }, true);
+      stoppedUploads.set(request.fileId, request.removeWork ?? false);
+      // 到期取消時先確認已結束的解碼能否清除。釋放紀錄遇鎖不代表磁碟仍有逾期檔案。
+      retryOrphans(now);
+      releaseUpload(request.fileId, request.removeWork ?? false);
+      return null;
     case 'checkUpload': {
       const prior = replay(request.scope, request.key, request.digest, now);
       if (prior) return prior;
@@ -2491,23 +2935,48 @@ parentPort?.on('message', ({ id, request }: { id: number; request: WorkerRequest
       parentPort?.close();
       return;
     }
+    permitId = request.permitId;
+    requestTime = request.now;
+    busyThisRequest.clear();
     const value = handle(request);
-    parentPort?.postMessage({ id, value, nextExpiry: nextExpiry() });
+    parentPort?.postMessage({
+      id,
+      value,
+      cleanupPending: deferredOrphans.size > 0 || stoppedUploads.size > 0,
+      cleanupBlocked: cleanupBlocked(requestTime),
+      nextExpiry: request.operation === 'sweepMaintenance' ? value : nextExpiry(),
+    });
   } catch (error) {
+    let locked = isTemporaryLock(error);
+    const sqlite = sqliteErrorCode(error);
+    // 暫時鎖定和已回滾的約束拒絕不需停用磁碟。
+    if (isImportStorageFault(error) || (sqlite !== undefined && sqlite !== 19 && !locked)) {
+      disabled = true;
+    }
     let safe =
       error instanceof ImportError || error instanceof ReviewStoreError ? error : unavailable();
     if (error instanceof MissingOriginal) {
       try {
         recordMissingOriginal(error, request.now);
         safe = needed();
-      } catch {
-        disabled = true;
+      } catch (cleanupError) {
+        locked = isTemporaryLock(cleanupError);
+        if (
+          !locked &&
+          !(cleanupError instanceof ImportError && cleanupError.code === 'IMPORT_CAPACITY')
+        )
+          disabled = true;
       }
     }
     parentPort?.postMessage({
       id,
       disabled,
+      locked,
+      cleanupPending: deferredOrphans.size > 0 || stoppedUploads.size > 0,
+      cleanupBlocked: cleanupBlocked(requestTime),
       error: { status: safe.status, code: safe.code, message: safe.message },
     });
+  } finally {
+    permitId = undefined;
   }
 });

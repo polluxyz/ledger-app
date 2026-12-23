@@ -3,7 +3,9 @@ import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { lstat, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
+import { AppException } from '../common/exceptions/app.exception';
+import { isBusyFile, isImportStorageFault } from './import-staging-disk';
 
 export const MAX_PAGE_PIXELS = (32 * 1024 * 1024) / 4;
 const MAX_PAGES = 64;
@@ -24,6 +26,8 @@ export interface DecodedImportFile {
   readonly peakRssKiB: number;
   readonly pageDigests?: readonly string[];
 }
+
+export class ImportDecodeStorageError extends Error {}
 
 function runWorker(
   input: Buffer,
@@ -64,7 +68,9 @@ function runWorker(
       },
       (error, stdout) => {
         signal?.removeEventListener('abort', abort);
-        if (error) reject(new Error('解碼失敗'));
+        if (error?.code === 74 || isImportStorageFault(error))
+          reject(new ImportDecodeStorageError('解碼工作檔寫入失敗'));
+        else if (error) reject(new Error('解碼失敗'));
         else resolveOutput(stdout);
       },
     );
@@ -110,17 +116,26 @@ export function stripEncodedPngMetadata(png: Buffer): Buffer {
   throw new Error('輸出 PNG 結尾不符');
 }
 
-async function readPages(directory: string, count: number): Promise<DecodedImportPage[]> {
+async function readPages(
+  directory: string,
+  count: number,
+  checkRead: () => void,
+  signal?: AbortSignal,
+): Promise<DecodedImportPage[]> {
+  checkRead();
   const files = await readdir(directory);
   if (files.length !== count) throw new Error('輸出頁數不符');
   const pages: DecodedImportPage[] = [];
   let size = 0;
   for (let index = 0; index < count; index += 1) {
+    checkRead();
     const file = join(directory, `${index}.png`);
     const info = await lstat(file);
     size += info.size;
     if (!info.isFile() || info.size < 45 || size > MAX_OUTPUT) throw new Error('輸出大小不符');
-    const encoded = await readFile(file);
+    checkRead();
+    const encoded = await readFile(file, { signal });
+    checkRead();
     if (encoded.length !== info.size) throw new Error('輸出大小不符');
     const png = stripEncodedPngMetadata(encoded);
     const width = png.readUInt32BE(16);
@@ -138,11 +153,37 @@ export async function decodeImportFile(
   workRoot = tmpdir(),
   pageProof = false,
   signal?: AbortSignal,
+  verifyWork?: () => void,
+  staging?: {
+    expiresAt: number;
+    fileId?: string;
+    checkAccess: () => void;
+    deferCleanup: (name: string) => Promise<void>;
+  },
 ): Promise<DecodedImportFile | undefined> {
   if (!Buffer.isBuffer(input) || input.length === 0 || input.length > MAX_INPUT) return;
   const bytes = Buffer.from(input);
-  const directory = await mkdtemp(join(workRoot, 'ledger-import-'));
+  const checkRead = () => {
+    signal?.throwIfAborted();
+    staging?.checkAccess();
+    verifyWork?.();
+  };
+  checkRead();
+  const prefix = staging
+    ? `ledger-import-${staging.expiresAt}-${staging.fileId ? `${staging.fileId}-` : ''}`
+    : 'ledger-import-';
+  const directory = await mkdtemp(join(workRoot, prefix));
+  const cleanup = async (): Promise<void> => {
+    verifyWork?.();
+    try {
+      await rm(directory, { recursive: true, force: true });
+    } catch (error) {
+      if (!staging || !isBusyFile(error)) throw new ImportDecodeStorageError('解碼目錄清除失敗');
+      await staging.deferCleanup(basename(directory));
+    }
+  };
   try {
+    checkRead();
     const result = JSON.parse(await runWorker(bytes, directory, timeout, pageProof, signal)) as {
       pageCount?: unknown;
       peakRssKiB?: unknown;
@@ -159,6 +200,7 @@ export async function decodeImportFile(
       peakRssKiB < 0
     )
       return;
+    checkRead();
     if (
       pageProof &&
       (!Array.isArray(pageDigests) ||
@@ -170,13 +212,19 @@ export async function decodeImportFile(
       return;
     return {
       // 上傳驗證只用子程序確認過的逐頁摘要，不必把像素讀進 API 程序。
-      pages: pageProof ? [] : await readPages(directory, pageCount),
+      pages: pageProof ? [] : await readPages(directory, pageCount, checkRead, signal),
       peakRssKiB,
       ...(pageProof ? { pageDigests: pageDigests as string[] } : {}),
     };
-  } catch {
+  } catch (error) {
+    if (
+      error instanceof AppException ||
+      error instanceof ImportDecodeStorageError ||
+      isImportStorageFault(error)
+    )
+      throw error;
     return undefined;
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    await cleanup();
   }
 }

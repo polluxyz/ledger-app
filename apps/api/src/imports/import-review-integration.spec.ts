@@ -1,4 +1,5 @@
 /** 用 S3 實檔輸出與 S2 隔離暫存驗證配對及逐列核對。 */
+import { initializeGenerationMarker } from './import-staging-disk';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -272,6 +273,7 @@ describe('S4 配對與逐列核對整合', () => {
       category: { create: formalWrites.category },
       transaction: { create: formalWrites.transaction },
     } as unknown as PrismaService;
+    initializeGenerationMarker({ root, generation: 's4-test' });
     staging = new ImportStagingService({ root, generation: 's4-test', clock: () => now }, prisma);
     await staging.onModuleInit();
     recognize = jest.fn<

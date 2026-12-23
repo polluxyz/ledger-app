@@ -1,4 +1,5 @@
 /** 以虛構實檔及隔離暫存驗證欄位建議、確認和草稿。 */
+import { initializeGenerationMarker } from './import-staging-disk';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -475,6 +476,7 @@ describe('從欄位建議到 S2 草稿', () => {
       },
       ledger: { findUnique: () => ({ archivedAt: null }) },
     } as unknown as PrismaService;
+    initializeGenerationMarker({ root, generation: 'assist-test' });
     staging = new ImportStagingService(
       { root, generation: 'assist-test', clock: () => now },
       prisma,

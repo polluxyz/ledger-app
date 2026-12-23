@@ -1,5 +1,6 @@
 /** 啟動單獨測試模組。只允許暫存目錄、回環隨機埠與虛構成員。 */
 import 'reflect-metadata';
+import { lstatSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { Socket } from 'node:net';
@@ -15,6 +16,7 @@ import { AllExceptionsFilter } from '../src/common/filters/all-exceptions.filter
 import { validateEnv } from '../src/config/env.validation';
 import { ImportStagingTestModule } from '../src/imports/import-staging-test.module';
 import { ImportStagingService } from '../src/imports/import-staging.service';
+import { initializeGenerationMarker } from '../src/imports/import-staging-disk';
 import {
   fixtureRecognizer,
   receiptPng,
@@ -103,6 +105,9 @@ async function start() {
   if (process.argv[3] === 'ordinary') {
     await startOrdinary(counts);
     return;
+  }
+  if (!lstatSync(join(root, 'generation'), { throwIfNoEntry: false })) {
+    initializeGenerationMarker({ root, generation: 'desktop-isolated' });
   }
   const statement = statementPdf();
   const receipt = await receiptPng();

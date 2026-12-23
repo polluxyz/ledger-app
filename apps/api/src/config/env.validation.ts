@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { parseDurationToMs } from './duration';
+import { readImportSettings, type ImportSettings } from './import-env';
 
 /**
  * API 啟動所需環境變數的 schema。在啟動時驗證一次，讓缺漏／不合法的值「早死」
@@ -91,7 +92,7 @@ const envSchema = z.object({
     .refine((origins) => origins.length > 0, 'CORS_ORIGIN must list at least one origin'),
 });
 
-export type Env = z.infer<typeof envSchema>;
+export type Env = z.infer<typeof envSchema> & { importSettings: ImportSettings };
 
 /** 空白等同未設定；非空的 project / location 不 trim，避免接受格式錯誤的網址片段。 */
 function blankAsUndefined(value: unknown): unknown {
@@ -120,5 +121,5 @@ export function validateEnv(config: Record<string, unknown>): Env {
     throw new Error(`Invalid environment variables:\n${issues}`);
   }
 
-  return result.data;
+  return { ...result.data, importSettings: readImportSettings(config) };
 }

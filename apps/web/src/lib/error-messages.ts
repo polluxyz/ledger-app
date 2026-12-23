@@ -25,6 +25,7 @@ export const ERROR_MESSAGES: Partial<Record<ErrorCode, string>> = {
   EMAIL_ALREADY_EXISTS: '這個 email 已經註冊過了，請改用登入。',
   UNAUTHORIZED: '登入狀態已失效，請重新登入。',
   FORBIDDEN: '你沒有權限執行這個動作。',
+  IMPORT_NOT_OPEN: '匯入尚未開放',
   NOT_FOUND: '找不到這筆資料，請重新整理頁面後再試。',
   TOO_MANY_REQUESTS: '操作太頻繁了，請稍待片刻再試。',
   INTERNAL_ERROR: '發生未預期的錯誤，請稍後再試。',

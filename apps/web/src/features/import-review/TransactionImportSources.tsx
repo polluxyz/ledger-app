@@ -15,8 +15,8 @@ export function TransactionImportSources({
   ledger: LedgerSummary;
   transactionId: string;
 }) {
-  const { available, token } = useImportCapability(ledger);
-  if (!available || !token) return null;
+  const { status, token } = useImportCapability(ledger);
+  if ((status !== 'open' && status !== 'not-open') || !token) return null;
   return (
     <SourceList
       key={JSON.stringify([token, ledger.id, transactionId])}

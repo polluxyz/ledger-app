@@ -1,4 +1,5 @@
 /** 用 S1 虛構檔與獨立答案驗收離線辨識及 S2 暫存。 */
+import { initializeGenerationMarker } from './import-staging-disk';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -181,6 +182,7 @@ describe('T06 文件離線辨識', () => {
       ledger: { findUnique: () => ({ archivedAt: null }) },
     } as unknown as PrismaService;
     recognize = jest.fn(({ page }) => ({ page, rows: [] }));
+    initializeGenerationMarker({ root, generation: 't06' });
     await start();
   });
 

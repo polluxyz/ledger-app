@@ -1,4 +1,5 @@
 /** 用本機辨識替身及實際 SQLite 暫存驗收跨次續行。 */
+import { initializeGenerationMarker } from './import-staging-disk';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -177,6 +178,7 @@ describe('T14g 跨次續行', () => {
       ledger: { findUnique: () => ({ archivedAt: null }) },
     } as unknown as PrismaService;
     recognize = jest.fn(fragments);
+    initializeGenerationMarker({ root, generation: 't14g' });
     staging = new ImportStagingService({ root, generation: 't14g', clock }, prisma);
     await staging.onModuleInit();
     service = new ImportDocumentService(
@@ -185,7 +187,7 @@ describe('T14g 跨次續行', () => {
       undefined,
       64,
       clock,
-      (input) => staging.decodePreview(input),
+      (input, expiresAt) => staging.decodePreview(input, expiresAt),
       recognize,
     );
   });

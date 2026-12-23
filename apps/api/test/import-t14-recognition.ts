@@ -1,4 +1,5 @@
 /** 文件辨識試跑共用合送服務與離線評分。真實傳輸由獨立啟動器注入。 */
+import { initializeGenerationMarker } from '../src/imports/import-staging-disk';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { access, mkdir, mkdtemp, open, rm, unlink } from 'node:fs/promises';
@@ -378,6 +379,7 @@ async function runWithStaging(
     ledgerMember: { findUnique: () => ({ role: 'OWNER' }) },
     ledger: { findUnique: () => ({ archivedAt: null }) },
   } as unknown as PrismaService;
+  initializeGenerationMarker({ root, generation: 't14i' });
   const staging = new ImportStagingService({ root, generation: 't14i', clock }, prisma);
   const budget = new RecognitionCallLimit(options.loginPhraseUsed);
   const plans = recognitionPlan(options.round);
@@ -516,7 +518,7 @@ async function runWithStaging(
     undefined,
     plans.reduce((total, { calls }) => calls.reduce<number>((sum, size) => sum + size, total), 0),
     clock,
-    (input) => staging.decodePreview(input),
+    (input, expiresAt) => staging.decodePreview(input, expiresAt),
     recognize,
   );
   try {

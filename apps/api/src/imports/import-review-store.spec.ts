@@ -1,4 +1,5 @@
 /** 用隔離暫存、虛構文件及可控制時鐘驗證核對決定的生命週期。 */
+import { initializeGenerationMarker } from './import-staging-disk';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -73,6 +74,7 @@ describe('匯入核對儲存', () => {
     root = await mkdtemp(join(tmpdir(), 'ledger-t09a-'));
     now = initial;
     role = 'OWNER';
+    initializeGenerationMarker({ root, generation });
     await start();
   });
 
