@@ -24,10 +24,13 @@ Restart=on-failure
 RestartSec=5
 # API 有 enableShutdownHooks，收到 SIGTERM 會先關資料庫連線。
 TimeoutStopSec=30
+MemorySwapMax=0
 
 # ---- 沙箱 ----
 NoNewPrivileges=true
 ProtectSystem=strict
+# 磁碟缺席時 API 仍可啟動。應用程式另核對掛載點與世代。
+ReadWritePaths=-/var/lib/ledger-import
 ProtectHome=true
 PrivateTmp=true
 PrivateDevices=true

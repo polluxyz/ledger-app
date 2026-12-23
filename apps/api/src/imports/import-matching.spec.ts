@@ -123,6 +123,21 @@ async function recognizeCard(lastFour: '0007' | '0008'): Promise<ImportPage> {
       }
       return 1;
     },
+    recognitionDocument: () => ({
+      ...job,
+      status,
+      sourceType: 'PDF',
+      uploadedAt: now,
+      expiresAt,
+      recognitionMaxPages: 4,
+    }),
+    deliverRecognition: (
+      _target: unknown,
+      _limit: unknown,
+      current: () => boolean,
+      _authorized: unknown,
+      send: () => unknown,
+    ) => Promise.resolve(current() ? { result: send() } : undefined),
     collection: () => ({
       total: 1,
       items: [{ ...job, status, sourceType: 'PDF', uploadedAt: now, expiresAt }],

@@ -13,6 +13,7 @@ import { ImportDocumentReview, type PageChange } from './import-document-review'
 import type { ApplyMatching } from './import-matching.service';
 import type { ColumnFields, ReviewViewAction, ReviewViewScope } from './import-review-view.types';
 import { hasPostedReceiptSource, postingCatalog, postingReferences } from './import-posting-data';
+import type { RecognitionAuthorization } from './import-recognition';
 import { createStagedReviewSession } from './import-review-staging';
 import { ImportReviewViewService, matchingView } from './import-review-view.service';
 import { filters, reviewPage } from './import-review-view';
@@ -35,13 +36,12 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
   private readonly clock: () => number;
   private readonly turns = new Map<string, Promise<unknown>>();
   private readonly pendingResponses = new Set<{ scope: DocumentScope; cancelled: boolean }>();
-  private providerTurn: Promise<unknown> = Promise.resolve();
   private drainRequested = false;
   private draining = false;
   private closed = false;
 
   constructor(
-    staging: ImportStagingService,
+    private readonly staging: ImportStagingService,
     private readonly prisma: PrismaService,
     @Inject(IMPORT_INTAKE_OPTIONS) options: ImportIntakeOptions,
   ) {
@@ -49,9 +49,11 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
     this.files = new ImportDocumentReview(staging, prisma, {
       ...options.recognition,
       ...options.tableSuggestion,
+      dailyPageLimit:
+        options.recognition?.dailyPageLimit ?? options.staging.policy?.dailyPageLimit ?? 100,
       accessVersion: (scope) => this.accessVersion(scope),
       clock: this.clock,
-      documentTurn: (scope, run) => this.serialize(scope, () => this.serializeProvider(run)),
+      documentTurn: (scope, run) => this.serialize(scope, run),
     });
     const ledgerCurrency = async ({ ledgerId }: BatchScope) => {
       const ledger = await prisma.ledger.findUnique({
@@ -81,7 +83,7 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
   }
 
   onApplicationBootstrap(): void {
-    this.processQueued();
+    this.staging.processWhenOpen(() => this.processQueued());
   }
 
   onModuleDestroy(): void {
@@ -193,11 +195,9 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
     actor: JwtPayload,
     input: { revision: string; consent: boolean; reviewedPages: number[] },
   ) {
-    await this.withDocument(scope, actor, async (_, viewer) => {
-      await this.files.consent(scope, viewer, input, async () => {
-        return (await this.viewer(scope, actor)) === viewer;
-      });
-    });
+    await this.withDocument(scope, actor, (_, viewer, _verifyResponse, stillAuthorized) =>
+      this.files.consent(scope, viewer, input, stillAuthorized),
+    );
     if (input.consent) this.processQueued();
     return { consent: input.consent };
   }
@@ -207,13 +207,24 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
     actor: JwtPayload,
     input: { sheet?: string; headerRow?: number; suggestRevision?: string },
   ) {
-    return this.withDocument(scope, actor, (document, viewer) => {
-      const read = () =>
-        this.files.readColumns(scope, document, viewer, input, async () => {
-          return (await this.viewer(scope, actor)) === viewer;
-        });
-      return input.suggestRevision ? this.serializeProvider(read) : read();
-    });
+    if (scope.uploaderId !== actor.sub) throw notFound();
+    const opening = input.suggestRevision
+      ? this.staging.captureRecognitionOpening(scope)
+      : undefined;
+    return this.withDocument(
+      scope,
+      actor,
+      (document, viewer, verifyResponse, stillAuthorized) =>
+        this.files.readColumns(
+          scope,
+          document,
+          viewer,
+          input,
+          stillAuthorized,
+          opening && { opening, verifyResponse },
+        ),
+      !input.suggestRevision,
+    );
   }
 
   async applyColumns(
@@ -221,10 +232,8 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
     actor: JwtPayload,
     input: { revision: string; fields: ColumnFields },
   ) {
-    await this.withDocument(scope, actor, (document, viewer) =>
-      this.files.applyColumns(scope, document, viewer, input, async () => {
-        return (await this.viewer(scope, actor)) === viewer;
-      }),
+    await this.withDocument(scope, actor, (document, viewer, _verifyResponse, stillAuthorized) =>
+      this.files.applyColumns(scope, document, viewer, input, stillAuthorized),
     );
     return { published: true };
   }
@@ -238,7 +247,10 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
     return member.updatedAt.getTime();
   }
 
-  private async viewer(scope: DocumentScope, actor: JwtPayload): Promise<string | undefined> {
+  private async viewer(
+    scope: DocumentScope,
+    actor: JwtPayload,
+  ): Promise<{ key: string; sessionExpiresAt: number } | undefined> {
     if (scope.uploaderId !== actor.sub) return;
     const version = await this.accessVersion(scope);
     if (version === undefined) return;
@@ -250,7 +262,10 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
       session.expiresAt.getTime() <= this.clock()
     )
       return;
-    return JSON.stringify([actor.sid, version]);
+    return {
+      key: JSON.stringify([actor.sid, version]),
+      sessionExpiresAt: session.expiresAt.getTime(),
+    };
   }
 
   private withDocument<T>(
@@ -259,10 +274,13 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
     run: (
       document: Awaited<ReturnType<ImportReviewViewService['documents']>>[number],
       viewer: string,
+      verifyResponse: (current?: () => boolean) => Promise<void>,
+      stillAuthorized: RecognitionAuthorization,
     ) => Promise<T>,
+    serialize = true,
   ): Promise<T> {
     if (scope.uploaderId !== actor.sub) throw notFound();
-    return this.serialize(scope, async () => {
+    const operate = async () => {
       const response = { scope, cancelled: false };
       this.pendingResponses.add(response);
       try {
@@ -273,21 +291,39 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
           throw noSession();
         }
         if (response.cancelled) throw notFound();
-        const result = await run(document, viewer);
-        const current = await this.currentDocument(scope);
-        if (
-          (await this.viewer(scope, actor)) !== viewer ||
-          current.contentVersion !== document.contentVersion
-        ) {
-          this.files.invalidate(scope);
-          await requireLedgerAccess(this.prisma, scope.uploaderId, scope.ledgerId, 'EDITOR', false);
-          throw new AppException(409, 'IMPORT_VERSION_CONFLICT', '匯入授權已變更');
-        }
-        if (response.cancelled) throw notFound();
-        if (current.expiresAt <= this.clock()) {
-          this.files.invalidate(scope);
-          throw expired();
-        }
+        const stillAuthorized: RecognitionAuthorization = Object.assign(
+          async () => (await this.viewer(scope, actor))?.key === viewer.key,
+          { sessionExpiresAt: viewer.sessionExpiresAt },
+        );
+        const verifyResponse = async (isCurrent = () => true) => {
+          if (!isCurrent()) return;
+          const current = await this.currentDocument(scope, isCurrent);
+          if (!isCurrent()) return;
+          const currentViewer = await this.viewer(scope, actor);
+          if (!isCurrent()) return;
+          if (
+            currentViewer?.key !== viewer.key ||
+            current.contentVersion !== document.contentVersion
+          ) {
+            if (!response.cancelled) this.files.invalidate(scope);
+            await requireLedgerAccess(
+              this.prisma,
+              scope.uploaderId,
+              scope.ledgerId,
+              'EDITOR',
+              false,
+            );
+            throw new AppException(409, 'IMPORT_VERSION_CONFLICT', '匯入授權已變更');
+          }
+          if (response.cancelled) throw notFound();
+          if (current.expiresAt <= this.clock()) {
+            this.files.invalidate(scope);
+            throw expired();
+          }
+        };
+        const result = await run(document, viewer.key, verifyResponse, stillAuthorized);
+        // 建議在採用前完成回應驗權，這段驗權也受 60 秒時限限制。
+        if (serialize) await verifyResponse();
         return result;
       } catch (error) {
         if (error instanceof AppException && lostAccess.has(error.errorCode))
@@ -296,18 +332,20 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
       } finally {
         this.pendingResponses.delete(response);
       }
-    });
+    };
+    // 欄位建議已有名額與副本版本檢查。人工操作可在建議期間取消該副本。
+    return serialize ? this.serialize(scope, operate) : operate();
   }
 
-  private async currentDocument(scope: DocumentScope) {
+  private async currentDocument(scope: DocumentScope, isCurrent = () => true) {
     const documents = await this.views.documents(scope);
     const document = documents.find((item) => item.documentId === scope.documentId);
     if (!document || document.status === 'CANCELLED') {
-      this.files.invalidate(scope);
+      if (isCurrent()) this.files.invalidate(scope);
       throw notFound();
     }
     if (document.expiresAt <= this.clock()) {
-      this.files.invalidate(scope);
+      if (isCurrent()) this.files.invalidate(scope);
       throw expired();
     }
     return document;
@@ -321,12 +359,5 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
     return result.finally(() => {
       if (this.turns.get(key) === turn) this.turns.delete(key);
     });
-  }
-
-  /** 圖片辨識和表格建議共用模型名額，本機預覽及套用不必等。 */
-  private serializeProvider<T>(run: () => Promise<T>): Promise<T> {
-    const result = this.providerTurn.then(run);
-    this.providerTurn = result.catch(() => undefined);
-    return result;
   }
 }

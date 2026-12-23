@@ -1,9 +1,14 @@
 /** 驗證實際 PostgreSQL 入帳、SQLite 續辦及跨庫中斷。 */
 import { randomUUID } from 'node:crypto';
+import { lstatSync } from 'node:fs';
+import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { setTimeout } from 'node:timers/promises';
 import { CategoriesService } from '../src/categories/categories.service';
+import { AppException } from '../src/common/exceptions/app.exception';
 import { IdempotencyService } from '../src/idempotency/idempotency.service';
+import { IMPORT_RELEASE_CONFIRMATION, manageImportPermit } from '../src/imports/import-boot-permit';
+import type { OwnerScope } from '../src/imports/import-staging.types';
 import { postingCatalog, postingReferences } from '../src/imports/import-posting-data';
 import {
   postingCandidateFields,
@@ -269,6 +274,115 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
     fixture.interrupt('beforeCommit');
     await expect(fixture.confirm(preview)).rejects.toThrow('中斷驗收');
     expect(await fixture.counts()).toEqual(fixture.empty);
+  });
+
+  it.each(['撤銷', '撤銷後立即重新放行'])('R4 入帳提交前%s，正式帳未寫入', async (change) => {
+    const root = fixture.root!;
+    const disk = { root, generation: fixture.generation };
+    const owner = lstatSync(root).uid;
+    const mount = () => ({ device: 'test-disk', inode: '1' });
+    const permit = {
+      directory: join(root, 'test-permit'),
+      owner,
+      uid: owner,
+      mount,
+      windowsTestMode: true,
+    };
+    const release = () => manageImportPermit([IMPORT_RELEASE_CONFIRMATION], disk, permit);
+    release();
+    await fixture.restart({
+      disk,
+      enabled: true,
+      invalid: false,
+      allowedUserIds: [fixture.uploaderId],
+      permit,
+      mount,
+    });
+    const staging = fixture.stage();
+    let reopening: Promise<boolean> | undefined;
+    if (change !== '撤銷') {
+      const version = ((await staging.batch(fixture.scope)) as { version: number }).version;
+      const file = await staging.receive(fixture.scope, Readable.from(['a,b\n1,2\n']));
+      await staging.upload(fixture.scope, version, 'CSV', file, randomUUID());
+    }
+    const preview = await fixture.prepare(1, { proposals: true });
+    fixture.at('beforeCommit', async () => {
+      manageImportPermit(['--revoke'], undefined, permit);
+      if (change === '撤銷') return;
+      release();
+      // 啟動清理會等同批入帳解鎖。等到它開始驗權後才讓入帳走到最後核對。
+      let reached!: () => void;
+      const cleaning = new Promise<void>((resolve) => {
+        reached = resolve;
+      });
+      jest
+        .spyOn(staging as unknown as { access: (scope: OwnerScope) => Promise<void> }, 'access')
+        .mockImplementationOnce(() => {
+          reached();
+          return Promise.reject(new AppException(403, 'FORBIDDEN', '測試中拒絕待辦文件'));
+        });
+      reopening = staging.allows(fixture.uploaderId);
+      expect(await Promise.race([cleaning.then(() => true), setTimeout(2_000, false)])).toBe(true);
+    });
+    try {
+      await expect(fixture.confirm(preview)).rejects.toMatchObject({
+        errorCode: 'IMPORT_NOT_OPEN',
+      });
+      expect(await fixture.counts()).toEqual(fixture.empty);
+    } finally {
+      jest.restoreAllMocks();
+    }
+    if (change !== '撤銷') await expect(reopening).resolves.toBe(true);
+  });
+
+  it('R3修正1 首次讀取入帳結果時換許可，舊請求不得入帳', async () => {
+    const root = fixture.root!;
+    const disk = { root, generation: fixture.generation };
+    const owner = lstatSync(root).uid;
+    const mount = () => ({ device: 'test-disk', inode: '1' });
+    const permit = {
+      directory: join(root, 'test-permit'),
+      owner,
+      uid: owner,
+      mount,
+      windowsTestMode: true,
+    };
+    const release = () => manageImportPermit([IMPORT_RELEASE_CONFIRMATION], disk, permit);
+    release();
+    await fixture.restart({
+      disk,
+      enabled: true,
+      invalid: false,
+      allowedUserIds: [fixture.uploaderId],
+      permit,
+      mount,
+    });
+    const preview = await fixture.prepare(1, { proposals: true });
+    const posting = fixture.posting as unknown as {
+      readOutcome: (...args: unknown[]) => Promise<unknown>;
+    };
+    const read = posting.readOutcome.bind(posting);
+    const firstRead = jest.spyOn(posting, 'readOutcome').mockImplementationOnce(async (...args) => {
+      const prior = await read(...args);
+      manageImportPermit(['--revoke'], undefined, permit);
+      release();
+      expect(await fixture.stage().allows(fixture.uploaderId)).toBe(true);
+      return prior;
+    });
+    const result = await fixture.confirm(preview).catch((error: unknown) => error);
+    expect(firstRead).toHaveBeenCalled();
+    expect(await fixture.counts()).toEqual(fixture.empty);
+    expect(result).toMatchObject({ errorCode: 'IMPORT_NOT_OPEN' });
+
+    const key = randomUUID();
+    const posted = await fixture.confirm(preview, key);
+    manageImportPermit(['--revoke'], undefined, permit);
+    await expect(fixture.confirm(preview, key)).resolves.toMatchObject({
+      confirmationId: posted.confirmationId,
+      groups: posted.groups,
+      progressSynced: false,
+    });
+    expect(await fixture.counts()).toMatchObject({ transactions: 1, confirmations: 1 });
   });
 
   it('IMP-05：同名分類已被建立，整組退回重核，正式鍵與匯入交易為 0', async () => {

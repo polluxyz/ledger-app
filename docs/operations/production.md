@@ -623,3 +623,64 @@ C 段用這一章驗證文件（決策 542）。照下面的順序，只看這�
 
 | 日期 | 類型 | 發布 commit | API 恢復時刻 | 完整服務恢復時刻 | 文件修正 | 結果 |
 | ---- | ---- | ----------- | ------------ | ---------------- | -------- | ---- |
+
+## 9. 交易匯入的磁碟與開機放行
+
+安裝、套用範本與操作正式主機須另案核可（T15e）。這批可本機讀取固定欄位及手動選欄的表格。PDF 與圖片可預覽，辨識停在等待狀態。
+
+### 9.1 首次準備
+
+先完成 [§2](#2-b0-段只聽本機的-api) 與 [§6](#6-b-段webnginxhttps)。依 [§3](#3-部署新版) 切到含匯入程式的版本。切換時保持 `IMPORT_ENABLED=false`。以 `ledger` 身分核對下列 3 個檔案皆可讀，全部通過才準備磁碟。
+
+```sh
+sudo -u ledger /usr/bin/test -r /opt/ledger/current/apps/api/dist/imports/import-staging-init.mjs &&
+sudo -u ledger /usr/bin/test -r /opt/ledger/current/apps/api/dist/imports/import-release.mjs &&
+sudo -u ledger /usr/bin/test -r /opt/ledger/current/apps/api/dist/imports/import-staging-worker.mjs
+```
+
+1. 準備獨立磁碟，且從整機備份排除。把磁碟掛載在 `/var/lib/ledger-import`。未掛載時，讓底下的掛載目錄由 root 持有，並禁止 API 帳號寫入。
+2. 確認磁碟根目錄只有檔案系統建立的 `lost+found`，或完全為空。讓掛載後的目錄由 `ledger` 持有且權限為 `0700`。
+3. 更新 `/etc/ledger/api.env`。令 `IMPORT_STAGING_ROOT=/var/lib/ledger-import`。用 `openssl rand -hex 32` 產生新的 `IMPORT_STAGING_GENERATION`。以逗號分隔的使用者 UUID 設定 `IMPORT_ALLOWED_USER_IDS`。空名單表示無人可用。用正整數設定 `IMPORT_DAILY_PAGE_LIMIT`，預設 100。先使用 `IMPORT_ENABLED=false`。
+4. 以 `ledger` 身分初始化磁碟。兩個設定值請在 `api.env` 各用一行 `名稱=值`，不加引號。下列指令擷取這兩行的值，並以空白環境傳入初始化指令。初始化會記錄世代及建立時間。未掛載、已有標記或已有暫存資料時會拒絕初始化。
+
+   ```sh
+   staging_root=$(sudo /usr/bin/sed -n 's/^IMPORT_STAGING_ROOT=//p' /etc/ledger/api.env) &&
+   staging_generation=$(sudo /usr/bin/sed -n 's/^IMPORT_STAGING_GENERATION=//p' /etc/ledger/api.env) &&
+   sudo -u ledger /usr/bin/env -i \
+     IMPORT_STAGING_ROOT="$staging_root" IMPORT_STAGING_GENERATION="$staging_generation" \
+     /opt/node/bin/node /opt/ledger/current/apps/api/dist/imports/import-staging-init.mjs
+   ```
+
+5. 先執行 `sudo mkdir -p /etc/systemd/system/nginx.service.d`。將 nginx 服務附加設定放到 `/etc/systemd/system/nginx.service.d/ledger-import.conf`。套用 API 與 nginx 服務範本、nginx 站台範本及全主機核心傾印範本。核心傾印設定放到 `/etc/sysctl.d/99-zz-ledger-no-core.conf`，用 `sudo sysctl --system` 套用。
+6. 核對 `/usr/sbin/sysctl -n kernel.core_pattern` 回傳 `/dev/null`。執行 `sudo nginx -t` 後才套用 nginx。執行 `sudo systemctl daemon-reload` 後重啟 API 與 nginx。確認兩個服務的 `MemorySwapMax` 都是 `0`。
+
+### 9.2 開啟與關閉
+
+1. 需要提供匯入時，將 `IMPORT_ENABLED` 設成 `true` 並重啟 API。磁碟必須在 API 啟動前掛載。每次主機開機後，先確認主機未還原，或已完成還原手冊的換世代步驟。
+2. 以管理者身分執行放行指令。下列指令只從 `api.env` 傳入暫存路徑與世代。
+
+   ```sh
+   staging_root=$(sudo /usr/bin/sed -n 's/^IMPORT_STAGING_ROOT=//p' /etc/ledger/api.env) &&
+   staging_generation=$(sudo /usr/bin/sed -n 's/^IMPORT_STAGING_GENERATION=//p' /etc/ledger/api.env) &&
+   sudo /usr/bin/env -i \
+     IMPORT_STAGING_ROOT="$staging_root" IMPORT_STAGING_GENERATION="$staging_generation" \
+     /opt/node/bin/node /opt/ledger/current/apps/api/dist/imports/import-release.mjs \
+     --confirm-no-restore-or-restore-complete
+   ```
+
+3. 用名單內帳號開啟匯入頁，並確認名單外帳號顯示「匯入尚未開放」。確認兩者都可依原有權限查自己的歷史紀錄與撤銷。測試慢速上傳 16 MiB 檔案時，以及開啟預覽後，檢查 nginx 的 `client_body_temp_path` 與 `proxy_temp_path` 沒有新增檔案。檢查原有的 2 個防嵌入標頭都隨匯入回應送出。
+4. 隨時可執行下列指令撤銷。放行與撤銷對執行中的 API 生效。許可放在 `/run/ledger-import/`，可跨 API 重啟及部署保留，到主機開機時消失。入帳最後一次核對許可與資料庫提交之間仍有極短空隙。
+
+   ```sh
+   sudo /usr/bin/env -i /opt/node/bin/node /opt/ledger/current/apps/api/dist/imports/import-release.mjs --revoke
+   ```
+
+5. 要持續停用時，先撤銷許可。把 `IMPORT_ENABLED` 改成 `false` 並重啟 API。保留路徑及世代設定可繼續清除到期暫存。
+
+磁碟滿等儲存錯誤會停用匯入，排除原因後須重啟 API。
+
+### 9.3 切回與還原
+
+先依 §9.2 撤銷許可並停用匯入。切換前確認前一版能維護同一暫存格式。若前一版無法清理，留在目前版本。繼續停用匯入，並保留磁碟掛載、路徑與世代設定，等暫存清空。確認前一版可接手清理或暫存已清空後，才依 [3.4](#34-切回前一版只限沒有-migration-的版本) 切回。切回程式不會還原正式帳務。
+
+啟用匯入後禁止使用含記憶體的 VM 快照。這類快照會保存匯入資料及開機許可。只還原資料庫時也要在還原前撤銷許可，並依還原手冊換世代。

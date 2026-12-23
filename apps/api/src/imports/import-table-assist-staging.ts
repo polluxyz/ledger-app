@@ -1,7 +1,8 @@
 /** 將欄位協助接到離線暫存。只有確認過的本機結果能發布草稿。 */
 import { randomUUID } from 'node:crypto';
+import type { RecognitionAuthorization, SuggestionTurn } from './import-recognition';
 import { AppException } from '../common/exceptions/app.exception';
-import type { ImportStagingService } from './import-staging.service';
+import type { ImportStagingService, RecognitionOpening } from './import-staging.service';
 import { DAY, type DocumentScope, type ImportPage, type SourceType } from './import-staging.types';
 import { readLocalImportTable } from './import-table';
 import { ImportTableError, type ImportTableFormat } from './import-table-reader';
@@ -18,6 +19,7 @@ import type { XlsxSelection } from './import-xlsx';
 interface StagingOptions {
   staging: ImportStagingService;
   transport?: ImportTableAssistTransport;
+  dailyPageLimit?: number;
   /** 由權限來源提供編輯權版本。撤銷再授權也須更換版本。 */
   accessVersion: (scope: Readonly<DocumentScope>) => Promise<number | undefined>;
   clock?: () => number;
@@ -49,6 +51,7 @@ interface Attempt {
   source?: SourceVersion;
   approval?: ImportTableAssistApproval;
   sent?: boolean;
+  opening?: RecognitionOpening;
   confirmation?: Confirmation;
   confirming?: boolean;
   expiresAt: number;
@@ -111,7 +114,9 @@ export class ImportTableAssistStaging {
   async suggest(
     scope: DocumentScope,
     approval: ImportTableAssistApproval,
-    stillAuthorized?: () => Promise<boolean>,
+    stillAuthorized?: RecognitionAuthorization,
+    turn?: SuggestionTurn,
+    opening?: RecognitionOpening,
   ): Promise<StagedResult> {
     const key = scopeKey(scope);
     const attempt = this.current(key);
@@ -123,9 +128,19 @@ export class ImportTableAssistStaging {
     )
       return denied;
     attempt.sent = true;
-    return this.runAttempt(key, attempt, () =>
-      attempt.assist.suggest(attempt.scope, approval, undefined, stillAuthorized),
-    );
+    attempt.opening = opening;
+    return this.runAttempt(key, attempt, async () => {
+      const result = await attempt.assist.suggest(
+        attempt.scope,
+        approval,
+        undefined,
+        stillAuthorized,
+        turn,
+      );
+      if (turn && !turn.current()) return denied;
+      if (opening) this.options.staging.verifyRecognitionOpening(scope, opening);
+      return result;
+    });
   }
 
   async manuallyMap(
@@ -211,6 +226,20 @@ export class ImportTableAssistStaging {
       assist: new ImportTableAssist({
         clock: this.clock,
         transport: this.options.transport,
+        deliver: (source, current, stillAuthorized, send) =>
+          this.options.staging.deliverRecognition(
+            { scope, contentVersion: source.contentVersion },
+            this.options.dailyPageLimit ?? 100,
+            current,
+            Object.assign(
+              async () =>
+                (!stillAuthorized || (await stillAuthorized())) &&
+                (await this.options.accessVersion(scope)) === source.accessVersion,
+              { sessionExpiresAt: stillAuthorized?.sessionExpiresAt },
+            ),
+            send,
+            attempt.opening,
+          ),
         resolve: async () => {
           if (this.current(key) !== attempt) return;
           const source = await this.readSource(scope, selected);

@@ -1,4 +1,6 @@
 /** 正式帳務路由只從已驗證的登入紀錄取得操作者。 */
+import { ImportAvailabilityGuard, ImportHistoryRoute } from './import-availability.guard';
+import { ImportBodyParser } from './import-body-parser';
 import {
   applyDecorators,
   Body,
@@ -73,7 +75,7 @@ function AccountingRoutes(): ClassDecorator {
     ApiTags('Import accounting'),
     ApiBearerAuth('jwt'),
     // AuthModule 的全域 JWT 守衛先驗證登入紀錄。帳本守衛接著驗證目前角色。
-    UseGuards(LedgerAccessGuard),
+    UseGuards(ImportAvailabilityGuard, LedgerAccessGuard, ImportBodyParser),
     RequireLedgerRole('EDITOR'),
     UseFilters(ImportAccountingExceptionsFilter),
     UsePipes(
@@ -134,6 +136,7 @@ export class ImportAccountingLedgerController {
     private readonly history: ImportHistoryService,
   ) {}
 
+  @ImportHistoryRoute()
   @Get('import-confirmations')
   @AccountingResponse(importConfirmationPageSchema)
   list(
@@ -149,6 +152,7 @@ export class ImportAccountingLedgerController {
     );
   }
 
+  @ImportHistoryRoute()
   @Get('transactions/:transactionId/import-sources')
   @AccountingResponse(importSourcesSchema)
   sources(@CurrentUser() user: JwtPayload, @Param() params: ImportAccountingSourceParams) {
@@ -192,6 +196,7 @@ export class ImportAccountingBatchController {
     });
   }
 
+  @ImportHistoryRoute()
   @Get('confirmations/:confirmationId')
   @AccountingResponse(importConfirmationDetailSchema)
   confirmation(
@@ -201,6 +206,7 @@ export class ImportAccountingBatchController {
     return this.history.confirmation(user.sub, batchScope(params, user), params.confirmationId);
   }
 
+  @ImportHistoryRoute()
   @Post('undo-previews')
   @AccountingResponse(importUndoPreviewSchema)
   undoPreview(
@@ -216,6 +222,7 @@ export class ImportAccountingBatchController {
     );
   }
 
+  @ImportHistoryRoute()
   @Post('undos')
   @AccountingResponse(importUndoResultSchema, 201)
   @RequireRequestKey()
@@ -231,6 +238,7 @@ export class ImportAccountingBatchController {
     });
   }
 
+  @ImportHistoryRoute()
   @Get('undos/:undoId')
   @AccountingResponse(importUndoResultSchema)
   undoResult(@CurrentUser() user: JwtPayload, @Param() params: ImportAccountingUndoParams) {

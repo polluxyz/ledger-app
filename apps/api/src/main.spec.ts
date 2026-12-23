@@ -8,7 +8,7 @@ import request from 'supertest';
 import { AuthController } from './auth/auth.controller';
 import { AuthService } from './auth/auth.service';
 
-jest.mock('./app.module', () => ({ AppModule: class AppModule {} }));
+jest.mock('./app.module', () => ({ AppModule: { withImport: () => ({}) } }));
 jest.mock('./auth/auth.service', () => ({ AuthService: class AuthService {} }));
 
 const webOrigin = 'https://web.example.test';
@@ -42,7 +42,10 @@ describe.each(['production', 'development', 'test'])('bootstrap (%s)', (env) => 
         },
       ],
     }).compile();
-    app = module.createNestApplication<NestCommon.INestApplication<Server>>({ logger: false });
+    app = module.createNestApplication<NestCommon.INestApplication<Server>>({
+      logger: false,
+      bodyParser: false,
+    });
     let initialization: Promise<NestCommon.INestApplication> | undefined;
     const listen = jest
       .spyOn(app, 'listen')

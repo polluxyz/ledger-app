@@ -1,4 +1,6 @@
 /** 啟動正式 API 給瀏覽器使用。只在核可的專庫建立本次虛構資料。 */
+import { batchFixturePages } from './import-batch-fixtures';
+import { initializeGenerationMarker } from '../src/imports/import-staging-disk';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir } from 'node:fs/promises';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
@@ -167,6 +169,8 @@ async function run(): Promise<void> {
   const staging = join(root, 'staging');
   const generation = randomUUID();
   await mkdir(staging);
+  initializeGenerationMarker({ root: staging, generation });
+  let initializingUsage = true;
   let app: INestApplication<Server> | undefined;
   let port = 0;
   let recognized = 0;
@@ -200,18 +204,21 @@ async function run(): Promise<void> {
   async function start(enabled: boolean) {
     const module = enabled
       ? AppModule.withImport({
-          staging: { root: staging, generation, clock: Date.now },
+          staging: {
+            root: staging,
+            generation,
+            clock: () => Date.now() - (initializingUsage ? 86_400_000 : 0),
+          },
           recognition: {
             dailyPageLimit: sources ? 6 : 4,
-            disclosure: {
-              recipient: '隔離測試',
-              purpose: '轉成草稿',
-              fields: '像素',
-              retention: '記憶體',
-            },
-            recognize: async ({ page, png }) => {
-              const response = answers.get(pageIdentity(page, png));
-              if (!response) throw new Error('找不到虛構副本');
+            recognize: async ({ pages }) => {
+              const response = batchFixturePages(
+                pages.map(({ page, png }) => {
+                  const answer = answers.get(pageIdentity(page, png));
+                  if (!answer) throw new Error('找不到虛構副本');
+                  return answer;
+                }),
+              );
               active++;
               started++;
               peak = Math.max(peak, active);
@@ -230,12 +237,6 @@ async function run(): Promise<void> {
           },
           ...(sources && {
             tableSuggestion: {
-              tableDisclosure: {
-                recipient: '隔離測試',
-                purpose: '建議欄位',
-                fields: '表頭及遮蔽樣本',
-                retention: '記憶體',
-              },
               transport: {
                 suggest: () => {
                   tableSuggestions++;
@@ -269,6 +270,7 @@ async function run(): Promise<void> {
     const document = SwaggerModule.createDocument(server, new DocumentBuilder().build());
     SwaggerModule.setup('docs', server, document);
     await server.listen(port, '127.0.0.1');
+    if (enabled) initializingUsage = false;
     port = (server.getHttpServer().address() as AddressInfo).port;
     return Object.keys(document.paths).filter((path) =>
       /import-(batches|confirmations|sources)/.test(path),

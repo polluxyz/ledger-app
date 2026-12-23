@@ -1,4 +1,5 @@
 /** 用本機辨識替身及實際 SQLite 暫存驗收跨次續行。 */
+import { initializeGenerationMarker } from './import-staging-disk';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -164,7 +165,9 @@ const faults: Record<string, (page: ImportPage) => void> = {
 // 前後兩次都經過正式的暫存工作執行緒。修改資料的測項只用獨立的測試資料庫。
 describe('T14g 跨次續行', () => {
   const owner = { ledgerId: randomUUID(), uploaderId: randomUUID() };
-  const clock = () => Date.UTC(2026, 11, 21);
+  const testTime = Date.UTC(2026, 11, 21);
+  let now: number;
+  const clock = () => now;
   let root: string;
   let staging: ImportStagingService;
   let service: ImportDocumentService;
@@ -177,16 +180,21 @@ describe('T14g 跨次續行', () => {
       ledger: { findUnique: () => ({ archivedAt: null }) },
     } as unknown as PrismaService;
     recognize = jest.fn(fragments);
+    initializeGenerationMarker({ root, generation: 't14g' });
     staging = new ImportStagingService({ root, generation: 't14g', clock }, prisma);
+    now = testTime - 86_400_000;
     await staging.onModuleInit();
+    now = testTime;
     service = new ImportDocumentService(
       staging,
       prisma,
       undefined,
       64,
       clock,
-      (input) => staging.decodePreview(input),
+      (input, expiresAt) => staging.decodePreview(input, expiresAt),
       recognize,
+      undefined,
+      true,
     );
   });
 
@@ -277,7 +285,7 @@ describe('T14g 跨次續行', () => {
       ]);
       expect(recognize.mock.calls.map(([{ pages }]) => pages.length)).toEqual(plan);
       for (const [input] of recognize.mock.calls) {
-        expect(Object.keys(input).sort()).toEqual(['pages', 'signal']);
+        expect(Object.keys(input).sort()).toEqual(['effort', 'model', 'pages', 'signal']);
         for (const page of input.pages) expect(Object.keys(page).sort()).toEqual(['page', 'png']);
       }
       expect(rows.every((row) => !Object.hasOwn(row, 'callEndPage'))).toBe(true);
@@ -417,6 +425,8 @@ describe('T14g 跨次續行', () => {
     const job = await staging.claim(scope);
     const [first, second] = fragments({
       pages: [1, 2].map((page) => ({ page, png: Buffer.alloc(0) })),
+      model: 'claude-sonnet-5-5',
+      effort: 'medium',
       signal: new AbortController().signal,
     });
     await staging.publishPage(job, first!);

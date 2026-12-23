@@ -1,4 +1,5 @@
 /** IMP-03 的離線驗收。從實際 PDF 預覽走到暫存及 T09 審核。 */
+import { initializeGenerationMarker } from './import-staging-disk';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -62,7 +63,8 @@ function sourceValues({
 describe('IMP-03 跨頁明細的暫存及審核', () => {
   it('兩人各匯入一份，重啟後逐列核對 11 與 1,286 筆', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ledger-import-scale-'));
-    let now = Date.UTC(2026, 11, 18, 23, 55);
+    initializeGenerationMarker({ root, generation: 'import-scale' });
+    let now = Date.UTC(2026, 11, 18, 15, 55);
     const clock = () => now;
     const bankOwner = { ledgerId: randomUUID(), uploaderId: randomUUID() };
     const cardOwner = { ledgerId: randomUUID(), uploaderId: randomUUID() };
@@ -261,7 +263,9 @@ describe('IMP-03 跨頁明細的暫存及審核', () => {
     }
 
     try {
+      now -= 86_400_000;
       services = await start(1);
+      now += 86_400_000;
       const bank = await upload(bankOwner, bankFile);
       const card = await upload(cardOwner, cardFile);
       expect(await services.document.drain()).toBe(2);

@@ -10,7 +10,7 @@ import {
 import type { LedgerSummary } from '@ledger/shared';
 import { AuthContext } from '../auth/auth-context';
 import { isLedgerWritable } from '../ledgers/use-ledgers';
-import { probeImport } from './production-review-service';
+import { probeImport, type ImportCapability } from './production-review-service';
 
 const mobileQuery = '(max-width: 899px)';
 
@@ -41,22 +41,29 @@ export function useImportCapability(ledger: LedgerSummary | undefined) {
   );
   const [result, setResult] = useState<{
     context: NonNullable<typeof context>;
-    available: boolean;
-    failed?: boolean;
+    status: ImportCapability;
   }>();
   useLayoutEffect(() => {
     if (!context) return;
     const request = new AbortController();
-    void probeImport(context.ledgerId, request.signal).then(
-      (available) => {
-        if (!request.signal.aborted) setResult({ context, available });
-      },
-      () => {
-        if (!request.signal.aborted) setResult({ context, available: false, failed: true });
-      },
-    );
+    void probeImport(context.ledgerId, request.signal).then((status) => {
+      if (!request.signal.aborted) setResult({ context, status });
+    });
     return () => request.abort();
   }, [context]);
-  const available = context ? (result?.context === context ? result.available : undefined) : false;
-  return { desktop, token, available, failed: result?.context === context && result.failed, retry };
+  const status = context
+    ? result?.context === context
+      ? result.status
+      : undefined
+    : token
+      ? 'ledger-unavailable'
+      : 'login-required';
+  return {
+    desktop,
+    token,
+    status,
+    available: status === undefined ? undefined : status === 'open',
+    failed: status === 'unreachable',
+    retry,
+  };
 }
