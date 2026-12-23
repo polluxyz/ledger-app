@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { usePanelFormFields } from '../../app/panel-form-fields';
+import { useFormSubmitFocus } from '../../app/use-form-submit-focus';
 import {
   actualAmountOf,
   centsToInput,
@@ -104,8 +105,12 @@ export function DebtEntryEditForm({
   const [title, setTitle] = useState(originalTitle);
   const [accountId, setAccountId] = useState(originalAccountIdValue);
   const [categoryId, setCategoryId] = useState(originalCategoryIdValue);
-  usePanelFormFields({ amount, date, note, title, accountId, categoryId });
   const updateEntry = useUpdateDebtEntry();
+  usePanelFormFields(
+    { amount, date, note, title, accountId, categoryId },
+    { saving: updateEntry.isPending },
+  );
+  const rememberSubmitFocus = useFormSubmitFocus(updateEntry.isPending, updateEntry.error);
   const accounts = useAccounts();
   const accountsForSelection = selectableAccounts(accounts.data ?? []);
   const categoryType = debtCategoryTypeOf(kind);
@@ -158,6 +163,7 @@ export function DebtEntryEditForm({
       return;
     }
 
+    rememberSubmitFocus(event);
     updateEntry.mutate({ entryId, input }, { onSuccess: onClose });
   }
 

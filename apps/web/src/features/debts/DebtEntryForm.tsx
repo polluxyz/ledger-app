@@ -1,11 +1,4 @@
-import {
-  useEffect,
-  useRef,
-  useState,
-  type ComponentProps,
-  type FormEvent,
-  type ReactNode,
-} from 'react';
+import { useState, type ComponentProps, type FormEvent, type ReactNode } from 'react';
 import type {
   CategoryType,
   Counterparty,
@@ -29,6 +22,7 @@ import fieldLayoutStyles from '../transactions/TransactionFieldLayout.module.css
 import { CounterpartyPicker, findCounterparty } from './CounterpartyPicker';
 import { useCounterparties, useCreateDebtEntry } from './use-debts';
 import { usePanelFormFields } from '../../app/panel-form-fields';
+import { useFormSubmitFocus } from '../../app/use-form-submit-focus';
 import styles from './DebtEntryForm.module.css';
 
 interface DebtEntryFormProps {
@@ -54,6 +48,13 @@ const ACCOUNT_LABELS: Record<DebtEntryFormKind, string> = {
   REPAYMENT: '收進哪個帳戶',
 };
 
+/** 還款的分類先由對象的欠款方向決定。 */
+function categoryTypeFor(kind: DebtEntryFormKind, counterparty: Counterparty | null) {
+  if (kind !== 'REPAYMENT') return debtCategoryTypeOf(kind);
+  if (!counterparty?.balance) return null;
+  return debtCategoryTypeOf(counterparty.balance > 0 ? 'COLLECT' : 'REPAY');
+}
+
 /**
  * 借還分頁負責收集一筆往來紀錄需要的輸入，帳戶與對象餘額仍由各自的 API hooks 提供。
  * 只有送出前的餘額預覽依 W16 在畫面上試算；紀錄成功後餘額以伺服器回應為準。
@@ -72,13 +73,12 @@ export function DebtEntryForm({
   const [selectedCounterparty, setSelectedCounterparty] = useState<Counterparty | null>(null);
   const [amount, setAmount] = useState('');
   const [date, setDate] = useState(() => toDateInputValue());
-  const [accountId, setAccountId] = useState('');
-  const [categoryId, setCategoryId] = useState('');
+  const [accountChoice, setAccountId] = useState<string | null>(null);
+  const accountId = accountChoice ?? '';
+  const [category, setCategory] = useState<{ id: string; type: CategoryType } | null>(null);
   const [title, setTitle] = useState('');
   const [note, setNote] = useState('');
   const [settle, setSettle] = useState(false);
-  const accountTouched = useRef(false);
-  const defaultsApplied = useRef(false);
 
   const counterpartiesQuery = useCounterparties({ limit: 100 });
   const counterparties = counterpartiesQuery.data?.items ?? [];
@@ -86,65 +86,43 @@ export function DebtEntryForm({
   const recordDefaults = useRecordDefaults(ledger.id);
   const createEntry = useCreateDebtEntry();
   const accountsForSelection = selectableAccounts(accounts.data ?? []);
-  const { acceptSavedFields, applyDefaults } = usePanelFormFields(
-    { counterpartyName, amount, date, accountId, categoryId, title, note, settle },
-    'debt',
+  const { acceptSavedFields, markEdited } = usePanelFormFields(
+    {
+      counterpartyName,
+      counterpartyId: selectedCounterparty?.id ?? null,
+      amount,
+      date,
+      accountId,
+      category,
+      title,
+      note,
+      settle,
+    },
+    { scope: 'debt', saving: createEntry.isPending, trackEdits: true },
   );
+  const rememberSubmitFocus = useFormSubmitFocus(createEntry.isPending, createEntry.error);
 
-  useEffect(() => {
-    if (
-      recordDefaults.data === undefined ||
-      !recordDefaults.isFetchedAfterMount ||
-      accounts.data === undefined ||
-      !accounts.isFetchedAfterMount ||
-      defaultsApplied.current
-    ) {
-      return;
-    }
-
-    defaultsApplied.current = true;
-    const defaults = recordDefaults.data;
-    if (
-      !accountTouched.current &&
-      defaults.accountId !== null &&
-      accountsForSelection.some((item) => item.id === defaults.accountId)
-    ) {
-      applyDefaults({ accountId: defaults.accountId });
-      setAccountId(defaults.accountId);
-    }
-  }, [
-    applyDefaults,
-    recordDefaults.data,
-    recordDefaults.isFetchedAfterMount,
-    accounts.data,
-    accounts.isFetchedAfterMount,
-    accountsForSelection,
-  ]);
+  // null 代表這張表單還沒拿到預設，也沒有使用者的選擇。
+  if (
+    accountChoice === null &&
+    recordDefaults.data !== undefined &&
+    recordDefaults.isFetchedAfterMount &&
+    accounts.data !== undefined &&
+    accounts.isFetchedAfterMount
+  ) {
+    setAccountId(
+      accountsForSelection.find((item) => item.id === recordDefaults.data?.accountId)?.id ?? '',
+    );
+  }
 
   const normalizedName = counterpartyName.trim();
   const counterparty = selectedCounterparty ?? findCounterparty(counterpartyName, counterparties);
   const repaymentAvailable = Boolean(counterparty && counterparty.balance !== 0);
   const canSettle = kind === 'REPAYMENT';
-  const categoryDebtKind =
-    kind === 'LEND'
-      ? 'LEND'
-      : kind === 'BORROW'
-        ? 'BORROW'
-        : counterparty && counterparty.balance > 0
-          ? 'COLLECT'
-          : counterparty && counterparty.balance < 0
-            ? 'REPAY'
-            : null;
-  const categoryType: CategoryType | null =
-    categoryDebtKind === null ? null : debtCategoryTypeOf(categoryDebtKind);
+  const categoryType = categoryTypeFor(kind, counterparty);
   const categories = useCategories(ledger.id, categoryType ?? undefined);
-  const previousCategoryType = useRef(categoryType);
-  useEffect(() => {
-    if (previousCategoryType.current !== categoryType) {
-      setCategoryId('');
-      previousCategoryType.current = categoryType;
-    }
-  }, [categoryType]);
+  // 清單重取可能暫時改變還款方向。顯示相容分類，但保留使用者明確選的值。
+  const categoryId = category?.type === categoryType ? category.id : '';
   const amountCents = parseMoneyInput(amount);
   const dateTimestamp = Date.parse(date);
   const repaymentOverage =
@@ -236,17 +214,25 @@ export function DebtEntryForm({
   }
 
   function handleKindChange(nextKind: DebtEntryFormKind) {
+    if (nextKind === kind) return;
+    markEdited('category', 'settle');
     setKind(nextKind);
-    setCategoryId('');
+    setCategory(null);
     // 結清只適用還款；切換種類時清掉，避免勾選套用到下一筆。
     setSettle(false);
   }
 
   function handleCounterpartyChange(nextName: string) {
+    markEdited('counterpartyName', 'counterpartyId');
     setCounterpartyName(nextName);
     setSelectedCounterparty(null);
     const nextCounterparty = findCounterparty(nextName, counterparties);
+    if (category && category.type !== categoryTypeFor(kind, nextCounterparty)) {
+      markEdited('category');
+      setCategory(null);
+    }
     if (kind === 'REPAYMENT' && (nextName.trim() === '' || nextCounterparty?.balance === 0)) {
+      markEdited('settle');
       setKind('LEND');
       setSettle(false);
     }
@@ -264,6 +250,7 @@ export function DebtEntryForm({
     if (submitDisabled || amountCents === null || amountCents <= 0) {
       return;
     }
+    rememberSubmitFocus(event);
 
     const request: CreateDebtEntryRequest = {
       counterparty: counterparty ? { id: counterparty.id } : { name: normalizedName },
@@ -288,7 +275,7 @@ export function DebtEntryForm({
           );
           setAmount('');
           setTitle('');
-          setCategoryId('');
+          setCategory(null);
           setNote('');
           if (kind === 'REPAYMENT' && response.counterparty.balance === 0) {
             setKind('LEND');
@@ -310,7 +297,10 @@ export function DebtEntryForm({
           <CounterpartyPicker
             value={counterpartyName}
             onChange={handleCounterpartyChange}
-            onSelect={setSelectedCounterparty}
+            onSelect={(person) => {
+              markEdited('counterpartyId');
+              setSelectedCounterparty(person);
+            }}
           />
         </div>
 
@@ -353,7 +343,10 @@ export function DebtEntryForm({
             inputMode="decimal"
             value={amount}
             required
-            onChange={(event) => setAmount(event.target.value)}
+            onChange={(event) => {
+              markEdited('amount');
+              setAmount(event.target.value);
+            }}
           />
         </div>
 
@@ -363,14 +356,20 @@ export function DebtEntryForm({
             type="date"
             value={date}
             required
-            onChange={(event) => setDate(event.target.value)}
+            onChange={(event) => {
+              markEdited('date');
+              setDate(event.target.value);
+            }}
           />
           {categoryType !== null && (
             <CategoryPicker
               categories={categories.data ?? []}
               value={categoryId}
               allowClear
-              onChange={setCategoryId}
+              onChange={(id) => {
+                markEdited('category');
+                setCategory(id ? { id, type: categoryType } : null);
+              }}
             />
           )}
         </div>
@@ -381,7 +380,7 @@ export function DebtEntryForm({
           required
           disabled={accounts.isLoading || accountsForSelection.length === 0}
           onChange={(event) => {
-            accountTouched.current = true;
+            markEdited('accountId');
             setAccountId(event.target.value);
           }}
         >
@@ -397,14 +396,20 @@ export function DebtEntryForm({
           label="名稱"
           value={title}
           maxLength={100}
-          onChange={(event) => setTitle(event.target.value)}
+          onChange={(event) => {
+            markEdited('title');
+            setTitle(event.target.value);
+          }}
         />
 
         <TextField
           label="備註"
           value={note}
           maxLength={500}
-          onChange={(event) => setNote(event.target.value)}
+          onChange={(event) => {
+            markEdited('note');
+            setNote(event.target.value);
+          }}
         />
 
         {canSettle && (
@@ -412,7 +417,10 @@ export function DebtEntryForm({
             <input
               type="checkbox"
               checked={settle}
-              onChange={(event) => setSettle(event.target.checked)}
+              onChange={(event) => {
+                markEdited('settle');
+                setSettle(event.target.checked);
+              }}
             />
             以此結清
           </label>

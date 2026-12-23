@@ -1,5 +1,6 @@
 import { useState, type ComponentProps, type FormEvent } from 'react';
 import { usePanelFormFields } from '../../app/panel-form-fields';
+import { useFormSubmitFocus } from '../../app/use-form-submit-focus';
 import {
   centsToInput,
   parseMoneyInput,
@@ -99,21 +100,28 @@ export function SettlementForm({
     accountSelection === undefined
       ? existingAccountId || selectableDefaultAccountId
       : (accountSelection ?? '');
-  usePanelFormFields({
-    from:
-      fromPersonId === (settlement?.from.id ?? prefill?.fromPersonId ?? currentPerson?.id ?? '')
-        ? null
-        : fromPersonId,
-    to: toPersonId === (settlement?.to.id ?? prefill?.toPersonId ?? '') ? null : toPersonId,
-    account: accountId === (existingAccountId || selectableDefaultAccountId) ? null : accountId,
-    amount,
-    date,
-    note,
-  });
-  const amountCents = parseMoneyInput(amount);
-  const samePerson = fromPersonId !== '' && fromPersonId === toPersonId;
   const pending =
     createSettlement.isPending || updateSettlement.isPending || deleteSettlement.isPending;
+  usePanelFormFields(
+    {
+      from:
+        fromPersonId === (settlement?.from.id ?? prefill?.fromPersonId ?? currentPerson?.id ?? '')
+          ? null
+          : fromPersonId,
+      to: toPersonId === (settlement?.to.id ?? prefill?.toPersonId ?? '') ? null : toPersonId,
+      account: accountId === (existingAccountId || selectableDefaultAccountId) ? null : accountId,
+      amount,
+      date,
+      note,
+    },
+    { saving: pending },
+  );
+  const rememberSubmitFocus = useFormSubmitFocus(
+    pending,
+    createSettlement.error ?? updateSettlement.error,
+  );
+  const amountCents = parseMoneyInput(amount);
+  const samePerson = fromPersonId !== '' && fromPersonId === toPersonId;
   const canSubmit =
     !pending &&
     !samePerson &&
@@ -140,6 +148,7 @@ export function SettlementForm({
       return;
     }
 
+    rememberSubmitFocus(event);
     const input = {
       ...(isEditing || !fromIsMe ? { fromPersonId } : {}),
       toPersonId,

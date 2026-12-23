@@ -1,7 +1,27 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ParseTransactionResponse, TransactionDraft } from '@ledger/shared';
+import type {
+  LedgerPerson,
+  LedgerSummary,
+  ParseTransactionResponse,
+  Transaction,
+  TransactionDraft,
+} from '@ledger/shared';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter } from 'react-router-dom';
+import { useState } from 'react';
+import { RightPanel } from '../app/RightPanel';
+import { RightPanelProvider } from '../app/RightPanelProvider';
+import { useRightPanel } from '../app/right-panel-context';
+import { AuthProvider } from '../features/auth/AuthProvider';
+import { categoriesKey } from '../features/categories/use-categories';
+import { RECORD_DEFAULTS_KEY } from '../features/accounts/use-record-defaults';
+import {
+  TransactionWorkbench,
+  type PanelTarget,
+} from '../features/transactions/TransactionWorkbench';
+import { useSetTransactionMark } from '../features/transactions/use-marks';
 import { ApiError, apiRequest } from '../lib/api-client';
 import App from '../App';
 
@@ -12,7 +32,7 @@ vi.mock('../lib/api-client', async () => {
 
 const requestApi = vi.mocked(apiRequest);
 
-const personalLedger = {
+const personalLedger: LedgerSummary = {
   id: 'ledger-1',
   name: '日常',
   currency: 'TWD',
@@ -21,7 +41,7 @@ const personalLedger = {
   role: 'OWNER',
   createdAt: '2026-10-01T00:00:00.000Z',
 };
-const sharedLedger = {
+const sharedLedger: LedgerSummary = {
   ...personalLedger,
   id: 'ledger-2',
   name: '旅行基金',
@@ -32,8 +52,13 @@ const accounts = [
   { id: 'acc-cash', name: '現金', initialBalance: 0, balance: 0, isTemporary: false },
   { id: 'acc-bank', name: '銀行', initialBalance: 0, balance: 0, isTemporary: false },
 ];
-const me = { id: 'person-me', name: 'Alice', userId: 'user-1', status: 'MEMBER' };
-const other = { id: 'person-other', name: '小明', userId: 'user-2', status: 'MEMBER' };
+const me: LedgerPerson = { id: 'person-me', name: 'Alice', userId: 'user-1', status: 'MEMBER' };
+const other: LedgerPerson = {
+  id: 'person-other',
+  name: '小明',
+  userId: 'user-2',
+  status: 'MEMBER',
+};
 
 let parseResponses: Array<ParseTransactionResponse | Error> = [];
 let transactionResponses: Array<Record<string, unknown> | Error | Promise<unknown>> = [];
@@ -49,11 +74,16 @@ let debtCounterparties: {
   link: null;
 }[] = [];
 let debtWrite: (() => Promise<unknown>) | undefined;
+let markWrite: (() => Promise<unknown>) | undefined;
+let peopleResponse: (() => Promise<unknown>) | undefined;
+let recentAccountId: string;
+let recentResponse: (() => Promise<unknown>) | undefined;
+let currentUserResponse: (() => Promise<unknown>) | undefined;
 
 const lunch = {
   ...makeDraft({ amount: 12000, title: '午餐' }),
   id: 'txn-lunch',
-  category: { id: 'cat-food', name: '飲食', type: 'EXPENSE' },
+  category: { id: 'cat-food', name: '飲食', type: 'EXPENSE', icon: null },
   account: { id: 'acc-cash', name: '現金' },
   toAccount: null,
   creator: { id: 'user-1', name: 'Alice' },
@@ -90,6 +120,7 @@ function configureApi() {
       return Promise.resolve(response);
     }
     if (path.includes('/import-batches') && importProbe) return importProbe();
+    if (path.endsWith('/mark') && method === 'PUT' && markWrite) return markWrite();
     if (path === '/debt-entries' && method === 'POST' && debtWrite) return debtWrite();
     if (path.startsWith('/counterparties'))
       return Promise.resolve({
@@ -121,13 +152,19 @@ function configureApi() {
     }
     if (path === '/accounts') return Promise.resolve(accounts);
     if (path === '/users/me')
-      return Promise.resolve({ id: 'user-1', email: 'alice@example.test', name: 'Alice' });
+      return (
+        currentUserResponse?.() ??
+        Promise.resolve({ id: 'user-1', email: 'alice@example.test', name: 'Alice' })
+      );
     if (path.includes('/users/me/record-defaults')) {
       const ledgerId = new URLSearchParams(path.split('?')[1]).get('ledgerId');
-      return Promise.resolve({ ledgerId, accountId: 'acc-cash' });
+      return recentResponse?.() ?? Promise.resolve({ ledgerId, accountId: recentAccountId });
     }
-    if (path.endsWith('/people')) return Promise.resolve([me, other]);
+    if (path.endsWith('/people')) return peopleResponse?.() ?? Promise.resolve([me, other]);
     if (path.includes('/categories')) {
+      if (path.includes('INCOME')) {
+        return Promise.resolve([{ id: 'cat-salary', name: '薪資', type: 'INCOME' }]);
+      }
       return Promise.resolve([
         {
           id: path.includes('ledger-2') ? 'cat-travel' : 'cat-food',
@@ -159,6 +196,11 @@ describe('AI drafts on the transactions page', () => {
     listedTransactions = [];
     debtCounterparties = [];
     debtWrite = undefined;
+    markWrite = undefined;
+    peopleResponse = undefined;
+    recentAccountId = 'acc-cash';
+    recentResponse = undefined;
+    currentUserResponse = undefined;
     ledgerResponses = [personalLedger, sharedLedger];
     importProbe = undefined;
     configureApi();
@@ -179,6 +221,13 @@ describe('AI drafts on the transactions page', () => {
     return { promise, resolve };
   }
 
+  async function resolveResponse(response: ReturnType<typeof deferredResponse>, value: unknown) {
+    await act(async () => {
+      response.resolve(value);
+      await response.promise;
+    });
+  }
+
   function newForm() {
     return within(screen.getByRole('group', { name: '新增一筆交易' }));
   }
@@ -190,6 +239,407 @@ describe('AI drafts on the transactions page', () => {
   async function openNew(user: ReturnType<typeof userEvent.setup>) {
     await user.click(await screen.findByRole('button', { name: '新增交易' }, WAIT));
   }
+
+  async function selectCategory(user: ReturnType<typeof userEvent.setup>, name: string) {
+    await user.click(newForm().getByRole('combobox', { name: '分類' }));
+    await user.click(await screen.findByRole('option', { name }, WAIT));
+  }
+
+  it('修正 3｜1 標註尚未完成時仍能在交易表單輸入 725', async () => {
+    vi.unstubAllGlobals();
+    const user = userEvent.setup();
+    const pending = deferredResponse();
+    markWrite = () => pending.promise;
+    listedTransactions = [lunch];
+    render(<App />);
+    await openNew(user);
+    const amount = newForm().getByLabelText('金額');
+    await user.type(amount, '7');
+    await user.click(screen.getByRole('button', { name: /更多交易動作/ }));
+    await user.click(screen.getByRole('menuitem', { name: '標註' }));
+    try {
+      await waitFor(() =>
+        expect(requestApi).toHaveBeenCalledWith(
+          expect.stringMatching(/\/mark$/),
+          expect.objectContaining({ method: 'PUT' }),
+        ),
+      );
+      await user.type(amount, '25');
+      expect(amount).toHaveValue('725');
+    } finally {
+      await resolveResponse(pending, { ...lunch, marked: true });
+    }
+  });
+
+  it('修正 3｜2 由收入進借還再回支出，不會送出薪資分類', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await openNew(user);
+    await user.click(newForm().getByRole('button', { name: '收入' }));
+    await selectCategory(user, '薪資');
+    await user.type(newForm().getByLabelText('金額'), '725');
+    await user.click(newForm().getByRole('button', { name: '借還' }));
+    await waitFor(() => expect(newForm().getByLabelText('從哪個帳戶借出')).toHaveValue('acc-cash'));
+    await user.click(newForm().getByRole('button', { name: '支出' }));
+    expect(newForm().getByRole('combobox', { name: '分類' })).toHaveTextContent('請選擇分類');
+    const submit = newForm().getByRole('button', { name: '新增' });
+    fireEvent.submit(submit.closest('form')!);
+    await act(async () => {});
+    expect(transactionRequests).toHaveLength(0);
+    expect(submit).toBeDisabled();
+    expect(newForm().getByLabelText('金額')).toHaveValue('725');
+  });
+
+  it('修正 3｜2 從借還返回原本的收入會保留薪資分類', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await openNew(user);
+    await user.click(newForm().getByRole('button', { name: '收入' }));
+    await selectCategory(user, '薪資');
+    await user.click(newForm().getByRole('button', { name: '借還' }));
+    await user.click(newForm().getByRole('button', { name: '收入' }));
+    expect(newForm().getByRole('combobox', { name: '分類' })).toHaveTextContent('薪資');
+  });
+
+  it('修正 3｜2 分類清單重取移除目前選項時，即使觸發表單送出也不會寫入', async () => {
+    const user = userEvent.setup();
+    const client = renderPanelTestBed({ kind: 'new' });
+    await user.click(screen.getByRole('button', { name: '開表單' }));
+    await selectCategory(user, '交通');
+    await user.type(newForm().getByLabelText('金額'), '725');
+    const submit = newForm().getByRole('button', { name: '新增' });
+    await waitFor(() => expect(submit).toBeEnabled());
+    act(() => {
+      client.setQueryData([...categoriesKey(sharedLedger.id), 'EXPENSE'], []);
+    });
+    await waitFor(() => expect(submit).toBeDisabled());
+    act(() => {
+      fireEvent.submit(submit.closest('form')!);
+    });
+    expect(transactionRequests).toHaveLength(0);
+  });
+
+  it.each([false, true])('修正 3｜3甲 成員晚到，備註是否有改：%s', async (edited) => {
+    const user = userEvent.setup();
+    const pending = deferredResponse();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    try {
+      localStorage.setItem('ledger.activeLedgerId', sharedLedger.id);
+      listedTransactions = [
+        { ...lunch, ledgerId: sharedLedger.id, payer: { id: me.id, name: me.name } },
+      ];
+      peopleResponse = () => pending.promise;
+      render(<App />);
+      await user.click(await screen.findByText('午餐'));
+      if (edited) await user.type(editForm().getByLabelText('備註'), '測試備註');
+      await resolveResponse(pending, [me, other]);
+      await editForm().findByRole('combobox', { name: '帳戶' });
+      await user.click(editForm().getByRole('button', { name: '關閉' }));
+      expect(confirm).toHaveBeenCalledTimes(edited ? 1 : 0);
+      if (edited) expect(editForm().getByLabelText('備註')).toHaveValue('測試備註');
+    } finally {
+      pending.resolve([me, other]);
+      confirm.mockRestore();
+    }
+  });
+
+  it('修正 3｜3甲 目前使用者晚到，保留使用者輸入與初值', async () => {
+    const user = userEvent.setup();
+    const pending = deferredResponse();
+    currentUserResponse = () => pending.promise;
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    try {
+      localStorage.setItem('ledger.activeLedgerId', sharedLedger.id);
+      listedTransactions = [{ ...lunch, ledgerId: sharedLedger.id, payer: me }];
+      render(<App />);
+      await user.click(await screen.findByText('午餐'));
+      const note = editForm().getByLabelText('備註');
+      await user.type(note, '測試備註');
+      await resolveResponse(pending, { id: 'user-1', name: 'Alice' });
+      await editForm().findByRole('combobox', { name: '帳戶' });
+      await user.click(editForm().getByRole('button', { name: '關閉' }));
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(note).toHaveValue('測試備註');
+      await user.clear(note);
+      await user.click(editForm().getByRole('button', { name: '關閉' }));
+      expect(confirm).toHaveBeenCalledTimes(1);
+    } finally {
+      pending.resolve({ id: 'user-1', name: 'Alice' });
+      confirm.mockRestore();
+    }
+  });
+
+  it.each(['交易', '借還'] as const)(
+    '修正 3｜3乙 %s先選銀行，最近用銀行晚到仍保留初值',
+    async (kind) => {
+      const user = userEvent.setup();
+      const pending = deferredResponse();
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+      try {
+        recentResponse = () => pending.promise;
+        const client = renderPanelTestBed({ kind: 'new' });
+        await user.click(screen.getByRole('button', { name: '開表單' }));
+        if (kind === '借還') await user.click(newForm().getByRole('button', { name: '借還' }));
+        const account = newForm().getByLabelText(kind === '借還' ? '從哪個帳戶借出' : '帳戶');
+        await newForm().findByRole('option', { name: '銀行' });
+        const initialAccount = kind === '借還' ? '' : 'acc-cash';
+        expect(account).toHaveValue(initialAccount);
+        await user.selectOptions(account, 'acc-bank');
+        await resolveResponse(pending, { ledgerId: sharedLedger.id, accountId: 'acc-bank' });
+        await waitFor(() =>
+          expect(client.getQueryData([...RECORD_DEFAULTS_KEY, sharedLedger.id])).toMatchObject({
+            accountId: 'acc-bank',
+          }),
+        );
+        expect(account).toHaveValue('acc-bank');
+        await user.click(newFormClose());
+        expect(confirm).toHaveBeenCalledTimes(1);
+        await user.selectOptions(account, initialAccount);
+        await user.click(newFormClose());
+        expect(confirm).toHaveBeenCalledTimes(1);
+      } finally {
+        pending.resolve({ ledgerId: sharedLedger.id, accountId: 'acc-bank' });
+        confirm.mockRestore();
+      }
+    },
+  );
+
+  it('修正 3｜3乙 用銀行存交易再存借出，預設更新後可以直接收起', async () => {
+    const user = userEvent.setup();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    try {
+      render(<App />);
+      await openNew(user);
+      await waitFor(() => expect(newForm().getByLabelText('帳戶')).toHaveValue('acc-cash'));
+      await user.selectOptions(newForm().getByLabelText('帳戶'), 'acc-bank');
+      await user.type(newForm().getByLabelText('金額'), '100');
+      await selectCategory(user, '早餐');
+      await user.click(newForm().getByRole('button', { name: '新增' }));
+      await waitFor(() => expect(newForm().getByLabelText('金額')).toHaveValue(''));
+      expect(transactionRequests[0]?.body).toMatchObject({ accountId: 'acc-bank', amount: 10000 });
+      recentAccountId = 'acc-bank';
+      debtWrite = () => Promise.resolve({ counterparty: { id: 'person-debt', balance: 12000 } });
+      await user.click(newForm().getByRole('button', { name: '借還' }));
+      await waitFor(() =>
+        expect(newForm().getByLabelText('從哪個帳戶借出')).toHaveValue('acc-bank'),
+      );
+      await user.type(newForm().getByRole('combobox', { name: '對象' }), '測試對象');
+      await user.type(newForm().getByLabelText('金額'), '120');
+      await user.click(newForm().getByRole('button', { name: '新增' }));
+      await waitFor(() => expect(newForm().getByLabelText('金額')).toHaveValue(''));
+      await user.click(newFormClose());
+      expect(confirm).not.toHaveBeenCalled();
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
+  it('修正 3｜4 寫入失敗後回到送出控制項，鍵盤可繼續操作', async () => {
+    const user = userEvent.setup();
+    const pending = deferredResponse();
+    transactionResponses.push(
+      pending.promise.then(() => {
+        throw new Error('測試寫入失敗');
+      }),
+    );
+    render(<App />);
+    await openNew(user);
+    await selectCategory(user, '早餐');
+    await user.type(newForm().getByLabelText('金額'), '120');
+    const submit = newForm().getByRole('button', { name: '新增' });
+    submit.focus();
+    await user.keyboard('{Enter}');
+    try {
+      await waitFor(() => expect(submit).toBeDisabled());
+      // 代替瀏覽器停用已聚焦按鈕時將焦點退回文件的行為。
+      document.body.tabIndex = -1;
+      document.body.focus();
+      expect(document.body).toHaveFocus();
+    } finally {
+      document.body.removeAttribute('tabindex');
+      await resolveResponse(pending, undefined);
+    }
+    await newForm().findByRole('alert');
+    await waitFor(() => expect(submit).toBeEnabled());
+    await waitFor(() => expect(submit).toHaveFocus());
+    expect(newForm().getByLabelText('金額')).toHaveValue('120');
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(transactionRequests).toHaveLength(2));
+  });
+
+  function PanelTestBed({ initialTarget }: { initialTarget: PanelTarget }) {
+    const panel = useRightPanel();
+    const [target, setTarget] = useState<PanelTarget>(initialTarget);
+    const mark = useSetTransactionMark();
+    return (
+      <>
+        <button onClick={panel.open}>開表單</button>
+        <button
+          onClick={() => {
+            if (!panel.canReplaceForm()) return;
+            setTarget({ kind: 'new' });
+            panel.open();
+          }}
+        >
+          換表單
+        </button>
+        <button
+          onClick={() =>
+            mark.mutate({
+              ledgerId: sharedLedger.id,
+              transactionId: 'other-row',
+              currentlyMarked: false,
+            })
+          }
+        >
+          標註另一列
+        </button>
+        <RightPanel />
+        <TransactionWorkbench
+          ledger={sharedLedger}
+          target={target}
+          onClose={panel.close}
+          protectForm
+        />
+      </>
+    );
+  }
+
+  function renderPanelTestBed(target: PanelTarget) {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <AuthProvider>
+            <RightPanelProvider>
+              <PanelTestBed initialTarget={target} />
+            </RightPanelProvider>
+          </AuthProvider>
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+    return client;
+  }
+
+  function renderSpecialPanel(kind: '補帳戶' | '結清', respond: () => Promise<unknown>) {
+    const base = requestApi.getMockImplementation()!;
+    requestApi.mockImplementation((path, options) => {
+      if (path.endsWith('/account') && options?.method === 'PUT') return respond();
+      if (path.endsWith('/settlements/settlement-id') && options?.method === 'PATCH')
+        return respond();
+      return base(path, options);
+    });
+    const transaction: Transaction = {
+      ...lunch,
+      type: 'EXPENSE',
+      amount: 12000,
+      date: lunch.createdAt,
+      note: null,
+      payer: null,
+      ledgerSplit: null,
+      settlement: null,
+      split: null,
+      debt: null,
+      difference: null,
+      differenceOfId: null,
+      accountPending: kind === '補帳戶',
+      merge: null,
+      marked: false,
+    };
+    renderPanelTestBed(
+      kind === '補帳戶'
+        ? { kind: 'fillAccount', transaction }
+        : {
+            kind: 'settlement',
+            settlement: {
+              ...transaction,
+              type: 'TRANSFER',
+              category: null,
+              settlement: { id: 'settlement-id', from: me, to: other },
+            },
+          },
+    );
+  }
+
+  describe.each(['補帳戶', '結清'] as const)('修正 3｜%s表單', (kind) => {
+    async function editSpecialField(user: ReturnType<typeof userEvent.setup>) {
+      await user.click(screen.getByRole('button', { name: '開表單' }));
+      const dialog = screen.getByRole('dialog', { name: kind });
+      if (kind === '補帳戶') {
+        const field = within(dialog).getByLabelText('帳戶');
+        await within(dialog).findByRole('option', { name: '銀行' });
+        await user.selectOptions(field, 'acc-bank');
+        return { dialog, field, value: 'acc-bank' };
+      }
+      const field = within(dialog).getByLabelText('金額');
+      await user.clear(field);
+      await user.type(field, '725');
+      return { dialog, field, value: '725' };
+    }
+
+    it('自己的寫入尚未完成時，不能切換或收起', async () => {
+      const user = userEvent.setup();
+      const pending = deferredResponse();
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+      try {
+        renderSpecialPanel(kind, () => pending.promise);
+        const { dialog, field, value } = await editSpecialField(user);
+        const submit = within(dialog).getByRole('button', { name: '儲存' });
+        await waitFor(() => expect(submit).toBeEnabled());
+        await user.click(submit);
+        await waitFor(() => expect(field).toBeDisabled());
+        await user.click(screen.getByRole('button', { name: '換表單' }));
+        expect(screen.getByRole('dialog', { name: kind })).toBe(dialog);
+        await user.click(within(dialog).getByRole('button', { name: '關閉' }));
+        expect(dialog.closest('[inert]')).toBeNull();
+        expect(field).toHaveValue(value);
+        expect(confirm).not.toHaveBeenCalled();
+      } finally {
+        await resolveResponse(pending, {});
+        confirm.mockRestore();
+      }
+    });
+
+    it('其他列標註期間仍可操作，存檔失敗保留內容與焦點', async () => {
+      const user = userEvent.setup();
+      const pendingMark = deferredResponse();
+      const pendingSave = deferredResponse();
+      markWrite = () => pendingMark.promise;
+      renderSpecialPanel(kind, () =>
+        pendingSave.promise.then(() => {
+          throw new Error('測試寫入失敗');
+        }),
+      );
+      const { dialog, field, value } = await editSpecialField(user);
+      try {
+        await user.click(screen.getByRole('button', { name: '標註另一列' }));
+        await waitFor(() =>
+          expect(requestApi).toHaveBeenCalledWith(
+            expect.stringMatching(/\/mark$/),
+            expect.objectContaining({ method: 'PUT' }),
+          ),
+        );
+        expect(field).toBeEnabled();
+      } finally {
+        await resolveResponse(pendingMark, undefined);
+      }
+      const submit = within(dialog).getByRole('button', { name: '儲存' });
+      await user.click(submit);
+      try {
+        await waitFor(() => expect(field).toBeDisabled());
+        document.body.tabIndex = -1;
+        document.body.focus();
+        expect(document.body).toHaveFocus();
+      } finally {
+        document.body.removeAttribute('tabindex');
+        await resolveResponse(pendingSave, undefined);
+      }
+      await within(dialog).findByRole('alert');
+      await waitFor(() => expect(submit).toBeEnabled());
+      await waitFor(() => expect(submit).toHaveFocus());
+      expect(field).toHaveValue(value);
+    });
+  });
 
   it('修正 2 R1 窄版草稿儲存時鎖欄位與類型，失敗後保留值', async () => {
     const user = userEvent.setup();

@@ -1136,7 +1136,8 @@ describe('TransactionForm', () => {
   });
 
   it('applies the blank recipient picker and one-person request to income', async () => {
-    routeFetch(trackingLedger);
+    const incomeCategory = { id: 'cat-income', name: '薪資', type: 'INCOME', icon: null };
+    routeFetch(trackingLedger, { categories: [incomeCategory] });
     const user = userEvent.setup();
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
@@ -1151,7 +1152,8 @@ describe('TransactionForm', () => {
     await screen.findByRole('combobox', { name: '帳戶' }, WAIT);
     await user.click(screen.getByRole('button', { name: '收入' }));
     await user.type(screen.getByLabelText('金額'), '750');
-    await selectFoodCategory(user);
+    await user.click(screen.getByRole('combobox', { name: '分類' }));
+    await user.click(await screen.findByRole('option', { name: incomeCategory.name }, WAIT));
     await user.click(screen.getByRole('button', { name: '改為選收款人' }));
     const payee = screen.getByRole('combobox', { name: '收款人' });
     expect(payee).toHaveValue('');
@@ -1165,6 +1167,7 @@ describe('TransactionForm', () => {
 
     expect(await postedBody('/splits')).toMatchObject({
       type: 'INCOME',
+      categoryId: incomeCategory.id,
       total: 75000,
       payer: { counterpartyId: 'cp-1' },
       method: 'EQUAL',

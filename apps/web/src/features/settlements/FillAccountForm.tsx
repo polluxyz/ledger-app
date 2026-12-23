@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { usePanelFormFields } from '../../app/panel-form-fields';
+import { useFormSubmitFocus } from '../../app/use-form-submit-focus';
 import type { LedgerSummary, Transaction } from '@ledger/shared';
 import { Button } from '../../components/Button';
 import { FormError } from '../../components/FormError';
@@ -24,9 +25,10 @@ export function FillAccountForm({ ledger, transaction, onSaved }: FillAccountFor
   const setTransactionAccount = useSetTransactionAccount(ledger.id);
   const setSettlementAccount = useSetSettlementAccount(ledger.id);
   const [accountId, setAccountId] = useState('');
-  usePanelFormFields({ accountId });
   const isSettlement = Boolean(transaction.settlement);
   const mutation = isSettlement ? setSettlementAccount : setTransactionAccount;
+  usePanelFormFields({ accountId }, { saving: mutation.isPending });
+  const rememberSubmitFocus = useFormSubmitFocus(mutation.isPending, mutation.error);
   const error = accounts.error ?? mutation.error;
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -35,6 +37,7 @@ export function FillAccountForm({ ledger, transaction, onSaved }: FillAccountFor
       return;
     }
 
+    rememberSubmitFocus(event);
     const input = { accountId };
     if (transaction.settlement) {
       setSettlementAccount.mutate(

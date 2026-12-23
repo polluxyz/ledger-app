@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { useIsMutating, useQueryClient } from '@tanstack/react-query';
 import {
   actualAmountOf,
   type Cents,
@@ -9,7 +8,7 @@ import {
 } from '@ledger/shared';
 import { RightPanelContent } from '../../app/RightPanel';
 import { useRightPanel } from '../../app/right-panel-context';
-import { PanelFormFieldsContext, type PanelFormScope } from '../../app/panel-form-fields';
+import { PanelFormFieldsContext, type PanelFormRegistration } from '../../app/panel-form-fields';
 import { Dialog } from '../../components/Dialog';
 import { FormError } from '../../components/FormError';
 import { Icon } from '../../components/Icon';
@@ -23,6 +22,7 @@ import { SettlementForm } from '../settlements/SettlementForm';
 import { isLedgerWritable, useLedgers } from '../ledgers/use-ledgers';
 import { AssistantDraftEditor } from '../ai/AssistantDraftEditor';
 import type { AiDraftItem } from '../ai/ai-draft-item';
+import { useOptionalAiSession } from '../ai/ai-session';
 import styles from './TransactionWorkbench.module.css';
 
 /**
@@ -107,16 +107,19 @@ export function TransactionWorkbench({
     registerFormGuard,
     canReplaceForm,
   } = useRightPanel();
-  const queryClient = useQueryClient();
-  const mutationCount = useIsMutating();
+  const ai = useOptionalAiSession();
   const formRoot = useRef<HTMLDivElement>(null);
   const lastFormFocus = useRef<HTMLElement | null>(null);
-  const fieldReaders = useRef(new Map<() => boolean, PanelFormScope | undefined>());
-  const registerFields = useCallback((read: () => boolean, scope?: PanelFormScope) => {
-    const readers = fieldReaders.current;
-    readers.set(read, scope);
+  const registeredForms = useRef(new Set<PanelFormRegistration>());
+  const [formSaving, setFormSaving] = useState(false);
+  const registerFields = useCallback((form: PanelFormRegistration) => {
+    const forms = registeredForms.current;
+    const syncSaving = () => setFormSaving([...forms].some((entry) => entry.saving));
+    forms.add(form);
+    syncSaving();
     return () => {
-      readers.delete(read);
+      forms.delete(form);
+      syncSaving();
     };
   }, []);
   const lastReturnRequest = useRef(formReturnRequest);
@@ -149,21 +152,22 @@ export function TransactionWorkbench({
       : undefined;
   const draftReview = activeTarget.kind === 'draft' && activeTarget.review;
   const manualEntry = activeTarget.kind === 'new' || activeTarget.kind === 'copy';
-  const saving = protectForm && isOpen && mutationCount > 0;
+  const saving =
+    protectForm && isOpen && (formSaving || ai?.isConfirmingAll || ai?.writingKey != null);
 
   useLayoutEffect(() => {
     if (!protectForm) return;
     return registerFormGuard({
-      isSaving: () => isOpen && queryClient.isMutating() > 0,
+      isSaving: () => isOpen && [...registeredForms.current].some((form) => form.saving),
       // 助手表單的未存內容以草稿為單位保留，返回時不丟棄。
       isDirty: (scope) =>
         !draftReview &&
-        [...fieldReaders.current].some(
-          ([read, fieldScope]) => (!scope || scope === fieldScope) && read(),
+        [...registeredForms.current].some(
+          (form) => (!scope || scope === form.scope) && form.isDirty(),
         ),
       reset: () => setFormVersion((version) => version + 1),
     });
-  }, [draftReview, isOpen, protectForm, queryClient, registerFormGuard]);
+  }, [draftReview, isOpen, protectForm, registerFormGuard]);
 
   useLayoutEffect(() => {
     if (formReturnRequest === lastReturnRequest.current || !isFormVisible) return;
