@@ -193,6 +193,35 @@ describe('AI parse transaction (e2e)', () => {
     };
   }
 
+  it('SC-P7.3: sends the requested type and keeps only the matching draft', async () => {
+    complete.mockResolvedValueOnce({
+      truncated: false,
+      content: { drafts: [wire({ account: '?' }), wire({ type: 'INCOME', title: '薪水' })] },
+    });
+
+    const res = await request(httpServer(app))
+      .post('/api/ai/parse-transaction')
+      .set(auth(bob.token))
+      .send({ text: '早餐 60、薪水 100', ledgerId: bob.ledgerId, today, requestedType: 'EXPENSE' })
+      .expect(200);
+
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(complete.mock.calls[0]![0].system).toContain('使用者已指定類型為 EXPENSE。');
+    expect(responseDrafts(res.body)).toEqual([expected({ categoryId: null, accountId: null })]);
+  });
+
+  it('documents requestedType as an optional field with three allowed values', () => {
+    const doc = SwaggerModule.createDocument(app, new DocumentBuilder().build());
+    const schema = doc.components?.schemas?.ParseTransactionDto;
+    if (!schema || '$ref' in schema) throw new Error('Missing parse request schema');
+    expect(schema.properties?.requestedType).toMatchObject({
+      type: 'string',
+      enum: ['EXPENSE', 'INCOME', 'TRANSFER'],
+    });
+    expect(schema.required).toEqual(expect.arrayContaining(['text', 'ledgerId', 'today']));
+    expect(schema.required).not.toContain('requestedType');
+  });
+
   it('SC-P1: preserves both drafts and all exact fields in sentence order', async () => {
     const res = await parse('  早餐 60 現金、午餐 120 刷卡  ').expect(200);
     expect(responseDrafts(res.body)).toEqual([
@@ -506,6 +535,24 @@ describe('AI parse transaction (e2e)', () => {
       .expect(400);
     expect(complete).not.toHaveBeenCalled();
   });
+  it.each([null, '', ['EXPENSE'], 'expense', 'UNKNOWN'].map((value) => ({ requestedType: value })))(
+    'SC-P7.4: rejects invalid %p before calling the provider or charging quota',
+    async (overrides) => {
+      const quotaRows = () =>
+        Promise.all([prisma.aiParseDailyUsage.findMany(), prisma.aiDailyUsage.findMany()]);
+      const before = await quotaRows();
+
+      const res = await request(httpServer(app))
+        .post('/api/ai/parse-transaction')
+        .set(auth(bob.token))
+        .send({ text: '早餐 60', ledgerId: bob.ledgerId, today, ...overrides })
+        .expect(400);
+
+      expect(res.body).toMatchObject({ errorCode: 'VALIDATION_FAILED' });
+      expect(complete).not.toHaveBeenCalled();
+      expect(await quotaRows()).toEqual(before);
+    },
+  );
   it('SC-P9: authentication is required', async () => {
     await request(httpServer(app))
       .post('/api/ai/parse-transaction')

@@ -1,5 +1,5 @@
 import { AiService } from './ai.service';
-import { LlmProviderError } from './llm-provider';
+import { LlmProviderError, type LlmRequest, type LlmResponse } from './llm-provider';
 import { PrismaService } from '../prisma/prisma.service';
 import { UsersService } from '../users/users.service';
 import { AiQuotaService } from './ai-quota.service';
@@ -26,7 +26,9 @@ describe('AiService', () => {
     const users = { getRecordDefaults: jest.fn().mockResolvedValue({ accountId: 'cash' }) };
     const provider = {
       descriptor: { configured: true, provider: 'stub', model: null },
-      complete: jest.fn().mockResolvedValue({ truncated: false, content: { drafts: [] } }),
+      complete: jest
+        .fn<Promise<LlmResponse>, [LlmRequest]>()
+        .mockResolvedValue({ truncated: false, content: { drafts: [] } }),
     };
     const quota = {
       reserve: jest.fn().mockResolvedValue({ day: '2040-01-01' }),
@@ -61,6 +63,21 @@ describe('AiService', () => {
     await expect(service.parseTransaction('me', dto)).resolves.toEqual({ drafts: [] });
     expect(users.getRecordDefaults).toHaveBeenCalledWith('me', 'own');
     expect(provider.complete.mock.calls[0]).toEqual([expect.objectContaining({ user: '早餐 60' })]);
+  });
+  it('passes requestedType to the prompt and draft filter while logging only usage metadata', async () => {
+    const { service, provider, quota } = setup();
+    provider.complete.mockResolvedValueOnce({
+      truncated: false,
+      content: { drafts: [{ type: 'EXPENSE' }, { type: 'INCOME' }] },
+    });
+
+    const { drafts } = await service.parseTransaction('me', { ...dto, requestedType: 'INCOME' });
+
+    expect(drafts.map(({ type }) => type)).toEqual(['INCOME']);
+    expect(provider.complete.mock.calls[0]![0].system).toContain('使用者已指定類型為 INCOME。');
+    expect(quota.reserve).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(/requestedType|INCOME/);
   });
   it.each(['http', 'network', 'timeout', 'auth'] as const)(
     'maps provider %s errors to a safe 503',

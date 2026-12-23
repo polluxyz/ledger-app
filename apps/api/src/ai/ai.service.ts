@@ -46,7 +46,13 @@ export class AiService {
         'AI is not configured.',
       );
     }
-    const catalog = await loadAiCatalog(this.prisma, userId, dto.ledgerId, dto.today);
+    const catalog = await loadAiCatalog(
+      this.prisma,
+      userId,
+      dto.ledgerId,
+      dto.today,
+      dto.requestedType,
+    );
     const defaults = new Map(
       await Promise.all(
         [...catalog.ledgers.values()].map(async (ledger) => {
@@ -107,7 +113,13 @@ export class AiService {
         outcome = 'truncated';
         return { drafts: [] };
       }
-      const result = validateAiDrafts(response.content, catalog, defaults, dto.today);
+      const result = validateAiDrafts(
+        response.content,
+        catalog,
+        defaults,
+        dto.today,
+        dto.requestedType,
+      );
       drafts = result.drafts.length;
       const content = response.content;
       outcome =
