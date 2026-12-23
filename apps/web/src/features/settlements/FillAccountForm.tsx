@@ -27,27 +27,31 @@ export function FillAccountForm({ ledger, transaction, onSaved }: FillAccountFor
   const [accountId, setAccountId] = useState('');
   const isSettlement = Boolean(transaction.settlement);
   const mutation = isSettlement ? setSettlementAccount : setTransactionAccount;
-  usePanelFormFields({ accountId }, { saving: mutation.isPending });
-  const rememberSubmitFocus = useFormSubmitFocus(mutation.isPending, mutation.error);
+  const { isSaving, runSaving, saving } = usePanelFormFields({ accountId });
+  const rememberSubmitFocus = useFormSubmitFocus(saving, mutation.error);
   const error = accounts.error ?? mutation.error;
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (accountId === '' || mutation.isPending) {
+    if (accountId === '' || isSaving()) {
       return;
     }
 
     rememberSubmitFocus(event);
     const input = { accountId };
-    if (transaction.settlement) {
-      setSettlementAccount.mutate(
-        { settlementId: transaction.settlement.id, input },
-        { onSuccess: onSaved },
-      );
-      return;
-    }
-
-    setTransactionAccount.mutate({ transactionId: transaction.id, input }, { onSuccess: onSaved });
+    void runSaving(() =>
+      transaction.settlement
+        ? setSettlementAccount.mutateAsync(
+            { settlementId: transaction.settlement.id, input },
+            { onSuccess: onSaved },
+          )
+        : setTransactionAccount.mutateAsync(
+            { transactionId: transaction.id, input },
+            { onSuccess: onSaved },
+          ),
+    ).catch(() => {
+      // 表單會顯示請求錯誤。
+    });
   }
 
   return (
@@ -57,7 +61,7 @@ export function FillAccountForm({ ledger, transaction, onSaved }: FillAccountFor
         label="帳戶"
         value={accountId}
         required
-        disabled={mutation.isPending}
+        disabled={saving}
         onChange={(event) => setAccountId(event.target.value)}
       >
         <option value="">選擇帳戶</option>
@@ -68,7 +72,7 @@ export function FillAccountForm({ ledger, transaction, onSaved }: FillAccountFor
         ))}
       </Select>
       <div className={styles.actions}>
-        <Button type="submit" disabled={accountId === '' || mutation.isPending}>
+        <Button type="submit" disabled={accountId === '' || saving}>
           儲存
         </Button>
       </div>

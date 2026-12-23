@@ -158,7 +158,7 @@ export function TransactionWorkbench({
   useLayoutEffect(() => {
     if (!protectForm) return;
     return registerFormGuard({
-      isSaving: () => isOpen && [...registeredForms.current].some((form) => form.saving),
+      isSaving: () => isOpen && [...registeredForms.current].some((form) => form.isSaving()),
       // 助手表單的未存內容以草稿為單位保留，返回時不丟棄。
       isDirty: (scope) =>
         !draftReview &&

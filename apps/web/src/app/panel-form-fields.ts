@@ -1,10 +1,11 @@
-/** 右側欄以各表單的欄位值判定未存內容。 */
+/** 登記右欄表單的未存欄位與儲存鎖。 */
 import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState } from 'react';
 
 export type PanelFormScope = 'debt';
 
 export interface PanelFormRegistration {
   isDirty: () => boolean;
+  isSaving: () => boolean;
   saving: boolean;
   scope?: PanelFormScope;
 }
@@ -16,11 +17,9 @@ export const PanelFormFieldsContext = createContext<
 export function usePanelFormFields<T extends object>(
   fields: T,
   {
-    saving = false,
     scope,
     trackEdits = false,
   }: {
-    saving?: boolean;
     scope?: PanelFormScope;
     trackEdits?: boolean;
   } = {},
@@ -31,6 +30,21 @@ export function usePanelFormFields<T extends object>(
   const dirty = useRef(false);
   const [saveCount, setSaveCount] = useState(0);
   const previousSaveCount = useRef(saveCount);
+  const savingRef = useRef(false);
+  const [saving, setSaving] = useState(false);
+  const isSaving = useCallback(() => savingRef.current, []);
+  const runSaving = useCallback(async (write: () => Promise<unknown>) => {
+    // 事件可能在同一輪連續送達，先上鎖，再讓畫面反映狀態。
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      await write();
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  }, []);
 
   useLayoutEffect(() => {
     if (saveCount !== previousSaveCount.current) {
@@ -47,8 +61,8 @@ export function usePanelFormFields<T extends object>(
     dirty.current = JSON.stringify(fields) !== JSON.stringify(initial.current);
   });
   useLayoutEffect(
-    () => register?.({ isDirty: () => dirty.current, saving, scope }),
-    [register, saving, scope],
+    () => register?.({ isDirty: () => dirty.current, isSaving, saving, scope }),
+    [register, isSaving, saving, scope],
   );
 
   const acceptSavedFields = useCallback(() => {
@@ -61,5 +75,5 @@ export function usePanelFormFields<T extends object>(
       fields.every((field) => current.has(field)) ? current : new Set([...current, ...fields]),
     );
   }, []);
-  return { acceptSavedFields, hasEditedField, markEdited };
+  return { acceptSavedFields, hasEditedField, isSaving, markEdited, runSaving, saving };
 }

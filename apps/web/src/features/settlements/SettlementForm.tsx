@@ -100,22 +100,21 @@ export function SettlementForm({
     accountSelection === undefined
       ? existingAccountId || selectableDefaultAccountId
       : (accountSelection ?? '');
-  const pending =
-    createSettlement.isPending || updateSettlement.isPending || deleteSettlement.isPending;
-  usePanelFormFields(
-    {
-      from:
-        fromPersonId === (settlement?.from.id ?? prefill?.fromPersonId ?? currentPerson?.id ?? '')
-          ? null
-          : fromPersonId,
-      to: toPersonId === (settlement?.to.id ?? prefill?.toPersonId ?? '') ? null : toPersonId,
-      account: accountId === (existingAccountId || selectableDefaultAccountId) ? null : accountId,
-      amount,
-      date,
-      note,
-    },
-    { saving: pending },
-  );
+  const {
+    isSaving,
+    runSaving,
+    saving: pending,
+  } = usePanelFormFields({
+    from:
+      fromPersonId === (settlement?.from.id ?? prefill?.fromPersonId ?? currentPerson?.id ?? '')
+        ? null
+        : fromPersonId,
+    to: toPersonId === (settlement?.to.id ?? prefill?.toPersonId ?? '') ? null : toPersonId,
+    account: accountId === (existingAccountId || selectableDefaultAccountId) ? null : accountId,
+    amount,
+    date,
+    note,
+  });
   const rememberSubmitFocus = useFormSubmitFocus(
     pending,
     createSettlement.error ?? updateSettlement.error,
@@ -144,7 +143,7 @@ export function SettlementForm({
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!canSubmit || amountCents === null) {
+    if (isSaving() || !canSubmit || amountCents === null) {
       return;
     }
 
@@ -162,30 +161,29 @@ export function SettlementForm({
         : {}),
     };
 
-    if (isEditing && settlement) {
-      updateSettlement.mutate({ settlementId: settlement.id, input }, { onSuccess: onSaved });
-    } else {
-      createSettlement.mutate(
-        { ...input, idempotencyKey },
-        {
-          onSuccess: () => {
-            setIdempotencyKey(createIdempotencyKey());
-            onSaved();
-          },
-        },
-      );
-    }
+    void runSaving(async () => {
+      if (isEditing && settlement) {
+        await updateSettlement.mutateAsync({ settlementId: settlement.id, input });
+      } else {
+        await createSettlement.mutateAsync({ ...input, idempotencyKey });
+        setIdempotencyKey(createIdempotencyKey());
+      }
+      onSaved();
+    }).catch(() => {
+      // 表單會顯示請求錯誤。
+    });
   }
 
   function handleDelete() {
     if (!settlement) {
       return;
     }
-    deleteSettlement.mutate(settlement.id, {
-      onSuccess: () => {
-        setConfirmDeleteOpen(false);
-        onDeleted();
-      },
+    void runSaving(async () => {
+      await deleteSettlement.mutateAsync(settlement.id);
+      setConfirmDeleteOpen(false);
+      onDeleted();
+    }).catch(() => {
+      // 刪除確認視窗會顯示請求錯誤。
     });
   }
 
@@ -290,7 +288,9 @@ export function SettlementForm({
           error={deleteSettlement.error}
           isPending={deleteSettlement.isPending}
           onConfirm={handleDelete}
-          onCancel={() => setConfirmDeleteOpen(false)}
+          onCancel={() => {
+            if (!isSaving()) setConfirmDeleteOpen(false);
+          }}
         />
       )}
     </>

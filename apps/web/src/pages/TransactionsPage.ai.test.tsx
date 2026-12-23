@@ -521,15 +521,8 @@ describe('AI drafts on the transactions page', () => {
     return client;
   }
 
-  function renderSpecialPanel(kind: '補帳戶' | '結清', respond: () => Promise<unknown>) {
-    const base = requestApi.getMockImplementation()!;
-    requestApi.mockImplementation((path, options) => {
-      if (path.endsWith('/account') && options?.method === 'PUT') return respond();
-      if (path.endsWith('/settlements/settlement-id') && options?.method === 'PATCH')
-        return respond();
-      return base(path, options);
-    });
-    const transaction: Transaction = {
+  function fullTransaction(overrides: Partial<Transaction> = {}): Transaction {
+    return {
       ...lunch,
       type: 'EXPENSE',
       amount: 12000,
@@ -542,23 +535,35 @@ describe('AI drafts on the transactions page', () => {
       debt: null,
       difference: null,
       differenceOfId: null,
-      accountPending: kind === '補帳戶',
+      accountPending: false,
       merge: null,
       marked: false,
+      ...overrides,
     };
-    renderPanelTestBed(
-      kind === '補帳戶'
-        ? { kind: 'fillAccount', transaction }
-        : {
-            kind: 'settlement',
-            settlement: {
-              ...transaction,
-              type: 'TRANSFER',
-              category: null,
-              settlement: { id: 'settlement-id', from: me, to: other },
-            },
-          },
-    );
+  }
+
+  function specialPanelTarget(kind: '補帳戶' | '結清'): PanelTarget {
+    return kind === '補帳戶'
+      ? { kind: 'fillAccount', transaction: fullTransaction({ accountPending: true }) }
+      : {
+          kind: 'settlement',
+          settlement: fullTransaction({
+            type: 'TRANSFER',
+            category: null,
+            settlement: { id: 'settlement-id', from: me, to: other },
+          }),
+        };
+  }
+
+  function renderSpecialPanel(kind: '補帳戶' | '結清', respond: () => Promise<unknown>) {
+    const base = requestApi.getMockImplementation()!;
+    requestApi.mockImplementation((path, options) => {
+      if (path.endsWith('/account') && options?.method === 'PUT') return respond();
+      if (path.endsWith('/settlements/settlement-id') && options?.method === 'PATCH')
+        return respond();
+      return base(path, options);
+    });
+    renderPanelTestBed(specialPanelTarget(kind));
   }
 
   describe.each(['補帳戶', '結清'] as const)('修正 3｜%s表單', (kind) => {
@@ -638,6 +643,324 @@ describe('AI drafts on the transactions page', () => {
       await waitFor(() => expect(submit).toBeEnabled());
       await waitFor(() => expect(submit).toHaveFocus());
       expect(field).toHaveValue(value);
+    });
+  });
+
+  describe('修正 4｜同步送出鎖與連動初值', () => {
+    const cases = [
+      {
+        name: '補帳戶',
+        endpoint: '/transactions/txn-lunch/account',
+        method: 'PUT',
+        dialog: '補帳戶',
+      },
+      { name: '結清', endpoint: '/settlements/settlement-id', method: 'PATCH', dialog: '結清' },
+      { name: '一般新增', endpoint: '/transactions', method: 'POST', dialog: null },
+      {
+        name: '一般編輯',
+        endpoint: '/transactions/txn-lunch',
+        method: 'PATCH',
+        dialog: '編輯交易',
+      },
+      { name: '借還新增', endpoint: '/debt-entries', method: 'POST', dialog: null },
+      {
+        name: '借還編輯',
+        endpoint: '/debt-entries/entry-test',
+        method: 'PATCH',
+        dialog: '編輯交易',
+      },
+    ] as const;
+
+    async function prepareForm(
+      user: ReturnType<typeof userEvent.setup>,
+      testCase: (typeof cases)[number],
+    ) {
+      let target: PanelTarget;
+      switch (testCase.name) {
+        case '補帳戶':
+        case '結清':
+          target = specialPanelTarget(testCase.name);
+          break;
+        case '一般編輯':
+          target = {
+            kind: 'transaction',
+            transaction: fullTransaction({
+              category: { id: 'cat-travel', name: '交通', icon: null },
+            }),
+          };
+          break;
+        case '借還編輯':
+          target = {
+            kind: 'debtTransaction',
+            transaction: fullTransaction({
+              type: 'LEND',
+              category: null,
+              debt: {
+                entryId: 'entry-test',
+                kind: 'LEND',
+                counterpartyId: 'counterparty-test',
+                counterpartyName: '測試對象',
+                paired: false,
+                note: null,
+              },
+            }),
+          };
+          break;
+        default:
+          target = { kind: 'new' };
+      }
+      renderPanelTestBed(target);
+      await user.click(screen.getByRole('button', { name: '開表單' }));
+      if (testCase.name === '借還新增') {
+        await user.click(newForm().getByRole('button', { name: '借還' }));
+        await user.type(newForm().getByRole('combobox', { name: '對象' }), '測試對象');
+      }
+      const panel = testCase.dialog
+        ? await screen.findByRole('dialog', { name: testCase.dialog })
+        : screen.getByRole('group', { name: '新增一筆交易' });
+      const fields = within(panel);
+      if (testCase.name === '補帳戶') {
+        await fields.findByRole('option', { name: '銀行' });
+        await user.selectOptions(fields.getByLabelText('帳戶'), 'acc-bank');
+      } else {
+        const amount = await fields.findByLabelText('金額');
+        await user.clear(amount);
+        await user.type(amount, '725');
+        if (testCase.name === '一般新增') await selectCategory(user, '交通');
+      }
+      const submit = fields.getByRole('button', { name: testCase.dialog ? '儲存' : '新增' });
+      await waitFor(() => expect(submit).toBeEnabled());
+      const form = submit.closest('form');
+      if (!form) throw new Error('找不到表單');
+      return { panel, submit, form, close: testCase.dialog ? null : newFormClose() };
+    }
+
+    describe.each(cases)('$name', (testCase) => {
+      function delayWrites() {
+        const pending = deferredResponse();
+        const base = requestApi.getMockImplementation()!;
+        const writes = vi.fn(async () => {
+          await pending.promise;
+          throw new Error('測試寫入失敗');
+        });
+        requestApi.mockImplementation((path, options) =>
+          path.endsWith(testCase.endpoint) && options?.method === testCase.method
+            ? writes()
+            : base(path, options),
+        );
+        return { pending, writes };
+      }
+
+      it('送出後立即按 Escape 或收起，失敗前仍保持開啟', async () => {
+        const user = userEvent.setup();
+        const { pending, writes } = delayWrites();
+        const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+        try {
+          const { panel, submit, form, close } = await prepareForm(user, testCase);
+          // 同一個 act 內派送事件，刻意不讓 React 在兩個事件間提交畫面。
+          act(() => {
+            fireEvent.submit(form);
+            if (close) fireEvent.click(close);
+            else fireEvent.keyDown(submit, { key: 'Escape' });
+          });
+          await waitFor(() => expect(writes).toHaveBeenCalledTimes(1));
+          expect(confirm).not.toHaveBeenCalled();
+          expect(panel.closest('[inert]')).toBeNull();
+          await resolveResponse(pending, undefined);
+          await waitFor(() => expect(submit).toBeEnabled());
+          fireEvent.submit(form);
+          await waitFor(() => expect(writes).toHaveBeenCalledTimes(2));
+        } finally {
+          confirm.mockRestore();
+          await resolveResponse(pending, undefined);
+        }
+      });
+
+      it('同一輪兩個送出事件只發一次，失敗後可重試', async () => {
+        const user = userEvent.setup();
+        const { pending, writes } = delayWrites();
+        try {
+          const { form, submit } = await prepareForm(user, testCase);
+          act(() => {
+            fireEvent.submit(form);
+            fireEvent.submit(form);
+          });
+          await waitFor(() => expect(submit).toBeDisabled());
+          await resolveResponse(pending, undefined);
+          await waitFor(() => expect(submit).toBeEnabled());
+          expect(writes).toHaveBeenCalledTimes(1);
+          fireEvent.submit(form);
+          await waitFor(() => expect(writes).toHaveBeenCalledTimes(2));
+        } finally {
+          await resolveResponse(pending, undefined);
+        }
+      });
+    });
+
+    it('刪除確認連按兩次只送一筆，第一輪不能切換面板', async () => {
+      const user = userEvent.setup();
+      const pending = deferredResponse();
+      const write = vi.fn(() => pending.promise);
+      const base = requestApi.getMockImplementation()!;
+      requestApi.mockImplementation((path, options) =>
+        path.endsWith('/transactions/txn-lunch') && options?.method === 'DELETE'
+          ? write()
+          : base(path, options),
+      );
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+      try {
+        renderPanelTestBed({
+          kind: 'transaction',
+          transaction: fullTransaction({
+            category: { id: 'cat-travel', name: '交通', icon: null },
+          }),
+        });
+        await user.click(screen.getByRole('button', { name: '開表單' }));
+        const editor = screen.getByRole('dialog', { name: '編輯交易' });
+        await user.click(within(editor).getByRole('button', { name: '刪除' }));
+        const dialog = await screen.findByRole('dialog', { name: '刪除交易' });
+        const remove = within(dialog).getByRole('button', { name: '刪除' });
+        const switchForm = screen.getByRole('button', { name: '換表單', hidden: true });
+        act(() => {
+          fireEvent.click(remove);
+          fireEvent.click(remove);
+          fireEvent.click(switchForm);
+        });
+        await waitFor(() => expect(write).toHaveBeenCalled());
+        expect(write).toHaveBeenCalledTimes(1);
+        expect(editor).toBeInTheDocument();
+        expect(confirm).not.toHaveBeenCalled();
+      } finally {
+        confirm.mockRestore();
+        await resolveResponse(pending, undefined);
+      }
+    });
+
+    it('建立付款人與建立交易共用同一次鎖', async () => {
+      const user = userEvent.setup();
+      const pendingPerson = deferredResponse();
+      const pendingTransaction = deferredResponse();
+      const newPerson = { id: 'new-person', name: '新人', userId: null, status: 'GUEST' };
+      const createPerson = vi.fn(() => pendingPerson.promise);
+      const base = requestApi.getMockImplementation()!;
+      requestApi.mockImplementation((path, options) =>
+        path.endsWith('/people') && options?.method === 'POST'
+          ? createPerson()
+          : base(path, options),
+      );
+      transactionResponses.push(pendingTransaction.promise);
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+      try {
+        renderPanelTestBed({ kind: 'new' });
+        await user.click(screen.getByRole('button', { name: '開表單' }));
+        await selectCategory(user, '交通');
+        await user.type(newForm().getByLabelText('金額'), '725');
+        await user.click(newForm().getByRole('button', { name: '改為選付款人' }));
+        await user.type(newForm().getByRole('combobox', { name: '付款人' }), newPerson.name);
+        const submit = newForm().getByRole('button', { name: '新增' });
+        await waitFor(() => expect(submit).toBeEnabled());
+        const form = submit.closest('form')!;
+        const close = newFormClose();
+        act(() => {
+          fireEvent.submit(form);
+          fireEvent.click(close);
+        });
+        await waitFor(() => expect(createPerson).toHaveBeenCalledTimes(1));
+        expect(transactionRequests).toHaveLength(0);
+        expect(form.closest('[inert]')).toBeNull();
+        expect(confirm).not.toHaveBeenCalled();
+        await resolveResponse(pendingPerson, newPerson);
+        await waitFor(() => expect(transactionRequests).toHaveLength(1));
+        fireEvent.click(close);
+        expect(form.closest('[inert]')).toBeNull();
+        expect(confirm).not.toHaveBeenCalled();
+      } finally {
+        confirm.mockRestore();
+        await resolveResponse(pendingPerson, newPerson);
+        await resolveResponse(pendingTransaction, { id: 'saved-transaction' });
+      }
+    });
+
+    it.each([
+      {
+        initial: 'acc-other',
+        changes: ['acc-cash', 'acc-other', 'acc-other', 'acc-bank'],
+        prompts: 1,
+      },
+      {
+        initial: 'acc-cash',
+        changes: ['acc-bank', 'acc-other', 'acc-cash', 'acc-bank'],
+        prompts: 0,
+      },
+    ])(
+      '轉帳從 $initial 開始，切換四次後詢問 $prompts 次',
+      async ({ initial, changes, prompts }) => {
+        const user = userEvent.setup();
+        const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+        try {
+          const base = requestApi.getMockImplementation()!;
+          requestApi.mockImplementation((path, options) =>
+            path === '/accounts'
+              ? Promise.resolve([...accounts, { ...accounts[0], id: 'acc-other', name: '其他' }])
+              : base(path, options),
+          );
+          recentAccountId = initial;
+          listedTransactions = [lunch];
+          render(<App />);
+          await openNew(user);
+          await user.click(newForm().getByRole('button', { name: '轉帳' }));
+          const fromAccount = newForm().getByLabelText('轉出帳戶');
+          const toAccount = newForm().getByLabelText('轉入帳戶');
+          await waitFor(() => expect(fromAccount).toHaveValue(initial));
+          expect(toAccount).toHaveValue(initial === 'acc-other' ? 'acc-cash' : 'acc-bank');
+          for (const [index, choice] of changes.entries()) {
+            await user.selectOptions(index % 2 === 0 ? fromAccount : toAccount, choice);
+          }
+          await user.click(await screen.findByText('午餐'));
+          expect(confirm).toHaveBeenCalledTimes(prompts);
+          if (prompts) {
+            expect(fromAccount).toHaveValue('acc-other');
+            expect(toAccount).toHaveValue('acc-bank');
+          }
+        } finally {
+          confirm.mockRestore();
+        }
+      },
+    );
+
+    it.each([
+      { name: '原有對象', prompts: 0 },
+      { name: '另一個對象', prompts: 1 },
+    ])('借出成功後重打 $name，收起時詢問 $prompts 次', async ({ name, prompts }) => {
+      const user = userEvent.setup();
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+      try {
+        const person = {
+          id: 'counterparty-test',
+          name: '原有對象',
+          displayName: '原有對象',
+          balance: 0,
+          link: null,
+        };
+        debtCounterparties = [person];
+        debtWrite = () => Promise.resolve({ counterparty: { ...person, balance: 12000 } });
+        render(<App />);
+        await openNew(user);
+        await user.click(newForm().getByRole('button', { name: '借還' }));
+        const counterparty = newForm().getByRole('combobox', { name: '對象' });
+        await user.click(counterparty);
+        await user.click(await newForm().findByRole('option', { name: person.name }));
+        const amount = newForm().getByLabelText('金額');
+        await user.type(amount, '120');
+        await user.click(newForm().getByRole('button', { name: '新增' }));
+        await waitFor(() => expect(amount).toHaveValue(''));
+        await user.clear(counterparty);
+        await user.type(counterparty, name);
+        await user.click(newFormClose());
+        expect(confirm).toHaveBeenCalledTimes(prompts);
+      } finally {
+        confirm.mockRestore();
+      }
     });
   });
 
