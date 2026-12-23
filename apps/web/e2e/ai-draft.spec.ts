@@ -133,7 +133,7 @@ test.describe('AI 文字記帳草稿', () => {
     await submitAiText(page, TWO_MEALS_TEXT);
 
     const editBreakfast = page.getByRole('button', { name: '修改草稿：早餐', exact: true });
-    const form = page.getByRole('region', { name: '修改草稿', exact: true });
+    const form = page.getByRole('region', { name: '修改支出草稿', exact: true });
     await expect(editBreakfast).toBeVisible();
     await editBreakfast.click();
     await expect(form).toBeVisible();
@@ -181,7 +181,7 @@ test.describe('AI 文字記帳草稿', () => {
     await expect(page.getByRole('button', { name: '確認入帳：機票', exact: true })).toBeEnabled();
 
     await editFlight.click();
-    const form = page.getByRole('region', { name: '修改草稿', exact: true });
+    const form = page.getByRole('region', { name: '修改支出草稿', exact: true });
     await form.getByLabel('分類').selectOption({ label: flightCategory.name });
     await updateAndConfirm(page, '機票');
 
@@ -328,7 +328,7 @@ test.describe('AI 文字記帳草稿', () => {
     await submitAiText(page, '衛生紙 189');
     await page.getByRole('button', { name: '修改草稿：衛生紙', exact: true }).click();
 
-    const form = page.getByRole('region', { name: '修改草稿', exact: true });
+    const form = page.getByRole('region', { name: '修改支出草稿', exact: true });
     const categoryPicker = form.getByRole('combobox', { name: '分類' });
     await expect(categoryPicker.locator('option:checked')).toHaveText('＋日用品');
     await categoryPicker.selectOption({ label: '其他' });

@@ -26,7 +26,8 @@ export interface RightPanelState {
   formReturnRequest: number;
   canReplaceForm: () => boolean;
   canSwitchForm: () => boolean;
-  registerFormGuard: (guard: (replace: boolean) => boolean) => () => void;
+  canLeavePanel: () => boolean;
+  registerFormGuard: (guard: () => { dirty: boolean; saving: boolean }) => () => void;
   open: () => void;
   close: () => void;
   /** 打開，並要求表單把焦點移到第一個欄位（「＋ 新增交易」用）。 */

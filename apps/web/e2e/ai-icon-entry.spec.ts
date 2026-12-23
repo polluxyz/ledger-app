@@ -116,7 +116,8 @@ test.describe('AI 記帳圖示入口', () => {
     await form.getByLabel('金額').fill('60');
     await updateAndConfirm(page, '防重二');
     await expect(editSecond).toHaveCount(0);
-    await page.getByRole('button', { name: '全部確認', exact: true }).click();
+    await expect(page.getByRole('button', { name: '全部確認', exact: true })).toHaveCount(0);
+    await page.getByRole('button', { name: '確認入帳：防重三', exact: true }).click();
     await expect(page.getByRole('button', { name: /^確認入帳：/ })).toHaveCount(0);
     expect(writes).toHaveLength(5);
     expect(writes[1]?.key).toBeTruthy();
@@ -515,11 +516,18 @@ test.describe('AI 記帳圖示入口', () => {
       releaseParse = resolve;
     });
     let parseRequests = 0;
-    await page.route('**/ai/parse-transaction', async (route) => {
-      parseRequests += 1;
-      await parseGate;
-      await route.abort();
+    page.on('request', (request) => {
+      if (request.url().endsWith('/ai/parse-transaction')) parseRequests += 1;
     });
+    await page.route(
+      '**/ai/parse-transaction',
+      async (route) => {
+        await parseGate;
+        // 只有漏掉取消時才會送出先前停住的請求。
+        if (!route.request().failure()) await route.continue();
+      },
+      { times: 1 },
+    );
 
     try {
       await page.reload();
@@ -532,6 +540,8 @@ test.describe('AI 記帳圖示入口', () => {
       });
 
       await switchLedger(page, otherLedger.name);
+      const cancelled = await aborted;
+      expect(cancelled.failure()?.errorText).toMatch(/aborted|cancelled/i);
       await switchLedger(page, personal.name);
       await openDashboard(page);
       await openAssistant(page);
@@ -540,12 +550,20 @@ test.describe('AI 記帳圖示入口', () => {
       await expect(input).toHaveValue('');
 
       releaseParse?.();
-      expect((await aborted).failure()).not.toBeNull();
       await expect(page.getByRole('button', { name: '修改草稿：早餐', exact: true })).toHaveCount(
         0,
       );
       await expect(page.getByRole('button', { name: 'AI 記帳', exact: true })).toBeVisible();
       expect(parseRequests).toBe(1);
+      await submitFromCurrentPage(page, TWO_MEALS_TEXT);
+      const breakfast = page.getByRole('button', { name: '確認入帳：早餐', exact: true });
+      await expect(breakfast).toBeVisible();
+      await switchLedger(page, otherLedger.name);
+      await openAssistant(page);
+      await expect(
+        page.getByRole('region', { name: '請核對交易草稿' }).filter({ has: breakfast }),
+      ).toContainText(personal.name);
+      expect(parseRequests).toBe(2);
     } finally {
       releaseParse?.();
     }
@@ -566,7 +584,7 @@ test.describe('AI 記帳圖示入口', () => {
     await page.route('**/ai/parse-transaction', async (route) => {
       parseRequests += 1;
       await parseGate;
-      await route.continue();
+      if (!route.request().failure()) await route.continue();
     });
 
     try {
@@ -580,6 +598,7 @@ test.describe('AI 記帳圖示入口', () => {
 
       await page.getByRole('button', { name: /的選單$|^帳號選單$/ }).click();
       await page.getByRole('button', { name: '登出', exact: true }).click();
+      expect((await parseAbort).failure()?.errorText).toMatch(/aborted|cancelled/i);
       await page.getByRole('button', { name: '登入', exact: true }).click();
       const dialog = page.getByRole('dialog');
       await dialog.getByLabel('Email').fill(userB.email);
@@ -588,7 +607,6 @@ test.describe('AI 記帳圖示入口', () => {
       await expect(page.getByRole('button', { name: 'AI 記帳', exact: true })).toBeVisible();
 
       releaseParse?.();
-      expect((await parseAbort).failure()).not.toBeNull();
       await openAssistant(page);
       await expect(page.getByRole('button', { name: /^確認入帳：/ })).toHaveCount(0);
       await expect(page.getByRole('alert')).toHaveCount(0);
@@ -805,7 +823,7 @@ async function openAssistant(page: import('@playwright/test').Page) {
 }
 
 function draftEditor(page: import('@playwright/test').Page) {
-  return page.getByRole('region', { name: '修改草稿', exact: true });
+  return page.getByRole('region', { name: /^修改(?:支出|收入|轉帳)草稿$/ });
 }
 
 async function updateAndConfirm(page: import('@playwright/test').Page, title: string) {

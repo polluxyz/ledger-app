@@ -1,4 +1,10 @@
-import { isDraftComplete, type ManualTransactionType, type TransactionDraft } from '@ledger/shared';
+import {
+  centsToInput,
+  isDraftComplete,
+  type LedgerSummary,
+  type ManualTransactionType,
+  type TransactionDraft,
+} from '@ledger/shared';
 
 /** 只保存在這個分頁的草稿及對話資料。 */
 export interface AiDraftItem {
@@ -12,6 +18,7 @@ export interface AiDraftItem {
   needsReview?: boolean;
   previousKey?: string;
   replacementType?: ManualTransactionType;
+  edit?: DraftEditFields;
 }
 
 export interface AiMessage {
@@ -20,7 +27,39 @@ export interface AiMessage {
 }
 
 export function canConfirmDraft(item: AiDraftItem): boolean {
-  return !item.status && !item.needsReview && isDraftComplete(item.draft);
+  return !item.status && !item.needsReview && !item.edit && isDraftComplete(item.draft);
+}
+
+export const proposedCategory = '__proposed_category__';
+
+export interface DraftEditFields {
+  amount: string;
+  title: string;
+  date: string;
+  note: string;
+  category: string;
+  account: string;
+  toAccount: string;
+}
+
+/** 編輯中可保存未完成的輸入，正式草稿仍維持原內容。 */
+export function draftEditFields({ draft, note }: AiDraftItem): DraftEditFields {
+  return {
+    amount: draft.amount === null ? '' : centsToInput(draft.amount),
+    title: draft.title ?? '',
+    date: draft.date ?? '',
+    note: note ?? '',
+    category: draft.categoryId ?? (draft.newCategoryName ? proposedCategory : ''),
+    account: draft.accountId ?? '',
+    toAccount: draft.toAccountId ?? '',
+  };
+}
+
+export function draftLedgerBlockReason(ledger: LedgerSummary | undefined): string | undefined {
+  if (!ledger) return '我已退出';
+  if (ledger.archivedAt !== null) return '帳本已封存';
+  if (ledger.role === 'VIEWER') return '只能檢視';
+  return undefined;
 }
 
 export function missingDraftFields({ draft }: AiDraftItem): string[] {

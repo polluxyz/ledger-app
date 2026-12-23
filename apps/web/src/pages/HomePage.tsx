@@ -372,7 +372,7 @@ function Dashboard({
     setCurrentPanelTarget({
       kind: 'draft',
       item,
-      review: !homeLayout.isNarrow || item.needsReview,
+      review: !homeLayout.isNarrow || item.needsReview || Boolean(item.edit),
     });
     open();
   }
@@ -530,7 +530,7 @@ function Dashboard({
             title="總覽"
             actions={
               <>
-                <LedgerSwitcher />
+                <LedgerSwitcher beforeChange={canReplaceForm} />
                 {homeLayout.isEditing ? (
                   <>
                     <Button
@@ -605,7 +605,7 @@ function Dashboard({
         }}
         onDraftSavingChange={aiSession.markDraftSaving}
         onDraftReview={aiSession.updateReviewedDraft}
-        protectForm={!homeLayout.isNarrow}
+        protectForm
       />
     </>
   );

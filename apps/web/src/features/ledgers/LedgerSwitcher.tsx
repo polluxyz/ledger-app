@@ -30,7 +30,7 @@ import styles from './LedgerSwitcher.module.css';
  * 系統的**白底藍框清單，在黑金主題裡像是別的網站的東西（開發者的回饋）。換成自己
  * 畫的 listbox 之後，鍵盤與焦點要自己接，那些都在 `LedgerListbox` 裡。
  */
-export function LedgerSwitcher() {
+export function LedgerSwitcher({ beforeChange }: { beforeChange?: () => boolean }) {
   const { ledger, ledgers, setActiveLedgerId } = useActiveLedger();
 
   // 還沒載入完或一本都沒有時什麼都不顯示。頁首那一排不是講這件事的地方，
@@ -40,7 +40,18 @@ export function LedgerSwitcher() {
   }
 
   if (ledgers.length > 1) {
-    return <LedgerListbox ledger={ledger} ledgers={ledgers} onSelect={setActiveLedgerId} />;
+    return (
+      <LedgerListbox
+        ledger={ledger}
+        ledgers={ledgers}
+        onSelect={(id) => {
+          if (id === ledger.id) return true;
+          if (beforeChange?.() === false) return false;
+          setActiveLedgerId(id);
+          return true;
+        }}
+      />
+    );
   }
 
   return (
@@ -56,7 +67,7 @@ interface LedgerListboxProps {
   ledger: LedgerSummary;
   /** 一定有兩本以上——只有一本時呼叫端根本不會渲染這個元件。 */
   ledgers: LedgerSummary[];
-  onSelect: (ledgerId: string) => void;
+  onSelect: (ledgerId: string) => boolean;
 }
 
 /**
@@ -103,8 +114,7 @@ function LedgerListbox({ ledger, ledgers, onSelect }: LedgerListboxProps) {
 
   const select = useCallback(
     (ledgerId: string) => {
-      onSelect(ledgerId);
-      close();
+      if (onSelect(ledgerId)) close();
     },
     [close, onSelect],
   );

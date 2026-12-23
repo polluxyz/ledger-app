@@ -65,14 +65,17 @@ export async function probeImport(ledgerId: string, signal: AbortSignal): Promis
   const path = ledgerPath(ledgerId);
   try {
     const batches = await read<Page<StagingBatch>>(`${path}/import-batches${query(1, 1)}`, signal);
-    if (!Array.isArray(batches?.items)) return false;
+    if (!Array.isArray(batches?.items)) throw new Error('匯入暫存回應格式不符');
     const history = await read<Page<ConfirmationRecord>>(
       `${path}/import-confirmations${query(1, 1)}`,
       signal,
     );
-    return Array.isArray(history?.items);
-  } catch {
-    return false;
+    if (!Array.isArray(history?.items)) throw new Error('匯入紀錄回應格式不符');
+    return true;
+  } catch (error) {
+    if (error instanceof ApiError && (error.statusCode === 404 || error.statusCode === 403))
+      return false;
+    throw error;
   }
 }
 

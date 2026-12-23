@@ -1,8 +1,8 @@
 import { useRightPanel } from '../../app/right-panel-context';
-import { isLedgerWritable, useLedgers } from '../ledgers/use-ledgers';
+import { useLedgers } from '../ledgers/use-ledgers';
 import { AiDraftList } from './AiDraftList';
 import { useAiSession } from './ai-session';
-import { canConfirmDraft, type AiDraftItem } from './ai-draft-item';
+import { canConfirmDraft, draftLedgerBlockReason, type AiDraftItem } from './ai-draft-item';
 
 interface AiDraftSectionProps {
   currentLedgerId: string;
@@ -20,7 +20,7 @@ export function AiDraftSection({
 }: AiDraftSectionProps) {
   const session = useAiSession();
   const ledgers = useLedgers(true, session.drafts.length > 0);
-  const { close, isOpen } = useRightPanel();
+  const { close, isOpen, canReplaceForm } = useRightPanel();
 
   if (!onSwitch && session.drafts.length === 0) return null;
   if (
@@ -39,12 +39,9 @@ export function AiDraftSection({
       blockedReasons.set(item.key, '載入中…');
     } else if (ledgers.error) {
       blockedReasons.set(item.key, '找不到草稿的帳本，請重新解析。');
-    } else if (!ledger) {
-      blockedReasons.set(item.key, '我已退出');
-    } else if (ledger.archivedAt !== null) {
-      blockedReasons.set(item.key, '帳本已封存');
-    } else if (!isLedgerWritable(ledger)) {
-      blockedReasons.set(item.key, '只能檢視');
+    } else {
+      const reason = draftLedgerBlockReason(ledger);
+      if (reason) blockedReasons.set(item.key, reason);
     }
   }
 
@@ -59,8 +56,9 @@ export function AiDraftSection({
   const sequence = (key: string) => Number(key.slice('ai-draft-'.length));
 
   function discardDraft(key: string) {
-    session.discardDraft(key);
-    if (isOpen && activeDraftKey === key) close();
+    const editing = isOpen && activeDraftKey === key;
+    if (editing && !canReplaceForm()) return;
+    if (session.discardDraft(key) && editing) close();
   }
 
   return (

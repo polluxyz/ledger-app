@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { Plus } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import type { LedgerSummary } from '@ledger/shared';
+import { Button } from '../../components/Button';
 import { importIntakeEvents, stageImportIntake } from '../import-review/import-intake';
 import { useImportCapability } from '../import-review/use-import-capability';
 import styles from './AssistantPanel.module.css';
@@ -11,22 +12,30 @@ export function AssistantAttachment({
   ledger,
   disabled,
   container,
+  beforeLeave,
 }: {
   ledger: LedgerSummary;
   disabled: boolean;
   container: RefObject<HTMLDivElement | null>;
+  beforeLeave: () => boolean;
 }) {
-  const { token, available } = useImportCapability(disabled ? undefined : ledger);
+  const { token, available, failed, retry } = useImportCapability(ledger);
+  const [attempted, setAttempted] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
   const enabled = Boolean(token && available && !disabled);
 
   const handOff = useCallback(
     (files: File[]) => {
-      if (!enabled || !token || files.length === 0) return;
+      if (files.length === 0) return;
+      if (!enabled || !token) {
+        setAttempted(true);
+        return;
+      }
+      if (!beforeLeave()) return;
       void navigate('/imports', { state: stageImportIntake(ledger.id, token, files) });
     },
-    [enabled, ledger.id, navigate, token],
+    [beforeLeave, enabled, ledger.id, navigate, token],
   );
 
   useEffect(() => {
@@ -43,7 +52,14 @@ export function AssistantAttachment({
       dock.removeEventListener('paste', onPaste);
     };
   }, [container, handOff]);
-  const label = available === false && !disabled ? '匯入尚未開放' : '加入附件';
+  const label = available === false && !failed ? '匯入尚未開放' : '加入附件';
+  const message = failed
+    ? '無法確認能否匯入，請重試。'
+    : attempted && available === undefined
+      ? '正在確認能否匯入，請稍後再拖入'
+      : attempted && available === false
+        ? '匯入尚未開放'
+        : '';
 
   return (
     <div>
@@ -70,6 +86,14 @@ export function AssistantAttachment({
           if (container.current && !container.current.closest('[inert]')) handOff(files);
         }}
       />
+      <span className={styles.notice} role="status" aria-live="polite">
+        {message}
+      </span>
+      {failed && (
+        <Button type="button" variant="secondary" onClick={retry}>
+          重試
+        </Button>
+      )}
     </div>
   );
 }

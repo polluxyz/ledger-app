@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ParseTransactionResponse } from '@ledger/shared';
 import { ApiError } from '../../lib/api-client';
+import { writeToken } from '../../lib/token-storage';
 import { AiSessionProvider, useAiSession } from './ai-session';
 
 const mocks = vi.hoisted(() => ({
@@ -30,6 +31,14 @@ vi.mock('../transactions/use-transactions', () => ({
   useCreateTransactionForLedger: () => ({ mutateAsync: mocks.mutateAsync }),
 }));
 vi.mock('./use-ai-parse', () => ({ useAiParse: () => ({ parse: mocks.parse }) }));
+vi.mock('../ledgers/use-ledgers', () => ({
+  ledgersKey: () => ['ledgers', true],
+  readLedgers: () =>
+    Promise.resolve([
+      { id: 'ledger-a', role: 'OWNER', archivedAt: null },
+      { id: 'ledger-b', role: 'EDITOR', archivedAt: null },
+    ]),
+}));
 
 const firstDraft = {
   ledgerId: 'ledger-a',
@@ -148,6 +157,7 @@ function setParseDrafts(...drafts: ParseTransactionResponse['drafts']) {
 /** 驗證草稿各自的防重鍵與錯誤訊息；以模擬解析及寫入回應檢查重試和重新解析。 */
 describe('SC-IK13 草稿防重鍵', () => {
   beforeEach(() => {
+    writeToken(mocks.token);
     mocks.parse.mockReset();
     mocks.mutateAsync.mockReset().mockResolvedValue(undefined);
   });
@@ -201,6 +211,7 @@ describe('SC-IK13 草稿防重鍵', () => {
 describe('AI session', () => {
   beforeEach(() => {
     mocks.token = 'token-a';
+    writeToken(mocks.token);
     mocks.userId = 'user-a';
     mocks.authenticated = true;
     mocks.parse.mockReset();

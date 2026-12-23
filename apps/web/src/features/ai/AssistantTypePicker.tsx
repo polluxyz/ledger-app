@@ -25,21 +25,19 @@ export function AssistantTypePicker({
   onBack: () => void;
   onRebuild: (type: ManualTransactionType) => void;
 }) {
-  const [type, setType] = useState<ManualTransactionType>(item.draft.type);
-  const back = useRef<HTMLButtonElement>(null);
-  useLayoutEffect(() => back.current?.focus(), []);
+  const [type, setType] = useState<ManualTransactionType | null>(null);
+  const optionsRef = useRef<HTMLFieldSetElement>(null);
+  useLayoutEffect(() => {
+    optionsRef.current
+      ?.querySelector<HTMLInputElement>('input:not(:disabled)')
+      ?.focus({ preventScroll: true });
+  }, []);
 
   return (
     <>
       <header className={styles.header}>
         <div className={styles.row}>
-          <button
-            ref={back}
-            type="button"
-            className={styles.square}
-            onClick={onBack}
-            aria-label="回到助手"
-          >
+          <button type="button" className={styles.square} onClick={onBack} aria-label="回到助手">
             <ChevronLeft size={20} />
           </button>
           <h2>切換類型</h2>
@@ -49,18 +47,18 @@ export function AssistantTypePicker({
         className={styles.editor}
         onSubmit={(event) => {
           event.preventDefault();
-          if (type !== item.draft.type) onRebuild(type);
+          if (type) onRebuild(type);
         }}
       >
         {sentence && <blockquote>{sentence}</blockquote>}
-        <fieldset>
+        <fieldset ref={optionsRef}>
           <legend>交易類型</legend>
           {options.map(([value, label, description]) => (
             <label className={styles.typeChoice} key={label}>
               <input
                 type="radio"
                 name="assistant-type"
-                disabled={value === null}
+                disabled={value === null || value === item.draft.type}
                 checked={value !== null && value === type}
                 onChange={() => {
                   if (value) setType(value);
@@ -77,7 +75,7 @@ export function AssistantTypePicker({
           <Button type="button" variant="secondary" onClick={onBack}>
             取消
           </Button>
-          <Button type="submit" disabled={type === item.draft.type}>
+          <Button type="submit" disabled={type === null}>
             重新檢整
           </Button>
         </div>

@@ -104,7 +104,7 @@ export function TransactionWorkbench({
     isFormVisible,
     formReturnRequest,
     registerFormGuard,
-    canSwitchForm,
+    canReplaceForm,
   } = useRightPanel();
   const queryClient = useContext(QueryClientContext);
   const formRoot = useRef<HTMLDivElement>(null);
@@ -115,6 +115,7 @@ export function TransactionWorkbench({
   // 初值就是目前的計數，所以「第一次 render」永遠不算一次 focus 要求。
   const seenFocusRequest = useRef(focusRequest);
   const [panelOpening, setPanelOpening] = useState({ isOpen, count: 0 });
+  const [manualVersion, setManualVersion] = useState(0);
   // 收起時保留表單供動畫顯示。重開時才重建編輯表單，避免沿用未儲存的欄位。
   if (panelOpening.isOpen !== isOpen) {
     setPanelOpening({ isOpen, count: panelOpening.count + (isOpen ? 1 : 0) });
@@ -123,7 +124,7 @@ export function TransactionWorkbench({
 
   const handleClose = onClose ?? onEditDone ?? noop;
   function requestClose() {
-    if (canSwitchForm()) handleClose();
+    if (canReplaceForm()) handleClose();
   }
   const activeTarget: PanelTarget =
     target ?? (editing ? { kind: 'transaction', transaction: editing } : { kind: 'new' });
@@ -138,20 +139,32 @@ export function TransactionWorkbench({
         (ledger.id === activeTarget.item.draft.ledgerId ? ledger : undefined))
       : undefined;
   const draftReview = activeTarget.kind === 'draft' && activeTarget.review;
+  const manualEntry = activeTarget.kind === 'new' || activeTarget.kind === 'copy';
+  const targetKey =
+    activeTarget.kind === 'draft'
+      ? activeTarget.item.key
+      : activeTarget.kind === 'split'
+        ? activeTarget.splitId
+        : 'transaction' in activeTarget
+          ? `${activeTarget.transaction.id}:${activeTarget.kind === 'transaction' && activeTarget.initialDeleteOpen ? 'delete' : 'edit'}`
+          : activeTarget.kind === 'settlement'
+            ? activeTarget.settlement?.id
+            : ledger.id;
 
+  const formVersion = manualEntry ? manualVersion : editSessionKey;
   useLayoutEffect(() => {
     dirty.current = false;
     lastFormFocus.current = null;
-  }, [target, editing, ledger.id, editSessionKey]);
+  }, [activeTarget.kind, targetKey, ledger.id, formVersion]);
 
   useLayoutEffect(() => {
     if (!protectForm) return;
-    return registerFormGuard((replace) => {
-      if (queryClient?.isMutating()) return false;
-      if (!replace || !dirty.current) return true;
-      return window.confirm('目前表單有未儲存的內容。要放棄修改嗎？');
-    });
-  }, [protectForm, queryClient, registerFormGuard]);
+    return registerFormGuard(() => ({
+      saving: isOpen && Boolean(queryClient?.isMutating()),
+      // 助手表單的未存內容以草稿為單位保留，返回時不丟棄。
+      dirty: !draftReview && dirty.current,
+    }));
+  }, [draftReview, isOpen, protectForm, queryClient, registerFormGuard]);
 
   useLayoutEffect(() => {
     if (formReturnRequest === lastReturnRequest.current || !isFormVisible) return;
@@ -183,14 +196,17 @@ export function TransactionWorkbench({
       <div
         ref={formRoot}
         className={draftReview ? styles.review : undefined}
-        onChangeCapture={() => {
-          dirty.current = true;
+        onChangeCapture={(event) => {
+          if (event.target instanceof Element && !event.target.matches('[data-copy-ledger]'))
+            dirty.current = true;
         }}
         onClickCapture={(event) => {
           // 分段選單與分帳切換也會改表單，原生 change 事件只涵蓋欄位。
           if (
             event.target instanceof Element &&
-            event.target.closest('[role="radio"], [role="option"], [role="tab"], [aria-pressed]')
+            event.target
+              .closest('[role="radio"], [role="option"], [role="tab"], [aria-pressed]')
+              ?.matches(':not([aria-selected="true"], [aria-pressed="true"], [data-form-type])')
           ) {
             dirty.current = true;
           }
@@ -222,15 +238,18 @@ export function TransactionWorkbench({
               className={styles.collapse}
               aria-label="收起新增面板"
               onClick={() => {
-                if (!canSwitchForm()) return;
+                if (!canReplaceForm()) return;
                 if (activeTarget.kind === 'draft') handleClose();
-                else close();
+                else {
+                  if (dirty.current) setManualVersion((version) => version + 1);
+                  close();
+                }
               }}
             >
               <Icon name="chevronRight" size={18} />
             </button>
             <TransactionForm
-              key={`${ledger.id}:${
+              key={`${ledger.id}:${formVersion}:${
                 activeTarget.kind === 'copy'
                   ? activeTarget.transaction.id
                   : activeTarget.kind === 'draft'
@@ -241,6 +260,13 @@ export function TransactionWorkbench({
               amountFieldId={amountFieldId}
               copyFrom={activeTarget.kind === 'copy' ? activeTarget.transaction : undefined}
               draft={activeTarget.kind === 'draft' ? activeTarget.item.draft : undefined}
+              draftNote={activeTarget.kind === 'draft' ? activeTarget.item.note : undefined}
+              beforeCopyLedgerChange={() => {
+                if (!canReplaceForm()) return false;
+                dirty.current = false;
+                return true;
+              }}
+              beforeLeavingDebtForm={canReplaceForm}
               idempotencyKey={
                 activeTarget.kind === 'draft' ? activeTarget.item.idempotencyKey : undefined
               }
@@ -322,6 +348,7 @@ export function TransactionWorkbench({
                     counterpartyName={activeTarget.transaction.debt.counterpartyName}
                     hasRecordedTransaction
                     onClose={handleClose}
+                    onCancel={requestClose}
                   />
                 </>
               )

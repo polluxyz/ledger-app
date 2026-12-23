@@ -72,6 +72,7 @@ export interface DebtEntryEditFormProps {
   counterpartyName: string;
   hasRecordedTransaction: boolean;
   onClose: () => void;
+  onCancel?: () => void;
 }
 
 /** 交易頁與借還頁共用往來修改表單，並只送有變動的欄位。 */
@@ -89,6 +90,7 @@ export function DebtEntryEditForm({
   counterpartyName,
   hasRecordedTransaction,
   onClose,
+  onCancel = onClose,
 }: DebtEntryEditFormProps) {
   const originalDate = toDateInputValue(new Date(originalDateValue));
   const originalNote = originalNoteValue ?? '';
@@ -229,7 +231,7 @@ export function DebtEntryEditForm({
           type="button"
           variant="secondary"
           disabled={updateEntry.isPending}
-          onClick={onClose}
+          onClick={onCancel}
         >
           取消
         </Button>

@@ -80,6 +80,7 @@ interface TransactionFormProps {
   copyFrom?: Transaction;
   /** AI 草稿模式：欄位照草稿呈現，null 不套用手動新增預設值。 */
   draft?: TransactionDraft;
+  draftNote?: string;
   idempotencyKey?: string;
   /** 下列欄位由複製模式外層提供，讓切帳本時可以重建整張表單。 */
   copySourceLedgerId?: string;
@@ -87,6 +88,8 @@ interface TransactionFormProps {
   copyLedgerOptions?: LedgerSummary[];
   copyLedgersLoading?: boolean;
   onCopyLedgerChange?: (ledgerId: string) => void;
+  beforeCopyLedgerChange?: () => boolean;
+  beforeLeavingDebtForm?: () => boolean;
   /** 從列選單選刪除時，直接打開表單原有的確認視窗。 */
   initialDeleteOpen?: boolean;
   /** 有值＝透過分帳端點編輯；會從 API 回應還原完整名單與分法。 */
@@ -146,7 +149,12 @@ export function TransactionForm(props: TransactionFormProps) {
   return <TransactionFormForLedger {...props} />;
 }
 
-function CopyTransactionForm({ ledger, copyFrom, ...props }: TransactionFormProps) {
+function CopyTransactionForm({
+  ledger,
+  copyFrom,
+  beforeCopyLedgerChange,
+  ...props
+}: TransactionFormProps) {
   const ledgers = useLedgers(false);
   const [targetLedgerId, setTargetLedgerId] = useState(ledger.id);
   const options = (ledgers.data ?? []).filter(isLedgerWritable);
@@ -162,7 +170,9 @@ function CopyTransactionForm({ ledger, copyFrom, ...props }: TransactionFormProp
       copyIncludesPeople={targetLedger.id === ledger.id && ledger.kind === 'SHARED'}
       copyLedgerOptions={options}
       copyLedgersLoading={ledgers.isLoading}
-      onCopyLedgerChange={setTargetLedgerId}
+      onCopyLedgerChange={(id) => {
+        if (id !== targetLedger.id && beforeCopyLedgerChange?.() !== false) setTargetLedgerId(id);
+      }}
     />
   );
 }
@@ -442,12 +452,14 @@ function TransactionFormContent({
   transaction,
   copyFrom,
   draft,
+  draftNote,
   idempotencyKey: draftIdempotencyKey,
   copySourceLedgerId,
   copyIncludesPeople = false,
   copyLedgerOptions,
   copyLedgersLoading = false,
   onCopyLedgerChange,
+  beforeLeavingDebtForm,
   split,
   onSaved,
   onNewSaved,
@@ -540,7 +552,7 @@ function TransactionFormContent({
     draft ? (draft.title ?? '') : (split?.title ?? transaction?.title ?? copyFrom?.title ?? ''),
   );
   const [note, setNote] = useState(
-    draft ? '' : (split?.note ?? transaction?.note ?? copyFrom?.note ?? ''),
+    draft ? (draftNote ?? '') : (split?.note ?? transaction?.note ?? copyFrom?.note ?? ''),
   );
   const [paymentMode, setPaymentMode] = useState<'account' | 'counterparty' | 'self'>(() =>
     split?.payer ||
@@ -857,6 +869,7 @@ function TransactionFormContent({
    * 渲染（cascading render），React 也不建議這樣用。
    */
   function handleTypeChange(nextType: EntryTab) {
+    if (tab === 'DEBT' && nextType !== tab && beforeLeavingDebtForm?.() === false) return;
     setTab(nextType);
     setCategoryId('');
     if (nextType === 'TRANSFER') {
@@ -1462,6 +1475,7 @@ function TransactionFormContent({
           type="button"
           className={styles.type}
           aria-pressed={tab === option.value}
+          data-form-type
           onClick={() => handleTypeChange(option.value)}
         >
           {option.label}
@@ -1823,6 +1837,7 @@ function TransactionFormContent({
       {copyFrom && (
         <Select
           label="帳本"
+          data-copy-ledger
           value={ledgerId}
           disabled={copyLedgersLoading || copyLedgerOptions?.length === 0}
           onChange={(event) => onCopyLedgerChange?.(event.target.value)}

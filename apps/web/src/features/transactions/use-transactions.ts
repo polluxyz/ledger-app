@@ -7,7 +7,7 @@ import type {
   UpdateTransactionRequest,
 } from '@ledger/shared';
 import { categoriesKey } from '../categories/use-categories';
-import { apiRequest } from '../../lib/api-client';
+import { ApiError, apiRequest } from '../../lib/api-client';
 import {
   invalidateAfterMoneyWrite,
   invalidateOnReusedKey,
@@ -81,16 +81,21 @@ export function useCreateTransactionForLedger() {
       ledgerId,
       input,
       idempotencyKey,
+      beforeSend,
     }: {
       ledgerId: string | null;
       input: CreateTransactionRequest;
       idempotencyKey?: string;
-    }) =>
-      apiRequest<Transaction>(`/ledgers/${ledgerId!}/transactions`, {
+      beforeSend?: () => boolean;
+    }) => {
+      // 寫入排進異步佇列後，送出之前再核對一次登入狀態。
+      if (beforeSend?.() === false) throw new ApiError(401, 'UNAUTHORIZED', '登入狀態已變更');
+      return apiRequest<Transaction>(`/ledgers/${ledgerId!}/transactions`, {
         method: 'POST',
         body: input,
         idempotencyKey,
-      }),
+      });
+    },
     onSuccess: (_transaction, { ledgerId }) => {
       invalidateAfterMoneyWrite(queryClient);
       // AI 草稿可能順便建立新分類（4a W244），只有這本帳本的分類清單要重取。

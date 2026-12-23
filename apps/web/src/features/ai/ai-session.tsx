@@ -8,6 +8,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { QueryClientContext } from '@tanstack/react-query';
 import {
   isDraftComplete,
   type CreateTransactionRequest,
@@ -16,14 +17,23 @@ import {
 } from '@ledger/shared';
 import { ErrorCode } from '@ledger/shared';
 import { ApiError } from '../../lib/api-client';
+import { readToken } from '../../lib/token-storage';
 import { toDateInputValue } from '../../lib/format';
 import { createIdempotencyKey } from '../../lib/idempotency-key';
 import { toUserMessage } from '../../lib/error-messages';
 import { useCurrentUser } from '../auth/use-current-user';
 import { useAuth } from '../auth/use-auth';
 import { ActiveLedgerContext } from '../ledgers/active-ledger-context';
+import { ledgersKey, readLedgers } from '../ledgers/use-ledgers';
 import { useCreateTransactionForLedger } from '../transactions/use-transactions';
-import { canConfirmDraft, type AiDraftItem, type AiMessage } from './ai-draft-item';
+import {
+  canConfirmDraft,
+  draftEditFields,
+  draftLedgerBlockReason,
+  type AiDraftItem,
+  type AiMessage,
+  type DraftEditFields,
+} from './ai-draft-item';
 import { useAiParse } from './use-ai-parse';
 import { rebuildDraft } from './rebuild-draft';
 
@@ -71,7 +81,9 @@ interface AiSessionValue extends AiSessionState {
   confirmDraft: (key: string, editingKey?: string | null) => Promise<boolean>;
   confirmAll: (editingKey: string | null, candidateKeys: readonly string[]) => Promise<void>;
   updateDraftAccount: (key: string, field: 'accountId' | 'toAccountId', accountId: string) => void;
-  discardDraft: (key: string) => void;
+  discardDraft: (key: string) => boolean;
+  setDraftEdit: (key: string, values: DraftEditFields) => void;
+  hasPendingWrite: () => boolean;
   markDraftSaving: (key: string, saving: boolean) => boolean;
   removeSavedDraft: (key: string) => void;
   replaceDraftType: (key: string, type: ManualTransactionType) => string | null;
@@ -104,6 +116,7 @@ export function AiSessionProvider({
   activeLedgerId?: string;
 }) {
   const { token } = useAuth();
+  const queryClient = useContext(QueryClientContext);
   const activeLedger = useContext(ActiveLedgerContext)?.ledger;
   const ledgerId = activeLedgerId ?? activeLedger?.id ?? null;
   const ledgerAccess = activeLedger ? `${activeLedger.role}:${activeLedger.archivedAt}` : undefined;
@@ -133,6 +146,20 @@ export function AiSessionProvider({
     stateRef.current = next;
     setState(next);
   }, []);
+  const hasPendingWrite = useCallback(
+    () => writeLockRef.current !== null || confirmAllRef.current !== null,
+    [],
+  );
+
+  useLayoutEffect(
+    () => () => {
+      // 其他分頁更換登入時，AuthProvider 會重建這棵樹；作廢舊閉包內的操作。
+      identityRef.current.generation += 1;
+      parseAbortRef.current?.abort();
+      confirmAllRef.current = null;
+    },
+    [],
+  );
 
   useLayoutEffect(() => {
     const userId = currentUser.data?.id ?? null;
@@ -316,20 +343,34 @@ export function AiSessionProvider({
       owner: WriteLock['owner'],
       snapshot: SessionIdentity,
       confirmAllId?: number,
-    ): Promise<boolean> => {
+    ): Promise<boolean | null> => {
       if (!canConfirmDraft(item)) return false;
       if (owner === 'confirmAll' && confirmAllRef.current?.id !== confirmAllId) return false;
-      if (!isCurrentSession(snapshot)) return false;
+      const canSend = () =>
+        !!snapshot.token &&
+        !!snapshot.userId &&
+        isCurrentSession(snapshot) &&
+        readToken() === snapshot.token;
+      if (!canSend()) return false;
 
       const lock = acquireWriteLock(item.key, owner);
       if (!lock) return false;
       try {
+        const ledgers = await readLedgers(true, true);
+        if (!canSend()) return false;
+        queryClient?.setQueryData(ledgersKey(true), ledgers);
+        if (draftLedgerBlockReason(ledgers.find((ledger) => ledger.id === item.draft.ledgerId))) {
+          // 失權的草稿留在原帳本，其他草稿仍可繼續確認。
+          return null;
+        }
+        if (!canSend()) return false;
         await createTransaction.mutateAsync({
           ledgerId: item.draft.ledgerId,
           input: draftRequest(item.draft, item.note),
           idempotencyKey: item.idempotencyKey,
+          beforeSend: canSend,
         });
-        if (!isCurrentSession(snapshot)) return false;
+        if (!canSend()) return false;
         updateState((current) => ({
           ...current,
           drafts: current.drafts.filter((draftItem) => draftItem.key !== item.key),
@@ -337,7 +378,7 @@ export function AiSessionProvider({
         }));
         return true;
       } catch (error) {
-        if (isCurrentSession(snapshot)) {
+        if (canSend()) {
           updateState((current) => ({
             ...current,
             drafts: current.drafts.map((draftItem) =>
@@ -363,7 +404,14 @@ export function AiSessionProvider({
         releaseWriteLock(lock);
       }
     },
-    [acquireWriteLock, createTransaction, isCurrentSession, releaseWriteLock, updateState],
+    [
+      acquireWriteLock,
+      createTransaction,
+      isCurrentSession,
+      queryClient,
+      releaseWriteLock,
+      updateState,
+    ],
   );
 
   const confirmDraft = useCallback(
@@ -372,7 +420,7 @@ export function AiSessionProvider({
       if (current.isConfirmingAll || editingKey === key || current.busyKeys.size > 0) return false;
       const item = current.drafts.find((draftItem) => draftItem.key === key);
       if (!item) return false;
-      return writeDraft(item, 'confirm', { ...identityRef.current });
+      return (await writeDraft(item, 'confirm', { ...identityRef.current })) === true;
     },
     [writeDraft],
   );
@@ -385,8 +433,7 @@ export function AiSessionProvider({
 
       const eligibleKeys = new Set(candidateKeys);
       const candidates = current.drafts.filter(
-        ({ key, draft, needsReview }) =>
-          key !== editingKey && eligibleKeys.has(key) && !needsReview && isDraftComplete(draft),
+        (item) => item.key !== editingKey && eligibleKeys.has(item.key) && canConfirmDraft(item),
       );
       if (candidates.length === 0) return;
 
@@ -407,11 +454,12 @@ export function AiSessionProvider({
             activeRun?.id !== run.id ||
             activeRun.generation !== identityRef.current.generation ||
             activeRun.token !== identityRef.current.token ||
-            activeRun.userId !== identityRef.current.userId
+            activeRun.userId !== identityRef.current.userId ||
+            readToken() !== run.token
           ) {
             break;
           }
-          if (!(await writeDraft(item, 'confirmAll', snapshot, run.id))) break;
+          if ((await writeDraft(item, 'confirmAll', snapshot, run.id)) === false) break;
         }
       } finally {
         if (confirmAllRef.current?.id === run.id) {
@@ -431,7 +479,7 @@ export function AiSessionProvider({
       updateState((state) => ({
         ...state,
         drafts: state.drafts.map((item) => {
-          if (item.key !== key) return item;
+          if (item.key !== key || item.edit) return item;
           const candidates =
             field === 'accountId'
               ? item.draft.accountCandidateIds
@@ -450,13 +498,17 @@ export function AiSessionProvider({
   );
 
   const discardDraft = useCallback(
-    (key: string) => {
+    (key: string): boolean => {
       const current = stateRef.current;
-      if (current.isConfirmingAll || current.busyKeys.has(key)) return;
+      if (current.isConfirmingAll || current.busyKeys.size > 0) return false;
+      const item = current.drafts.find((entry) => entry.key === key);
+      if (!item || (item.edit && !window.confirm('這筆草稿有未儲存的內容。要放棄修改嗎？')))
+        return false;
       updateState((state) => ({
         ...state,
         drafts: state.drafts.filter((item) => item.key !== key),
       }));
+      return true;
     },
     [updateState],
   );
@@ -467,6 +519,7 @@ export function AiSessionProvider({
       if (current.isConfirmingAll || current.busyKeys.size > 0) return null;
       const item = current.drafts.find((entry) => entry.key === key);
       if (!item || item.draft.type === type) return null;
+      if (item.edit && !window.confirm('這筆草稿有未儲存的內容。要放棄修改嗎？')) return null;
       const sentence =
         current.messages.find((message) => message.id === item.messageId)?.text ?? '';
       const revised = rebuildDraft(sentence, { draft: item.draft, note: item.note }, type);
@@ -483,10 +536,14 @@ export function AiSessionProvider({
                 previousKey: item.previousKey ?? key,
                 error: undefined,
                 needsReview: true,
+                edit: undefined,
               }
             : entry,
         ),
-        history: [...state.history, { ...item, status: 'superseded', replacementType: type }],
+        history: [
+          ...state.history,
+          { ...item, edit: undefined, status: 'superseded', replacementType: type },
+        ],
       }));
       return newKey;
     },
@@ -505,7 +562,7 @@ export function AiSessionProvider({
         ...state,
         drafts: state.drafts.map((entry) =>
           entry.key === key
-            ? { ...entry, draft, note, needsReview: false, error: undefined }
+            ? { ...entry, draft, note, needsReview: false, error: undefined, edit: undefined }
             : entry,
         ),
       }));
@@ -525,6 +582,24 @@ export function AiSessionProvider({
       return true;
     },
     [acquireWriteLock, releaseWriteLock],
+  );
+
+  const setDraftEdit = useCallback(
+    (key: string, values: DraftEditFields) => {
+      if (hasPendingWrite()) return;
+      updateState((state) => ({
+        ...state,
+        drafts: state.drafts.map((item) => {
+          if (item.key !== key) return item;
+          const existing = draftEditFields(item);
+          const changed = (Object.keys(existing) as Array<keyof DraftEditFields>).some(
+            (field) => existing[field] !== values[field],
+          );
+          return { ...item, edit: changed ? values : undefined };
+        }),
+      }));
+    },
+    [hasPendingWrite, updateState],
   );
 
   const removeSavedDraft = useCallback(
@@ -550,6 +625,8 @@ export function AiSessionProvider({
       confirmAll,
       updateDraftAccount,
       discardDraft,
+      setDraftEdit,
+      hasPendingWrite,
       markDraftSaving,
       removeSavedDraft,
       replaceDraftType,
@@ -567,6 +644,8 @@ export function AiSessionProvider({
       confirmAll,
       updateDraftAccount,
       discardDraft,
+      setDraftEdit,
+      hasPendingWrite,
       markDraftSaving,
       removeSavedDraft,
       replaceDraftType,
@@ -584,6 +663,12 @@ export function useAiSession(): AiSessionValue {
   const context = useContext(AiSessionContext);
   if (!context) throw new Error('useAiSession 必須在 <AiSessionProvider> 內使用。');
   return context;
+}
+
+/** 共用右側欄也可在沒有助手狀態的測試中使用。 */
+// eslint-disable-next-line react-refresh/only-export-components
+export function useOptionalAiSession(): AiSessionValue | null {
+  return useContext(AiSessionContext);
 }
 
 function draftRequest(draft: TransactionDraft, note?: string): CreateTransactionRequest {

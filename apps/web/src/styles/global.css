@@ -135,6 +135,12 @@
   background-color: var(--color-bg);
 }
 
+@media (min-width: 901px) {
+  :root {
+    --panel-width: clamp(375px, 32vw, 460px);
+  }
+}
+
 /*
  * 使用者在設定彈窗關掉動畫（spec 2i SC-39）：所有開合直接切換。只改時間，不改
  * `transition` 本身——各元件照常寫 `transition: … var(--motion-panel)`，不必各自
@@ -245,6 +251,11 @@
  */
 html {
   scrollbar-gutter: stable;
+}
+
+/* 右側欄打開時，未捲動的文件不保留空白，也讓助手與表單用同一視窗寬度計算。 */
+html:has([data-open][data-registered]) {
+  scrollbar-gutter: auto;
 }
 
 body {

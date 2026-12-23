@@ -23,8 +23,16 @@ import { invalidateAfterMoneyWrite } from '../../lib/invalidate-after-money-writ
 export const LEDGERS_KEY = ['ledgers'] as const;
 
 /** 某一種篩選條件下的帳本清單 key。 */
-function ledgersKey(includeArchived: boolean) {
+export function ledgersKey(includeArchived: boolean) {
   return [...LEDGERS_KEY, includeArchived] as const;
+}
+
+/** 寫入前略過瀏覽器快取，重新取得帳本權限。 */
+export function readLedgers(includeArchived: boolean, fresh = false) {
+  return apiRequest<LedgerSummary[]>(
+    `/ledgers${includeArchived ? '?includeArchived=true' : ''}`,
+    fresh ? { cache: 'no-store' } : undefined,
+  );
 }
 
 /**
@@ -39,8 +47,7 @@ function ledgersKey(includeArchived: boolean) {
 export function useLedgers(includeArchived = false, enabled = true) {
   return useQuery({
     queryKey: ledgersKey(includeArchived),
-    queryFn: () =>
-      apiRequest<LedgerSummary[]>(`/ledgers${includeArchived ? '?includeArchived=true' : ''}`),
+    queryFn: () => readLedgers(includeArchived),
     enabled,
   });
 }

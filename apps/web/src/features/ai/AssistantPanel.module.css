@@ -169,6 +169,11 @@
   min-width: 0;
 }
 
+/* 草稿區只接受程式移入的焦點，裡面的按鈕仍保留鍵盤焦點框。 */
+.messageBody:focus {
+  outline: none;
+}
+
 .card {
   position: relative;
   margin-top: 0.4375rem;
@@ -260,15 +265,13 @@
 }
 
 .remove {
-  width: 1.5rem;
-  height: 1.5rem;
   position: absolute;
-  inset: 0 0 auto auto;
+  inset: var(--space-sm) var(--space-sm) auto auto;
   color: var(--color-text-muted);
 }
 
-.card:has(.remove) .price {
-  margin-inline-end: var(--space-xs);
+.card:has(.remove) > .spread {
+  padding-inline-end: 2.25rem;
 }
 
 .bulk {
@@ -284,6 +287,15 @@
   border-radius: 1.0625rem;
   padding: 0.6875rem;
   background: var(--color-bg);
+}
+
+.composer:focus-within {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.composer textarea:focus-visible {
+  outline: none;
 }
 
 .composer textarea {
@@ -340,6 +352,11 @@
 .editor {
   gap: var(--space-sm);
   padding: 1.125rem 1.375rem 1.375rem;
+}
+
+.editorAmount input {
+  font-size: var(--text-xl);
+  font-weight: 650;
 }
 
 .editor blockquote {

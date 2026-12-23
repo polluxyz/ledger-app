@@ -94,7 +94,11 @@ export function AiDraftList({
     return (accounts.data ?? []).filter((account) => ids.includes(account.id));
   };
   const selectionDisabled = (key: string) =>
-    busyKeys.has(key) || isConfirmingAll || editingKey === key || blockedReasons.has(key);
+    busyKeys.size > 0 ||
+    isConfirmingAll ||
+    editingKey === key ||
+    blockedReasons.has(key) ||
+    Boolean(items.find((item) => item.key === key)?.edit);
   const selectionTitle = (draft: TransactionDraft, field: AccountField) =>
     draft.type !== 'TRANSFER' ? '選擇帳戶' : field === 'accountId' ? '轉出帳戶' : '轉入帳戶';
 
@@ -102,7 +106,7 @@ export function AiDraftList({
     const { draft, key } = item;
     const complete = canConfirmDraft(item);
     const blockedReason = blockedReasons.get(key);
-    const busy = busyKeys.has(key) || isConfirmingAll;
+    const busy = busyKeys.size > 0 || isConfirmingAll;
     const editing = editingKey === key;
     const type = draft.type === 'INCOME' ? 'INCOME' : 'EXPENSE';
     const categoryName =
@@ -154,12 +158,13 @@ export function AiDraftList({
             : item.previousKey
               ? '已重新檢整'
               : '請核對交易草稿';
-      const field = (label: string, value: ReactNode) => (
-        <div>
-          <dt>{label}</dt>
-          <dd>{value ?? '—'}</dd>
-        </div>
-      );
+      const field = (label: string, value: ReactNode) =>
+        value && (
+          <div>
+            <dt>{label}</dt>
+            <dd>{value}</dd>
+          </div>
+        );
       return (
         <Fragment key={key}>
           <div className={chat.assist}>
@@ -183,9 +188,9 @@ export function AiDraftList({
                       </button>
                     )}
                   </div>
-                  <strong className={chat.price}>
-                    {draft.amount === null ? '—' : formatMoney(draft.amount)}
-                  </strong>
+                  {draft.amount !== null && (
+                    <strong className={chat.price}>{formatMoney(draft.amount)}</strong>
+                  )}
                 </div>
                 <strong className={chat.draftName}>{title}</strong>
                 {draft.ledgerId !== currentLedgerId && <small>{ledgerName ?? '其他帳本'}</small>}
@@ -370,7 +375,7 @@ export function AiDraftList({
     );
   }
 
-  const confirmAll = completeItems.length > 0 && (
+  const confirmAll = (isConfirmingAll || completeItems.length >= (conversation ? 2 : 1)) && (
     <Button
       type="button"
       variant="secondary"

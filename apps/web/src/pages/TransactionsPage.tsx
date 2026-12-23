@@ -142,7 +142,8 @@ type DebtsTab = 'overview' | 'personal' | 'shared' | 'history';
  * 交易列表負責選取，編輯面板負責儲存與刪除；這一層只協調右側欄的目標與開合。
  */
 function LedgerTransactions({ ledger }: { ledger: LedgerSummary }) {
-  const { close, isOpen, isFormVisible, open, requestFocus, canReplaceForm } = useRightPanel();
+  const { close, isOpen, isFormVisible, open, requestFocus, canReplaceForm, canSwitchForm } =
+    useRightPanel();
   const narrow = useHomeViewportIsNarrow();
   const aiSession = useAiSession();
   const location = useLocation();
@@ -237,12 +238,14 @@ function LedgerTransactions({ ledger }: { ledger: LedgerSummary }) {
 
   /** 切換檢視寫回網址；「明細」時清掉參數，回到乾淨的 /transactions。 */
   function switchView(next: TransactionsView) {
+    if (!canSwitchForm()) return;
     setSearchParams(next === 'details' ? {} : { view: 'debts', tab: 'overview' }, {
       state: { keepRightPanel: true },
     });
   }
 
   function switchDebtsTab(next: DebtsTab) {
+    if (!canSwitchForm()) return;
     setSearchParams({ view: 'debts', tab: next }, { state: { keepRightPanel: true } });
   }
 
@@ -284,7 +287,11 @@ function LedgerTransactions({ ledger }: { ledger: LedgerSummary }) {
   function startEditingDraft(key: string) {
     const item = aiSession.drafts.find((draftItem) => draftItem.key === key);
     if (!item || aiSession.busyKeys.has(key) || !canReplaceForm()) return;
-    setPanelTarget({ kind: 'draft', item, review: !narrow || item.needsReview });
+    setPanelTarget({
+      kind: 'draft',
+      item,
+      review: !narrow || item.needsReview || Boolean(item.edit),
+    });
     open();
   }
 
@@ -421,7 +428,7 @@ function LedgerTransactions({ ledger }: { ledger: LedgerSummary }) {
                 借還
               </button>
             </div>
-            {view === 'details' && <LedgerSwitcher />}
+            {view === 'details' && <LedgerSwitcher beforeChange={canReplaceForm} />}
           </div>
           {view === 'details' && (
             <div className={styles.toolbarSide}>
@@ -556,7 +563,7 @@ function LedgerTransactions({ ledger }: { ledger: LedgerSummary }) {
         onDraftSaved={handleDraftSaved}
         onDraftSavingChange={aiSession.markDraftSaving}
         onDraftReview={aiSession.updateReviewedDraft}
-        protectForm={!narrow}
+        protectForm
       />
     </>
   );

@@ -217,7 +217,18 @@ describe('Transactions page', () => {
     const editor = within(await screen.findByRole('dialog', { name: '編輯交易' }));
     await user.clear(editor.getByLabelText('金額'));
     await user.type(editor.getByLabelText('金額'), '999');
-    await user.click(editor.getByRole('button', { name: '取消' }));
+    const confirm = vi
+      .spyOn(window, 'confirm')
+      .mockReturnValueOnce(false)
+      .mockReturnValueOnce(true);
+    try {
+      await user.click(editor.getByRole('button', { name: '取消' }));
+      expect(editor.getByLabelText('金額')).toHaveValue('999');
+      await user.click(editor.getByRole('button', { name: '取消' }));
+      expect(confirm).toHaveBeenCalledTimes(2);
+    } finally {
+      confirm.mockRestore();
+    }
     await user.click(row);
     expect(
       within(screen.getByRole('dialog', { name: '編輯交易' })).getByLabelText('金額'),
@@ -705,6 +716,14 @@ describe('Transactions page', () => {
     const rightPanel = dialog.closest('[data-registered]');
     await user.clear(within(dialog).getByLabelText('金額'));
     await user.type(within(dialog).getByLabelText('金額'), '6000');
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    try {
+      await user.click(within(dialog).getByRole('button', { name: '取消' }));
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(within(dialog).getByLabelText('金額')).toHaveValue('6000');
+    } finally {
+      confirm.mockRestore();
+    }
     await user.click(within(dialog).getByRole('button', { name: '儲存' }));
 
     await waitFor(() => {

@@ -29,6 +29,7 @@ export function AiAssistant({
   const panel = useRightPanel();
   const { isAssistantOpen, closeAssistant } = panel;
   const session = useAiSession();
+  const saving = session.isConfirmingAll || session.busyKeys.size > 0;
   const { element } = usePageToolbarSlot();
   const ledgers = useLedgers(true, session.drafts.length > 0);
   const writable = isLedgerWritable(ledger);
@@ -121,8 +122,8 @@ export function AiAssistant({
   }, [active, session.drafts, session.error, session.isParsing, session.messages]);
 
   useLayoutEffect(() => {
-    if (isAssistantOpen && !canOpen) closeAssistant();
-  }, [isAssistantOpen, closeAssistant, canOpen]);
+    if (isAssistantOpen && !canOpen && !saving) closeAssistant();
+  }, [isAssistantOpen, closeAssistant, canOpen, saving]);
 
   const { isParsing, text } = session;
   const error = lengthError ?? voice.error ?? session.error;
@@ -152,6 +153,7 @@ export function AiAssistant({
   }
 
   function close() {
+    if (!panel.canSwitchForm()) return;
     voice.cancel();
     setTypeKey(null);
     panel.closeAssistant();
@@ -176,7 +178,7 @@ export function AiAssistant({
             aria-expanded={active}
             aria-controls={id}
             aria-describedby={!canOpen ? `${id}-tooltip` : undefined}
-            aria-disabled={!canOpen || undefined}
+            aria-disabled={!canOpen || saving || undefined}
             data-error={Boolean(error)}
             onClick={() => {
               if (!canOpen) return;
@@ -251,6 +253,7 @@ export function AiAssistant({
                     type="button"
                     className={styles.square}
                     aria-label="關閉助手"
+                    disabled={saving}
                     onClick={close}
                   >
                     <X size={18} />
@@ -263,7 +266,12 @@ export function AiAssistant({
                   <strong>{ledger.name}</strong>
                 </div>
                 {panel.isOpen && (
-                  <Button type="button" variant="secondary" onClick={panel.resumeForm}>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={saving}
+                    onClick={panel.resumeForm}
+                  >
                     回到編輯
                   </Button>
                 )}
@@ -321,8 +329,9 @@ export function AiAssistant({
                       <AssistantAttachment
                         key={ledger.id}
                         ledger={ledger}
-                        disabled={!writable || voice.isActive}
+                        disabled={!writable || voice.isActive || saving}
                         container={root}
+                        beforeLeave={panel.canLeavePanel}
                       />
                     ) : (
                       <span />

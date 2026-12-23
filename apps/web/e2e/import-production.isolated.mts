@@ -105,7 +105,7 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
     expect(await balance()).toBe(10000);
     await book(page, /虛構共享帳本/);
     await assistant(page);
-    await page.getByRole('link', { name: '交易匯入' }).click();
+    await page.getByRole('link', { name: '匯入紀錄', exact: true }).click();
     await page.getByRole('button', { name: '上傳附件' }).click();
     await page.getByLabel('選擇附件').setInputFiles({
       name: '虛構收據.png',
@@ -341,7 +341,9 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
     expect((await request.get(batches, { headers: active })).status()).toBe(404);
     await book(page, /私人/);
     await assistant(page);
-    await expect(page.getByRole('link', { name: '交易匯入' })).toHaveCount(0);
+    const historyLink = page.getByRole('link', { name: '匯入紀錄', exact: true });
+    await expect(historyLink).toHaveAttribute('href', '/imports');
+    await expect(page.getByRole('button', { name: '匯入尚未開放' })).toBeDisabled();
     expect(await harness.textState()).toEqual({ textParses: 0, transactions: 0 });
     const sentence = '刷卡 120 午餐';
     const personalLedgerId = harness.actors[1]!.personalLedgerId;
@@ -362,10 +364,14 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
       title: '午餐',
       amount: 12000,
     });
-    const draft = page.getByRole('region', { name: '草稿', exact: true });
-    await expect(draft.getByRole('button', { name: '編輯草稿：午餐' })).toContainText('$120');
-    await expect(draft.getByRole('button', { name: '確認草稿：午餐' })).toBeEnabled();
+    const confirm = page.getByRole('button', { name: '確認入帳：午餐' });
+    const draft = page.getByRole('region', { name: '請核對交易草稿' }).filter({ has: confirm });
+    await expect(draft).toContainText('$120');
+    await expect(confirm).toBeEnabled();
     expect(await harness.textState()).toEqual({ textParses: 1, transactions: 0 });
+    await historyLink.click();
+    await expect(page).toHaveURL(/\/imports$/);
+    await expect(page.getByText('這本帳本目前無法使用交易匯入。')).toBeVisible();
     expect(outside).toEqual([]);
   } finally {
     await harness.close();
