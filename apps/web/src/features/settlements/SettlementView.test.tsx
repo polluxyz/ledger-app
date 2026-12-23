@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LedgerSummary, SettlementSummary } from '@ledger/shared';
@@ -238,6 +238,74 @@ describe('SettlementView', () => {
     expect(grid.children.length).toBe(4);
     expect(grid.children[2]).toContainElement(btn2);
     expect(grid.children[3]).toHaveClass(styles.formRow!);
+  });
+
+  it.each([
+    { layout: '雙欄', narrow: false },
+    { layout: '單欄', narrow: true },
+  ])('$layout｜晚到的結清回應保留另一筆的金額與焦點', async ({ narrow }) => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: narrow && query === '(max-width: 40rem)',
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    const user = userEvent.setup();
+    const suggestions = [
+      { fromPersonId: 'person-min', toPersonId: 'person-mei', amount: 12000 },
+      { fromPersonId: 'person-dong', toPersonId: 'person-mei', amount: 21000 },
+      { fromPersonId: 'person-min', toPersonId: 'person-dong', amount: 32000 },
+    ];
+    responseSummary = { people: multiPeople, suggestions };
+    let finishFirst!: (response: Response) => void;
+    const firstResponse = new Promise<Response>((resolve) => {
+      finishFirst = resolve;
+    });
+    const write = vi
+      .fn<() => Promise<Response>>()
+      .mockReturnValueOnce(firstResponse)
+      .mockResolvedValueOnce(Response.json({}));
+    const base = fetchMock.getMockImplementation() as (url: string) => Promise<Response>;
+    fetchMock.mockImplementation((url: string, init?: RequestInit): Promise<Response> => {
+      if (url.endsWith('/settlements') && init?.method === 'POST') return write();
+      return base(url);
+    });
+
+    try {
+      renderView();
+      const firstTile = await screen.findByRole('button', { name: '小明欠小美 $120' });
+      await user.click(firstTile);
+      const firstSubmit = screen.getByRole('button', { name: '新增' });
+      await waitFor(() => expect(firstSubmit).toBeEnabled());
+      await user.click(firstSubmit);
+      expect(write).toHaveBeenCalledTimes(1);
+
+      const secondTile = screen.getByRole('button', { name: '阿東欠小美 $210' });
+      await user.click(secondTile);
+      const amount = screen.getByLabelText('金額');
+      expect(amount).toHaveValue('210');
+      await user.clear(amount);
+      await user.type(amount, '725');
+      expect(amount).toHaveFocus();
+
+      responseSummary = { ...responseSummary, suggestions: suggestions.slice(1) };
+      await act(async () => {
+        finishFirst(Response.json({}));
+        await firstResponse;
+      });
+      await waitFor(() => expect(firstTile).not.toBeInTheDocument());
+      expect(secondTile).toHaveAttribute('aria-expanded', 'true');
+      expect(screen.getByLabelText('金額')).toHaveValue('725');
+      expect(screen.getByLabelText('金額')).toBe(amount);
+      expect(amount).toHaveFocus();
+
+      // 即使目前的建議在重取後仍存在，這張表單成功時也會收起。
+      await user.click(screen.getByRole('button', { name: '新增' }));
+      expect(write).toHaveBeenCalledTimes(2);
+      await waitFor(() => expect(secondTile).toHaveAttribute('aria-expanded', 'false'));
+      await waitFor(() => expect(screen.queryByLabelText('金額')).not.toBeInTheDocument());
+    } finally {
+      finishFirst(Response.json({}));
+    }
   });
 
   it('positions the expanded form immediately below the active tile in narrow screen (1 column)', async () => {

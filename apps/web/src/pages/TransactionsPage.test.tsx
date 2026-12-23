@@ -1,6 +1,8 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Split } from '@ledger/shared';
 import App from '../App';
 
 /**
@@ -208,6 +210,181 @@ describe('Transactions page', () => {
     const panel = await screen.findByRole('dialog', { name: '編輯交易' }, WAIT);
     expect(within(panel).getByLabelText('金額')).toHaveValue('120');
   });
+
+  describe.each(['一般編輯', '合併編輯', '分帳編輯', '分帳刪除'] as const)(
+    '延遲寫入｜%s',
+    (operation) => {
+      it.each([
+        { scenario: '換帳本後舊回應保留新表單', switchLedger: true },
+        { scenario: '留在原表單時成功後照常關閉', switchLedger: false },
+      ])(
+        '$scenario',
+        async ({ switchLedger }) => {
+          const user = userEvent.setup();
+          const firstLedger = { ...ledger, kind: 'SHARED', name: '共享帳本 A' };
+          const secondLedger = { ...ledger, id: 'ledger-2', name: '帳本 B' };
+          const me = { id: 'person-me', name: 'Alice', userId: 'u1', status: 'MEMBER' };
+          const second = { ...lunch, id: 'txn-2', title: '帳本 B 午餐', amount: 21000 };
+          const isSplit = operation === '分帳編輯' || operation === '分帳刪除';
+          const isDelete = operation === '分帳刪除';
+          const split: Split = {
+            id: 'split-1',
+            type: 'EXPENSE',
+            ledgerId: firstLedger.id,
+            category: expenseCategory,
+            total: 12000,
+            date: lunch.date,
+            title: lunch.title,
+            note: null,
+            payer: null,
+            payerEntryId: null,
+            account: lunch.account,
+            method: 'EQUAL',
+            precision: 'CENT',
+            participants: [
+              {
+                counterpartyId: null,
+                name: null,
+                share: 12000,
+                ratio: null,
+                entryId: null,
+                sync: null,
+              },
+            ],
+            createdAt: lunch.createdAt,
+            updatedAt: lunch.createdAt,
+          };
+          const first = {
+            ...lunch,
+            merge: operation === '合併編輯' ? { sourceLedgerName: '旅行帳本', share: 12000 } : null,
+            split: isSplit
+              ? {
+                  id: split.id,
+                  type: split.type,
+                  total: split.total,
+                  myShare: split.total,
+                  payer: null,
+                  counterparts: [],
+                }
+              : null,
+          };
+          const writePath = isSplit
+            ? `/splits/${split.id}`
+            : `/ledgers/${firstLedger.id}/transactions/${first.id}`;
+          const result = isDelete
+            ? new Response(null, { status: 204 })
+            : Response.json(isSplit ? { split } : first);
+          let finishWrite!: (response: Response) => void;
+          const pending = new Promise<Response>((resolve) => {
+            finishWrite = resolve;
+          });
+          const write = vi.fn(() => pending);
+          let firstLedgerAvailable = true;
+          let writeCompleted = false;
+          const base = fetchMock.getMockImplementation() as (
+            url: string,
+            init?: RequestInit,
+          ) => Promise<Response>;
+          const json = (body: unknown) => Promise.resolve(Response.json(body));
+          fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+            const { pathname } = new URL(url, 'http://localhost');
+            if (pathname.endsWith(writePath) && init?.method === (isDelete ? 'DELETE' : 'PATCH'))
+              return write();
+            if (pathname.endsWith('/ledgers'))
+              return json(firstLedgerAvailable ? [firstLedger, secondLedger] : [secondLedger]);
+            if (pathname.endsWith('/users/me')) return json({ id: me.userId, name: me.name });
+            if (pathname.endsWith('/people')) return json([me]);
+            if (pathname.endsWith(`/splits/${split.id}`)) return json(split);
+            if (pathname.endsWith('/transactions')) {
+              const row = pathname.includes(`/ledgers/${secondLedger.id}/`) ? second : first;
+              const items =
+                writeCompleted && row === first && isDelete
+                  ? []
+                  : [writeCompleted && row === first ? { ...row, title: '更新後午餐' } : row];
+              return json({ items, page: 1, limit: 20, total: items.length });
+            }
+            return base(url, init);
+          });
+
+          try {
+            render(
+              <StrictMode>
+                <App />
+              </StrictMode>,
+            );
+            await user.click(await page().findByText(first.title, undefined, WAIT));
+            const originalPanel = await screen.findByRole('dialog', { name: '編輯交易' }, WAIT);
+            const workbench = originalPanel.closest('[data-registered]');
+            expect(workbench).toHaveAttribute('data-open');
+            const editor = within(originalPanel);
+            if (isDelete) {
+              await user.click(await editor.findByRole('button', { name: '刪除分帳' }, WAIT));
+              const confirm = await screen.findByRole('dialog', { name: '刪除分帳' });
+              await user.click(within(confirm).getByRole('button', { name: '刪除' }));
+            } else {
+              const name = await editor.findByLabelText('名稱', undefined, WAIT);
+              await user.clear(name);
+              await user.type(name, '更新後午餐');
+              const save = editor.getByRole('button', { name: '儲存' });
+              await waitFor(() => expect(save).toBeEnabled());
+              await user.click(save);
+            }
+            await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+
+            let secondAmount: HTMLElement | undefined;
+            if (switchLedger) {
+              firstLedgerAvailable = false;
+              // 模擬回到瀏覽器分頁，讓帳本清單自己重取並切到 B。
+              window.dispatchEvent(new Event('visibilitychange'));
+              await user.click(await page().findByText(second.title, undefined, WAIT));
+              expect(originalPanel).not.toBeInTheDocument();
+              const secondPanel = await screen.findByRole('dialog', { name: '編輯交易' }, WAIT);
+              secondAmount = within(secondPanel).getByLabelText('金額');
+              expect(secondAmount).toHaveValue('210');
+              await user.clear(secondAmount);
+              await user.type(secondAmount, '725');
+            }
+
+            // 等待寫入觸發的列表重取，避免在舊回呼尚未執行時就檢查表單。
+            const refreshedLedger = switchLedger ? secondLedger : firstLedger;
+            const readCount = () =>
+              fetchMock.mock.calls.filter(
+                ([url]: unknown[]) =>
+                  typeof url === 'string' &&
+                  url.includes(`/ledgers/${refreshedLedger.id}/transactions?`),
+              ).length;
+            const before = readCount();
+            expect(before).toBeGreaterThan(0);
+            writeCompleted = true;
+            await act(async () => {
+              finishWrite(result);
+              await pending;
+            });
+            await waitFor(() => expect(readCount()).toBeGreaterThan(before));
+
+            if (switchLedger) {
+              expect(workbench).toHaveAttribute('data-open');
+              const secondPanel = screen.getByRole('dialog', { name: '編輯交易' });
+              expect(within(secondPanel).getByLabelText('金額')).toBe(secondAmount);
+              expect(secondAmount).toHaveValue('725');
+            } else {
+              await waitFor(() => expect(workbench).not.toHaveAttribute('data-open'));
+              if (isDelete) {
+                await waitFor(() =>
+                  expect(page().queryByText(first.title)).not.toBeInTheDocument(),
+                );
+              } else {
+                expect(await page().findByText('更新後午餐')).toBeInTheDocument();
+              }
+            }
+          } finally {
+            finishWrite(result);
+          }
+        },
+        15000,
+      );
+    },
+  );
 
   it('reopens a cancelled edit with the stored amount', async () => {
     const user = userEvent.setup();

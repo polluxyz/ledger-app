@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react';
+import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { usePanelFormFields } from '../../app/panel-form-fields';
 import { useFormSubmitFocus } from '../../app/use-form-submit-focus';
@@ -225,14 +225,30 @@ interface MergedTransactionFormProps {
   onCancel?: () => void;
 }
 
+/** 只限制畫面回呼。寫入後重新取資料與解除鎖定仍由原流程完成。 */
+function useMountedOnSaved(onSaved?: () => void) {
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    // StrictMode 重跑 effect 時，會再次登記同一張表單。
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  return () => {
+    if (mounted.current) onSaved?.();
+  };
+}
+
 /** 合併來的交易只呈現決策 202 開放的欄位，金額、日期與型別只讀。 */
 function MergedTransactionForm({
   ledger,
   transaction,
   initialDeleteOpen,
-  onSaved,
+  onSaved: onSavedProp,
   onCancel,
 }: MergedTransactionFormProps) {
+  const onSaved = useMountedOnSaved(onSavedProp);
   const isTransfer = transaction.type === 'TRANSFER';
   const hasCategory = transaction.type === 'EXPENSE' || transaction.type === 'INCOME';
   const categoryType: CategoryType = transaction.type === 'INCOME' ? 'INCOME' : 'EXPENSE';
@@ -292,7 +308,7 @@ function MergedTransactionForm({
 
     void runSaving(async () => {
       await updateTransaction.mutateAsync({ transactionId: transaction.id, input });
-      onSaved?.();
+      onSaved();
     }).catch(setSubmissionError);
   }
 
@@ -433,7 +449,7 @@ function MergedTransactionForm({
             deleteTransaction.mutateAsync(transaction.id, {
               onSuccess: () => {
                 setDeleteOpen(false);
-                onSaved?.();
+                onSaved();
               },
             }),
           ).catch(() => {
@@ -485,7 +501,7 @@ function TransactionFormContent({
   onCopyLedgerChange,
   replaceDebtForm = (apply) => apply(),
   split,
-  onSaved,
+  onSaved: onSavedProp,
   onDraftSavingChange,
   onCancel,
   amountFieldId,
@@ -497,6 +513,7 @@ function TransactionFormContent({
   sharedLoadPending,
   createLedgerPerson,
 }: TransactionFormContentProps) {
+  const onSaved = useMountedOnSaved(onSavedProp);
   const [idempotencyKey, setIdempotencyKey] = useState(createIdempotencyKey);
   const ledgerId = ledger.id;
   const isEdit = transaction !== undefined || split !== undefined;
@@ -1287,7 +1304,7 @@ function TransactionFormContent({
           ledgerSplit: ledgerSplitInput,
         };
         await updateTransaction.mutateAsync({ transactionId: transaction.id, input });
-        onSaved?.();
+        onSaved();
         return;
       }
 
@@ -1304,7 +1321,7 @@ function TransactionFormContent({
       };
       await createTransaction.mutateAsync(input, draftIdempotencyKey ?? idempotencyKey);
       if (draft !== undefined) {
-        onSaved?.();
+        onSaved();
         return;
       }
 
@@ -1392,7 +1409,7 @@ function TransactionFormContent({
 
       if (split) {
         await updateSplit.mutateAsync({ splitId: split.id, input });
-        onSaved?.();
+        onSaved();
       } else {
         const createInput: CreateSplitRequest = {
           ...input,
@@ -1405,10 +1422,10 @@ function TransactionFormContent({
           idempotencyKey: draftIdempotencyKey ?? idempotencyKey,
         });
         if (draft !== undefined) {
-          onSaved?.();
+          onSaved();
           return;
         }
-        if (isEdit) onSaved?.();
+        if (isEdit) onSaved();
         else {
           setIdempotencyKey(createIdempotencyKey());
           createdCounterparties.current.clear();
@@ -1441,7 +1458,7 @@ function TransactionFormContent({
         ...(showAccountField && type === 'TRANSFER' ? { toAccountId: selectedToAccountId } : {}),
       };
       await updateTransaction.mutateAsync({ transactionId: transaction.id, input });
-      onSaved?.();
+      onSaved();
       return;
     }
 
@@ -1460,7 +1477,7 @@ function TransactionFormContent({
       draftIdempotencyKey ?? idempotencyKey,
     );
     if (draft !== undefined) {
-      onSaved?.();
+      onSaved();
       return;
     }
     setIdempotencyKey(createIdempotencyKey());
@@ -1858,7 +1875,7 @@ function TransactionFormContent({
                 deleteTransaction.mutateAsync(transaction.id, {
                   onSuccess: () => {
                     setDeleteTransactionOpen(false);
-                    onSaved?.();
+                    onSaved();
                   },
                 }),
               ).catch(() => {
@@ -1881,7 +1898,7 @@ function TransactionFormContent({
             onConfirm={() => {
               void runSaving(async () => {
                 await deleteSplit.mutateAsync(split.id);
-                onSaved?.();
+                onSaved();
               }).catch(setSubmissionError);
             }}
           />
