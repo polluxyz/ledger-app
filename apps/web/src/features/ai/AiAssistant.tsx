@@ -1,0 +1,385 @@
+import { useCallback, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { createPortal } from 'react-dom';
+import { AI_TEXT_MAX_LENGTH, type LedgerSummary } from '@ledger/shared';
+import { ArrowUp, BookOpen, Sparkles, X } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { RightPanelContent } from '../../app/RightPanel';
+import { useRightPanel } from '../../app/right-panel-context';
+import { usePageToolbarSlot } from '../../app/PageToolbarSlotContext';
+import { Button } from '../../components/Button';
+import { isLedgerWritable, useLedgers } from '../ledgers/use-ledgers';
+import { AiDraftSection } from './AiDraftSection';
+import { AssistantAttachment } from './AssistantAttachment';
+import { AssistantTypePicker } from './AssistantTypePicker';
+import { VoiceGlyph } from './VoiceGlyph';
+import { useAiSession } from './ai-session';
+import { useVoiceInput } from './use-voice-input';
+import styles from './AssistantPanel.module.css';
+
+/** 桌機星星與對話共用一個助手，切換至表單時由右側欄保留兩層內容。 */
+export function AiAssistant({
+  ledger,
+  activeDraftKey,
+  onSelect,
+}: {
+  ledger: LedgerSummary;
+  activeDraftKey: string | null;
+  onSelect: (key: string) => void;
+}) {
+  const panel = useRightPanel();
+  const { isAssistantOpen, closeAssistant } = panel;
+  const session = useAiSession();
+  const { element } = usePageToolbarSlot();
+  const ledgers = useLedgers(true, session.drafts.length > 0);
+  const writable = isLedgerWritable(ledger);
+  const canOpen =
+    writable ||
+    (!ledgers.error &&
+      session.drafts.some(
+        ({ draft }) =>
+          draft.ledgerId !== ledger.id &&
+          isLedgerWritable(ledgers.data?.find((entry) => entry.id === draft.ledgerId)),
+      ));
+  const active = isAssistantOpen && canOpen;
+  const id = useId();
+  const root = useRef<HTMLDivElement>(null);
+  const chat = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const microphone = useRef<HTMLButtonElement>(null);
+  const star = useRef<HTMLButtonElement>(null);
+  const atBottom = useRef(true);
+  const returnTo = useRef<{ id: string; trigger?: HTMLElement } | null>(null);
+  const voiceFocusPending = useRef(false);
+  const submitFocusPending = useRef(false);
+  const [typeKey, setTypeKey] = useState<string | null>(null);
+  const [lengthError, setLengthError] = useState<string | null>(null);
+  const [typeAnnouncement, setTypeAnnouncement] = useState('');
+  const picking = session.drafts.find((item) => item.key === typeKey);
+  const pickingLedger =
+    picking &&
+    (picking.draft.ledgerId === ledger.id
+      ? ledger
+      : ledgers.data?.find((entry) => entry.id === picking.draft.ledgerId));
+  const typeItem = isLedgerWritable(pickingLedger) ? picking : undefined;
+  const requestVoiceFocus = useCallback(() => {
+    voiceFocusPending.current = true;
+  }, []);
+
+  const voice = useVoiceInput({
+    ledgerId: ledger.id,
+    isVisible: active && writable && !typeItem,
+    canStart: active && writable && !session.isParsing && !session.text.trim(),
+    getTextVersion: session.getTextVersion,
+    getIdentitySnapshot: session.getIdentitySnapshot,
+    isIdentityCurrent: session.isIdentityCurrent,
+    setText: session.setText,
+    requestInputFocus: requestVoiceFocus,
+  });
+
+  useLayoutEffect(() => {
+    if (!active || typeItem) return;
+    const target = returnTo.current;
+    returnTo.current = null;
+    if (target) {
+      const card = document.getElementById(target.id);
+      const trigger = target.trigger?.isConnected
+        ? target.trigger
+        : Array.from(card?.querySelectorAll('button') ?? []).find(
+            (button) =>
+              button.getAttribute('aria-label') === target.trigger?.getAttribute('aria-label'),
+          );
+      (trigger && !trigger.matches(':disabled') ? trigger : card)?.focus();
+      if (card) return;
+    }
+    if (input.current && !input.current.disabled) input.current.focus();
+    else
+      root.current?.querySelector<HTMLElement>('header button:not(:disabled), header a')?.focus();
+  }, [active, typeItem]);
+
+  useLayoutEffect(() => {
+    const field = input.current;
+    if (!voiceFocusPending.current || !field || field.disabled) return;
+    voiceFocusPending.current = false;
+    field.focus();
+    field.setSelectionRange(field.value.length, field.value.length);
+  }, [session.text, voice.status]);
+
+  useLayoutEffect(() => {
+    if (atBottom.current && chat.current) chat.current.scrollTop = chat.current.scrollHeight;
+  }, [active, session.drafts, session.history, session.isParsing, typeItem]);
+
+  useLayoutEffect(() => {
+    if (session.isParsing || !submitFocusPending.current) return;
+    submitFocusPending.current = false;
+    // 送出時停用文字框可能讓焦點掉到 body。使用者若已移到別處，保留原焦點。
+    if (!active || document.activeElement !== document.body || input.current?.disabled) return;
+    const latest = session.messages.at(-1);
+    const item = session.drafts.find((draft) => draft.messageId === latest?.id);
+    const card =
+      !session.error && atBottom.current && item ? document.getElementById(item.key) : null;
+    (card ?? input.current)?.focus({ preventScroll: true });
+  }, [active, session.drafts, session.error, session.isParsing, session.messages]);
+
+  useLayoutEffect(() => {
+    if (isAssistantOpen && !canOpen) closeAssistant();
+  }, [isAssistantOpen, closeAssistant, canOpen]);
+
+  const { isParsing, text } = session;
+  const error = lengthError ?? voice.error ?? session.error;
+  const inputDisabled = !writable || isParsing || voice.isActive;
+  const status = { idle: '', preparing: '準備中…', listening: '聆聽中…', recognizing: '辨識中…' }[
+    voice.status
+  ];
+  const count = session.drafts.length;
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (inputDisabled || !text.trim()) return;
+    if ([...text.trim()].length > AI_TEXT_MAX_LENGTH) {
+      setLengthError('請精簡至 200 字內。');
+      return;
+    }
+    setLengthError(null);
+    setTypeAnnouncement('');
+    voice.clearError();
+    submitFocusPending.current = true;
+    void session.parse(text, ledger.id);
+  }
+
+  function rememberCard(key: string) {
+    const target = document.activeElement;
+    returnTo.current = { id: key, trigger: target instanceof HTMLElement ? target : undefined };
+  }
+
+  function close() {
+    voice.cancel();
+    setTypeKey(null);
+    panel.closeAssistant();
+    star.current?.focus();
+  }
+
+  function accessLabel() {
+    if (!canOpen) return 'AI 記帳：只能檢視';
+    if (!active && count > 0) return `AI 記帳，${count} 筆草稿`;
+    return 'AI 記帳';
+  }
+
+  return (
+    <>
+      {element &&
+        createPortal(
+          <button
+            ref={star}
+            className={styles.launcher}
+            type="button"
+            aria-label={accessLabel()}
+            aria-expanded={active}
+            aria-controls={id}
+            aria-describedby={!canOpen ? `${id}-tooltip` : undefined}
+            aria-disabled={!canOpen || undefined}
+            data-error={Boolean(error)}
+            onClick={() => {
+              if (!canOpen) return;
+              if (active) close();
+              else panel.openAssistant();
+            }}
+          >
+            <Sparkles size={21} />
+            {!active && count > 0 && <span aria-hidden="true">{count}</span>}
+            {!canOpen && (
+              <span id={`${id}-tooltip`} role="tooltip" className={styles.tooltip}>
+                只能檢視
+              </span>
+            )}
+          </button>,
+          element,
+        )}
+      <span className={styles.visuallyHidden} role="status" aria-live="polite">
+        {error ??
+          (status ||
+            (isParsing
+              ? '處理中…'
+              : typeAnnouncement || (count > 0 ? `有 ${count} 筆草稿待核對` : '')))}
+      </span>
+      <RightPanelContent layer="assistant">
+        <div
+          className={styles.panel}
+          ref={root}
+          id={id}
+          role="region"
+          aria-label="AI 記帳助手"
+          onKeyDown={(event) => {
+            if (event.key !== 'Escape' || event.defaultPrevented) return;
+            if (voice.isActive) {
+              event.preventDefault();
+              voice.cancel();
+              microphone.current?.focus();
+            } else if (typeItem) {
+              event.preventDefault();
+              setTypeKey(null);
+            }
+          }}
+        >
+          {typeItem ? (
+            <AssistantTypePicker
+              key={typeItem.key}
+              item={typeItem}
+              sentence={
+                session.messages.find((message) => message.id === typeItem.messageId)?.text ?? ''
+              }
+              onBack={() => setTypeKey(null)}
+              onRebuild={(type) => {
+                const key = session.replaceDraftType(typeItem.key, type);
+                if (!key) return;
+                returnTo.current = { id: key };
+                setTypeAnnouncement('已重新檢整，請核對新草稿。');
+                setTypeKey(null);
+              }}
+            />
+          ) : (
+            <>
+              <header className={styles.header}>
+                <div className={styles.row}>
+                  <Sparkles size={24} className={styles.bot} />
+                  <h2>AI 記帳助手</h2>
+                </div>
+                <div className={styles.row}>
+                  <Link className={styles.history} to="/imports">
+                    匯入紀錄
+                  </Link>
+                  <button
+                    type="button"
+                    className={styles.square}
+                    aria-label="關閉助手"
+                    onClick={close}
+                  >
+                    <X size={18} />
+                  </button>
+                </div>
+              </header>
+              <div className={`${styles.scope} ${styles.spread}`}>
+                <div className={styles.row}>
+                  <BookOpen size={18} aria-hidden="true" />
+                  <strong>{ledger.name}</strong>
+                </div>
+                {panel.isOpen && (
+                  <Button type="button" variant="secondary" onClick={panel.resumeForm}>
+                    回到編輯
+                  </Button>
+                )}
+              </div>
+              <div
+                ref={chat}
+                className={styles.chat}
+                aria-label="記帳對話"
+                onScroll={(event) => {
+                  const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
+                  atBottom.current = scrollHeight - scrollTop - clientHeight < 48;
+                }}
+              >
+                <AiDraftSection
+                  currentLedgerId={ledger.id}
+                  activeDraftKey={activeDraftKey}
+                  onSelect={(key) => {
+                    rememberCard(key);
+                    onSelect(key);
+                  }}
+                  onSwitch={(item) => {
+                    rememberCard(item.key);
+                    setTypeKey(item.key);
+                  }}
+                />
+              </div>
+              <div className={styles.bottom}>
+                <form
+                  className={styles.composer}
+                  aria-busy={isParsing || voice.isActive}
+                  onSubmit={submit}
+                >
+                  <textarea
+                    ref={input}
+                    rows={2}
+                    maxLength={AI_TEXT_MAX_LENGTH}
+                    aria-label="用一句話記帳"
+                    placeholder={writable ? '輸入一筆交易，或附上文件…' : '只能檢視'}
+                    disabled={inputDisabled}
+                    value={text}
+                    onChange={(event) => {
+                      setLengthError(null);
+                      voice.clearError();
+                      session.setText(event.target.value);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing)
+                        return;
+                      event.preventDefault();
+                      event.currentTarget.form?.requestSubmit();
+                    }}
+                  />
+                  <div className={styles.spread}>
+                    {active ? (
+                      <AssistantAttachment
+                        key={ledger.id}
+                        ledger={ledger}
+                        disabled={!writable || voice.isActive}
+                        container={root}
+                      />
+                    ) : (
+                      <span />
+                    )}
+                    <div className={styles.row}>
+                      {voice.isSupported && (
+                        <button
+                          type="button"
+                          ref={microphone}
+                          className={styles.square}
+                          aria-label={voice.isActive ? '取消語音' : '開始語音記帳'}
+                          data-voice-state={voice.status}
+                          data-voice-look={
+                            voice.status === 'idle'
+                              ? 'idle'
+                              : voice.status === 'listening'
+                                ? 'recording'
+                                : 'waiting'
+                          }
+                          disabled={
+                            !writable || ((isParsing || Boolean(text.trim())) && !voice.isActive)
+                          }
+                          onClick={voice.toggle}
+                        >
+                          <VoiceGlyph
+                            target={
+                              voice.status === 'idle'
+                                ? 'idle'
+                                : voice.status === 'listening'
+                                  ? 'recording'
+                                  : 'waiting'
+                            }
+                            active={voice.isActive}
+                          />
+                        </button>
+                      )}
+                      <button
+                        type="submit"
+                        className={styles.send}
+                        aria-label={isParsing ? '處理中…' : '送出'}
+                        disabled={inputDisabled || !text.trim()}
+                      >
+                        <ArrowUp size={17} />
+                      </button>
+                    </div>
+                  </div>
+                </form>
+                {(error || status) && (
+                  <p className={styles.notice} data-error={error ? '' : undefined}>
+                    {error ?? status}
+                  </p>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      </RightPanelContent>
+    </>
+  );
+}

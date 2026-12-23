@@ -6,12 +6,13 @@ import { apiRequest } from '../../lib/api-client';
 export function useAiParse() {
   const [isPending, setIsPending] = useState(false);
 
-  const parse = useCallback(async (request: ParseTransactionRequest) => {
+  const parse = useCallback(async (request: ParseTransactionRequest, signal?: AbortSignal) => {
     setIsPending(true);
     try {
       return await apiRequest<ParseTransactionResponse>('/ai/parse-transaction', {
         method: 'POST',
         body: request,
+        signal,
       });
     } finally {
       setIsPending(false);

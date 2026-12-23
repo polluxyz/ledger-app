@@ -11,6 +11,7 @@ import {
 import {
   isDraftComplete,
   type CreateTransactionRequest,
+  type ManualTransactionType,
   type TransactionDraft,
 } from '@ledger/shared';
 import { ErrorCode } from '@ledger/shared';
@@ -20,15 +21,19 @@ import { createIdempotencyKey } from '../../lib/idempotency-key';
 import { toUserMessage } from '../../lib/error-messages';
 import { useCurrentUser } from '../auth/use-current-user';
 import { useAuth } from '../auth/use-auth';
+import { ActiveLedgerContext } from '../ledgers/active-ledger-context';
 import { useCreateTransactionForLedger } from '../transactions/use-transactions';
-import type { AiDraftItem } from './AiDraftList';
+import { canConfirmDraft, type AiDraftItem, type AiMessage } from './ai-draft-item';
 import { useAiParse } from './use-ai-parse';
+import { rebuildDraft } from './rebuild-draft';
 
 interface AiSessionState {
   text: string;
   error: string | null;
   isParsing: boolean;
   drafts: AiDraftItem[];
+  history: AiDraftItem[];
+  messages: AiMessage[];
   writingKey: string | null;
   busyKeys: ReadonlySet<string>;
   isConfirmingAll: boolean;
@@ -69,6 +74,8 @@ interface AiSessionValue extends AiSessionState {
   discardDraft: (key: string) => void;
   markDraftSaving: (key: string, saving: boolean) => boolean;
   removeSavedDraft: (key: string) => void;
+  replaceDraftType: (key: string, type: ManualTransactionType) => string | null;
+  updateReviewedDraft: (key: string, draft: TransactionDraft, note: string) => boolean;
 }
 
 const EMPTY_STATE: AiSessionState = {
@@ -76,6 +83,8 @@ const EMPTY_STATE: AiSessionState = {
   error: null,
   isParsing: false,
   drafts: [],
+  history: [],
+  messages: [],
   writingKey: null,
   busyKeys: new Set<string>(),
   isConfirmingAll: false,
@@ -87,8 +96,17 @@ const AiSessionContext = createContext<AiSessionValue | null>(null);
  * AI 草稿與請求鎖跨路由共用，放在 AppProviders 之下、路由之外。
  * 世代與使用者 id 一起隔離非同步回應；右側欄的編輯目標仍由各頁自己持有。
  */
-export function AiSessionProvider({ children }: { children: ReactNode }) {
+export function AiSessionProvider({
+  children,
+  activeLedgerId,
+}: {
+  children: ReactNode;
+  activeLedgerId?: string;
+}) {
   const { token } = useAuth();
+  const activeLedger = useContext(ActiveLedgerContext)?.ledger;
+  const ledgerId = activeLedgerId ?? activeLedger?.id ?? null;
+  const ledgerAccess = activeLedger ? `${activeLedger.role}:${activeLedger.archivedAt}` : undefined;
   const currentUser = useCurrentUser();
   const { parse: requestParse } = useAiParse();
   const createTransaction = useCreateTransactionForLedger();
@@ -102,6 +120,8 @@ export function AiSessionProvider({ children }: { children: ReactNode }) {
   });
   const parseLockRef = useRef(false);
   const parseRequestIdRef = useRef(0);
+  const parseAbortRef = useRef<AbortController | null>(null);
+  const parseScopeRef = useRef({ ledgerId, ledgerAccess });
   const writeLockRef = useRef<WriteLock | null>(null);
   const nextWriteIdRef = useRef(0);
   const confirmAllRef = useRef<ConfirmAllRun | null>(null);
@@ -127,6 +147,8 @@ export function AiSessionProvider({ children }: { children: ReactNode }) {
     textVersionRef.current += 1;
     parseLockRef.current = false;
     parseRequestIdRef.current += 1;
+    parseAbortRef.current?.abort();
+    parseAbortRef.current = null;
     confirmAllRef.current = null;
 
     // 已送出的新增請求仍持有寫入鎖，直到 API 請求真正結束；其餘使用者狀態立即清空。
@@ -137,6 +159,19 @@ export function AiSessionProvider({ children }: { children: ReactNode }) {
       busyKeys: pendingWrite ? new Set([pendingWrite.key]) : new Set<string>(),
     }));
   }, [currentUser.data?.id, token, updateState]);
+
+  useLayoutEffect(() => {
+    const previous = parseScopeRef.current;
+    parseScopeRef.current = { ledgerId, ledgerAccess };
+    if (previous.ledgerId === ledgerId && previous.ledgerAccess === ledgerAccess) return;
+    // 用請求序號隔離「切走再切回」；舊請求即使比取消先完成也寫不回。
+    parseRequestIdRef.current += 1;
+    parseLockRef.current = false;
+    parseAbortRef.current?.abort();
+    parseAbortRef.current = null;
+    textVersionRef.current += 1;
+    updateState((current) => ({ ...current, text: '', error: null, isParsing: false }));
+  }, [ledgerId, ledgerAccess, updateState]);
 
   const updateText = useCallback(
     (text: string) => {
@@ -179,16 +214,21 @@ export function AiSessionProvider({ children }: { children: ReactNode }) {
 
       parseLockRef.current = true;
       const requestId = ++parseRequestIdRef.current;
+      const request = new AbortController();
+      parseAbortRef.current = request;
       const snapshot = { ...identity };
       if (stateRef.current.text !== sentence) textVersionRef.current += 1;
       updateState((current) => ({ ...current, text: sentence, error: null, isParsing: true }));
 
       try {
-        const response = await requestParse({
-          text: sentence,
-          ledgerId,
-          today: toDateInputValue(),
-        });
+        const response = await requestParse(
+          {
+            text: sentence,
+            ledgerId,
+            today: toDateInputValue(),
+          },
+          request.signal,
+        );
         if (!isCurrentSession(snapshot) || parseRequestIdRef.current !== requestId) return false;
         if (response.drafts.length === 0) {
           updateState((current) => ({
@@ -205,6 +245,7 @@ export function AiSessionProvider({ children }: { children: ReactNode }) {
             key: `ai-draft-${draftSequenceRef.current}`,
             idempotencyKey: createIdempotencyKey(),
             draft,
+            messageId: requestId,
           };
         });
         if (stateRef.current.text !== '') textVersionRef.current += 1;
@@ -213,6 +254,7 @@ export function AiSessionProvider({ children }: { children: ReactNode }) {
           text: '',
           error: null,
           drafts: [...current.drafts, ...items],
+          messages: [...current.messages, { id: requestId, text: sentence }],
         }));
         return true;
       } catch (error) {
@@ -226,6 +268,7 @@ export function AiSessionProvider({ children }: { children: ReactNode }) {
         return false;
       } finally {
         if (parseRequestIdRef.current === requestId) {
+          parseAbortRef.current = null;
           parseLockRef.current = false;
           updateState((current) => ({ ...current, isParsing: false }));
         }
@@ -274,7 +317,7 @@ export function AiSessionProvider({ children }: { children: ReactNode }) {
       snapshot: SessionIdentity,
       confirmAllId?: number,
     ): Promise<boolean> => {
-      if (!isDraftComplete(item.draft)) return false;
+      if (!canConfirmDraft(item)) return false;
       if (owner === 'confirmAll' && confirmAllRef.current?.id !== confirmAllId) return false;
       if (!isCurrentSession(snapshot)) return false;
 
@@ -283,13 +326,14 @@ export function AiSessionProvider({ children }: { children: ReactNode }) {
       try {
         await createTransaction.mutateAsync({
           ledgerId: item.draft.ledgerId,
-          input: draftRequest(item.draft),
+          input: draftRequest(item.draft, item.note),
           idempotencyKey: item.idempotencyKey,
         });
         if (!isCurrentSession(snapshot)) return false;
         updateState((current) => ({
           ...current,
           drafts: current.drafts.filter((draftItem) => draftItem.key !== item.key),
+          history: [...current.history, { ...item, status: 'confirmed' }],
         }));
         return true;
       } catch (error) {
@@ -341,7 +385,8 @@ export function AiSessionProvider({ children }: { children: ReactNode }) {
 
       const eligibleKeys = new Set(candidateKeys);
       const candidates = current.drafts.filter(
-        ({ key, draft }) => key !== editingKey && eligibleKeys.has(key) && isDraftComplete(draft),
+        ({ key, draft, needsReview }) =>
+          key !== editingKey && eligibleKeys.has(key) && !needsReview && isDraftComplete(draft),
       );
       if (candidates.length === 0) return;
 
@@ -416,6 +461,59 @@ export function AiSessionProvider({ children }: { children: ReactNode }) {
     [updateState],
   );
 
+  const replaceDraftType = useCallback(
+    (key: string, type: ManualTransactionType): string | null => {
+      const current = stateRef.current;
+      if (current.isConfirmingAll || current.busyKeys.size > 0) return null;
+      const item = current.drafts.find((entry) => entry.key === key);
+      if (!item || item.draft.type === type) return null;
+      const sentence =
+        current.messages.find((message) => message.id === item.messageId)?.text ?? '';
+      const revised = rebuildDraft(sentence, { draft: item.draft, note: item.note }, type);
+      const newKey = `ai-draft-${++draftSequenceRef.current}`;
+      // 若之前的確認已入帳但回應遺失，沿用原防重鍵可阻止同一筆再寫入。
+      updateState((state) => ({
+        ...state,
+        drafts: state.drafts.map((entry) =>
+          entry.key === key
+            ? {
+                ...item,
+                ...revised,
+                key: newKey,
+                previousKey: item.previousKey ?? key,
+                error: undefined,
+                needsReview: true,
+              }
+            : entry,
+        ),
+        history: [...state.history, { ...item, status: 'superseded', replacementType: type }],
+      }));
+      return newKey;
+    },
+    [updateState],
+  );
+
+  const updateReviewedDraft = useCallback(
+    (key: string, draft: TransactionDraft, note: string): boolean => {
+      const current = stateRef.current;
+      if (current.isConfirmingAll || current.busyKeys.size > 0 || !isDraftComplete(draft))
+        return false;
+      const item = current.drafts.find((entry) => entry.key === key);
+      if (!item || item.draft.ledgerId !== draft.ledgerId || item.draft.type !== draft.type)
+        return false;
+      updateState((state) => ({
+        ...state,
+        drafts: state.drafts.map((entry) =>
+          entry.key === key
+            ? { ...entry, draft, note, needsReview: false, error: undefined }
+            : entry,
+        ),
+      }));
+      return true;
+    },
+    [updateState],
+  );
+
   const markDraftSaving = useCallback(
     (key: string, saving: boolean): boolean => {
       if (saving) {
@@ -454,6 +552,8 @@ export function AiSessionProvider({ children }: { children: ReactNode }) {
       discardDraft,
       markDraftSaving,
       removeSavedDraft,
+      replaceDraftType,
+      updateReviewedDraft,
     }),
     [
       state,
@@ -469,6 +569,8 @@ export function AiSessionProvider({ children }: { children: ReactNode }) {
       discardDraft,
       markDraftSaving,
       removeSavedDraft,
+      replaceDraftType,
+      updateReviewedDraft,
     ],
   );
 
@@ -484,7 +586,7 @@ export function useAiSession(): AiSessionValue {
   return context;
 }
 
-function draftRequest(draft: TransactionDraft): CreateTransactionRequest {
+function draftRequest(draft: TransactionDraft, note?: string): CreateTransactionRequest {
   return {
     type: draft.type,
     amount: draft.amount!,
@@ -498,6 +600,7 @@ function draftRequest(draft: TransactionDraft): CreateTransactionRequest {
     accountId: draft.accountId!,
     ...(draft.type === 'TRANSFER' ? { toAccountId: draft.toAccountId! } : {}),
     ...(draft.title === null ? {} : { title: draft.title }),
+    ...(note ? { note } : {}),
   };
 }
 

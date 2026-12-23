@@ -86,11 +86,11 @@ test.describe('AI 記帳圖示入口', () => {
     await page.reload();
     await openDashboard(page);
     await submitFromCurrentPage(page, '三筆早餐');
-    await expect(page.getByRole('button', { name: /^確認草稿：/ })).toHaveCount(3);
+    await expect(page.getByRole('button', { name: /^確認入帳：/ })).toHaveCount(3);
     await page.getByRole('button', { name: '全部確認', exact: true }).click();
     await expect(page.getByText('尚未確認，請重試')).toBeVisible();
-    await expect(page.getByRole('button', { name: /^確認草稿：/ })).toHaveCount(2);
-    const editSecond = page.getByRole('button', { name: '編輯草稿：防重二', exact: true });
+    await expect(page.getByRole('button', { name: /^確認入帳：/ })).toHaveCount(2);
+    const editSecond = page.getByRole('button', { name: '修改草稿：防重二', exact: true });
     await expect(editSecond).toBeVisible();
     const savedBeforeRetry = await listLedgerTransactions(request, userA.token, personal.id);
     expect(savedBeforeRetry.total).toBe(2);
@@ -98,8 +98,7 @@ test.describe('AI 記帳圖示入口', () => {
     expect(savedSecond).toMatchObject({ amount: 6000, date: '2026-10-23T00:00:00.000Z' });
 
     await editSecond.click();
-    const form = newTransactionForm(page);
-    const submit = form.getByRole('button', { name: '新增', exact: true });
+    const form = draftEditor(page);
     await expect(form.getByLabel('日期')).toHaveValue('2026-10-23');
     await form.getByLabel('金額').fill('65');
     const conflict = page.waitForResponse(
@@ -108,16 +107,17 @@ test.describe('AI 記帳圖示入口', () => {
         new URL(response.url()).pathname.endsWith('/transactions') &&
         response.status() === 409,
     );
-    await submit.click();
+    await updateAndConfirm(page, '防重二');
     await conflict;
-    await expect(form.getByRole('alert')).toHaveText('已記錄過');
+    await expect(page.getByText('已記錄過', { exact: true })).toBeVisible();
     await expect(editSecond).toBeVisible();
 
+    await editSecond.click();
     await form.getByLabel('金額').fill('60');
-    await submit.click();
+    await updateAndConfirm(page, '防重二');
     await expect(editSecond).toHaveCount(0);
     await page.getByRole('button', { name: '全部確認', exact: true }).click();
-    await expect(page.getByRole('button', { name: /^確認草稿：/ })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /^確認入帳：/ })).toHaveCount(0);
     expect(writes).toHaveLength(5);
     expect(writes[1]?.key).toBeTruthy();
     expect(writes[1]?.body.date).toBe('2026-10-23T00:00:00.000Z');
@@ -201,7 +201,7 @@ test.describe('AI 記帳圖示入口', () => {
     expect(parseRequests).toBe(0);
   });
 
-  test('SC-P28：錯誤浮層不改變橫條高度，收起後可重新展開查看原句與錯誤', async ({
+  test('SC-P28：助手錯誤不改變橫條高度，收起後可重新展開查看原句與錯誤', async ({
     signedInPage: page,
     userA,
     request,
@@ -231,17 +231,22 @@ test.describe('AI 記帳圖示入口', () => {
 
     await input.fill('早餐 60 現金');
     await page.getByRole('button', { name: '送出', exact: true }).click();
-    const alert = page.getByRole('alert');
-    await expect(alert).toHaveText('AI 暫時沒有回應，請稍後再試。');
+    const error = page
+      .getByRole('region', { name: 'AI 記帳助手' })
+      .getByText('AI 暫時沒有回應，請稍後再試。');
+    const announcement = page
+      .getByRole('status')
+      .filter({ hasText: 'AI 暫時沒有回應，請稍後再試。' });
+    await expect(error).toBeVisible();
     expect(await toolbarHeight(toggle)).toBe(collapsedHeight);
 
     await toggle.click();
     await expect(toggle).toHaveAttribute('aria-expanded', 'false');
-    await expect(alert).toHaveAttribute('aria-live', 'polite');
+    await expect(announcement).toHaveAttribute('aria-live', 'polite');
     await expect(toggle).toHaveAttribute('data-error', 'true');
     await toggle.click();
     await expect(input).toHaveValue('早餐 60 現金');
-    await expect(alert).toBeVisible();
+    await expect(error).toBeVisible();
     expect(await toolbarHeight(toggle)).toBe(collapsedHeight);
   });
 
@@ -313,9 +318,9 @@ test.describe('AI 記帳圖示入口', () => {
     await openDashboard(page);
 
     await submitFromCurrentPage(page, TWO_MEALS_TEXT);
-    const breakfastConfirm = page.getByRole('button', { name: '確認草稿：早餐', exact: true });
+    const breakfastConfirm = page.getByRole('button', { name: '確認入帳：早餐', exact: true });
     await expect(breakfastConfirm).toBeVisible();
-    await expect(page.getByRole('button', { name: '編輯草稿：午餐', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '修改草稿：午餐', exact: true })).toBeVisible();
     await breakfastConfirm.click();
     await expect(homeActivityRow(page, '-$60')).toContainText('早餐');
 
@@ -326,12 +331,12 @@ test.describe('AI 記帳圖示入口', () => {
       formatMoney(cashAfterBreakfast.balance),
     );
 
-    await page.getByRole('button', { name: '編輯草稿：午餐', exact: true }).click();
-    const form = newTransactionForm(page);
+    await page.getByRole('button', { name: '修改草稿：午餐', exact: true }).click();
+    const form = draftEditor(page);
     await form.getByLabel('金額').fill('125');
-    await form.getByRole('button', { name: '新增', exact: true }).click();
+    await updateAndConfirm(page, '午餐');
     await expect(homeActivityRow(page, '-$125')).toContainText('午餐');
-    await expect(page.getByRole('button', { name: '編輯草稿：午餐', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '修改草稿：午餐', exact: true })).toHaveCount(0);
 
     const accountsAfterLunch = await listAccounts(request, userA.token);
     const creditAfterLunch = accountsAfterLunch.find((account) => account.id === credit.id);
@@ -354,10 +359,10 @@ test.describe('AI 記帳圖示入口', () => {
 
     await submitFromCurrentPage(page, TWO_MEALS_TEXT);
     const breakfastConfirm = page.getByRole('button', {
-      name: '確認草稿：早餐',
+      name: '確認入帳：早餐',
       exact: true,
     });
-    const lunchEdit = page.getByRole('button', { name: '編輯草稿：午餐', exact: true });
+    const lunchEdit = page.getByRole('button', { name: '修改草稿：午餐', exact: true });
     await expect(breakfastConfirm).toBeVisible();
     await expect(lunchEdit).toBeVisible();
 
@@ -381,12 +386,12 @@ test.describe('AI 記帳圖示入口', () => {
     await enterHomeLayoutEditor(page);
 
     await submitFromCurrentPage(page, TWO_MEALS_TEXT);
-    const lunchEdit = page.getByRole('button', { name: '編輯草稿：午餐', exact: true });
+    const lunchEdit = page.getByRole('button', { name: '修改草稿：午餐', exact: true });
     await lunchEdit.click();
-    const form = newTransactionForm(page);
+    const form = draftEditor(page);
     await expect(form).toBeVisible();
     await form.getByLabel('金額').fill('125');
-    await form.getByRole('button', { name: '新增', exact: true }).click();
+    await updateAndConfirm(page, '午餐');
 
     await expect(lunchEdit).toHaveCount(0);
     await expect(page.getByRole('button', { name: '完成', exact: true })).toBeVisible();
@@ -405,21 +410,24 @@ test.describe('AI 記帳圖示入口', () => {
     await enterHomeLayoutEditor(page);
 
     await submitFromCurrentPage(page, TWO_MEALS_TEXT);
-    const breakfastEdit = page.getByRole('button', { name: '編輯草稿：早餐', exact: true });
+    const breakfastEdit = page.getByRole('button', { name: '修改草稿：早餐', exact: true });
     await expect(breakfastEdit).toBeVisible();
     await switchLedger(page, otherLedger.name);
     await expect(page.getByTestId('home-layout-edit-viewport')).toBeVisible();
-    const breakfastRow = page.getByRole('listitem').filter({ has: breakfastEdit });
+    const breakfastRow = page
+      .getByRole('region', { name: '請核對交易草稿' })
+      .filter({ has: breakfastEdit });
     await expect(breakfastRow).toContainText(personal.name);
 
     await openTransactions(page);
     await openDashboard(page);
+    await openAssistant(page);
     await expect(page.getByTestId('home-layout-edit-viewport')).toBeVisible();
     await expect(breakfastEdit).toBeVisible();
     await expect(page.getByRole('button', { name: '完成', exact: true })).toBeVisible();
   });
 
-  test('SC-P29、2l §3.4：AI 回應推高草稿區後依放開當下位置拖放', async ({
+  test('SC-P29、2l §3.4：AI 回應在面板出現，首頁依放開當下位置拖放', async ({
     signedInPage: page,
     userA,
     request,
@@ -461,10 +469,8 @@ test.describe('AI 記帳圖示入口', () => {
 
       releaseParse?.();
       releaseParse = undefined;
-      await expect(page.getByRole('button', { name: '確認草稿：早餐', exact: true })).toBeVisible();
-      await expect
-        .poll(async () => (await categories.boundingBox())?.y ?? -1)
-        .toBeGreaterThan(targetBefore.y + 50);
+      await expect(page.getByRole('button', { name: '確認入帳：早餐', exact: true })).toBeVisible();
+      await expect.poll(async () => (await categories.boundingBox())?.y ?? -1).toBe(targetBefore.y);
 
       const targetAfter = await categories.boundingBox();
       if (!targetAfter) throw new Error('AI 草稿出現後找不到首頁支出分類卡。');
@@ -497,7 +503,7 @@ test.describe('AI 記帳圖示入口', () => {
     }
   });
 
-  test('SC-P29/30：解析中切換帳本與頁面不丟回應，第二頁不能再送解析', async ({
+  test('AP-09：解析中切走再切回帳本，舊回應不得出現', async ({
     signedInPage: page,
     userA,
     request,
@@ -512,7 +518,7 @@ test.describe('AI 記帳圖示入口', () => {
     await page.route('**/ai/parse-transaction', async (route) => {
       parseRequests += 1;
       await parseGate;
-      await route.continue();
+      await route.abort();
     });
 
     try {
@@ -520,22 +526,25 @@ test.describe('AI 記帳圖示入口', () => {
       await openTransactions(page);
       await submitFromCurrentPage(page, TWO_MEALS_TEXT);
       await expect.poll(() => parseRequests).toBe(1);
+      await expect(page.getByRole('textbox', { name: '用一句話記帳' })).toBeDisabled();
+      const aborted = page.waitForEvent('requestfailed', {
+        predicate: (request) => request.url().endsWith('/ai/parse-transaction'),
+      });
 
       await switchLedger(page, otherLedger.name);
+      await switchLedger(page, personal.name);
       await openDashboard(page);
-      await page.getByRole('button', { name: 'AI 記帳', exact: true }).click();
+      await openAssistant(page);
       const input = page.getByRole('textbox', { name: '用一句話記帳' });
-      await expect(input).toBeDisabled();
-      await expect(page.getByRole('button', { name: '處理中…', exact: true })).toBeDisabled();
-      expect(parseRequests).toBe(1);
+      await expect(input).toBeEnabled();
+      await expect(input).toHaveValue('');
 
       releaseParse?.();
-      await expect(page.getByRole('button', { name: '編輯草稿：早餐', exact: true })).toBeVisible();
-      const draftRow = page.getByRole('listitem').filter({
-        has: page.getByRole('button', { name: '編輯草稿：早餐', exact: true }),
-      });
-      await expect(draftRow).toContainText(personal.name);
-      await expect(draftRow).not.toContainText(otherLedger.name);
+      expect((await aborted).failure()).not.toBeNull();
+      await expect(page.getByRole('button', { name: '修改草稿：早餐', exact: true })).toHaveCount(
+        0,
+      );
+      await expect(page.getByRole('button', { name: 'AI 記帳', exact: true })).toBeVisible();
       expect(parseRequests).toBe(1);
     } finally {
       releaseParse?.();
@@ -564,9 +573,9 @@ test.describe('AI 記帳圖示入口', () => {
       await page.reload();
       await openDashboard(page);
       await submitFromCurrentPage(page, TWO_MEALS_TEXT);
-      const parseResponse = page.waitForResponse((response) =>
-        response.url().includes('/ai/parse-transaction'),
-      );
+      const parseAbort = page.waitForEvent('requestfailed', {
+        predicate: (request) => request.url().endsWith('/ai/parse-transaction'),
+      });
       await expect.poll(() => parseRequests).toBe(1);
 
       await page.getByRole('button', { name: /的選單$|^帳號選單$/ }).click();
@@ -579,8 +588,9 @@ test.describe('AI 記帳圖示入口', () => {
       await expect(page.getByRole('button', { name: 'AI 記帳', exact: true })).toBeVisible();
 
       releaseParse?.();
-      await (await parseResponse).finished();
-      await expect(page.getByRole('heading', { name: '草稿' })).toHaveCount(0);
+      expect((await parseAbort).failure()).not.toBeNull();
+      await openAssistant(page);
+      await expect(page.getByRole('button', { name: /^確認入帳：/ })).toHaveCount(0);
       await expect(page.getByRole('alert')).toHaveCount(0);
       expect(parseRequests).toBe(1);
     } finally {
@@ -626,18 +636,18 @@ test.describe('AI 記帳圖示入口', () => {
       await page.reload();
       await openDashboard(page);
       await submitFromCurrentPage(page, TWO_MEALS_TEXT);
-      await expect(page.getByRole('button', { name: '確認草稿：早餐', exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: '確認入帳：早餐', exact: true })).toBeVisible();
       await page.getByRole('button', { name: '全部確認', exact: true }).click();
       await expect.poll(() => transactionPosts).toBe(1);
 
       await submitFromCurrentPage(page, '衛生紙 189');
-      await expect(page.getByRole('button', { name: /^確認草稿：/ })).toHaveCount(3);
+      await expect(page.getByRole('button', { name: /^確認入帳：/ })).toHaveCount(3);
       releaseFirstWrite?.();
 
       await expect.poll(() => transactionPosts).toBe(2);
-      await expect(page.getByRole('button', { name: /^確認草稿：/ })).toHaveCount(1);
+      await expect(page.getByRole('button', { name: /^確認入帳：/ })).toHaveCount(1);
       await expect(
-        page.getByRole('button', { name: '編輯草稿：衛生紙', exact: true }),
+        page.getByRole('button', { name: '修改草稿：衛生紙', exact: true }),
       ).toBeVisible();
     } finally {
       releaseFirstWrite?.();
@@ -682,7 +692,7 @@ test.describe('AI 記帳圖示入口', () => {
       await page.reload();
       await openDashboard(page);
       await submitFromCurrentPage(page, TWO_MEALS_TEXT);
-      await expect(page.getByRole('button', { name: '確認草稿：早餐', exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: '確認入帳：早餐', exact: true })).toBeVisible();
       const firstWrite = page.waitForResponse(
         (response) =>
           response.request().method() === 'POST' &&
@@ -724,27 +734,30 @@ test.describe('AI 記帳圖示入口', () => {
     await page.reload();
     await openTransactions(page);
     await submitFromCurrentPage(page, '旅行基金 機票 8000 刷卡');
-    await expect(page.getByRole('button', { name: '編輯草稿：機票', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '修改草稿：機票', exact: true })).toBeVisible();
     await submitFromCurrentPage(page, TWO_MEALS_TEXT);
-    await expect(page.getByRole('button', { name: '編輯草稿：早餐', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '修改草稿：早餐', exact: true })).toBeVisible();
 
     await updateMemberRole(request, userB.token, shared.id, userA.id, 'VIEWER');
     await openDashboard(page);
     await openTransactions(page);
+    await openAssistant(page);
 
-    const blockedConfirm = page.getByRole('button', { name: '確認草稿：機票', exact: true });
+    const blockedConfirm = page.getByRole('button', { name: '確認入帳：機票', exact: true });
     await expect(blockedConfirm).toBeDisabled();
-    const blockedRow = page.getByRole('listitem').filter({ has: blockedConfirm });
+    const blockedRow = page
+      .getByRole('region', { name: '請核對交易草稿' })
+      .filter({ has: blockedConfirm });
     await expect(blockedRow).toContainText('只能檢視');
     await expect(
-      blockedRow.getByRole('button', { name: '編輯草稿：機票', exact: true }),
+      blockedRow.getByRole('button', { name: '修改草稿：機票', exact: true }),
     ).toBeDisabled();
     await expect(page.getByRole('button', { name: '全部確認', exact: true })).toBeEnabled();
 
     await page.getByRole('button', { name: '全部確認', exact: true }).click();
-    await expect(page.getByRole('button', { name: '編輯草稿：機票', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: '編輯草稿：早餐', exact: true })).toHaveCount(0);
-    await expect(page.getByRole('button', { name: '編輯草稿：午餐', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '修改草稿：機票', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '修改草稿：早餐', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '修改草稿：午餐', exact: true })).toHaveCount(0);
 
     const personalTransactions = await listLedgerTransactions(request, userA.token, personal.id);
     expect(personalTransactions.items.some((transaction) => transaction.title === '早餐')).toBe(
@@ -781,10 +794,23 @@ async function createPersonalAiCatalog(
 }
 
 async function submitFromCurrentPage(page: import('@playwright/test').Page, text: string) {
-  const toggle = page.getByRole('button', { name: 'AI 記帳', exact: true });
-  if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click();
+  await openAssistant(page);
   await page.getByRole('textbox', { name: '用一句話記帳' }).fill(text);
   await page.getByRole('button', { name: '送出', exact: true }).click();
+}
+
+async function openAssistant(page: import('@playwright/test').Page) {
+  const toggle = page.getByRole('button', { name: /^AI 記帳/ });
+  if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click();
+}
+
+function draftEditor(page: import('@playwright/test').Page) {
+  return page.getByRole('region', { name: '修改草稿', exact: true });
+}
+
+async function updateAndConfirm(page: import('@playwright/test').Page, title: string) {
+  await draftEditor(page).getByRole('button', { name: '更新草稿', exact: true }).click();
+  await page.getByRole('button', { name: `確認入帳：${title}`, exact: true }).click();
 }
 
 async function enterHomeLayoutEditor(page: import('@playwright/test').Page): Promise<void> {
@@ -841,7 +867,7 @@ test('SC-AC11 選信用卡候選後確認交易', async ({ signedInPage: page, u
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
       await submitFromCurrentPage(page, '刷卡 120 午餐');
       const choose = page.getByRole('button', { name: '選擇帳戶' });
-      const confirm = page.getByRole('button', { name: '確認草稿：午餐' });
+      const confirm = page.getByRole('button', { name: '確認入帳：午餐' });
       await expect(choose).toBeVisible();
       await expect(confirm).toBeDisabled();
       if (screenshotDir)
@@ -872,8 +898,8 @@ test('SC-AC11 選信用卡候選後確認交易', async ({ signedInPage: page, u
       );
     }
   }
-  await page.getByRole('button', { name: '確認草稿：午餐' }).click();
-  await expect(page.getByRole('button', { name: '確認草稿：午餐' })).toHaveCount(0);
+  await page.getByRole('button', { name: '確認入帳：午餐' }).click();
+  await expect(page.getByRole('button', { name: '確認入帳：午餐' })).toHaveCount(0);
   const transactions = await listLedgerTransactions(request, userA.token, personal.id);
   expect(transactions.items).toHaveLength(1);
   expect(transactions.items[0]).toMatchObject({

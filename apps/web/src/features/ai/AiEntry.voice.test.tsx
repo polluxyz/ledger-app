@@ -6,7 +6,7 @@ import { StrictMode, useLayoutEffect, type ComponentProps } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ParseTransactionResponse } from '@ledger/shared';
 import { AI_TEXT_MAX_LENGTH } from '@ledger/shared';
-import type { AiDraftItem } from './AiDraftList';
+import type { AiDraftItem } from './ai-draft-item';
 import { usePageToolbarSlot } from '../../app/PageToolbarSlotContext';
 import { PageToolbarSlotProvider } from '../../app/PageToolbarSlotProvider';
 import { AiEntry } from './AiEntry';

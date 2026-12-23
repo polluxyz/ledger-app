@@ -1,13 +1,14 @@
-import { isDraftComplete } from '@ledger/shared';
 import { useRightPanel } from '../../app/right-panel-context';
 import { isLedgerWritable, useLedgers } from '../ledgers/use-ledgers';
 import { AiDraftList } from './AiDraftList';
 import { useAiSession } from './ai-session';
+import { canConfirmDraft, type AiDraftItem } from './ai-draft-item';
 
 interface AiDraftSectionProps {
   currentLedgerId: string;
   activeDraftKey?: string | null;
   onSelect: (key: string) => void;
+  onSwitch?: (item: AiDraftItem) => void;
 }
 
 /** 兩頁共用同一份草稿清單，並以草稿自己的帳本決定能否編輯與寫入。 */
@@ -15,12 +16,20 @@ export function AiDraftSection({
   currentLedgerId,
   activeDraftKey = null,
   onSelect,
+  onSwitch,
 }: AiDraftSectionProps) {
   const session = useAiSession();
-  const ledgers = useLedgers(true);
+  const ledgers = useLedgers(true, session.drafts.length > 0);
   const { close, isOpen } = useRightPanel();
 
-  if (session.drafts.length === 0) return null;
+  if (!onSwitch && session.drafts.length === 0) return null;
+  if (
+    onSwitch &&
+    !session.isParsing &&
+    session.messages.length === 0 &&
+    session.drafts.length === 0
+  )
+    return null;
 
   const ledgerById = new Map((ledgers.data ?? []).map((ledger) => [ledger.id, ledger]));
   const blockedReasons = new Map<string, string>();
@@ -41,11 +50,13 @@ export function AiDraftSection({
 
   const candidateKeys = session.drafts
     .filter(
-      ({ key, draft }) =>
-        key !== activeDraftKey && isDraftComplete(draft) && !blockedReasons.has(key),
+      (item) =>
+        item.key !== activeDraftKey && canConfirmDraft(item) && !blockedReasons.has(item.key),
     )
     .map(({ key }) => key);
   const busyKeys = new Set(session.busyKeys);
+  // 重新檢整的結果接在原卡片下方，即使同一句還有其他草稿。
+  const sequence = (key: string) => Number(key.slice('ai-draft-'.length));
 
   function discardDraft(key: string) {
     session.discardDraft(key);
@@ -54,7 +65,16 @@ export function AiDraftSection({
 
   return (
     <AiDraftList
-      items={session.drafts}
+      items={
+        onSwitch
+          ? [...session.history, ...session.drafts].sort(
+              (first, second) =>
+                sequence(first.previousKey ?? first.key) -
+                  sequence(second.previousKey ?? second.key) ||
+                sequence(first.key) - sequence(second.key),
+            )
+          : session.drafts
+      }
       currentLedgerId={currentLedgerId}
       busyKeys={busyKeys}
       blockedReasons={blockedReasons}
@@ -70,6 +90,15 @@ export function AiDraftSection({
         if (!blockedReasons.has(item.key)) onSelect(item.key);
       }}
       onConfirmAll={() => void session.confirmAll(activeDraftKey, candidateKeys)}
+      onSwitch={onSwitch}
+      conversation={
+        onSwitch
+          ? {
+              messages: session.messages,
+              pendingText: session.isParsing ? session.text : undefined,
+            }
+          : undefined
+      }
     />
   );
 }

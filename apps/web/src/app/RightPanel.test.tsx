@@ -24,6 +24,7 @@ function Controls() {
       <button onClick={panel.open}>打開</button>
       <button onClick={panel.close}>收起</button>
       <button onClick={panel.requestFocus}>要求焦點</button>
+      <button onClick={panel.openAssistant}>開助手</button>
       <button onClick={() => void navigate('/elsewhere')}>換網址</button>
       <button onClick={() => void navigate('/preserve', { state: { keepRightPanel: true } })}>
         保留側欄換網址
@@ -57,9 +58,19 @@ function Shell({ initiallyWithPanel = true }: { initiallyWithPanel?: boolean }) 
           </label>
         </RightPanelContent>
       )}
+      {withPanel && (
+        <RightPanelContent layer="assistant">
+          <ReturnToForm />
+        </RightPanelContent>
+      )}
       <RightPanel />
     </RightPanelProvider>
   );
+}
+
+function ReturnToForm() {
+  const panel = useRightPanel();
+  return <button onClick={panel.resumeForm}>回到編輯</button>;
 }
 
 function renderShell(props?: { initiallyWithPanel?: boolean }) {
@@ -76,6 +87,19 @@ function column(): HTMLElement {
 }
 
 describe('RightPanel', () => {
+  it('AP-03 keeps typed fields mounted and inert while the assistant covers the form', async () => {
+    const user = userEvent.setup();
+    renderShell();
+    const amount = await screen.findByLabelText('金額');
+    await user.click(screen.getByRole('button', { name: '打開' }));
+    await user.type(amount, '250');
+    await user.click(screen.getByRole('button', { name: '開助手' }));
+    expect(amount.closest('[inert]')).not.toBeNull();
+    await user.click(screen.getByRole('button', { name: '回到編輯' }));
+    expect(screen.getByLabelText('金額')).toBe(amount);
+    expect(amount).toHaveValue('250');
+    expect(amount.closest('[inert]')).toBeNull();
+  });
   it('stays zero-width when no page registers content', () => {
     renderShell({ initiallyWithPanel: false });
 

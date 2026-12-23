@@ -93,6 +93,8 @@ interface TransactionFormProps {
   split?: Split;
   /** 編輯成功或 AI 草稿新增成功後呼叫。 */
   onSaved?: () => void;
+  /** 手動新增成功後，通知面板目前沒有未儲存的欄位。 */
+  onNewSaved?: () => void;
   /** 讓頁面在草稿表單送出期間鎖住同一筆。 */
   onDraftSavingChange?: (saving: boolean) => boolean | void;
   /**
@@ -448,6 +450,7 @@ function TransactionFormContent({
   onCopyLedgerChange,
   split,
   onSaved,
+  onNewSaved,
   onDraftSavingChange,
   onCancel,
   amountFieldId,
@@ -1258,6 +1261,7 @@ function TransactionFormContent({
         setAmount('');
         setTitle('');
         setNote('');
+        onNewSaved?.();
         return;
       }
 
@@ -1356,6 +1360,7 @@ function TransactionFormContent({
             setPaymentMode('account');
             setSelectedPayer(null);
             setPayerName('');
+            onNewSaved?.();
           }
         }
         return;
@@ -1400,6 +1405,7 @@ function TransactionFormContent({
       setAmount('');
       setTitle('');
       setNote('');
+      onNewSaved?.();
     } catch (error) {
       setSubmissionError(error);
     } finally {

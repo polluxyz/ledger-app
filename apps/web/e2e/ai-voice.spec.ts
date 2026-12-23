@@ -141,10 +141,11 @@ test.describe('AI voice entry', () => {
     await installFakeRecognition(page);
     await page.reload();
     await openTransactions(page);
+    await page.getByRole('button', { name: 'AI 記帳', exact: true }).click();
 
     await page.getByRole('button', { name: '開始語音記帳' }).click();
     await page.evaluate(() => window.__voiceTestControl?.emitAudioStart(0));
-    await expect(page.getByRole('status')).toHaveText('聆聽中…');
+    await expect(page.getByRole('status').filter({ hasText: '聆聽中…' })).toHaveText('聆聽中…');
     await page.evaluate((text) => window.__voiceTestControl?.emitResult(0, text), VOICE_TEXT);
 
     const input = page.getByRole('textbox', { name: '用一句話記帳' });
@@ -152,8 +153,8 @@ test.describe('AI voice entry', () => {
     expect(requests.parseRequests()).toBe(0);
 
     await page.getByRole('button', { name: '送出', exact: true }).click();
-    await expect(page.getByRole('button', { name: '確認草稿：早餐', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: '確認草稿：午餐', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '確認入帳：早餐', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '確認入帳：午餐', exact: true })).toBeVisible();
     expect(requests.parseRequests()).toBe(1);
     expect(requests.transactionPosts()).toBe(0);
   });
@@ -168,10 +169,11 @@ test.describe('AI voice entry', () => {
     await installFakeRecognition(page);
     await page.reload();
     await openTransactions(page);
+    await page.getByRole('button', { name: 'AI 記帳', exact: true }).click();
 
     await page.getByRole('button', { name: '開始語音記帳' }).click();
     await page.evaluate(() => window.__voiceTestControl?.emitAudioStart(0));
-    await expect(page.getByRole('status')).toHaveText('聆聽中…');
+    await expect(page.getByRole('status').filter({ hasText: '聆聽中…' })).toHaveText('聆聽中…');
     const microphone = page.getByRole('button', { name: '取消語音' });
     await expect(microphone).toHaveAttribute('data-voice-look', 'recording');
     await microphone.click();
@@ -189,6 +191,7 @@ test.describe('AI voice entry', () => {
     });
     await page.reload();
     await openTransactions(page);
+    await page.getByRole('button', { name: 'AI 記帳', exact: true }).click();
 
     await expect(page.getByRole('button', { name: '開始語音記帳' })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'AI 記帳', exact: true })).toBeVisible();

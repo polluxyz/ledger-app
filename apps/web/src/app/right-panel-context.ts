@@ -18,6 +18,15 @@ export interface RightPanelState {
   isRegistered: boolean;
   /** 有登記、而且是打開的。預設關閉、不記憶，換頁就關（spec 2i 第二輪修訂 5）。 */
   isOpen: boolean;
+  isAssistantOpen: boolean;
+  isFormVisible: boolean;
+  openAssistant: () => void;
+  closeAssistant: () => void;
+  resumeForm: () => void;
+  formReturnRequest: number;
+  canReplaceForm: () => boolean;
+  canSwitchForm: () => boolean;
+  registerFormGuard: (guard: (replace: boolean) => boolean) => () => void;
   open: () => void;
   close: () => void;
   /** 打開，並要求表單把焦點移到第一個欄位（「＋ 新增交易」用）。 */
@@ -31,7 +40,7 @@ export interface RightPanelState {
   slot: HTMLElement | null;
   setSlot: (element: HTMLElement | null) => void;
   /** 登記，回傳取消登記的函式（直接當 effect 的 cleanup 用）。 */
-  register: () => () => void;
+  register: (layer: 'form' | 'assistant') => () => void;
 }
 
 export const RightPanelContext = createContext<RightPanelState | null>(null);

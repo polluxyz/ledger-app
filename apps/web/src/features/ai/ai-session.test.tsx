@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { useState } from 'react';
@@ -85,6 +85,9 @@ function SessionControls() {
       <button type="button" onClick={() => void session.confirmDraft('ai-draft-1')}>
         確認第一筆
       </button>
+      <button type="button" onClick={() => session.replaceDraftType('ai-draft-1', 'TRANSFER')}>
+        改成轉帳
+      </button>
       <button type="button" onClick={() => void session.confirmDraft('ai-draft-1', 'ai-draft-1')}>
         編輯中確認第一筆
       </button>
@@ -126,8 +129,8 @@ function SessionControls() {
   );
 }
 
-function Harness({ children }: { children: ReactNode }) {
-  return <AiSessionProvider>{children}</AiSessionProvider>;
+function Harness({ children, ledgerId }: { children: ReactNode; ledgerId?: string }) {
+  return <AiSessionProvider activeLedgerId={ledgerId}>{children}</AiSessionProvider>;
 }
 
 function renderControls() {
@@ -255,9 +258,59 @@ describe('AI session', () => {
       </Harness>,
     );
     await waitFor(() => expect(snapshot().isParsing).toBe(false));
-    request.resolve({ drafts: [firstDraft] });
-    await waitFor(() => expect(snapshot().drafts).toEqual([]));
+    await act(async () => {
+      request.resolve({ drafts: [firstDraft] });
+      await request.promise;
+    });
+    expect(snapshot().drafts).toEqual([]);
     expect(snapshot().error).toBeNull();
+  });
+
+  it('AP-09 drops a delayed response even after switching back to the original ledger', async () => {
+    const user = userEvent.setup();
+    const request = deferred<ParseTransactionResponse>();
+    setParseDrafts(firstDraft);
+    mocks.parse.mockReturnValueOnce(request.promise);
+    const view = render(
+      <Harness ledgerId="ledger-a">
+        <SessionControls />
+      </Harness>,
+    );
+    await user.click(screen.getByRole('button', { name: '解析' }));
+    await waitFor(() => expect(snapshot().drafts).toEqual(['ai-draft-1']));
+    await user.click(screen.getByRole('button', { name: '再解析' }));
+    expect(snapshot().isParsing).toBe(true);
+    view.rerender(
+      <Harness ledgerId="ledger-b">
+        <SessionControls />
+      </Harness>,
+    );
+    view.rerender(
+      <Harness ledgerId="ledger-a">
+        <SessionControls />
+      </Harness>,
+    );
+    await act(async () => {
+      request.resolve({ drafts: [lateDraft] });
+      await request.promise;
+    });
+    expect(snapshot().drafts).toEqual(['ai-draft-1']);
+    expect(snapshot().text).toBe('');
+    expect(snapshot().isParsing).toBe(false);
+  });
+
+  it('AP-04 blocks both obsolete and unreviewed drafts from individual and bulk confirmation', async () => {
+    const user = userEvent.setup();
+    setParseDrafts(firstDraft);
+    renderControls();
+    await user.click(screen.getByRole('button', { name: '解析' }));
+    await waitFor(() => expect(snapshot().drafts).toEqual(['ai-draft-1']));
+    await user.click(screen.getByRole('button', { name: '改成轉帳' }));
+    expect(snapshot().drafts).toEqual(['ai-draft-2']);
+    await user.click(screen.getByRole('button', { name: '確認第一筆' }));
+    await user.click(screen.getByRole('button', { name: '全部確認' }));
+    expect(mocks.parse).toHaveBeenCalledTimes(1);
+    expect(mocks.mutateAsync).not.toHaveBeenCalled();
   });
 
   it('shares the write lock with draft form saves and excludes the draft currently open for editing', async () => {

@@ -21,7 +21,9 @@ import { DebtsView } from '../features/debts/DebtsView';
 import { readOpenCounterpartyState } from '../features/linking/navigation';
 import { SharedSettlementsView } from '../features/settlements/SharedSettlementsView';
 import { AiDraftSection } from '../features/ai/AiDraftSection';
+import { AiAssistant } from '../features/ai/AiAssistant';
 import { AiEntry } from '../features/ai/AiEntry';
+import { useHomeViewportIsNarrow } from '../features/home/use-home-viewport';
 import { useAiSession } from '../features/ai/ai-session';
 import { readSettleIntentState } from '../features/settlements/settle-intent';
 import {
@@ -140,7 +142,8 @@ type DebtsTab = 'overview' | 'personal' | 'shared' | 'history';
  * 交易列表負責選取，編輯面板負責儲存與刪除；這一層只協調右側欄的目標與開合。
  */
 function LedgerTransactions({ ledger }: { ledger: LedgerSummary }) {
-  const { close, isOpen, open, requestFocus } = useRightPanel();
+  const { close, isOpen, isFormVisible, open, requestFocus, canReplaceForm } = useRightPanel();
+  const narrow = useHomeViewportIsNarrow();
   const aiSession = useAiSession();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -253,7 +256,7 @@ function LedgerTransactions({ ledger }: { ledger: LedgerSummary }) {
   }
 
   function startEditing(transaction: Transaction) {
-    if (transaction.settlement) {
+    if (transaction.settlement || !canReplaceForm()) {
       return;
     }
     setPanelTarget({ kind: 'transaction', transaction });
@@ -261,24 +264,27 @@ function LedgerTransactions({ ledger }: { ledger: LedgerSummary }) {
   }
 
   function fillAccount(transaction: Transaction) {
+    if (!canReplaceForm()) return;
     setPanelTarget({ kind: 'fillAccount', transaction });
     open();
   }
 
   function startEditingDebtTransaction(transaction: Transaction) {
+    if (!canReplaceForm()) return;
     setPanelTarget({ kind: 'debtTransaction', transaction });
     open();
   }
 
   function startCopying(transaction: Transaction) {
+    if (!canReplaceForm()) return;
     setPanelTarget({ kind: 'copy', transaction });
     open();
   }
 
   function startEditingDraft(key: string) {
     const item = aiSession.drafts.find((draftItem) => draftItem.key === key);
-    if (!item || aiSession.busyKeys.has(key)) return;
-    setPanelTarget({ kind: 'draft', item });
+    if (!item || aiSession.busyKeys.has(key) || !canReplaceForm()) return;
+    setPanelTarget({ kind: 'draft', item, review: !narrow || item.needsReview });
     open();
   }
 
@@ -290,6 +296,7 @@ function LedgerTransactions({ ledger }: { ledger: LedgerSummary }) {
   }
 
   function startDeleting(transaction: Transaction) {
+    if (!canReplaceForm()) return;
     setPanelTarget({ kind: 'transaction', transaction, initialDeleteOpen: true });
     open();
   }
@@ -347,27 +354,43 @@ function LedgerTransactions({ ledger }: { ledger: LedgerSummary }) {
 
   /** 「＋ 新增交易」：回到新增表單，打開右側欄並把焦點送到金額欄（SC-35.3）。 */
   function startAdding() {
+    if (isOpen && panelTarget.kind === 'new') {
+      requestFocus();
+      return;
+    }
+    if (!canReplaceForm()) return;
     setPanelTarget({ kind: 'new' });
     requestFocus();
   }
 
   function editSplit(splitId: string) {
+    if (!canReplaceForm()) return;
     setPanelTarget({ kind: 'split', splitId });
     open();
   }
 
   const selectedTransactionId =
-    isOpen && panelTarget.kind === 'transaction'
+    isFormVisible && panelTarget.kind === 'transaction'
       ? panelTarget.transaction.id
-      : isOpen && panelTarget.kind === 'debtTransaction'
+      : isFormVisible && panelTarget.kind === 'debtTransaction'
         ? panelTarget.transaction.id
-        : isOpen && panelTarget.kind === 'fillAccount'
+        : isFormVisible && panelTarget.kind === 'fillAccount'
           ? panelTarget.transaction.id
           : null;
 
   return (
     <>
-      <AiEntry ledger={ledger} isVisible={view === 'details'} />
+      {narrow ? (
+        <AiEntry ledger={ledger} isVisible={view === 'details'} />
+      ) : (
+        view === 'details' && (
+          <AiAssistant
+            ledger={ledger}
+            activeDraftKey={activeDraftKey}
+            onSelect={startEditingDraft}
+          />
+        )
+      )}
       <PageContent>
         <PageHeader title="交易" />
 
@@ -482,11 +505,13 @@ function LedgerTransactions({ ledger }: { ledger: LedgerSummary }) {
         ) : (
           // 篩選是獨立的一張卡片，列表與分頁收在下面那一張。
           <>
-            <AiDraftSection
-              currentLedgerId={ledger.id}
-              activeDraftKey={activeDraftKey}
-              onSelect={startEditingDraft}
-            />
+            {narrow && (
+              <AiDraftSection
+                currentLedgerId={ledger.id}
+                activeDraftKey={activeDraftKey}
+                onSelect={startEditingDraft}
+              />
+            )}
             <TransactionFilterDrawer
               open={filtersOpen}
               id={filterPanelId}
@@ -530,6 +555,8 @@ function LedgerTransactions({ ledger }: { ledger: LedgerSummary }) {
         onClose={closeWorkbench}
         onDraftSaved={handleDraftSaved}
         onDraftSavingChange={aiSession.markDraftSaving}
+        onDraftReview={aiSession.updateReviewedDraft}
+        protectForm={!narrow}
       />
     </>
   );

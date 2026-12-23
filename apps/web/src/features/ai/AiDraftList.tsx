@@ -1,11 +1,6 @@
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState, type ReactNode } from 'react';
 import { useQueries } from '@tanstack/react-query';
-import {
-  isDraftComplete,
-  type Category,
-  type CategoryType,
-  type TransactionDraft,
-} from '@ledger/shared';
+import { type Category, type CategoryType, type TransactionDraft } from '@ledger/shared';
 import { Dialog } from '../../components/Dialog';
 import { Button } from '../../components/Button';
 import { formatMoney, TRANSACTION_TYPE_LABELS } from '../../lib/format';
@@ -13,14 +8,15 @@ import { apiRequest } from '../../lib/api-client';
 import { useAccounts } from '../accounts/use-accounts';
 import { categoriesKey } from '../categories/use-categories';
 import { useLedgers } from '../ledgers/use-ledgers';
+import { ArrowLeftRight, Sparkles } from 'lucide-react';
+import {
+  canConfirmDraft,
+  missingDraftFields,
+  type AiDraftItem,
+  type AiMessage,
+} from './ai-draft-item';
 import styles from './AiDraftList.module.css';
-
-export interface AiDraftItem {
-  key: string;
-  idempotencyKey?: string;
-  draft: TransactionDraft;
-  error?: string;
-}
+import chat from './AssistantPanel.module.css';
 
 type AccountField = 'accountId' | 'toAccountId';
 
@@ -36,6 +32,8 @@ interface AiDraftListProps {
   onSelect: (item: AiDraftItem) => void;
   onConfirmAll: () => void;
   onUpdateDraftAccount: (key: string, field: AccountField, accountId: string) => void;
+  conversation?: { messages: AiMessage[]; pendingText?: string };
+  onSwitch?: (item: AiDraftItem) => void;
 }
 
 /** 草稿列只呈現後端提供的欄位；可直接寫入的條件統一交給 shared 判斷。 */
@@ -51,6 +49,8 @@ export function AiDraftList({
   onSelect,
   onConfirmAll,
   onUpdateDraftAccount,
+  conversation,
+  onSwitch,
 }: AiDraftListProps) {
   const accounts = useAccounts();
   const [selection, setSelection] = useState<{ key: string; field: AccountField } | null>(null);
@@ -85,7 +85,7 @@ export function AiDraftList({
     ]),
   );
   const completeItems = items.filter(
-    ({ key, draft }) => isDraftComplete(draft) && !blockedReasons.has(key),
+    (item) => canConfirmDraft(item) && item.key !== editingKey && !blockedReasons.has(item.key),
   );
 
   const selectedItem = items.find((item) => item.key === selection?.key);
@@ -98,166 +98,312 @@ export function AiDraftList({
   const selectionTitle = (draft: TransactionDraft, field: AccountField) =>
     draft.type !== 'TRANSFER' ? '選擇帳戶' : field === 'accountId' ? '轉出帳戶' : '轉入帳戶';
 
-  return (
-    <section className={styles.section} aria-labelledby="ai-draft-list-title">
-      <div className={styles.heading}>
-        <h2 id="ai-draft-list-title">草稿</h2>
-        {completeItems.length > 0 && (
-          <Button
-            type="button"
-            variant="secondary"
-            disabled={isConfirmingAll || busyKeys.size > 0}
-            onClick={onConfirmAll}
-          >
-            {isConfirmingAll ? '確認中…' : '全部確認'}
-          </Button>
-        )}
-      </div>
-      <ul className={styles.list}>
-        {items.map((item) => {
-          const { draft, key } = item;
-          const complete = isDraftComplete(draft);
-          const blockedReason = blockedReasons.get(key);
-          const busy = busyKeys.has(key) || isConfirmingAll;
-          const editing = editingKey === key;
-          const type = draft.type === 'INCOME' ? 'INCOME' : 'EXPENSE';
-          const categoryName =
-            draft.categoryId === null
-              ? draft.newCategoryName === null
-                ? null
-                : `＋${draft.newCategoryName}`
-              : (categoriesByLedger
-                  .get(`${draft.ledgerId}:${type}`)
-                  ?.find((category) => category.id === draft.categoryId)?.name ?? null);
-          const hasProposedCategory = draft.categoryId === null && draft.newCategoryName !== null;
-          const accountName =
-            draft.accountId === null
-              ? null
-              : (accounts.data?.find((account) => account.id === draft.accountId)?.name ?? null);
-          const toAccountName =
-            draft.toAccountId === null
-              ? null
-              : (accounts.data?.find((account) => account.id === draft.toAccountId)?.name ?? null);
-          const ledgerName = ledgers.data?.find((ledger) => ledger.id === draft.ledgerId)?.name;
-          const title = draft.title ?? '名稱未提供';
+  function renderItem(item: AiDraftItem) {
+    const { draft, key } = item;
+    const complete = canConfirmDraft(item);
+    const blockedReason = blockedReasons.get(key);
+    const busy = busyKeys.has(key) || isConfirmingAll;
+    const editing = editingKey === key;
+    const type = draft.type === 'INCOME' ? 'INCOME' : 'EXPENSE';
+    const categoryName =
+      draft.categoryId === null
+        ? draft.newCategoryName === null
+          ? null
+          : `＋${draft.newCategoryName}`
+        : (categoriesByLedger
+            .get(`${draft.ledgerId}:${type}`)
+            ?.find((category) => category.id === draft.categoryId)?.name ?? null);
+    const hasProposedCategory = draft.categoryId === null && draft.newCategoryName !== null;
+    const accountName =
+      draft.accountId === null
+        ? null
+        : (accounts.data?.find((account) => account.id === draft.accountId)?.name ?? null);
+    const toAccountName =
+      draft.toAccountId === null
+        ? null
+        : (accounts.data?.find((account) => account.id === draft.toAccountId)?.name ?? null);
+    const ledgerName = ledgers.data?.find((ledger) => ledger.id === draft.ledgerId)?.name;
+    const title = draft.title ?? '名稱未提供';
+    const candidateButtons = (['accountId', 'toAccountId'] as const)
+      .filter(
+        (field) =>
+          (field === 'accountId' || draft.type === 'TRANSFER') &&
+          candidateAccounts(draft, field).length > 0,
+      )
+      .map((field) => (
+        <Button
+          key={field}
+          type="button"
+          variant="secondary"
+          disabled={selectionDisabled(key)}
+          onClick={() => setSelection({ key, field })}
+        >
+          {selectionTitle(draft, field)}
+        </Button>
+      ));
 
-          return (
-            <li className={styles.item} key={key}>
-              <button
-                className={styles.draft}
-                type="button"
-                disabled={busy || editing || blockedReason !== undefined}
-                onClick={() => onSelect(item)}
-                aria-label={`編輯草稿：${title}`}
-              >
-                <span className={styles.firstLine}>
-                  <span className={styles.type}>{TRANSACTION_TYPE_LABELS[draft.type]}</span>
-                  <strong className={styles.title}>{title}</strong>
-                  {draft.amount === null ? (
-                    <span className={styles.missing}>金額未提供</span>
-                  ) : (
-                    <span className={styles.amount}>{formatMoney(draft.amount)}</span>
-                  )}
-                </span>
-                <span className={styles.metadata}>
-                  {draft.date === null ? (
-                    <span className={styles.missing}>日期未提供</span>
-                  ) : (
-                    <span className={styles.chip}>{draft.date}</span>
-                  )}
-                  {draft.type !== 'TRANSFER' &&
-                    (categoryName === null ? (
-                      <span className={styles.missing}>分類未提供</span>
-                    ) : (
-                      <span
-                        className={`${styles.chip}${hasProposedCategory ? ` ${styles.proposedCategory}` : ''}`}
-                        role={hasProposedCategory ? 'note' : undefined}
-                        aria-label={
-                          hasProposedCategory
-                            ? `變更分類：${draft.newCategoryName}，確認時新增`
-                            : undefined
-                        }
+    if (conversation) {
+      const missing = missingDraftFields(item);
+      const inactive = item.status !== undefined;
+      const actionDisabled = busy || editing || blockedReason !== undefined;
+      const heading =
+        item.status === 'superseded'
+          ? '原草稿已取代'
+          : item.status === 'confirmed'
+            ? '已確認入帳'
+            : item.previousKey
+              ? '已重新檢整'
+              : '請核對交易草稿';
+      const field = (label: string, value: ReactNode) => (
+        <div>
+          <dt>{label}</dt>
+          <dd>{value ?? '—'}</dd>
+        </div>
+      );
+      return (
+        <Fragment key={key}>
+          <div className={chat.assist}>
+            <Sparkles className={chat.bot} size={21} aria-hidden="true" />
+            <section className={chat.messageBody} aria-label={heading} tabIndex={-1} id={key}>
+              <strong>{heading}</strong>
+              <div className={chat.card} data-inactive={inactive || undefined}>
+                <div className={chat.spread}>
+                  <div className={chat.row}>
+                    <span className={chat.tag}>{TRANSACTION_TYPE_LABELS[draft.type]}</span>
+                    {!inactive && (
+                      <button
+                        type="button"
+                        className={chat.square}
+                        disabled={actionDisabled}
+                        aria-label="切換類型"
+                        title="切換類型"
+                        onClick={() => onSwitch?.(item)}
                       >
-                        {categoryName}
-                      </span>
-                    ))}
-                  {draft.type === 'TRANSFER' ? (
-                    <span
-                      className={
-                        accountName === null || toAccountName === null
-                          ? styles.missing
-                          : styles.chip
-                      }
-                    >
-                      {accountName ?? '轉出帳戶未提供'} → {toAccountName ?? '轉入帳戶未提供'}
-                    </span>
-                  ) : accountName === null ? (
-                    <span className={styles.missing}>帳戶未提供</span>
-                  ) : (
-                    <span className={styles.chip}>{accountName}</span>
-                  )}
-                  {draft.title === null && <span className={styles.missing}>名稱未提供</span>}
-                  {draft.type === 'TRANSFER' &&
-                    draft.accountId !== null &&
-                    draft.accountId === draft.toAccountId && (
-                      <span className={styles.missing}>帳戶需不同</span>
+                        <ArrowLeftRight size={20} />
+                      </button>
                     )}
-                  {draft.ledgerId !== currentLedgerId && (
-                    <span className={styles.ledger}>{ledgerName ?? '其他帳本'}</span>
-                  )}
-                </span>
-              </button>
-              <div className={styles.actions}>
-                <button
-                  className={styles.iconButton}
-                  type="button"
-                  aria-label={`確認草稿：${title}`}
-                  disabled={!complete || busy || editing || blockedReason !== undefined}
-                  onClick={() => onConfirm(item)}
-                >
-                  ✓
-                </button>
-                <button
-                  className={styles.iconButton}
-                  type="button"
-                  aria-label={`移除草稿：${title}`}
-                  disabled={busy}
-                  onClick={() => onDiscard(key)}
-                >
-                  ×
-                </button>
-              </div>
-              <div className={styles.candidates}>
-                {(['accountId', 'toAccountId'] as const)
-                  .filter(
-                    (field) =>
-                      (field === 'accountId' || draft.type === 'TRANSFER') &&
-                      candidateAccounts(draft, field).length > 0,
-                  )
-                  .map((field) => (
-                    <Button
-                      key={field}
+                  </div>
+                  <strong className={chat.price}>
+                    {draft.amount === null ? '—' : formatMoney(draft.amount)}
+                  </strong>
+                </div>
+                <strong className={chat.draftName}>{title}</strong>
+                {draft.ledgerId !== currentLedgerId && <small>{ledgerName ?? '其他帳本'}</small>}
+                {!inactive && (
+                  <>
+                    <dl className={chat.fields}>
+                      {field('日期', draft.date)}
+                      {draft.type === 'TRANSFER' ? (
+                        <>
+                          {field('轉出帳戶', accountName)}
+                          {field('轉入帳戶', toAccountName)}
+                        </>
+                      ) : (
+                        <>
+                          {field(
+                            '分類',
+                            hasProposedCategory ? (
+                              <span
+                                role="note"
+                                aria-label={`變更分類：${draft.newCategoryName}，確認時新增`}
+                              >
+                                {categoryName}
+                              </span>
+                            ) : (
+                              categoryName
+                            ),
+                          )}
+                          {field('帳戶', accountName)}
+                        </>
+                      )}
+                      {item.note && field('備註', item.note)}
+                    </dl>
+                    {missing.length > 0 ? (
+                      <p className={chat.needs}>
+                        <b>待補</b> {missing.join('、')}
+                      </p>
+                    ) : (
+                      item.needsReview && <p className={chat.needs}>請核對欄位後更新草稿。</p>
+                    )}
+                    {candidateButtons.length > 0 && (
+                      <div className={chat.row}>{candidateButtons}</div>
+                    )}
+                    <div className={chat.draftActions}>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        disabled={actionDisabled}
+                        aria-label={`${missing.length > 0 ? '補欄位' : '修改'}草稿：${title}`}
+                        onClick={() => onSelect(item)}
+                      >
+                        {missing.length > 0 ? '補欄位' : '修改'}
+                      </Button>
+                      <Button
+                        type="button"
+                        disabled={!complete || actionDisabled}
+                        aria-label={`確認入帳：${title}`}
+                        onClick={() => onConfirm(item)}
+                      >
+                        確認入帳
+                      </Button>
+                    </div>
+                    <button
                       type="button"
-                      variant="secondary"
-                      disabled={selectionDisabled(key)}
-                      onClick={() => setSelection({ key, field })}
+                      className={chat.remove}
+                      aria-label={`移除草稿：${title}`}
+                      title="移除草稿"
+                      disabled={busy}
+                      onClick={() => onDiscard(key)}
                     >
-                      {selectionTitle(draft, field)}
-                    </Button>
-                  ))}
+                      ×
+                    </button>
+                    {item.error && (
+                      <p className={styles.error} role="status">
+                        {item.error}
+                      </p>
+                    )}
+                    {blockedReason && <p className={styles.blockedReason}>{blockedReason}</p>}
+                  </>
+                )}
               </div>
-              {item.error && (
-                <p className={styles.error} role="alert">
-                  {item.error}
-                </p>
+            </section>
+          </div>
+          {item.replacementType && (
+            <p className={chat.mine}>改為{TRANSACTION_TYPE_LABELS[item.replacementType]}</p>
+          )}
+        </Fragment>
+      );
+    }
+
+    return (
+      <li className={styles.item} key={key}>
+        <button
+          className={styles.draft}
+          type="button"
+          disabled={busy || editing || blockedReason !== undefined}
+          onClick={() => onSelect(item)}
+          aria-label={`編輯草稿：${title}`}
+        >
+          <span className={styles.firstLine}>
+            <span className={styles.type}>{TRANSACTION_TYPE_LABELS[draft.type]}</span>
+            <strong className={styles.title}>{title}</strong>
+            {draft.amount === null ? (
+              <span className={styles.missing}>金額未提供</span>
+            ) : (
+              <span className={styles.amount}>{formatMoney(draft.amount)}</span>
+            )}
+          </span>
+          <span className={styles.metadata}>
+            {draft.date === null ? (
+              <span className={styles.missing}>日期未提供</span>
+            ) : (
+              <span className={styles.chip}>{draft.date}</span>
+            )}
+            {draft.type !== 'TRANSFER' &&
+              (categoryName === null ? (
+                <span className={styles.missing}>分類未提供</span>
+              ) : (
+                <span
+                  className={`${styles.chip}${hasProposedCategory ? ` ${styles.proposedCategory}` : ''}`}
+                  role={hasProposedCategory ? 'note' : undefined}
+                  aria-label={
+                    hasProposedCategory
+                      ? `變更分類：${draft.newCategoryName}，確認時新增`
+                      : undefined
+                  }
+                >
+                  {categoryName}
+                </span>
+              ))}
+            {draft.type === 'TRANSFER' ? (
+              <span
+                className={
+                  accountName === null || toAccountName === null ? styles.missing : styles.chip
+                }
+              >
+                {accountName ?? '轉出帳戶未提供'} → {toAccountName ?? '轉入帳戶未提供'}
+              </span>
+            ) : accountName === null ? (
+              <span className={styles.missing}>帳戶未提供</span>
+            ) : (
+              <span className={styles.chip}>{accountName}</span>
+            )}
+            {draft.title === null && <span className={styles.missing}>名稱未提供</span>}
+            {draft.type === 'TRANSFER' &&
+              draft.accountId !== null &&
+              draft.accountId === draft.toAccountId && (
+                <span className={styles.missing}>帳戶需不同</span>
               )}
-              {blockedReason !== undefined && (
-                <p className={styles.blockedReason}>{blockedReason}</p>
-              )}
-            </li>
-          );
-        })}
-      </ul>
+            {draft.ledgerId !== currentLedgerId && (
+              <span className={styles.ledger}>{ledgerName ?? '其他帳本'}</span>
+            )}
+          </span>
+        </button>
+        <div className={styles.actions}>
+          <button
+            className={styles.iconButton}
+            type="button"
+            aria-label={`確認草稿：${title}`}
+            disabled={!complete || busy || editing || blockedReason !== undefined}
+            onClick={() => onConfirm(item)}
+          >
+            ✓
+          </button>
+          <button
+            className={styles.iconButton}
+            type="button"
+            aria-label={`移除草稿：${title}`}
+            disabled={busy}
+            onClick={() => onDiscard(key)}
+          >
+            ×
+          </button>
+        </div>
+        <div className={styles.candidates}>{candidateButtons}</div>
+        {item.error && (
+          <p className={styles.error} role="alert">
+            {item.error}
+          </p>
+        )}
+        {blockedReason !== undefined && <p className={styles.blockedReason}>{blockedReason}</p>}
+      </li>
+    );
+  }
+
+  const confirmAll = completeItems.length > 0 && (
+    <Button
+      type="button"
+      variant="secondary"
+      disabled={isConfirmingAll || busyKeys.size > 0}
+      onClick={onConfirmAll}
+    >
+      {isConfirmingAll ? '確認中…' : '全部確認'}
+    </Button>
+  );
+
+  return (
+    <>
+      {conversation ? (
+        <>
+          {conversation.messages.map((message) => (
+            <div className={chat.turn} key={message.id}>
+              <p className={chat.mine}>{message.text}</p>
+              {items.filter((item) => item.messageId === message.id).map(renderItem)}
+            </div>
+          ))}
+          {items.filter((item) => item.messageId === undefined).map(renderItem)}
+          {confirmAll && <div className={chat.bulk}>{confirmAll}</div>}
+          {conversation.pendingText && <p className={chat.mine}>{conversation.pendingText}</p>}
+        </>
+      ) : (
+        <section className={styles.section} aria-labelledby="ai-draft-list-title">
+          <div className={styles.heading}>
+            <h2 id="ai-draft-list-title">草稿</h2>
+            {confirmAll}
+          </div>
+          <ul className={styles.list}>{items.map(renderItem)}</ul>
+        </section>
+      )}
       {selection && selectedItem && (
         <Dialog
           open
@@ -290,6 +436,6 @@ export function AiDraftList({
           </div>
         </Dialog>
       )}
-    </section>
+    </>
   );
 }

@@ -37,6 +37,10 @@ export function RightPanelProvider({ children }: { children: ReactNode }) {
   const [openedAt, setOpenedAt] = useState<string | null>(null);
   // 用計數而不是布林：換頁時新頁面的登記可能比舊頁面的取消先發生。
   const [registrations, setRegistrations] = useState(0);
+  const [assistantRegistrations, setAssistantRegistrations] = useState(0);
+  const [assistantAt, setAssistantAt] = useState<string | null>(null);
+  const [foreground, setForeground] = useState<'form' | 'assistant'>('form');
+  const [formReturnRequest, setFormReturnRequest] = useState(0);
   const [focusRequest, setFocusRequest] = useState(0);
   const [slot, setSlotState] = useState<HTMLElement | null>(null);
   // close() 是穩定的 callback，要在裡面讀到最新的 slot，所以設定時另外存一份在 ref。
@@ -47,13 +51,21 @@ export function RightPanelProvider({ children }: { children: ReactNode }) {
   }, []);
   // 打開右側欄時焦點所在的元素（通常是被點的那一列或按鈕），收起時把焦點還給它。
   const triggerRef = useRef<Element | null>(null);
+  const assistantTriggerRef = useRef<Element | null>(null);
+  const formGuardRef = useRef<((replace: boolean) => boolean) | null>(null);
 
-  const isRegistered = registrations > 0;
-  const isOpen = isRegistered && openedAt === locationKey;
+  const isRegistered = registrations + assistantRegistrations > 0;
+  const isOpen = registrations > 0 && openedAt === locationKey;
+  const isAssistantOpen =
+    assistantRegistrations > 0 &&
+    assistantAt === locationKey &&
+    (foreground === 'assistant' || !isOpen);
+  const isFormVisible = isOpen && !isAssistantOpen;
 
   useLayoutEffect(() => {
     const previousKey = previousLocationKey.current;
     if (previousKey !== null && previousKey !== locationKey) {
+      setAssistantAt(null);
       const keepRightPanel = hasKeepRightPanelFlag(location.state as unknown);
 
       // 切換交易頁檢視會換 location key。只有旗標明確要求、而且上一頁真的開著時，
@@ -87,6 +99,7 @@ export function RightPanelProvider({ children }: { children: ReactNode }) {
   const open = useCallback(() => {
     rememberTrigger();
     setOpenedAt(locationKey);
+    setForeground('form');
   }, [locationKey, rememberTrigger]);
 
   /*
@@ -109,18 +122,66 @@ export function RightPanelProvider({ children }: { children: ReactNode }) {
   const requestFocus = useCallback(() => {
     rememberTrigger();
     setOpenedAt(locationKey);
+    setForeground('form');
     setFocusRequest((count) => count + 1);
   }, [locationKey, rememberTrigger]);
 
-  const register = useCallback(() => {
-    setRegistrations((count) => count + 1);
-    return () => setRegistrations((count) => count - 1);
+  const register = useCallback((layer: 'form' | 'assistant') => {
+    const setCount = layer === 'assistant' ? setAssistantRegistrations : setRegistrations;
+    setCount((count) => count + 1);
+    return () => setCount((count) => count - 1);
+  }, []);
+
+  const registerFormGuard = useCallback((guard: (replace: boolean) => boolean) => {
+    formGuardRef.current = guard;
+    return () => {
+      if (formGuardRef.current === guard) formGuardRef.current = null;
+    };
+  }, []);
+
+  const canReplaceForm = useCallback(
+    () => !isOpen || formGuardRef.current?.(true) !== false,
+    [isOpen],
+  );
+  const canSwitchForm = useCallback(
+    () => !isOpen || formGuardRef.current?.(false) !== false,
+    [isOpen],
+  );
+
+  const openAssistant = useCallback(() => {
+    if (!canSwitchForm()) return;
+    if (!slotRef.current?.contains(document.activeElement)) {
+      assistantTriggerRef.current = document.activeElement;
+    }
+    setAssistantAt(locationKey);
+    setForeground('assistant');
+  }, [canSwitchForm, locationKey]);
+
+  const closeAssistant = useCallback(() => {
+    setAssistantAt(null);
+    setForeground('form');
+    const trigger = assistantTriggerRef.current;
+    if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus();
+  }, []);
+
+  const resumeForm = useCallback(() => {
+    setForeground('form');
+    setFormReturnRequest((count) => count + 1);
   }, []);
 
   const value = useMemo(
     () => ({
       isRegistered,
       isOpen,
+      isAssistantOpen,
+      isFormVisible,
+      openAssistant,
+      closeAssistant,
+      resumeForm,
+      formReturnRequest,
+      canReplaceForm,
+      canSwitchForm,
+      registerFormGuard,
       open,
       close,
       requestFocus,
@@ -129,7 +190,26 @@ export function RightPanelProvider({ children }: { children: ReactNode }) {
       setSlot,
       register,
     }),
-    [isRegistered, isOpen, open, close, requestFocus, focusRequest, slot, setSlot, register],
+    [
+      isRegistered,
+      isOpen,
+      isAssistantOpen,
+      isFormVisible,
+      openAssistant,
+      closeAssistant,
+      resumeForm,
+      formReturnRequest,
+      canReplaceForm,
+      canSwitchForm,
+      registerFormGuard,
+      open,
+      close,
+      requestFocus,
+      focusRequest,
+      slot,
+      setSlot,
+      register,
+    ],
   );
 
   return <RightPanelContext.Provider value={value}>{children}</RightPanelContext.Provider>;

@@ -39,6 +39,16 @@
   transform: translateX(100%);
 }
 
+.column[data-assistant] .inner,
+.inner:has(> .fullHeight:not([hidden])) {
+  padding: 0;
+  overflow: hidden;
+}
+
+.fullHeight {
+  height: 100%;
+}
+
 /*
  * ≤ 900px：蓋在內容上的抽屜（spec 2i 假設 4）。脫離 grid，從右邊滑進來。
  * `visibility` 晚一個動畫時間才變 hidden，收起的滑出動畫才看得到。

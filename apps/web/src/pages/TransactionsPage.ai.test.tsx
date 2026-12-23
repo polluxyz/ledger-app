@@ -105,6 +105,12 @@ function configureApi() {
 
 describe('AI drafts on the transactions page', () => {
   beforeEach(() => {
+    // 既有測試繼續覆蓋 900px 以下的原表單與橫條入口。
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(max-width: 900px)',
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
     localStorage.clear();
     localStorage.setItem('ledger.accessToken', 'jwt-abc');
     window.history.pushState({}, '', '/transactions');
@@ -116,9 +122,92 @@ describe('AI drafts on the transactions page', () => {
 
   afterEach(() => {
     vi.clearAllMocks();
+    vi.unstubAllGlobals();
   });
 
   const WAIT = { timeout: 5000 };
+
+  it('AP-02/AP-04 renders both drafts in the assistant and requires review after a type change', async () => {
+    vi.unstubAllGlobals();
+    const user = userEvent.setup();
+    parseResponses.push({ drafts: [makeDraft(), makeDraft({ title: '午餐' })] });
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'AI 記帳' }, WAIT));
+    const assistant = screen.getByRole('region', { name: 'AI 記帳助手' });
+    const input = within(assistant).getByRole('textbox', { name: '用一句話記帳' });
+    expect(input).toHaveFocus();
+    await user.type(input, '早餐 60 現金、午餐 60 現金{Enter}');
+    const confirm = await within(assistant).findByRole('button', { name: '確認入帳：早餐' }, WAIT);
+    expect(within(assistant).getByText('早餐 60 現金、午餐 60 現金')).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: '草稿' })).not.toBeInTheDocument();
+    const original = confirm.closest('section')!;
+    const switchType = within(original).getByRole('button', { name: '切換類型' });
+    await user.click(switchType);
+    await user.keyboard('{Escape}');
+    const restoredSwitch = within(assistant).getAllByRole('button', { name: '切換類型' })[0]!;
+    expect(restoredSwitch).toHaveFocus();
+    await user.click(restoredSwitch);
+    await user.click(within(assistant).getByRole('radio', { name: /^轉帳/ }));
+    await user.click(within(assistant).getByRole('button', { name: '重新檢整' }));
+    const oldCard = within(assistant).getByRole('region', { name: '原草稿已取代' });
+    expect(within(oldCard).queryByRole('button', { name: /確認入帳/ })).not.toBeInTheDocument();
+    const replacement = within(assistant).getByRole('region', { name: '已重新檢整' });
+    expect(within(replacement).getByRole('button', { name: '確認入帳：早餐' })).toBeDisabled();
+    await user.click(within(replacement).getByRole('button', { name: '補欄位草稿：早餐' }));
+    const review = screen.getByRole('region', { name: '修改草稿' });
+    expect(within(review).queryByLabelText('分類')).not.toBeInTheDocument();
+    expect(within(review).getByLabelText('轉出帳戶')).toHaveValue('acc-cash');
+    expect(within(review).getByLabelText('轉入帳戶')).toHaveValue('');
+    await user.selectOptions(within(review).getByLabelText('轉入帳戶'), 'acc-bank');
+    await user.type(within(review).getByLabelText('備註'), '測試備註');
+    await user.click(within(review).getByRole('button', { name: '更新草稿' }));
+    expect(transactionRequests).toHaveLength(0);
+    await user.click(within(assistant).getByRole('button', { name: '確認入帳：早餐' }));
+    await waitFor(() => expect(transactionRequests).toHaveLength(1), WAIT);
+    expect(transactionRequests[0]?.body).toMatchObject({
+      type: 'TRANSFER',
+      accountId: 'acc-cash',
+      toAccountId: 'acc-bank',
+      note: '測試備註',
+    });
+    expect(requestApi.mock.calls.filter(([path]) => path === '/ai/parse-transaction')).toHaveLength(
+      1,
+    );
+  });
+
+  it('AP-03 keeps transaction fields and asks before replacing them with a draft', async () => {
+    vi.unstubAllGlobals();
+    const confirmReplace = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    try {
+      const user = userEvent.setup();
+      parseResponses.push({ drafts: [makeDraft()] });
+      render(<App />);
+      await user.click(await screen.findByRole('button', { name: '新增交易' }, WAIT));
+      const form = screen.getByRole('group', { name: '新增一筆交易' });
+      const amount = within(form).getByLabelText('金額');
+      const note = within(form).getByLabelText('備註');
+      await user.type(amount, '725');
+      await user.type(note, '未存的備註');
+      await user.click(screen.getByRole('button', { name: 'AI 記帳' }));
+      expect(amount.closest('[inert]')).not.toBeNull();
+      const assistant = screen.getByRole('region', { name: 'AI 記帳助手' });
+      await user.type(
+        within(assistant).getByRole('textbox', { name: '用一句話記帳' }),
+        '早餐 60 現金{Enter}',
+      );
+      await user.click(
+        await within(assistant).findByRole('button', { name: '修改草稿：早餐' }, WAIT),
+      );
+      expect(confirmReplace).toHaveBeenCalledTimes(1);
+      await user.click(within(assistant).getByRole('button', { name: '回到編輯' }));
+      expect(amount).toHaveValue('725');
+      expect(note).toHaveValue('未存的備註');
+      expect(note).toHaveFocus();
+      expect(amount.closest('[inert]')).toBeNull();
+    } finally {
+      confirmReplace.mockRestore();
+    }
+  });
 
   async function parseDrafts(user: ReturnType<typeof userEvent.setup>, drafts: TransactionDraft[]) {
     parseResponses.push({ drafts });
