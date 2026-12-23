@@ -685,7 +685,7 @@ export class ImportDocumentService {
             { job, firstPage: start, pages: size, maxPages },
             this.dailyPageLimit,
             current,
-            this.trialPlan ? undefined : approval.stillAuthorized,
+            approval.stillAuthorized,
             () => recognizeBatch(request),
           );
           if (!sent) return;
@@ -740,7 +740,7 @@ export class ImportDocumentService {
           { job, firstPage: page, pages: 1, maxPages: document.recognitionMaxPages },
           this.dailyPageLimit,
           current,
-          undefined,
+          approval.stillAuthorized,
           () => recognize({ ...IMPORT_RECOGNITION_MODEL, png, page, signal }),
         );
         if (!sent) return;

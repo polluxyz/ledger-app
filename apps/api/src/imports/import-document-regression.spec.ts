@@ -277,9 +277,10 @@ describe('T14 合送與續行回歸', () => {
   it.each([{ plan: [1, 1] }, { plan: 'malformed' }])(
     '撤回同意時忽略已失效的計畫 $plan',
     async ({ plan }) => {
-      let checks = 0;
+      let revoked = false;
       const version = await approve([1, 1], async () => {
-        if (++checks === 3) {
+        if (!revoked && recognize.mock.calls.length === 1) {
+          revoked = true;
           expect(
             await service.confirm(
               scope,
@@ -294,6 +295,7 @@ describe('T14 合送與續行回歸', () => {
         return true;
       });
       expect(await service.drain()).toBe(1);
+      expect(revoked).toBe(true);
       expect(recognize).toHaveBeenCalledTimes(1);
     },
   );

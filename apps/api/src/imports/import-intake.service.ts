@@ -208,16 +208,21 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
     actor: JwtPayload,
     input: { sheet?: string; headerRow?: number; suggestRevision?: string },
   ) {
+    if (scope.uploaderId !== actor.sub) throw notFound();
+    const opening = input.suggestRevision
+      ? this.staging.captureRecognitionOpening(scope)
+      : undefined;
     return this.withDocument(
       scope,
       actor,
-      (document, viewer) =>
+      (document, viewer, verifyResponse) =>
         this.files.readColumns(
           scope,
           document,
           viewer,
           input,
           async () => (await this.viewer(scope, actor)) === viewer,
+          opening && { opening, verifyResponse },
         ),
       !input.suggestRevision,
     );
@@ -266,6 +271,7 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
     run: (
       document: Awaited<ReturnType<ImportReviewViewService['documents']>>[number],
       viewer: string,
+      verifyResponse: (current?: () => boolean) => Promise<void>,
     ) => Promise<T>,
     serialize = true,
   ): Promise<T> {
@@ -281,21 +287,32 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
           throw noSession();
         }
         if (response.cancelled) throw notFound();
-        const result = await run(document, viewer);
-        const current = await this.currentDocument(scope);
-        if (
-          (await this.viewer(scope, actor)) !== viewer ||
-          current.contentVersion !== document.contentVersion
-        ) {
-          this.files.invalidate(scope);
-          await requireLedgerAccess(this.prisma, scope.uploaderId, scope.ledgerId, 'EDITOR', false);
-          throw new AppException(409, 'IMPORT_VERSION_CONFLICT', '匯入授權已變更');
-        }
-        if (response.cancelled) throw notFound();
-        if (current.expiresAt <= this.clock()) {
-          this.files.invalidate(scope);
-          throw expired();
-        }
+        const verifyResponse = async (isCurrent = () => true) => {
+          if (!isCurrent()) return;
+          const current = await this.currentDocument(scope, isCurrent);
+          if (!isCurrent()) return;
+          const currentViewer = await this.viewer(scope, actor);
+          if (!isCurrent()) return;
+          if (currentViewer !== viewer || current.contentVersion !== document.contentVersion) {
+            if (!response.cancelled) this.files.invalidate(scope);
+            await requireLedgerAccess(
+              this.prisma,
+              scope.uploaderId,
+              scope.ledgerId,
+              'EDITOR',
+              false,
+            );
+            throw new AppException(409, 'IMPORT_VERSION_CONFLICT', '匯入授權已變更');
+          }
+          if (response.cancelled) throw notFound();
+          if (current.expiresAt <= this.clock()) {
+            this.files.invalidate(scope);
+            throw expired();
+          }
+        };
+        const result = await run(document, viewer, verifyResponse);
+        // 建議在採用前完成回應驗權，這段驗權也受 60 秒時限限制。
+        if (serialize) await verifyResponse();
         return result;
       } catch (error) {
         if (error instanceof AppException && lostAccess.has(error.errorCode))
@@ -309,15 +326,15 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
     return serialize ? this.serialize(scope, operate) : operate();
   }
 
-  private async currentDocument(scope: DocumentScope) {
+  private async currentDocument(scope: DocumentScope, isCurrent = () => true) {
     const documents = await this.views.documents(scope);
     const document = documents.find((item) => item.documentId === scope.documentId);
     if (!document || document.status === 'CANCELLED') {
-      this.files.invalidate(scope);
+      if (isCurrent()) this.files.invalidate(scope);
       throw notFound();
     }
     if (document.expiresAt <= this.clock()) {
-      this.files.invalidate(scope);
+      if (isCurrent()) this.files.invalidate(scope);
       throw expired();
     }
     return document;

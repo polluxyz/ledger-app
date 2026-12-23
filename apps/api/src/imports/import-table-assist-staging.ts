@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import type { SuggestionTurn } from './import-recognition';
 import { AppException } from '../common/exceptions/app.exception';
-import type { ImportStagingService } from './import-staging.service';
+import type { ImportStagingService, RecognitionOpening } from './import-staging.service';
 import { DAY, type DocumentScope, type ImportPage, type SourceType } from './import-staging.types';
 import { readLocalImportTable } from './import-table';
 import { ImportTableError, type ImportTableFormat } from './import-table-reader';
@@ -51,6 +51,7 @@ interface Attempt {
   source?: SourceVersion;
   approval?: ImportTableAssistApproval;
   sent?: boolean;
+  opening?: RecognitionOpening;
   confirmation?: Confirmation;
   confirming?: boolean;
   expiresAt: number;
@@ -115,6 +116,7 @@ export class ImportTableAssistStaging {
     approval: ImportTableAssistApproval,
     stillAuthorized?: () => Promise<boolean>,
     turn?: SuggestionTurn,
+    opening?: RecognitionOpening,
   ): Promise<StagedResult> {
     const key = scopeKey(scope);
     const attempt = this.current(key);
@@ -126,9 +128,19 @@ export class ImportTableAssistStaging {
     )
       return denied;
     attempt.sent = true;
-    return this.runAttempt(key, attempt, () =>
-      attempt.assist.suggest(attempt.scope, approval, undefined, stillAuthorized, turn),
-    );
+    attempt.opening = opening;
+    return this.runAttempt(key, attempt, async () => {
+      const result = await attempt.assist.suggest(
+        attempt.scope,
+        approval,
+        undefined,
+        stillAuthorized,
+        turn,
+      );
+      if (turn && !turn.current()) return denied;
+      if (opening) this.options.staging.verifyRecognitionOpening(scope, opening);
+      return result;
+    });
   }
 
   async manuallyMap(
@@ -223,6 +235,7 @@ export class ImportTableAssistStaging {
               (!stillAuthorized || (await stillAuthorized())) &&
               (await this.options.accessVersion(scope)) === source.accessVersion,
             send,
+            attempt.opening,
           ),
         resolve: async () => {
           if (this.current(key) !== attempt) return;

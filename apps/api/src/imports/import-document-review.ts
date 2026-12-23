@@ -14,7 +14,11 @@ import {
 import type { ColumnFields } from './import-review-view.types';
 import type { RedactionRectangle } from './import-preview-image';
 import { invalidDesktop, staleDesktop } from './import-review-view';
-import type { DocumentTurn, ImportStagingService } from './import-staging.service';
+import type {
+  DocumentTurn,
+  ImportStagingService,
+  RecognitionOpening,
+} from './import-staging.service';
 import type { BatchScope, DocumentScope, SourceType } from './import-staging.types';
 import { previewImportTable, readLocalImportTable, type ImportTableMapping } from './import-table';
 import { ImportTableAssistStaging } from './import-table-assist-staging';
@@ -409,6 +413,10 @@ export class ImportDocumentReview {
     viewer: string,
     op: Columns,
     stillAuthorized?: () => Promise<boolean>,
+    request?: {
+      opening: RecognitionOpening;
+      verifyResponse: (current: () => boolean) => Promise<void>;
+    },
   ): Promise<ColumnPreview & { disclosure?: ImportDisclosure }> {
     this.prune();
     if (document.sourceType === 'PDF' || document.sourceType === 'IMAGE')
@@ -416,10 +424,23 @@ export class ImportDocumentReview {
     if ((op.sheet && document.sourceType !== 'XLSX') || (op.headerRow && !op.sheet))
       throw invalidDesktop('只有 Excel 可指定工作表與表頭');
     const revisionToSuggest = op.suggestRevision;
-    if (revisionToSuggest)
-      return this.recognitionTurn.suggestion((turn) =>
-        this.suggestColumns(scope, document, viewer, revisionToSuggest, stillAuthorized, turn),
+    if (revisionToSuggest) {
+      const opening = request?.opening ?? this.staging.captureRecognitionOpening(scope);
+      return this.recognitionTurn.suggestion(
+        (turn) =>
+          this.suggestColumns(
+            scope,
+            document,
+            viewer,
+            revisionToSuggest,
+            stillAuthorized,
+            turn,
+            opening,
+            request?.verifyResponse,
+          ),
+        opening.signal,
       );
+    }
 
     const xlsx = op.sheet ? { sheet: op.sheet, headerRow: op.headerRow ?? 1 } : undefined;
     const loaded = await readLocalImportTable(
@@ -493,6 +514,8 @@ export class ImportDocumentReview {
     revision: string,
     stillAuthorized: (() => Promise<boolean>) | undefined,
     turn: SuggestionTurn,
+    opening: RecognitionOpening,
+    verifyResponse?: (current: () => boolean) => Promise<void>,
   ): Promise<ColumnPreview> {
     if (!this.options.transport) throw unavailable();
     const pending = this.columns.get(this.key(scope));
@@ -506,11 +529,14 @@ export class ImportDocumentReview {
       throw staleDesktop();
     const approval = pending.approval;
     pending.approval = undefined;
-    const result = await this.tables.suggest(scope, approval, stillAuthorized, turn);
-    if (this.columns.get(this.key(scope)) !== pending || pending.revision !== revision)
-      throw staleDesktop();
+    const result = await this.tables.suggest(scope, approval, stillAuthorized, turn, opening);
     if (result.status !== 'SUGGESTED' || !result.confirmationId || !result.mapping)
       throw invalidDesktop('無法取得可用建議，請手動指定欄位');
+    await verifyResponse?.(turn.current);
+    this.staging.verifyRecognitionOpening(scope, opening);
+    if (!turn.current()) throw invalidDesktop('無法取得可用建議，請手動指定欄位');
+    if (this.columns.get(this.key(scope)) !== pending || pending.revision !== revision)
+      throw staleDesktop();
     pending.revision = randomUUID();
     pending.confirmationId = result.confirmationId;
     pending.view = {

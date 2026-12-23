@@ -1,7 +1,10 @@
 /** 暫存執行緒在既有 SQLite 交易內驗證及更新辨識用量。 */
 import type { DatabaseSync } from 'node:sqlite';
 
-const taiwanDay = (now: number): number => Math.floor((now + 28_800_000) / 86_400_000);
+const dayModule = import.meta.url.endsWith('.mts')
+  ? './import-recognition-day.ts'
+  : './import-recognition-day.js';
+const { taiwanDay } = (await import(dayModule)) as typeof import('./import-recognition-day.js');
 const validCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 

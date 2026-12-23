@@ -55,6 +55,7 @@ import {
   type StagingWorkerOptions,
 } from './import-staging.types';
 import { ImportRecognitionFailure } from './import-recognition';
+import { taiwanDay } from './import-recognition-day';
 
 export const IMPORT_STAGING_OPTIONS = Symbol('import-staging-options');
 export interface StagingOptions extends StagingWorkerOptions {
@@ -74,6 +75,11 @@ type PublishablePages = ImportPage | ImportPage[];
 
 /** 同份文件的領件到發布，與人工操作共用順序。 */
 export type DocumentTurn = <T>(scope: DocumentScope, run: () => Promise<T>) => Promise<T>;
+
+export interface RecognitionOpening {
+  id: number;
+  signal: AbortSignal;
+}
 
 class OfflineProcessorError extends Error {}
 class ImportPublicationDenied extends Error {}
@@ -155,6 +161,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   private disk?: StagingDisk;
   private mode: 'off' | 'maintenance' | 'open' = 'off';
   private opening = 0;
+  private openingStop = new AbortController();
   private permitId?: string;
   private areas: { path: string; identity: MountIdentity }[] = [];
   private transition?: Promise<void>;
@@ -212,6 +219,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     this.failed = true;
     this.ready = false;
     this.mode = 'off';
+    this.openingStop.abort();
     this.cancelSchedule();
     this.active?.stop.abort();
     for (const upload of this.incoming.values()) upload.stop.abort();
@@ -242,9 +250,11 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     try {
       const current = readStagingDisk(policy.disk, policy.mount);
       if (!sameStagingDisk(this.disk, current)) throw unavailable();
-      return policy.enabled
+      const currentPermit = policy.enabled
         ? readImportPermit(current, policy.permit ?? productionPermit)
         : undefined;
+      if (this.mode === 'open' && currentPermit !== this.permitId) this.openingStop.abort();
+      return currentPermit;
     } catch {
       this.disable();
       return;
@@ -387,6 +397,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   private markOpen(permitId?: string): void {
     this.permitId = permitId;
     this.opening += 1;
+    this.openingStop = new AbortController();
     this.ready = true;
     this.mode = 'open';
     this.onOpen?.();
@@ -395,6 +406,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   async onModuleDestroy(): Promise<void> {
     if (this.closing) return;
     this.closing = true;
+    this.openingStop.abort();
     this.cancelSchedule();
     this.active?.stop.abort();
     await this.stopFileWork();
@@ -419,6 +431,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   private enterMaintenance(): Promise<void> {
     this.ready = false;
     this.mode = 'maintenance';
+    this.openingStop.abort();
     this.active?.stop.abort();
     this.fileStop ??= this.stopFileWork().finally(() => {
       this.fileStop = undefined;
@@ -542,35 +555,52 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     return this.authorized(scope, { operation: 'recognitionUsage', scope });
   }
 
-  /** 等候與資料庫驗權都在扣頁前完成。成功後同步重查本機放行，再立即交付。 */
+  captureRecognitionOpening(scope: OwnerScope): RecognitionOpening {
+    return { id: this.requireOpen(scope.uploaderId), signal: this.openingStop.signal };
+  }
+
+  verifyRecognitionOpening(scope: OwnerScope, opening: RecognitionOpening): void {
+    this.requireOpen(scope.uploaderId, opening.id);
+    if (opening.signal.aborted) throw notOpen();
+  }
+
+  /** 扣頁前後都驗權。最後一次驗權完成後，同步核對交付條件。 */
   async deliverRecognition<T>(
     target: Extract<Operation, { operation: 'deductRecognition' }>['target'],
     limit: number,
     current: () => boolean,
     stillAuthorized: (() => Promise<boolean>) | undefined,
     deliver: () => T,
+    requestOpening?: RecognitionOpening,
   ): Promise<{ result: T } | undefined> {
     const scope = 'job' in target ? target.job : target.scope;
-    const opening = 'job' in target ? target.job.opening : this.opening;
-    try {
-      this.requireOpen(scope.uploaderId, opening);
-      if (stillAuthorized && !(await stillAuthorized())) return;
+    const opening = 'job' in target ? target.job.opening : (requestOpening?.id ?? this.opening);
+    const authorize = async () => {
+      if (stillAuthorized && !(await stillAuthorized())) return false;
       if ('job' in target) await this.checkJobAccess(target.job);
       else await this.access(scope);
+      return true;
+    };
+    try {
+      this.requireOpen(scope.uploaderId, opening);
+      if (!current()) return;
+      if (!(await authorize())) return;
       this.requireOpen(scope.uploaderId, opening);
       const batchKey = postingScopeKey(scope);
-      if (!current() || this.posting.has(batchKey)) return;
+      if (requestOpening?.signal.aborted || !current() || this.posting.has(batchKey)) return;
       const checkedAt = this.options.clock();
       const debitedAt = await this.send<number | null>(
         { operation: 'deductRecognition', target, limit },
         this.permitId,
       );
-      if (debitedAt === null) return;
+      const verifyingAt = this.options.clock();
+      if (debitedAt === null || !(await authorize())) return;
       this.requireOpen(scope.uploaderId, opening);
+      if (requestOpening?.signal.aborted || !current() || this.posting.has(batchKey)) return;
+      const now = this.options.clock();
       if (
-        !current() ||
-        this.posting.has(batchKey) ||
-        this.options.clock() < Math.max(checkedAt, debitedAt)
+        now < Math.max(checkedAt, debitedAt, verifyingAt) ||
+        taiwanDay(now) !== taiwanDay(debitedAt)
       )
         return;
     } catch (error) {

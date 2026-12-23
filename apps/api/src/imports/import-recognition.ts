@@ -29,8 +29,49 @@ export class ImportRecognitionFailure extends Error {
   }
 }
 
-export interface SuggestionTurn {
+export interface SuggestionWindow {
+  signal: AbortSignal;
+  current: () => boolean;
+}
+
+export interface SuggestionTurn extends SuggestionWindow {
   holdUntilSettled(result: Promise<unknown>): void;
+}
+
+/** 使用經過時間，並在計時器來不及執行時同步檢查期限。 */
+export async function withSuggestionDeadline<T>(
+  run: (window: SuggestionWindow) => Promise<T>,
+  stopped: () => T,
+  external?: AbortSignal,
+): Promise<T> {
+  const duration = 60_000;
+  const deadline = performance.now() + duration;
+  const timeout = new AbortController();
+  const signal = external ? AbortSignal.any([external, timeout.signal]) : timeout.signal;
+  const current = () => {
+    if (performance.now() >= deadline) timeout.abort();
+    return !signal.aborted;
+  };
+  if (!current()) return stopped();
+  const timer = setTimeout(() => timeout.abort(), duration).unref();
+  let wake!: () => void;
+  const interrupted = new Promise<undefined>((resolve) => {
+    wake = () => {
+      clearTimeout(timer);
+      resolve(undefined);
+    };
+  });
+  signal.addEventListener('abort', wake, { once: true });
+  try {
+    const result = await Promise.race([
+      run({ signal, current }).then((value) => ({ value })),
+      interrupted,
+    ]);
+    return result && current() ? result.value : stopped();
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', wake);
+  }
 }
 
 /** 占用與檢查同時完成。逾時的欄位建議仍持有名額，直到底層呼叫結束。 */
@@ -66,21 +107,29 @@ export class ImportRecognitionTurn {
     }
   }
 
-  suggestion<T>(run: (turn: SuggestionTurn) => Promise<T>): Promise<T> {
+  async suggestion<T>(run: (turn: SuggestionTurn) => Promise<T>, opening: AbortSignal): Promise<T> {
     const release = this.acquire();
     if (!release) throw new AppException(409, 'IMPORT_RECOGNITION_BUSY', '辨識忙碌，請稍後再試。');
     let settled: Promise<unknown> | undefined;
-    return (async () => {
-      try {
-        return await run({
-          holdUntilSettled: (result) => {
-            settled = result;
-          },
-        });
-      } finally {
-        if (settled) void settled.then(release, release);
-        else release();
-      }
-    })();
+    try {
+      return await withSuggestionDeadline(
+        (window) =>
+          run({
+            ...window,
+            holdUntilSettled: (result) => {
+              settled = result;
+            },
+          }),
+        () => {
+          if (opening.aborted)
+            throw new AppException(403, 'IMPORT_NOT_OPEN', 'Import is not open.');
+          throw new AppException(400, 'VALIDATION_FAILED', '無法取得可用建議，請手動指定欄位');
+        },
+        opening,
+      );
+    } finally {
+      if (settled) void settled.then(release, release);
+      else release();
+    }
   }
 }

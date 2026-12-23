@@ -15,7 +15,12 @@ import {
 } from './import-table-assist-mapping';
 import { type ImportTable } from './import-table-reader';
 import { previewImportTable } from './import-table';
-import { IMPORT_RECOGNITION_MODEL, type SuggestionTurn } from './import-recognition';
+import {
+  IMPORT_RECOGNITION_MODEL,
+  withSuggestionDeadline,
+  type SuggestionTurn,
+  type SuggestionWindow,
+} from './import-recognition';
 
 export interface ImportTableAssistScope {
   /** 呼叫端從已驗證的登入身分取得，不使用上傳資料內的值。 */
@@ -101,7 +106,6 @@ type Reviewed = {
 };
 
 const REVIEW_DURATION_MS = 10 * 60 * 1000;
-const SUGGEST_DURATION_MS = 60_000;
 const denied: Denied = Object.freeze({ status: 'DENIED' });
 
 function keyFor(scope: ImportTableAssistScope): string {
@@ -230,40 +234,27 @@ export class ImportTableAssist {
         once: true,
         signal: attempt.controller.signal,
       });
-    try {
-      if (cancellation.aborted || !this.isCurrent(key, attempt)) return denied;
+    const run = async (window: SuggestionWindow): Promise<Denied | NeedsMapping | Converted> => {
+      const activeSignal = AbortSignal.any([cancellation, window.signal]);
+      const currentAttempt = () =>
+        !activeSignal.aborted && window.current() && this.isCurrent(key, attempt);
+      if (!currentAttempt()) return denied;
       const source = await this.read(currentScope);
       if (
         !source ||
         !attempt.review ||
-        sourceDigest(source) !== attempt.review.sourceDigest ||
-        cancellation.aborted ||
-        !this.isCurrent(key, attempt)
+        !currentAttempt() ||
+        sourceDigest(source) !== attempt.review.sourceDigest
       )
         return denied;
 
-      const currentAttempt = () => !cancellation.aborted && this.isCurrent(key, attempt);
       const transport = this.dependencies.transport;
       if (!transport) return needsMapping(source.table, 'TRANSPORT_FAILED');
-      const timeout = new AbortController();
-      const transportSignal = AbortSignal.any([cancellation, timeout.signal]);
-      let timer: NodeJS.Timeout | undefined;
-      let deadline: number | undefined;
-      let stopWaiting!: () => void;
-      const stopped = new Promise<undefined>((resolve) => {
-        stopWaiting = () => {
-          clearTimeout(timer);
-          resolve(undefined);
-        };
-      });
-      transportSignal.addEventListener('abort', stopWaiting, { once: true });
       let response: string | undefined;
       try {
         const request = { ...IMPORT_RECOGNITION_MODEL, copy: attempt.review.copy };
         const send = () => {
-          deadline = performance.now() + SUGGEST_DURATION_MS;
-          timer = setTimeout(() => timeout.abort(), SUGGEST_DURATION_MS).unref();
-          const result = transport.suggest(request, transportSignal);
+          const result = transport.suggest(request, activeSignal);
           turn?.holdUntilSettled(result);
           return result;
         };
@@ -274,32 +265,22 @@ export class ImportTableAssist {
             stillAuthorized,
             send,
           );
-          if (delivered) response = await Promise.race([delivered.result, stopped]);
+          if (delivered) response = await delivered.result;
         } else {
           if (stillAuthorized && !(await stillAuthorized())) return denied;
           if (!currentAttempt()) return denied;
-          response = await Promise.race([send(), stopped]);
+          response = await send();
         }
       } catch {
         // 供應商錯誤可能含回傳原文。只回傳固定原因，讓使用者改用人工對應。
-      } finally {
-        clearTimeout(timer);
-        if (deadline !== undefined && performance.now() >= deadline) timeout.abort();
-        transportSignal.removeEventListener('abort', stopWaiting);
       }
 
-      if (cancellation.aborted || !this.isCurrent(key, attempt)) return denied;
-      if (timeout.signal.aborted) return needsMapping(source.table, 'TRANSPORT_FAILED');
+      if (!currentAttempt()) return denied;
       if (stillAuthorized && !(await stillAuthorized())) return denied;
+      if (!currentAttempt()) return denied;
       const current = await this.read(currentScope);
       const review = attempt.review;
-      if (
-        !current ||
-        !review ||
-        sourceDigest(current) !== review.sourceDigest ||
-        cancellation.aborted ||
-        !this.isCurrent(key, attempt)
-      )
+      if (!current || !review || sourceDigest(current) !== review.sourceDigest || !currentAttempt())
         return denied;
       if (response === undefined) return needsMapping(current.table, 'TRANSPORT_FAILED');
       const mapping = parseImportTableAssistResponse(response, review.columns);
@@ -310,6 +291,9 @@ export class ImportTableAssist {
         preview: applyImportTableAssistMapping(current.table, current.formulaCells ?? [], mapping),
         mapping,
       };
+    };
+    try {
+      return await (turn ? run(turn) : withSuggestionDeadline(run, () => denied, cancellation));
     } finally {
       this.finish(key, attempt);
     }

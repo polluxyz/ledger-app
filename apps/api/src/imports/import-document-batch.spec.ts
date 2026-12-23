@@ -237,8 +237,8 @@ describe('T14f 文件合送', () => {
         expect(item.png).toEqual(preview.pages[item.page - 1]);
       }
     }
-    // 7 頁交付前各查 1 次。3 次呼叫在辨識回覆後及寫入草稿前各再查 1 次。
-    expect(checks).toHaveBeenCalledTimes(13);
+    // 保留逐頁查驗。每次呼叫另在扣頁前後、辨識回覆後與寫入草稿前各驗權一次。
+    expect(checks).toHaveBeenCalledTimes(19);
     expect(await service.usage(scope)).toBe(7);
     await service.resume(scope);
     expect(await service.drain()).toBe(1);
@@ -423,10 +423,10 @@ describe('T14f 文件合送', () => {
 
   it('回覆後的憑證檢查失敗時採用 0 頁，續辦不重送', async () => {
     const scope = await prepare(2);
-    let checks = 0;
-    await approve(scope, [2], () => Promise.resolve(++checks < 3));
+    const credential = jest.fn(() => Promise.resolve(recognize.mock.calls.length === 0));
+    await approve(scope, [2], credential);
     expect(await service.drain()).toBe(1);
-    expect(checks).toBe(3);
+    expect(credential).toHaveBeenCalledTimes(5);
     expect(await contents(scope)).toEqual({ rows: [], drafts: [] });
     expect(await service.usage(scope)).toBe(2);
     await service.resume(scope);
