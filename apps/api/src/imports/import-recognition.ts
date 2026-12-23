@@ -29,9 +29,15 @@ export class ImportRecognitionFailure extends Error {
   }
 }
 
+/** 辨識仍查驗登入狀態，並沿用請求開始時取得的固定期限。 */
+export type RecognitionAuthorization = (() => Promise<boolean>) & {
+  readonly sessionExpiresAt?: number;
+};
+
 export interface SuggestionWindow {
   signal: AbortSignal;
   current: () => boolean;
+  commit: () => boolean;
 }
 
 export interface SuggestionTurn extends SuggestionWindow {
@@ -47,6 +53,7 @@ export async function withSuggestionDeadline<T>(
   const duration = 60_000;
   const deadline = performance.now() + duration;
   const timeout = new AbortController();
+  let committed = false;
   const signal = external ? AbortSignal.any([external, timeout.signal]) : timeout.signal;
   const current = () => {
     if (performance.now() >= deadline) timeout.abort();
@@ -62,12 +69,20 @@ export async function withSuggestionDeadline<T>(
     };
   });
   signal.addEventListener('abort', wake, { once: true });
+  // 採用後由這次同步判定決定回應，不能再讓計時器覆蓋。
+  const commit = () => {
+    if (!current()) return false;
+    committed = true;
+    clearTimeout(timer);
+    signal.removeEventListener('abort', wake);
+    return true;
+  };
   try {
     const result = await Promise.race([
-      run({ signal, current }).then((value) => ({ value })),
+      run({ signal, current, commit }).then((value) => ({ value })),
       interrupted,
     ]);
-    return result && current() ? result.value : stopped();
+    return result && (committed || current()) ? result.value : stopped();
   } finally {
     clearTimeout(timer);
     signal.removeEventListener('abort', wake);

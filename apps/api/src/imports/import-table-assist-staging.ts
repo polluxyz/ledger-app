@@ -1,6 +1,6 @@
 /** 將欄位協助接到離線暫存。只有確認過的本機結果能發布草稿。 */
 import { randomUUID } from 'node:crypto';
-import type { SuggestionTurn } from './import-recognition';
+import type { RecognitionAuthorization, SuggestionTurn } from './import-recognition';
 import { AppException } from '../common/exceptions/app.exception';
 import type { ImportStagingService, RecognitionOpening } from './import-staging.service';
 import { DAY, type DocumentScope, type ImportPage, type SourceType } from './import-staging.types';
@@ -114,7 +114,7 @@ export class ImportTableAssistStaging {
   async suggest(
     scope: DocumentScope,
     approval: ImportTableAssistApproval,
-    stillAuthorized?: () => Promise<boolean>,
+    stillAuthorized?: RecognitionAuthorization,
     turn?: SuggestionTurn,
     opening?: RecognitionOpening,
   ): Promise<StagedResult> {
@@ -231,9 +231,12 @@ export class ImportTableAssistStaging {
             { scope, contentVersion: source.contentVersion },
             this.options.dailyPageLimit ?? 100,
             current,
-            async () =>
-              (!stillAuthorized || (await stillAuthorized())) &&
-              (await this.options.accessVersion(scope)) === source.accessVersion,
+            Object.assign(
+              async () =>
+                (!stillAuthorized || (await stillAuthorized())) &&
+                (await this.options.accessVersion(scope)) === source.accessVersion,
+              { sessionExpiresAt: stillAuthorized?.sessionExpiresAt },
+            ),
             send,
             attempt.opening,
           ),

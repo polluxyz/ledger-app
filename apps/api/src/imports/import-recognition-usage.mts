@@ -1,10 +1,13 @@
 /** 暫存執行緒在既有 SQLite 交易內驗證及更新辨識用量。 */
+import { createRequire } from 'node:module';
 import type { DatabaseSync } from 'node:sqlite';
 
 const dayModule = import.meta.url.endsWith('.mts')
   ? './import-recognition-day.ts'
   : './import-recognition-day.js';
-const { taiwanDay } = (await import(dayModule)) as typeof import('./import-recognition-day.js');
+// 直接跑來源的測試也用 require 載入，與正式建置的 CommonJS 用法一致。
+const require = createRequire(import.meta.url);
+const { taiwanDay } = require(dayModule) as typeof import('./import-recognition-day.js');
 const validCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 

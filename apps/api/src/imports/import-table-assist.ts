@@ -18,6 +18,7 @@ import { previewImportTable } from './import-table';
 import {
   IMPORT_RECOGNITION_MODEL,
   withSuggestionDeadline,
+  type RecognitionAuthorization,
   type SuggestionTurn,
   type SuggestionWindow,
 } from './import-recognition';
@@ -59,7 +60,7 @@ interface Dependencies {
   deliver?: (
     source: ImportTableAssistSource,
     current: () => boolean,
-    stillAuthorized: (() => Promise<boolean>) | undefined,
+    stillAuthorized: RecognitionAuthorization | undefined,
     send: () => Promise<string>,
   ) => Promise<{ result: Promise<string> } | undefined>;
   clock?: () => number;
@@ -209,7 +210,7 @@ export class ImportTableAssist {
     scope: ImportTableAssistScope,
     approval: ImportTableAssistApproval,
     signal?: AbortSignal,
-    stillAuthorized?: () => Promise<boolean>,
+    stillAuthorized?: RecognitionAuthorization,
     turn?: SuggestionTurn,
   ): Promise<Denied | NeedsMapping | Converted> {
     const currentScope = { ...scope };

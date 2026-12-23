@@ -9,6 +9,7 @@ import {
 import {
   IMPORT_RECOGNITION_DISCLOSURE,
   ImportRecognitionTurn,
+  type RecognitionAuthorization,
   type SuggestionTurn,
 } from './import-recognition';
 import type { ColumnFields } from './import-review-view.types';
@@ -412,7 +413,7 @@ export class ImportDocumentReview {
     document: StagedReviewDocument,
     viewer: string,
     op: Columns,
-    stillAuthorized?: () => Promise<boolean>,
+    stillAuthorized?: RecognitionAuthorization,
     request?: {
       opening: RecognitionOpening;
       verifyResponse: (current: () => boolean) => Promise<void>;
@@ -512,7 +513,7 @@ export class ImportDocumentReview {
     document: StagedReviewDocument,
     viewer: string,
     revision: string,
-    stillAuthorized: (() => Promise<boolean>) | undefined,
+    stillAuthorized: RecognitionAuthorization | undefined,
     turn: SuggestionTurn,
     opening: RecognitionOpening,
     verifyResponse?: (current: () => boolean) => Promise<void>,
@@ -534,18 +535,19 @@ export class ImportDocumentReview {
       throw invalidDesktop('無法取得可用建議，請手動指定欄位');
     await verifyResponse?.(turn.current);
     this.staging.verifyRecognitionOpening(scope, opening);
-    if (!turn.current()) throw invalidDesktop('無法取得可用建議，請手動指定欄位');
     if (this.columns.get(this.key(scope)) !== pending || pending.revision !== revision)
       throw staleDesktop();
-    pending.revision = randomUUID();
-    pending.confirmationId = result.confirmationId;
-    pending.view = {
+    const view = {
       ...pending.view,
-      revision: pending.revision,
+      revision: randomUUID(),
       suggested: true,
       fields: columnFields(pending.view.columns, result.mapping),
     };
-    return pending.view;
+    if (!turn.commit()) throw invalidDesktop('無法取得可用建議，請手動指定欄位');
+    pending.revision = view.revision;
+    pending.confirmationId = result.confirmationId;
+    pending.view = view;
+    return view;
   }
 
   async applyColumns(
@@ -592,7 +594,7 @@ export class ImportDocumentReview {
     scope: DocumentScope,
     viewer: string,
     action: { revision: string; consent: boolean; reviewedPages?: readonly number[] },
-    stillAuthorized?: () => Promise<boolean>,
+    stillAuthorized?: RecognitionAuthorization,
   ) {
     this.prune();
     const copy = await this.image(scope, false);

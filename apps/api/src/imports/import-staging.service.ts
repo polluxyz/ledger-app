@@ -54,7 +54,7 @@ import {
   type StagedRecognitionDocument,
   type StagingWorkerOptions,
 } from './import-staging.types';
-import { ImportRecognitionFailure } from './import-recognition';
+import { ImportRecognitionFailure, type RecognitionAuthorization } from './import-recognition';
 import { taiwanDay } from './import-recognition-day';
 
 export const IMPORT_STAGING_OPTIONS = Symbol('import-staging-options');
@@ -569,12 +569,13 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     target: Extract<Operation, { operation: 'deductRecognition' }>['target'],
     limit: number,
     current: () => boolean,
-    stillAuthorized: (() => Promise<boolean>) | undefined,
+    stillAuthorized: RecognitionAuthorization | undefined,
     deliver: () => T,
     requestOpening?: RecognitionOpening,
   ): Promise<{ result: T } | undefined> {
     const scope = 'job' in target ? target.job : target.scope;
     const opening = 'job' in target ? target.job.opening : (requestOpening?.id ?? this.opening);
+    const sessionExpiresAt = stillAuthorized?.sessionExpiresAt;
     const authorize = async () => {
       if (stillAuthorized && !(await stillAuthorized())) return false;
       if ('job' in target) await this.checkJobAccess(target.job);
@@ -599,6 +600,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
       if (requestOpening?.signal.aborted || !current() || this.posting.has(batchKey)) return;
       const now = this.options.clock();
       if (
+        (sessionExpiresAt !== undefined && !(now < sessionExpiresAt)) ||
         now < Math.max(checkedAt, debitedAt, verifyingAt) ||
         taiwanDay(now) !== taiwanDay(debitedAt)
       )

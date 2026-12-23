@@ -9,6 +9,7 @@ import {
   IMPORT_RECOGNITION_MODEL,
   ImportRecognitionFailure,
   ImportRecognitionTurn,
+  type RecognitionAuthorization,
 } from './import-recognition';
 import { importPreviewPixels } from './import-preview-pixels';
 import type { RedactionRectangle } from './import-preview-image';
@@ -52,7 +53,7 @@ interface DocumentReview {
   preview?: ImportPreview;
   approved?: {
     version: string;
-    stillAuthorized?: () => Promise<boolean>;
+    stillAuthorized?: RecognitionAuthorization;
     plan?: {
       firstPage: number;
       sizes: readonly RecognitionBatchSize[];
@@ -229,7 +230,7 @@ export class ImportDocumentService {
     version: string,
     reviewedPages: readonly number[],
     consent: boolean,
-    stillAuthorized?: () => Promise<boolean>,
+    stillAuthorized?: RecognitionAuthorization,
     callPlan?: readonly number[],
   ): Promise<boolean> {
     if (consent === false) {
@@ -261,7 +262,7 @@ export class ImportDocumentService {
     document: StagedRecognitionDocument,
     version: string,
     reviewed: readonly number[],
-    stillAuthorized?: () => Promise<boolean>,
+    stillAuthorized?: RecognitionAuthorization,
     sizes?: readonly number[],
   ): Promise<boolean> {
     if (

@@ -1,7 +1,7 @@
 /** 以真實暫存庫和離線替身驗收 T15b 的呼叫紀錄。 */
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync } from 'node:fs';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -11,6 +11,7 @@ import { manageImportPermit, IMPORT_RELEASE_CONFIRMATION } from './import-boot-p
 import { decodeImportFile } from './import-decode';
 import type { OfflineDocumentBatchRecognizer } from './import-document.service';
 import { ImportDocumentReview, type StagedReviewDocument } from './import-document-review';
+import { ImportIntakeService } from './import-intake.service';
 import { ImportRecognitionFailure, type ImportRecognitionFailureKind } from './import-recognition';
 import { initializeMountedStaging } from './import-staging-disk';
 import { ImportStagingService } from './import-staging.service';
@@ -94,10 +95,48 @@ describe('T15b 正式審核與每日頁數', () => {
   let recognize: jest.Mock<ReturnType<OfflineDocumentBatchRecognizer>, [BatchInput]>;
   let suggest: jest.Mock<Promise<string>, [SuggestInput, AbortSignal]>;
   const clock = () => now;
-  const prisma = {
-    ledgerMember: { findUnique: () => ({ role }) },
+  const database = {
+    ledgerMember: {
+      findUnique: () => ({ role, updatedAt: new Date(1), ledger: { archivedAt: null } }),
+    },
     ledger: { findUnique: () => ({ archivedAt: null }) },
-  } as unknown as PrismaService;
+    authSession: {
+      findUnique: () => ({
+        userId: owner.uploaderId,
+        revokedAt: null,
+        expiresAt: new Date(now + DAY),
+      }),
+    },
+  };
+  const prisma = database as unknown as PrismaService;
+  let fixturePng: Buffer;
+
+  beforeAll(async () => {
+    fixturePng = await readFile(join(__dirname, 'fixtures', 'preview-files', 'transparent.png'));
+  });
+
+  /** 用量與重啟測試保留真實上傳及扣頁。預覽重製可使用固定的虛構像素。 */
+  function useFixturePreview(count: number) {
+    const width = fixturePng.readUInt32BE(16);
+    const height = fixturePng.readUInt32BE(20);
+    return jest.spyOn(staging, 'decodePreview').mockResolvedValue({
+      pages: Array.from({ length: count }, (_, index) => ({
+        index,
+        width,
+        height,
+        png: fixturePng,
+      })),
+      peakRssKiB: 0,
+    });
+  }
+
+  async function approveCopy(scope: DocumentScope) {
+    const images = review['images'];
+    const copy = await images.preview(scope, true);
+    if (!copy) throw new Error('無法建立虛構副本');
+    const pages = copy.pages.map((_, index) => index);
+    expect(await images.confirm(scope, copy.version, pages, true)).toBe(true);
+  }
 
   async function start(dailyPageLimit = 100) {
     staging = new ImportStagingService(
@@ -288,11 +327,123 @@ describe('T15b 正式審核與每日頁數', () => {
       if (delay === 60_000) onDeadline = run;
       return schedule(run, delay);
     }) as typeof setTimeout);
-    return (ms: number) => {
+    return (ms: number, fireTimer = true) => {
       elapsed += ms;
-      if (elapsed >= 60_000) onDeadline?.();
+      if (fireTimer && elapsed >= 60_000) onDeadline?.();
     };
   }
+
+  it.each(['PDF', 'CSV'] as const)(
+    '%s 登入在扣頁後最後一次資料庫查詢到期，保留扣款但不交付',
+    async (type) => {
+      now += DAY;
+      const expiresAt = now + 1;
+      let debited = false;
+      let checkedSession = false;
+      let crossedDeadline = false;
+      const actor = { sub: owner.uploaderId, sid: randomUUID(), email: 'fixture@example.invalid' };
+      jest.spyOn(database.authSession, 'findUnique').mockImplementation(() => {
+        if (debited) checkedSession = true;
+        return { userId: owner.uploaderId, revokedAt: null, expiresAt: new Date(expiresAt) };
+      });
+      // 最後一次成員驗證尚未返回時，登入的固定期限剛好到期。
+      jest.spyOn(database.ledger, 'findUnique').mockImplementation(() => {
+        if (checkedSession) {
+          now = expiresAt;
+          crossedDeadline = true;
+        }
+        return { archivedAt: null };
+      });
+      afterDebit(() => {
+        debited = true;
+      });
+      const intake = new ImportIntakeService(staging, prisma, {
+        staging: { root, generation, clock },
+        recognition: { recognize },
+        tableSuggestion: { transport: { suggest } },
+      });
+      try {
+        const scope = await upload(type);
+        if (type === 'PDF') {
+          const page = await intake.page(scope, actor, 1);
+          const finished = deferred();
+          const drain = staging.drain.bind(staging);
+          jest.spyOn(staging, 'drain').mockImplementation(async (...args) => {
+            try {
+              return await drain(...args);
+            } finally {
+              finished.resolve();
+            }
+          });
+          await intake.consent(scope, actor, {
+            revision: page.revision,
+            consent: true,
+            reviewedPages: [1],
+          });
+          await finished.promise;
+        } else {
+          const preview = await intake.columns(scope, actor, {});
+          expect(preview.canSuggest).toBe(true);
+          const result = await intake
+            .columns(scope, actor, { suggestRevision: preview.revision })
+            .catch(() => undefined);
+          expect(result).toBeUndefined();
+        }
+        expect(crossedDeadline).toBe(true);
+        expect(recognize).not.toHaveBeenCalled();
+        expect(suggest).not.toHaveBeenCalled();
+        expect(debitRecord()?.used).toBe(1);
+      } finally {
+        intake.onModuleDestroy();
+      }
+    },
+  );
+
+  it('第 59,999.99 毫秒採用建議，更新後跨過 60 秒仍回報成功', async () => {
+    now += DAY;
+    const columns = await table();
+    const pending = [...review['columns'].values()][0]!;
+    const tick = controlSuggestionTime();
+    let revision = pending.revision;
+    Object.defineProperty(pending, 'revision', {
+      get: () => revision,
+      set: (next: string) => {
+        revision = next;
+        // 時鐘跨過期限時，同步採用仍在同一個執行步驟。
+        tick(0.01, false);
+      },
+    });
+    suggest.mockImplementationOnce(() => {
+      tick(59_999.99, false);
+      return Promise.resolve(tableMapping);
+    });
+    await expect(suggestColumns(columns)).resolves.toMatchObject({ suggested: true });
+    expect(revision).not.toBe(columns.view.revision);
+  });
+
+  it('採用欄位建議前已到 60 秒，仍可用原版本人工對應', async () => {
+    now += DAY;
+    const columns = await table();
+    const tick = controlSuggestionTime();
+    suggest.mockImplementationOnce(() => {
+      tick(60_000, false);
+      return Promise.resolve(tableMapping);
+    });
+    await expect(suggestColumns(columns)).rejects.toBeDefined();
+    await expect(
+      review.applyColumns(columns.file, columns.doc, 'session', {
+        revision: columns.view.revision,
+        fields: {
+          date: 'Day',
+          amount: 'Value',
+          title: 'Note',
+          direction: '',
+          currency: '',
+          transfer: '',
+        },
+      }),
+    ).resolves.toBeUndefined();
+  });
 
   const interruptions = ['撤銷放行', '移出名單', '失去編輯權', '登入撤銷', '到期', '取消'] as const;
   const interruptedCalls = interruptions.flatMap(
@@ -515,8 +666,7 @@ describe('T15b 正式審核與每日頁數', () => {
 
   it('第 3 次失敗後從原第 9 頁重新同意，已完成的頁及草稿只保留 1 份', async () => {
     now += DAY;
-    const pdf = await upload('PDF', 13);
-    const byPixels = await pixelAnswers(13);
+    const [pdf, byPixels] = await Promise.all([upload('PDF', 13), pixelAnswers(13)]);
     recognize.mockImplementation((input) => {
       const result = byPixels(input);
       if (recognize.mock.calls.length === 3) throw new ImportRecognitionFailure('OTHER');
@@ -601,6 +751,7 @@ describe('T15b 正式審核與每日頁數', () => {
       'INVALID_FORMAT',
     ];
     for (const [index, kind] of failures.entries()) {
+      useFixturePreview(4);
       const max = [4, 2, 1][index]!;
       expect((await approve(pdf)).disclosure.fields).toContain(`每次最多 ${max} 頁`);
       recognize.mockRejectedValueOnce(new ImportRecognitionFailure(kind));
@@ -610,7 +761,10 @@ describe('T15b 正式審核與每日頁數', () => {
       expect((await staging.recognitionDocument(pdf))?.recognitionMaxPages).toBe([2, 1, 1][index]);
     }
     expect(sent()).toEqual([[1, 2, 3, 4], [1, 2], [1]]);
-    expect((await approve(pdf)).disclosure.fields).toContain('每次最多 1 頁');
+    useFixturePreview(4);
+    expect(
+      (await review.preview(pdf, await document(pdf), 'session', 1)).disclosure.fields,
+    ).toContain('每次最多 1 頁');
   });
 
   it.each(['TIMEOUT', 'OUTPUT_TOO_LONG', 'INVALID_FORMAT'] as const)(
@@ -654,10 +808,13 @@ describe('T15b 正式審核與每日頁數', () => {
 
   it('每天最多 100 頁且重啟保留用量，兩次同時扣除只允許 1 次', async () => {
     now += DAY;
+    recognize.mockImplementation(({ pages }) => pages.map(({ page }) => ({ page, rows: [] })));
     for (const count of [64, 35]) {
       const pdf = await upload('PDF', count);
-      await approve(pdf);
+      const preview = useFixturePreview(count);
+      await approveCopy(pdf);
       await review.drain();
+      preview.mockRestore();
     }
     expect(await staging.recognitionUsage(owner)).toBe(99);
     await restart();
@@ -708,14 +865,17 @@ describe('T15b 正式審核與每日頁數', () => {
         );
         await start();
       }
+      useFixturePreview(1);
       const pdf = await upload('PDF');
       await approve(pdf);
       await review.drain();
-      await expect(suggestColumns(await table())).rejects.toBeDefined();
+      const beforeRestart = await table();
+      await expect(suggestColumns(beforeRestart)).rejects.toBeDefined();
       await restart();
+      useFixturePreview(1);
       await approve(pdf);
       await review.drain();
-      const manual = await table();
+      const manual = await table(beforeRestart.file);
       await expect(suggestColumns(manual)).rejects.toBeDefined();
       await review.applyColumns(manual.file, manual.doc, 'session', {
         revision: manual.view.revision,
