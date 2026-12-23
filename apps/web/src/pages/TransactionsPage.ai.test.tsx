@@ -1792,6 +1792,13 @@ describe('AI drafts on the transactions page', () => {
     expect(within(assistant).getByRole('status')).toHaveTextContent(/重試/);
     importProbe = () => Promise.reject(new ApiError(404, 'NOT_FOUND', 'fixture'));
     await user.click(within(assistant).getByRole('button', { name: '重試' }));
+    await within(assistant).findByText('目前無法在這本帳本匯入。', {}, WAIT);
+    expect(
+      within(assistant).queryByRole('button', { name: '匯入尚未開放' }),
+    ).not.toBeInTheDocument();
+    importProbe = () => Promise.reject(new ApiError(403, 'IMPORT_NOT_OPEN', 'fixture'));
+    await user.click(within(assistant).getByRole('button', { name: '關閉助手' }));
+    await user.click(screen.getByRole('button', { name: /^AI 記帳/ }));
     await within(assistant).findByRole('button', { name: '匯入尚未開放' }, WAIT);
     attach();
     expect(within(assistant).getByRole('status')).toHaveTextContent('匯入尚未開放');

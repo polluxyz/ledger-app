@@ -29,15 +29,15 @@ export function useImportDesktop() {
 }
 
 /** 帳本或登入憑證改變後，上一個探測結果立即失效。 */
-export function useImportCapability(ledger: LedgerSummary | undefined) {
+export function useImportCapability(ledger: LedgerSummary | undefined, rejected = 0) {
   const token = useContext(AuthContext)?.token ?? null;
   const desktop = useImportDesktop();
   const ledgerId = desktop && token && isLedgerWritable(ledger) ? ledger?.id : undefined;
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => setAttempt((count) => count + 1), []);
   const context = useMemo(
-    () => (token && ledgerId ? { token, ledgerId, attempt } : null),
-    [token, ledgerId, attempt],
+    () => (token && ledgerId ? { token, ledgerId, attempt, rejected } : null),
+    [token, ledgerId, attempt, rejected],
   );
   const [result, setResult] = useState<{
     context: NonNullable<typeof context>;

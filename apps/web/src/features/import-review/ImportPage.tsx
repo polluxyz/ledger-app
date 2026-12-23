@@ -41,6 +41,7 @@ export default function ImportPage() {
     [token, ledgerId, available, importClosed, shared?.accounting],
   );
   const batchId = routeLedger === ledgerId ? params.get('batch') : null;
+  const reviewTarget = params.get('review') === '1' ? (batchId ?? undefined) : undefined;
   if (!service || !ledger || !token) {
     return (
       <PageContent>
@@ -59,6 +60,7 @@ export default function ImportPage() {
   return (
     <ImportReviewApp
       identity={token}
+      showHistory={params.get('history') === '1'}
       production={{
         ledgerId: ledger.id,
         ledgerName: ledger.name,
@@ -66,9 +68,11 @@ export default function ImportPage() {
         service,
         intakeId: importClosed ? undefined : intakeId,
         importClosed,
-        historyTarget: batchId
-          ? { batchId, confirmationId: params.get('confirmation') ?? undefined }
-          : undefined,
+        reviewTarget,
+        historyTarget:
+          batchId && !reviewTarget
+            ? { batchId, confirmationId: params.get('confirmation') ?? undefined }
+            : undefined,
         onMoneyWrite: () => {
           invalidateAfterMoneyWrite(queryClient);
           void queryClient.invalidateQueries({ queryKey: categoriesKey(ledger.id) });

@@ -31,6 +31,11 @@ export interface ReviewBatch {
   title: string;
   pending: number;
   expiryNotice: string | null;
+  nextDraftExpiryAt?: number | null;
+}
+
+export interface ResumableBatch extends ReviewBatch {
+  matches: number;
 }
 
 export interface ReviewDocument {
@@ -48,6 +53,7 @@ export interface ReviewDocument {
 export interface DocumentPreview {
   reviewVersion?: string;
   page: number;
+  sourcePage?: number;
   pageCount: number;
   revision: string;
   checked: boolean;
@@ -244,7 +250,11 @@ export type DocumentRequest = VersionedReviewRequest & { documentId: string };
 /** 每份服務只用於同一個身分及帳本。 */
 export interface ImportReviewService {
   list(signal: AbortSignal): Promise<ReviewBatch[]>;
-  upload(files: File[], signal: AbortSignal): Promise<ReviewBatch>;
+  upload(
+    files: File[],
+    signal: AbortSignal,
+    onBatch?: (batchId: string) => void,
+  ): Promise<ReviewBatch>;
   seedExample?(signal: AbortSignal): Promise<ReviewBatch>;
   review(request: ReviewRequest): Promise<ReviewView>;
   resume?(request: ReviewRequest): Promise<ReviewView>;
@@ -300,4 +310,5 @@ export interface ProductionReviewService extends ImportReviewService {
   ): Promise<UndoResult>;
   undoRecord(batchId: string, undoId: string, signal: AbortSignal): Promise<UndoResult>;
   discardUpload(): void;
+  clearSession(): void;
 }

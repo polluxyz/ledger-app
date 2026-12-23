@@ -26,9 +26,15 @@ interface ImportReviewAppProps {
   identity: string | null;
   createService?: CreateReviewService;
   production?: ProductionSession;
+  showHistory?: boolean;
 }
 
-export function ImportReviewApp({ identity, createService, production }: ImportReviewAppProps) {
+export function ImportReviewApp({
+  identity,
+  createService,
+  production,
+  showHistory,
+}: ImportReviewAppProps) {
   const shared = useImportReviewSession();
   return (
     <div className={styles.app}>
@@ -36,7 +42,7 @@ export function ImportReviewApp({ identity, createService, production }: ImportR
       <div className={styles.desktop}>
         {identity && (createService || production) ? (
           shared && production ? (
-            <ReviewSession production={production} />
+            <ReviewSession production={production} showHistory={showHistory} />
           ) : (
             <ImportReviewProvider
               key={JSON.stringify([identity, production?.ledgerId])}
@@ -45,7 +51,7 @@ export function ImportReviewApp({ identity, createService, production }: ImportR
               production={Boolean(production)}
               onMoneyWrite={production?.onMoneyWrite}
             >
-              <ReviewSession production={production} />
+              <ReviewSession production={production} showHistory={showHistory} />
             </ImportReviewProvider>
           )
         ) : (
@@ -56,7 +62,13 @@ export function ImportReviewApp({ identity, createService, production }: ImportR
   );
 }
 
-function ReviewSession({ production }: { production?: ProductionSession }) {
+function ReviewSession({
+  production,
+  showHistory,
+}: {
+  production?: ProductionSession;
+  showHistory?: boolean;
+}) {
   const {
     service,
     accounting,
@@ -102,9 +114,28 @@ function ReviewSession({ production }: { production?: ProductionSession }) {
   const intakeId = production?.intakeId;
   const ledgerId = production?.ledgerId;
   const closed = Boolean(production?.importClosed || importClosed);
+  const reviewTarget = production?.reviewTarget;
   useLayoutEffect(
-    () => initializePage(targetBatchId, targetConfirmationId, intakeId, ledgerId, closed),
-    [initializePage, targetBatchId, targetConfirmationId, intakeId, ledgerId, closed],
+    () =>
+      initializePage(
+        targetBatchId,
+        targetConfirmationId,
+        intakeId,
+        ledgerId,
+        closed,
+        reviewTarget,
+        showHistory,
+      ),
+    [
+      initializePage,
+      targetBatchId,
+      targetConfirmationId,
+      intakeId,
+      ledgerId,
+      closed,
+      reviewTarget,
+      showHistory,
+    ],
   );
   useLayoutEffect(() => {
     const container = workspace.current;

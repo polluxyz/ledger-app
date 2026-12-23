@@ -126,10 +126,12 @@ export function FilePreviewDialog({
   doc,
   data,
   production = false,
+  panel = false,
   onPage,
   onApply,
 }: DialogProps & {
   production?: boolean;
+  panel?: boolean;
   doc: ReviewDocument;
   data: DocumentPreview;
   onPage: (page: number, change?: PreviewChange) => void;
@@ -257,7 +259,10 @@ export function FilePreviewDialog({
                 上一頁
               </button>
               <strong>
-                第 {data.page} 頁，共 {data.pageCount} 頁
+                第 {data.sourcePage ?? data.page} 頁
+                {data.sourcePage && data.sourcePage !== data.page
+                  ? `（剩餘 ${data.page}／${data.pageCount} 頁）`
+                  : `，共 ${data.pageCount} 頁`}
               </strong>
               <button
                 type="button"
@@ -369,18 +374,22 @@ export function FilePreviewDialog({
                 </div>
                 <div className={styles.dialogActions}>
                   <button type="button" onClick={onClose}>
-                    稍後處理
+                    {panel ? '完成檢查' : '稍後處理'}
                   </button>
-                  <button
-                    type="button"
-                    className={styles.primary}
-                    disabled={busy || !canConsent}
-                    onClick={() => setConsent(true)}
-                  >
-                    查看外傳說明
-                  </button>
+                  {!panel && (
+                    <button
+                      type="button"
+                      className={styles.primary}
+                      disabled={busy || !canConsent}
+                      onClick={() => setConsent(true)}
+                    >
+                      查看外傳說明
+                    </button>
+                  )}
                 </div>
-                {production && (!data.canConsent || !disclosure) && <p>目前未開放外傳辨識。</p>}
+                {!panel && production && (!data.canConsent || !disclosure) && (
+                  <p>目前未開放外傳辨識。</p>
+                )}
               </>
             )}
           </>
@@ -397,6 +406,7 @@ export function ColumnsDialog({
   data,
   doc,
   production = false,
+  panel = false,
   busy,
   error,
   onClose,
@@ -405,6 +415,7 @@ export function ColumnsDialog({
   onApply,
 }: DialogProps & {
   production?: boolean;
+  panel?: boolean;
   data: ColumnPreview;
   doc: ReviewDocument;
   onSuggest: (revision: string) => void;
@@ -436,9 +447,11 @@ export function ColumnsDialog({
           <strong>{doc.name}</strong>
         </p>
         <p>
-          {production
-            ? '可直接指定欄位。若需建議，請先核對表頭與遮蔽樣本。'
-            : '可直接指定欄位，或讓離線替身依表頭與遮蔽樣本提供建議。'}
+          {panel
+            ? '核對表頭與遮蔽樣本後，可直接指定欄位。'
+            : production
+              ? '可直接指定欄位。若需建議，請先核對表頭與遮蔽樣本。'
+              : '可直接指定欄位，或讓離線替身依表頭與遮蔽樣本提供建議。'}
         </p>
         {data.sheets && (
           <div className={styles.formGrid}>
@@ -500,7 +513,7 @@ export function ColumnsDialog({
         </div>
         {data.suggested ? (
           <p role="status">已取得欄位建議</p>
-        ) : production && !canSuggest ? (
+        ) : panel ? null : production && !canSuggest ? (
           <p>目前可手動指定欄位。</p>
         ) : (
           <>

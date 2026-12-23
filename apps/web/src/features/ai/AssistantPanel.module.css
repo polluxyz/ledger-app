@@ -117,6 +117,63 @@
   flex-shrink: 0;
 }
 
+.scopeActions,
+.importActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs);
+}
+
+.scopeActions {
+  justify-content: flex-end;
+}
+
+.scopeActions button {
+  white-space: nowrap;
+}
+
+.importActions,
+.importDisclosure {
+  margin-top: var(--space-sm);
+}
+
+.importDisclosure dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-xs) var(--space-sm);
+}
+
+.importDisclosure dd,
+.pendingFiles {
+  margin: 0;
+}
+
+.importResume + .importResume {
+  margin-top: var(--space-sm);
+  padding-top: var(--space-sm);
+  border-top: 1px solid var(--color-border);
+}
+
+.pendingFiles {
+  list-style: none;
+  padding: 0;
+}
+
+.pendingFiles li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xs);
+  overflow-wrap: anywhere;
+}
+
+.composer:has(.pendingFiles) textarea {
+  min-height: 0;
+  height: 0;
+  padding: 0;
+}
+
 .chat,
 .editor {
   display: flex;

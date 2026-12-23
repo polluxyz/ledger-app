@@ -105,15 +105,29 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
     expect(await balance()).toBe(10000);
     await book(page, /虛構共享帳本/);
     await assistant(page);
-    await page.getByRole('link', { name: '匯入紀錄', exact: true }).click();
-    await page.getByRole('button', { name: '上傳附件' }).click();
-    await page.getByLabel('選擇附件').setInputFiles({
+    const uploadWrites: string[] = [];
+    page.on('request', (sent) => {
+      if (sent.method() === 'POST' && sent.url().startsWith(batches)) uploadWrites.push(sent.url());
+    });
+    const add = page.getByRole('button', { name: '加入附件', exact: true });
+    await expect(add).toBeEnabled();
+    await add.focus();
+    const picking = page.waitForEvent('filechooser');
+    await page.keyboard.press('Enter');
+    await (
+      await picking
+    ).setFiles({
       name: '虛構收據.png',
       mimeType: 'image/png',
       buffer: Buffer.from(harness.receipt, 'base64'),
     });
-    await page.getByRole('button', { name: '建立匯入批次' }).click();
-    await expect(page.getByRole('heading', { name: /^匯入批次/ })).toBeVisible();
+    await expect(page.getByText('虛構收據.png', { exact: true })).toBeVisible();
+    await expect(page.getByLabel('用一句話記帳')).toBeDisabled();
+    expect(uploadWrites).toHaveLength(0);
+    await page.getByRole('button', { name: '送出', exact: true }).focus();
+    await page.keyboard.press('Enter');
+    const previewButton = page.getByRole('button', { name: '檢查頁面', exact: true });
+    await expect(previewButton).toBeVisible({ timeout: 9000 });
     const list = await request.get(batches, { headers });
     expect(list.status()).toBe(200);
     const { items } = (await list.json()) as { items: { id: string }[] };
@@ -132,23 +146,27 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
     ).toBe(404);
     expect(await harness.stagedFiles()).toContain('staging.sqlite');
 
-    const previewButton = page.getByRole('button', { name: /^預覽/ });
-    await expect(async () => {
-      if (!(await previewButton.isVisible())) {
-        await page.getByRole('button', { name: '重新讀取進度' }).click();
-      }
-      await expect(previewButton).toBeVisible({ timeout: 500 });
-    }).toPass({ timeout: 7000 });
-    await previewButton.click();
+    const disclosure = page.getByRole('button', { name: '查看外傳說明' });
+    await expect(disclosure).toBeDisabled();
+    await previewButton.focus();
+    await page.keyboard.press('Enter');
     let dialog = page.getByRole('dialog');
     const checkedPage = dialog.getByLabel('已檢查這一頁');
-    await checkedPage.click();
+    await checkedPage.focus();
+    await page.keyboard.press('Space');
     await expect(checkedPage).toBeChecked();
-    await dialog.getByRole('button', { name: '查看外傳說明' }).click();
-    await expect(dialog.getByRole('button', { name: '同意外傳' })).toBeDisabled();
-    await dialog.getByLabel('同意送出這份遮蔽副本').check();
+    await dialog.getByRole('button', { name: '完成檢查' }).focus();
+    await page.keyboard.press('Enter');
+    await expect(previewButton).toBeFocused();
+    await disclosure.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('region', { name: '外傳說明', exact: true })).toContainText(
+      '這次送 1 頁',
+    );
+    expect(uploadWrites.filter((url) => url.endsWith('/consents'))).toHaveLength(0);
     const consent = observe(page, '/consents');
-    await dialog.getByRole('button', { name: '同意外傳' }).click();
+    await page.getByRole('button', { name: '同意外傳', exact: true }).focus();
+    await page.keyboard.press('Enter');
     expect((await consent).status()).toBe(200);
     const consentRequest = (await consent).request();
     const consentBody = consentRequest.postDataJSON() as Record<string, unknown>;
@@ -166,10 +184,10 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
       ).status(),
     ).toBe(400);
     await expect(dialog).toBeHidden();
-    await expect(async () => {
-      await page.getByRole('button', { name: '重新讀取進度' }).click();
-      await expect(page.getByRole('button', { name: '集中配對' })).toBeEnabled({ timeout: 700 });
-    }).toPass({ timeout: 7000 });
+    const reviewLink = page.getByRole('link', { name: '打開完整核對' });
+    await expect(reviewLink).toBeVisible({ timeout: 9000 });
+    await reviewLink.click();
+    await expect(page.getByRole('button', { name: '集中配對' })).toBeEnabled();
     await page.getByRole('button', { name: '集中配對' }).click();
     await dialog
       .getByRole('combobox', { name: '帳戶', exact: true })
@@ -193,8 +211,10 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
     expect(previous.status()).toBe(200);
     const review = (await previous.json()) as { reviewVersion: Record<string, unknown> };
     expect(await harness.restart()).toMatchObject({ recognized: 1 });
-    await page.reload();
+    await assistant(page);
+    await page.getByRole('button', { name: '續辦 1 批', exact: true }).click();
     await page.getByRole('button', { name: /^續辦 匯入批次/ }).click();
+    await reviewLink.click();
     await expect(page.getByRole('region', { name: '本次選取' })).toContainText('已選 1 筆');
     expect(await balance()).toBe(10000);
 
@@ -342,8 +362,9 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
     await book(page, /私人/);
     await assistant(page);
     const historyLink = page.getByRole('link', { name: '匯入紀錄', exact: true });
-    await expect(historyLink).toHaveAttribute('href', '/imports');
-    await expect(page.getByRole('button', { name: '匯入尚未開放' })).toBeDisabled();
+    await expect(historyLink).toHaveAttribute('href', '/imports?history=1');
+    await expect(page.getByRole('button', { name: '加入附件' })).toBeDisabled();
+    await expect(page.getByText('目前無法在這本帳本匯入。')).toBeVisible();
     expect(await harness.textState()).toEqual({ textParses: 0, transactions: 0 });
     const sentence = '刷卡 120 午餐';
     const personalLedgerId = harness.actors[1]!.personalLedgerId;
@@ -370,7 +391,7 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
     await expect(confirm).toBeEnabled();
     expect(await harness.textState()).toEqual({ textParses: 1, transactions: 0 });
     await historyLink.click();
-    await expect(page).toHaveURL(/\/imports$/);
+    await expect(page).toHaveURL(/\/imports\?history=1$/);
     await expect(page.getByText('這本帳本目前無法使用交易匯入。')).toBeVisible();
     expect(outside).toEqual([]);
   } finally {

@@ -27,22 +27,33 @@ import {
 } from './review-service';
 
 const PAGE_SIZE = 20;
-const formats: Readonly<Record<string, string>> = {
-  pdf: 'PDF',
-  png: 'IMAGE',
-  jpg: 'IMAGE',
-  jpeg: 'IMAGE',
-  webp: 'IMAGE',
-  csv: 'CSV',
-  json: 'JSON',
-  xlsx: 'XLSX',
-};
+const formats = new Map(
+  Object.entries({
+    pdf: 'PDF',
+    png: 'IMAGE',
+    jpg: 'IMAGE',
+    jpeg: 'IMAGE',
+    webp: 'IMAGE',
+    csv: 'CSV',
+    json: 'JSON',
+    xlsx: 'XLSX',
+  }),
+);
+
+function sourceType(file: File) {
+  return formats.get(file.name.split('.').at(-1)?.toLowerCase() ?? '');
+}
+
+export function isSupportedImportFile(file: File) {
+  return Boolean(sourceType(file));
+}
 
 interface StagingBatch {
   id: string;
   version: number;
   counts?: { drafts: number };
   expiringDraftCount?: number;
+  nextDraftExpiryAt?: number | null;
 }
 
 interface UploadAttempt {
@@ -104,6 +115,9 @@ function batchView(batch: StagingBatch): ReviewBatch {
     title: `匯入批次 ${batch.id.slice(0, 8)}`,
     pending: batch.counts?.drafts ?? 0,
     expiryNotice: batch.expiringDraftCount ? `${batch.expiringDraftCount} 筆草稿即將到期` : null,
+    ...(batch.nextDraftExpiryAt !== undefined
+      ? { nextDraftExpiryAt: batch.nextDraftExpiryAt }
+      : {}),
   };
 }
 
@@ -118,6 +132,11 @@ export function createProductionReviewService(ledgerId: string): ProductionRevie
   let upload: UploadAttempt | undefined;
   let documentAttempt:
     { scope: string; file?: File; key: string; version: number; applied: boolean } | undefined;
+
+  function discardUpload() {
+    upload = undefined;
+    documentAttempt = undefined;
+  }
 
   function send<T>(path: string, body: unknown, signal: AbortSignal, idempotencyKey?: string) {
     return apiRequest<T>(path, { method: 'POST', body, signal, cache: 'no-store', idempotencyKey });
@@ -139,7 +158,10 @@ export function createProductionReviewService(ledgerId: string): ProductionRevie
     const params = new URLSearchParams({ filter: scope.filter, page: String(scope.page) });
     if (scope.documentId) params.set('documentId', scope.documentId);
     if (resume) params.set('resume', 'true');
-    return read<ReviewView>(`${batchPath(batchId)}/reviews?${params}`, signal).then(withRejected);
+    return read<ReviewView>(`${batchPath(batchId)}/reviews?${params}`, signal).then((view) => {
+      if (view.batch.id !== batchId) throw new Error('匯入批次不符，請重新讀取。');
+      return withRejected(view);
+    });
   }
 
   async function listPage(page: number, signal: AbortSignal) {
@@ -148,6 +170,7 @@ export function createProductionReviewService(ledgerId: string): ProductionRevie
       result.items.map(async ({ id }) => {
         try {
           const item = batchView(await read<StagingBatch>(batchPath(id), signal));
+          signal.throwIfAborted();
           expiryNotices.set(id, item.expiryNotice);
           return item;
         } catch (error) {
@@ -161,7 +184,7 @@ export function createProductionReviewService(ledgerId: string): ProductionRevie
   }
 
   function documentForm(file: File, documentId?: string) {
-    const type = formats[file.name.split('.').at(-1)?.toLowerCase() ?? ''];
+    const type = sourceType(file);
     if (!type) throw new ApiError(415, 'IMPORT_FORMAT', '不支援這種檔案格式。');
     const body = new FormData();
     body.set('sourceType', type);
@@ -183,6 +206,7 @@ export function createProductionReviewService(ledgerId: string): ProductionRevie
     // 回應遺失時沿用原批次版本。重新取得版本會改變同一個請求的內容。
     if (documentAttempt?.scope !== signature || documentAttempt.file !== file) {
       const { version } = await read<StagingBatch>(batchPath(batchId), signal);
+      signal.throwIfAborted();
       documentAttempt = {
         scope: signature,
         file,
@@ -194,6 +218,7 @@ export function createProductionReviewService(ledgerId: string): ProductionRevie
     const attempt = documentAttempt;
     try {
       if (!attempt.applied) {
+        signal.throwIfAborted();
         await apiRequest(path, {
           method: 'POST',
           body: file ? documentForm(file, doc.id) : {},
@@ -205,6 +230,7 @@ export function createProductionReviewService(ledgerId: string): ProductionRevie
         });
         attempt.applied = true;
       }
+      signal.throwIfAborted();
       const next = await readView(batchId, scope, signal);
       documentAttempt = undefined;
       return next;
@@ -219,7 +245,7 @@ export function createProductionReviewService(ledgerId: string): ProductionRevie
     async list(signal) {
       return (await listPage(1, signal)).items;
     },
-    async upload(files, signal) {
+    async upload(files, signal, onBatch) {
       if (
         !upload ||
         files.length !== upload.files.length ||
@@ -241,7 +267,10 @@ export function createProductionReviewService(ledgerId: string): ProductionRevie
           signal,
           attempt.createKey,
         ));
+        signal.throwIfAborted();
+        onBatch?.(batch.id);
         for (; attempt.nextFile < attempt.files.length; attempt.nextFile++) {
+          signal.throwIfAborted();
           const file = attempt.files[attempt.nextFile]!;
           try {
             const result = await apiRequest<{ version: number }>(
@@ -270,6 +299,7 @@ export function createProductionReviewService(ledgerId: string): ProductionRevie
             });
           }
         }
+        signal.throwIfAborted();
         if (attempt.errors.length) rejected.set(batch.id, attempt.errors);
         return batchView(batch);
       } catch (error) {
@@ -277,9 +307,11 @@ export function createProductionReviewService(ledgerId: string): ProductionRevie
         throw error;
       }
     },
-    discardUpload() {
-      upload = undefined;
-      documentAttempt = undefined;
+    discardUpload,
+    clearSession() {
+      discardUpload();
+      rejected.clear();
+      expiryNotices.clear();
     },
     review: ({ batchId, scope, signal }) => readView(batchId, scope, signal),
     resume: ({ batchId, scope, signal }) => readView(batchId, scope, signal, true),

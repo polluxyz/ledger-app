@@ -38,6 +38,26 @@ const TWO_MEALS_TEXT = '早餐 60 現金、午餐 120 刷卡';
  * 門檻情境用 Playwright route 延遲同一個真實請求，檢查跨頁共用與寫入鎖。
  */
 test.describe('AI 記帳圖示入口', () => {
+  test('AP-12、AP-15：開關停用仍能使用文字，窄版不顯示匯入', async ({ signedInPage: page }) => {
+    await page.route('**/import-batches?*', (route) =>
+      route.fulfill({
+        status: 403,
+        json: { statusCode: 403, errorCode: 'IMPORT_NOT_OPEN', message: '匯入尚未開放' },
+      }),
+    );
+    await page.setViewportSize({ width: 901, height: 900 });
+    await openTransactions(page);
+    await page.getByRole('button', { name: 'AI 記帳', exact: true }).click();
+    await expect(page.getByRole('button', { name: '匯入尚未開放' })).toBeDisabled();
+    await expect(page.getByRole('link', { name: '匯入紀錄' })).toBeVisible();
+    const input = page.getByRole('textbox', { name: '用一句話記帳' });
+    await input.fill('早餐 60 現金');
+    await expect(input).toBeEnabled();
+    await expect(page.getByRole('button', { name: '送出', exact: true })).toBeEnabled();
+    await page.setViewportSize({ width: 899, height: 900 });
+    await expect(page.getByRole('button', { name: /匯入尚未開放|加入附件/ })).toHaveCount(0);
+  });
+
   test('SC-IK14：全部確認第 2 筆回應遺失後改走表單重試只記一次', async ({
     signedInPage: page,
     userA,

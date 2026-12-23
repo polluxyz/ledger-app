@@ -1,18 +1,21 @@
 import { useCallback, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { AI_TEXT_MAX_LENGTH, type LedgerSummary } from '@ledger/shared';
-import { ArrowUp, BookOpen, Sparkles, X } from 'lucide-react';
+import { ArrowUp, BookOpen, Clock3, Sparkles, X } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { RightPanelContent } from '../../app/RightPanel';
 import { useRightPanel } from '../../app/right-panel-context';
 import { usePageToolbarSlot } from '../../app/PageToolbarSlotContext';
 import { Button } from '../../components/Button';
+import { importIntakeEvents } from '../import-review/import-intake';
 import { isLedgerWritable, useLedgers } from '../ledgers/use-ledgers';
 import { AiDraftSection } from './AiDraftSection';
 import { AssistantAttachment } from './AssistantAttachment';
+import { AssistantImportCards } from './AssistantImportCards';
 import { AssistantTypePicker } from './AssistantTypePicker';
 import { VoiceGlyph } from './VoiceGlyph';
 import { useAiSession } from './ai-session';
+import { useAssistantImport } from './use-assistant-import';
 import { useVoiceInput } from './use-voice-input';
 import styles from './AssistantPanel.module.css';
 
@@ -62,14 +65,17 @@ export function AiAssistant({
       ? ledger
       : ledgers.data?.find((entry) => entry.id === picking.draft.ledgerId));
   const typeItem = isLedgerWritable(pickingLedger) ? picking : undefined;
+  const attachment = useAssistantImport(ledger, active && !typeItem);
+  const importSession = attachment.session;
+  const hasAttachments = attachment.files.length > 0;
   const requestVoiceFocus = useCallback(() => {
     voiceFocusPending.current = true;
   }, []);
 
   const voice = useVoiceInput({
     ledgerId: ledger.id,
-    isVisible: active && writable && !typeItem,
-    canStart: active && writable && !session.isParsing && !session.text.trim(),
+    isVisible: active && writable && !typeItem && !hasAttachments,
+    canStart: active && writable && !session.isParsing && !session.text.trim() && !hasAttachments,
     getTextVersion: session.getTextVersion,
     getIdentitySnapshot: session.getIdentitySnapshot,
     isIdentityCurrent: session.isIdentityCurrent,
@@ -107,7 +113,16 @@ export function AiAssistant({
 
   useLayoutEffect(() => {
     if (atBottom.current && chat.current) chat.current.scrollTop = chat.current.scrollHeight;
-  }, [active, session.drafts, session.history, session.isParsing, typeItem]);
+  }, [
+    active,
+    session.drafts,
+    session.history,
+    session.isParsing,
+    typeItem,
+    attachment.workspace?.view,
+    attachment.resumeOpen,
+    attachment.workspace?.disclosureDoc,
+  ]);
 
   useLayoutEffect(() => {
     if (session.isParsing || !submitFocusPending.current) return;
@@ -127,7 +142,20 @@ export function AiAssistant({
 
   const { isParsing, text } = session;
   const error = lengthError ?? voice.error ?? session.error;
-  const inputDisabled = !writable || isParsing || voice.isActive;
+  const inputDisabled = !writable || isParsing || voice.isActive || hasAttachments;
+  const attachDisabled =
+    !writable ||
+    voice.isActive ||
+    saving ||
+    isParsing ||
+    Boolean(importSession?.busy || importSession?.dialog);
+  const attachmentEvents = importIntakeEvents(
+    active && attachment.desktop && !typeItem
+      ? (files) => attachment.add(files, attachDisabled)
+      : undefined,
+    false,
+  );
+  const resumeCount = attachment.canOperate ? (attachment.workspace?.resumable.length ?? 0) : 0;
   const status = { idle: '', preparing: '準備中…', listening: '聆聽中…', recognizing: '辨識中…' }[
     voice.status
   ];
@@ -135,6 +163,10 @@ export function AiAssistant({
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (hasAttachments) {
+      if (attachment.canOperate && !attachDisabled) attachment.workspace?.submitFiles();
+      return;
+    }
     if (inputDisabled || !text.trim()) return;
     if ([...text.trim()].length > AI_TEXT_MAX_LENGTH) {
       setLengthError('請精簡至 200 字內。');
@@ -155,6 +187,7 @@ export function AiAssistant({
   function close() {
     if (!panel.canSwitchForm()) return;
     voice.cancel();
+    attachment.closeResume();
     setTypeKey(null);
     panel.closeAssistant();
     star.current?.focus();
@@ -210,6 +243,11 @@ export function AiAssistant({
           id={id}
           role="region"
           aria-label="AI 記帳助手"
+          onDrop={attachmentEvents.onDrop}
+          onDragOver={attachmentEvents.onDragOver}
+          onPaste={(event) => {
+            if (event.target === input.current) attachmentEvents.onPaste(event);
+          }}
           onKeyDown={(event) => {
             if (event.key !== 'Escape' || event.defaultPrevented) return;
             if (voice.isActive) {
@@ -246,7 +284,13 @@ export function AiAssistant({
                   <h2>AI 記帳助手</h2>
                 </div>
                 <div className={styles.row}>
-                  <Link className={styles.history} to="/imports">
+                  <Link
+                    className={styles.history}
+                    to="/imports?history=1"
+                    onClick={(event) => {
+                      if (!panel.canLeavePanel()) event.preventDefault();
+                    }}
+                  >
                     匯入紀錄
                   </Link>
                   <button
@@ -265,16 +309,28 @@ export function AiAssistant({
                   <BookOpen size={18} aria-hidden="true" />
                   <strong>{ledger.name}</strong>
                 </div>
-                {panel.isOpen && (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    disabled={saving}
-                    onClick={panel.resumeForm}
-                  >
-                    回到編輯
-                  </Button>
-                )}
+                <div className={styles.scopeActions}>
+                  {resumeCount > 0 && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      aria-expanded={attachment.resumeOpen}
+                      onClick={attachment.toggleResume}
+                    >
+                      <Clock3 size={16} aria-hidden="true" /> 續辦 {resumeCount} 批
+                    </Button>
+                  )}
+                  {panel.isOpen && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={saving}
+                      onClick={panel.resumeForm}
+                    >
+                      回到編輯
+                    </Button>
+                  )}
+                </div>
               </div>
               <div
                 ref={chat}
@@ -297,19 +353,65 @@ export function AiAssistant({
                     setTypeKey(item.key);
                   }}
                 />
+                {active && attachment.desktop && importSession && (
+                  <AssistantImportCards
+                    key={ledger.id}
+                    ledgerId={ledger.id}
+                    ledgerName={ledger.name}
+                    session={importSession}
+                    enabled={attachment.canOperate}
+                    showResume={attachment.resumeOpen}
+                    onResume={attachment.closeResume}
+                  />
+                )}
               </div>
               <div className={styles.bottom}>
                 <form
                   className={styles.composer}
-                  aria-busy={isParsing || voice.isActive}
+                  aria-busy={
+                    isParsing || voice.isActive || Boolean(importSession?.busy && hasAttachments)
+                  }
                   onSubmit={submit}
                 >
+                  {hasAttachments && (
+                    <>
+                      <ul className={styles.pendingFiles}>
+                        {attachment.files.map((file, index) => (
+                          <li key={index}>
+                            <span>{file.name}</span>
+                            <button
+                              type="button"
+                              className={styles.square}
+                              aria-label={`移除 ${file.name}`}
+                              disabled={importSession?.busy}
+                              onClick={() =>
+                                attachment.workspace?.setFiles((files) =>
+                                  files.filter((_, position) => position !== index),
+                                )
+                              }
+                            >
+                              <X size={16} />
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                      <p className={styles.notice}>
+                        磁碟損壞可能使未確認進度遺失。請保留原始文件。
+                      </p>
+                    </>
+                  )}
                   <textarea
                     ref={input}
                     rows={2}
                     maxLength={AI_TEXT_MAX_LENGTH}
                     aria-label="用一句話記帳"
-                    placeholder={writable ? '輸入一筆交易，或附上文件…' : '只能檢視'}
+                    placeholder={
+                      writable
+                        ? attachment.desktop
+                          ? '輸入一筆交易，或附上文件…'
+                          : '輸入一筆交易…'
+                        : '只能檢視'
+                    }
                     disabled={inputDisabled}
                     value={text}
                     onChange={(event) => {
@@ -325,13 +427,12 @@ export function AiAssistant({
                     }}
                   />
                   <div className={styles.spread}>
-                    {active ? (
+                    {active && attachment.desktop ? (
                       <AssistantAttachment
                         key={ledger.id}
-                        ledger={ledger}
-                        disabled={!writable || voice.isActive || saving}
-                        container={root}
-                        beforeLeave={panel.canLeavePanel}
+                        enabled={attachment.canOperate && !attachDisabled}
+                        label={attachment.label}
+                        onFiles={(files) => attachment.add(files, attachDisabled)}
                       />
                     ) : (
                       <span />
@@ -352,7 +453,9 @@ export function AiAssistant({
                                 : 'waiting'
                           }
                           disabled={
-                            !writable || ((isParsing || Boolean(text.trim())) && !voice.isActive)
+                            !writable ||
+                            hasAttachments ||
+                            ((isParsing || Boolean(text.trim())) && !voice.isActive)
                           }
                           onClick={voice.toggle}
                         >
@@ -372,13 +475,27 @@ export function AiAssistant({
                         type="submit"
                         className={styles.send}
                         aria-label={isParsing ? '處理中…' : '送出'}
-                        disabled={inputDisabled || !text.trim()}
+                        disabled={
+                          hasAttachments
+                            ? !attachment.canOperate || attachDisabled
+                            : inputDisabled || !text.trim()
+                        }
                       >
                         <ArrowUp size={17} />
                       </button>
                     </div>
                   </div>
                 </form>
+                {(attachment.message || importSession?.error) && attachment.desktop && (
+                  <p className={styles.notice} role="status" aria-live="polite">
+                    {attachment.message || importSession?.error}
+                  </p>
+                )}
+                {attachment.retry && attachment.desktop && (
+                  <Button type="button" variant="secondary" onClick={attachment.retry}>
+                    重試
+                  </Button>
+                )}
                 {(error || status) && (
                   <p className={styles.notice} data-error={error ? '' : undefined}>
                     {error ?? status}
