@@ -863,6 +863,28 @@ describe('正式桌機匯入', () => {
     expect(screen.queryByRole('dialog', { name: '上傳交易附件' })).not.toBeInTheDocument();
   });
 
+  it('T17 小修：寫入入帳確認時仍無法關閉摘要', async () => {
+    const user = userEvent.setup();
+    mount();
+    await openBatch(user);
+    await user.click(screen.getByRole('button', { name: '查看確認前摘要' }));
+    const summary = await screen.findByRole('dialog', { name: '確認前摘要' });
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    serve.mockReturnValueOnce(pending);
+    await user.click(within(summary).getByRole('button', { name: '確認入帳' }));
+    await user.click(within(summary).getByRole('button', { name: '關閉' }));
+    expect(summary).toBeVisible();
+    expect(within(summary).getByRole('button', { name: '返回審核' })).toBeDisabled();
+    expect(requestCount('/confirmations')).toBe(1);
+    const [url, init] = serve.mock.lastCall!;
+    act(() => finish(offlineResponse(url, init)));
+    expect(await screen.findByText('已完成 1 / 2 組')).toBeInTheDocument();
+    expect(requestCount('/confirmations')).toBe(1);
+  });
+
   it('分開預覽、入帳、部分成功續辦與整組撤銷', async () => {
     const user = userEvent.setup();
     mount();

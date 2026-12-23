@@ -1,9 +1,10 @@
 /** 混合附件、逐頁遮蔽及表格欄位的桌機操作。 */
-import { useRef, useState, type PointerEvent, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 import { FileUp } from 'lucide-react';
 import { Dialog } from '../../components/Dialog';
 import { ImportCamera } from './ImportCamera';
 import { importIntakeEvents } from './import-intake';
+import { useImportReviewSession } from './import-review-context';
 import { showAmount } from './review-amount';
 import {
   COLUMN_LABELS,
@@ -137,6 +138,22 @@ export function FilePreviewDialog({
   onPage: (page: number, change?: PreviewChange) => void;
   onApply: (action: ReviewAction) => void;
 }) {
+  const session = useImportReviewSession();
+  const dialog = session?.dialog;
+  const setDialog = session?.setDialog;
+  const closing =
+    panel && dialog?.kind === 'preview' && dialog.data === data && Boolean(dialog.closeAfterSave);
+  useLayoutEffect(() => {
+    if (!panel || !setDialog) return;
+    return () => {
+      // 助手可能先於帳本的匯入狀態卸載。只清掉這份預覽的關閉要求。
+      setDialog((current) =>
+        current?.kind === 'preview' && current.doc === doc && current.closeAfterSave
+          ? null
+          : current,
+      );
+    };
+  }, [doc, panel, setDialog]);
   const [consent, setConsent] = useState(false);
   const [accepted, setAccepted] = useState(false);
   const start = useRef<{ x: number; y: number } | null>(null);
@@ -164,7 +181,7 @@ export function FilePreviewDialog({
       ),
     };
   }
-  return (
+  const preview = (
     <Dialog
       open
       title={consent ? '外傳說明與同意' : '逐頁預覽'}
@@ -373,8 +390,8 @@ export function FilePreviewDialog({
                   )}
                 </div>
                 <div className={styles.dialogActions}>
-                  <button type="button" onClick={onClose}>
-                    {panel ? '完成檢查' : '稍後處理'}
+                  <button type="button" disabled={closing} onClick={onClose}>
+                    {closing ? '儲存後關閉' : panel ? '完成檢查' : '稍後處理'}
                   </button>
                   {!panel && (
                     <button
@@ -396,6 +413,23 @@ export function FilePreviewDialog({
         )}
       </div>
     </Dialog>
+  );
+  if (!panel) return preview;
+  return (
+    <div
+      ref={(frame) => {
+        if (!frame) return;
+        function cancel(event: Event) {
+          // 原生 Esc 也要等儲存結果，避免瀏覽器先關閉視窗。
+          event.preventDefault();
+          onClose();
+        }
+        frame.addEventListener('cancel', cancel, true);
+        return () => frame.removeEventListener('cancel', cancel, true);
+      }}
+    >
+      {preview}
+    </div>
   );
 }
 

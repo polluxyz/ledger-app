@@ -111,7 +111,7 @@ function setup(realUpload = false) {
       realUpload ? (...args) => real.upload(...args) : () => Promise.resolve(batch),
     ),
     review: vi.fn().mockResolvedValue(view),
-    preview: vi.fn().mockResolvedValue(preview),
+    preview: vi.fn<ImportReviewService['preview']>().mockResolvedValue(preview),
     columns: vi.fn(),
     apply: vi.fn<ImportReviewService['apply']>().mockResolvedValue(view),
   };
@@ -119,9 +119,11 @@ function setup(realUpload = false) {
   function App({
     current = ledger,
     token = 'fictional-token',
+    showAssistant = true,
   }: {
     current?: LedgerSummary;
     token?: string | null;
+    showAssistant?: boolean;
   }) {
     const canImport = token && current.role !== 'VIEWER';
     return (
@@ -147,7 +149,9 @@ function setup(realUpload = false) {
                   <PageToolbarSlotProvider>
                     <Slot />
                     <RightPanel />
-                    <AiAssistant ledger={current} activeDraftKey={null} onSelect={() => {}} />
+                    {showAssistant && (
+                      <AiAssistant ledger={current} activeDraftKey={null} onSelect={() => {}} />
+                    )}
                   </PageToolbarSlotProvider>
                 </RightPanelProvider>
               </ImportReviewProvider>
@@ -215,6 +219,132 @@ describe('助手附件', () => {
     await user.click(button('同意外傳'));
     expect(service.apply).toHaveBeenCalledTimes(1);
     expect(service.preview).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['完成檢查', true],
+    ['關閉', true],
+    ['Esc', true],
+    ['原生取消事件', true],
+    ['完成檢查', false],
+  ] as const)('T17 小修：儲存期間按「%s」，儲存成功為 %s', async (close, succeeds) => {
+    const { service } = setup();
+    const user = await open();
+    attach();
+    await user.click(button('送出'));
+    await user.click(await screen.findByRole('button', { name: '檢查頁面' }));
+    const dialog = await screen.findByRole('dialog', { name: '逐頁預覽' });
+    const save = deferred<DocumentPreview>();
+    service.preview.mockReturnValueOnce(save.promise);
+    const check = within(dialog).getByRole('checkbox', { name: '已檢查這一頁' });
+    const done = within(dialog).getByRole('button', { name: '完成檢查' });
+    await user.click(check);
+    if (close === 'Esc') {
+      fireEvent.keyDown(check, { key: 'Escape' });
+    } else if (close === '原生取消事件') {
+      // 瀏覽器可能直接要求關閉原生視窗，例如當停用的核取方塊已失去焦點。
+      const cancel = new Event('cancel', { cancelable: true });
+      fireEvent(dialog, cancel);
+      expect.soft(cancel.defaultPrevented).toBe(true);
+    } else {
+      await user.click(within(dialog).getByRole('button', { name: close }));
+    }
+
+    const writes = () => service.preview.mock.calls.filter(([, , change]) => change);
+    expect(writes()).toHaveLength(1);
+    expect(writes()[0]?.[0].signal?.aborted).toBe(false);
+    expect(dialog).toBeVisible();
+    expect.soft(done).toBeDisabled();
+    expect.soft(done).toHaveTextContent('儲存後關閉');
+    await act(async () => {
+      if (succeeds) save.resolve({ ...preview, checked: true, allChecked: true });
+      else save.reject(new ApiError(503, 'SAVE_FAILED', '暫時無法儲存。'));
+      await save.promise.catch(() => undefined);
+    });
+    expect(writes()).toHaveLength(1);
+    if (succeeds) {
+      expect(dialog).not.toBeInTheDocument();
+      expect(screen.getByText('已檢查 2／2 頁')).toBeInTheDocument();
+    } else {
+      expect(within(dialog).getByText('暫時無法儲存。')).toBeVisible();
+      expect(check).not.toBeChecked();
+      expect(done).toBeEnabled();
+      expect(done).toHaveTextContent('完成檢查');
+      await user.click(done);
+      expect(dialog).not.toBeInTheDocument();
+      expect(writes()).toHaveLength(1);
+    }
+  });
+
+  it.each(['文件', '批次', '帳本', '頁面'])(
+    'T17 小修：離開原%s後，忽略晚到的關閉',
+    async (target) => {
+      const save = deferred<DocumentPreview>();
+      const readPage = vi.fn<ImportReviewService['preview']>().mockResolvedValueOnce(preview);
+      readPage.mockReturnValueOnce(save.promise);
+      const service = { ...production.createProductionReviewService(ledger.id), preview: readPage };
+      const { result, rerender } = renderHook(
+        ({ ledgerId }) =>
+          useSessionState({
+            identity: 'offline-test',
+            ledgerId,
+            createService: () => service,
+            production: true,
+          }),
+        { initialProps: { ledgerId: ledger.id } },
+      );
+      const document = view.documents[0]!;
+      act(() => result.current.enter(view));
+      act(() => result.current.preview(document, 1, undefined, true));
+      await waitFor(() => expect(result.current.dialog?.kind).toBe('preview'));
+      act(() =>
+        result.current.preview(document, 1, { kind: 'check', value: true, revision: 'one' }, true),
+      );
+      await waitFor(() => expect(readPage).toHaveBeenCalledTimes(2));
+      act(() => result.current.closeDialog());
+      const other = {
+        kind: 'preview',
+        doc: { ...document, id: 'other', name: 'PDF 文件 2' },
+        data: { ...preview },
+        panel: true,
+      } as const;
+      if (target === '帳本') rerender({ ledgerId: 'other-ledger' });
+      if (target === '批次')
+        act(() => result.current.enter({ ...view, batch: { ...batch, id: 'other-batch' } }));
+      if (target === '頁面') act(() => result.current.leave());
+      else act(() => result.current.setDialog(other));
+
+      await act(async () => {
+        save.resolve({ ...preview, checked: true });
+        await save.promise;
+      });
+      expect(result.current.dialog).toBe(target === '頁面' ? null : other);
+      expect(readPage.mock.calls.filter(([, , change]) => change)).toHaveLength(1);
+    },
+  );
+
+  it('T17 小修：離開助手所在頁面後清掉等待關閉的預覽', async () => {
+    const { service, change } = setup();
+    const user = await open();
+    attach();
+    await user.click(button('送出'));
+    await user.click(await screen.findByRole('button', { name: '檢查頁面' }));
+    const dialog = await screen.findByRole('dialog', { name: '逐頁預覽' });
+    const save = deferred<DocumentPreview>();
+    service.preview.mockReturnValueOnce(save.promise);
+    await user.click(within(dialog).getByRole('checkbox', { name: '已檢查這一頁' }));
+    await user.click(within(dialog).getByRole('button', { name: '完成檢查' }));
+    const signal = service.preview.mock.lastCall?.[0].signal;
+    change({ showAssistant: false });
+    change({});
+    expect.soft(screen.queryByRole('dialog', { name: '逐頁預覽' })).not.toBeInTheDocument();
+    expect(signal?.aborted).toBe(false);
+    await act(async () => {
+      save.resolve({ ...preview, checked: true, allChecked: true });
+      await save.promise;
+    });
+    expect(screen.getByText('已檢查 2／2 頁')).toBeVisible();
+    expect(service.preview.mock.calls.filter(([, , edit]) => edit)).toHaveLength(1);
   });
 
   it.each(['切換', '切回', '登出', '失去權限'])('%s 後丟棄延遲上傳', async (reason) => {

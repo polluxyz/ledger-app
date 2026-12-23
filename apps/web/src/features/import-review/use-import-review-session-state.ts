@@ -47,9 +47,17 @@ import {
   type ReviewView,
 } from './review-service';
 
+type PreviewDialog = {
+  kind: 'preview';
+  doc: ReviewDocument;
+  data: DocumentPreview;
+  panel?: boolean;
+  closeAfterSave?: AbortSignal;
+};
+
 export type ReviewDialog =
   | { kind: 'upload'; document?: ReviewDocument; files?: File[]; panel?: boolean }
-  | { kind: 'preview'; doc: ReviewDocument; data: DocumentPreview; panel?: boolean }
+  | PreviewDialog
   | { kind: 'columns'; doc: ReviewDocument; data: ColumnPreview; panel?: boolean }
   | { kind: 'matching'; data: MatchingPreview }
   | { kind: 'edit'; row: ReviewDraft }
@@ -87,6 +95,11 @@ type ProgressTarget = {
 };
 
 type ProgressRefresh = ProgressTarget & { source: 'page' | 'panel' | 'poll' };
+
+type ActiveRequest = AbortController & {
+  target: () => ProgressTarget | null;
+  savingPreview?: PreviewDialog;
+};
 
 const MAX_POLL_FAILURES = 3;
 
@@ -156,7 +169,7 @@ export function useSessionState({
     data: ColumnPreview;
   } | null>(null);
   const [disclosureDoc, setDisclosureDoc] = useState<string | null>(null);
-  const active = useRef<(AbortController & { target: () => ProgressTarget | null }) | null>(null);
+  const active = useRef<ActiveRequest | null>(null);
   const expiredBatches = useRef(new Set<string>());
   const pageLoad = useRef<AbortController | null>(null);
   const pollLoad = useRef<AbortController | null>(null);
@@ -615,11 +628,12 @@ export function useSessionState({
 
   function run<T>(
     operation: (signal: AbortSignal) => Promise<T>,
-    accept: (data: T) => void,
+    accept: (data: T, signal: AbortSignal) => void,
     panel = false,
     doc?: ReviewDocument,
     recovery?: () => ProgressTarget | null,
     readSource?: ProgressRefresh['source'],
+    savingPreview?: PreviewDialog,
   ) {
     const target =
       recovery ?? (() => (view ? { batchId: view.batch.id, scope: view.scope } : null));
@@ -634,7 +648,7 @@ export function useSessionState({
     pageLoad.current?.abort();
     pollLoad.current?.abort();
     pollLoad.current = null;
-    const controller = Object.assign(new AbortController(), { target });
+    const controller = Object.assign(new AbortController(), { target, savingPreview });
     active.current = controller;
     setBusy(true);
     setError('');
@@ -644,7 +658,7 @@ export function useSessionState({
         return operation(controller.signal);
       })
       .then((data) => {
-        if (!controller.signal.aborted) accept(data);
+        if (!controller.signal.aborted) accept(data, controller.signal);
       })
       .catch((reason: unknown) => {
         return reject(reason, controller.signal, panel, doc, readSource, recovery?.());
@@ -653,6 +667,13 @@ export function useSessionState({
         if (active.current !== controller) return;
         active.current = null;
         if (!controller.signal.aborted) setBusy(false);
+        if (savingPreview) {
+          setDialog((current) =>
+            current?.kind === 'preview' && current.closeAfterSave === controller.signal
+              ? savingPreview
+              : current,
+          );
+        }
       });
   }
 
@@ -788,7 +809,18 @@ export function useSessionState({
   }
 
   function closeDialog() {
-    if (active.current) return;
+    const pending = active.current;
+    if (pending) {
+      if (pending.savingPreview) {
+        // 只在原本的預覽登記關閉，並交給這次儲存的結果處理。
+        setDialog((current) =>
+          current === pending.savingPreview
+            ? { ...current, closeAfterSave: pending.signal }
+            : current,
+        );
+      }
+      return;
+    }
     if (dialog?.kind === 'upload') accounting?.discardUpload();
     if (dialog?.kind === 'posted' && view) changeScope(view.scope);
     if (dialog?.kind === 'undone' && record) openRecord(record.batchId, record.data.id);
@@ -874,26 +906,39 @@ export function useSessionState({
     change?: Parameters<ImportReviewService['preview']>[2],
     panel = false,
   ) {
+    const savingPreview =
+      panel && change && dialog?.kind === 'preview' && dialog.panel && dialog.doc.id === doc.id
+        ? dialog
+        : undefined;
     run(
       (signal) => service.preview({ ...request(signal), documentId: doc.id }, page, change),
-      (data) => {
+      (data, signal) => {
+        const latest = savingPreview ? currentView.current : view;
+        if (savingPreview && latest?.batch.id !== view?.batch.id) return;
         const version = data.reviewVersion;
-        if (version && view) updateProgress({ ...view, version });
+        if (version && latest) updateProgress({ ...latest, version });
         const key = checkKey(doc.id);
         setChecks((current) => ({
           ...current,
           [key]: collectCheckedPage(current[key], data, Boolean(change)),
         }));
-        setDisclosureDoc(null);
-        setDialog({
+        setDisclosureDoc((current) => (savingPreview && current !== doc.id ? current : null));
+        const next: PreviewDialog = {
           kind: 'preview',
           doc,
           panel,
           data: submittedCopies.get(key) === data.revision ? { ...data, canConsent: false } : data,
+        };
+        setDialog((current) => {
+          if (current?.kind === 'preview' && current.closeAfterSave === signal) return null;
+          return savingPreview && current !== savingPreview ? current : next;
         });
       },
       panel,
       doc,
+      undefined,
+      undefined,
+      savingPreview,
     );
   }
 
