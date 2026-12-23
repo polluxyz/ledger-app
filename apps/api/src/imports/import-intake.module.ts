@@ -16,10 +16,9 @@ export interface ImportIntakeOptions {
   /** 提供正式 PrismaService 與 JwtService。 */
   imports?: ModuleMetadata['imports'];
   staging: StagingOptions;
-  recognition?: Required<
-    Pick<DocumentReviewOptions, 'recognize' | 'dailyPageLimit' | 'disclosure'>
-  >;
-  tableSuggestion?: Required<Pick<DocumentReviewOptions, 'transport' | 'tableDisclosure'>>;
+  recognition?: Required<Pick<DocumentReviewOptions, 'recognize'>> &
+    Pick<DocumentReviewOptions, 'dailyPageLimit'>;
+  tableSuggestion?: Required<Pick<DocumentReviewOptions, 'transport'>>;
 }
 
 /** S5c4 與入帳模組須匯入同一個 register 回傳值。 */

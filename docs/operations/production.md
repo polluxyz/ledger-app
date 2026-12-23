@@ -640,7 +640,7 @@ sudo -u ledger /usr/bin/test -r /opt/ledger/current/apps/api/dist/imports/import
 
 1. 準備獨立磁碟，且從整機備份排除。把磁碟掛載在 `/var/lib/ledger-import`。未掛載時，讓底下的掛載目錄由 root 持有，並禁止 API 帳號寫入。
 2. 確認磁碟根目錄只有檔案系統建立的 `lost+found`，或完全為空。讓掛載後的目錄由 `ledger` 持有且權限為 `0700`。
-3. 更新 `/etc/ledger/api.env`。令 `IMPORT_STAGING_ROOT=/var/lib/ledger-import`。用 `openssl rand -hex 32` 產生新的 `IMPORT_STAGING_GENERATION`。以逗號分隔的使用者 UUID 設定 `IMPORT_ALLOWED_USER_IDS`。空名單表示無人可用。先使用 `IMPORT_ENABLED=false`。
+3. 更新 `/etc/ledger/api.env`。令 `IMPORT_STAGING_ROOT=/var/lib/ledger-import`。用 `openssl rand -hex 32` 產生新的 `IMPORT_STAGING_GENERATION`。以逗號分隔的使用者 UUID 設定 `IMPORT_ALLOWED_USER_IDS`。空名單表示無人可用。用正整數設定 `IMPORT_DAILY_PAGE_LIMIT`，預設 100。先使用 `IMPORT_ENABLED=false`。
 4. 以 `ledger` 身分初始化磁碟。兩個設定值請在 `api.env` 各用一行 `名稱=值`，不加引號。下列指令擷取這兩行的值，並以空白環境傳入初始化指令。初始化會記錄世代及建立時間。未掛載、已有標記或已有暫存資料時會拒絕初始化。
 
    ```sh

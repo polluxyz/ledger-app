@@ -160,7 +160,7 @@ describe('T06 文件離線辨識', () => {
 
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), 'ledger-t06-'));
-    now = Date.UTC(2026, 11, 16, 23, 55);
+    now = Date.UTC(2026, 11, 16, 15, 55);
     roles = new Map([
       [firstLedger + owner, 'OWNER'],
       [firstLedger + editor, 'EDITOR'],
@@ -183,7 +183,9 @@ describe('T06 文件離線辨識', () => {
     } as unknown as PrismaService;
     recognize = jest.fn(({ page }) => ({ page, rows: [] }));
     initializeGenerationMarker({ root, generation: 't06' });
+    now -= 86_400_000;
     await start();
+    now += 86_400_000;
   });
 
   afterEach(async () => {
@@ -427,7 +429,7 @@ describe('T06 文件離線辨識', () => {
     await service.drain();
     expect(recognize).toHaveBeenCalledTimes(1);
     const [input] = recognize.mock.calls[0]!;
-    expect(Object.keys(input).sort()).toEqual(['page', 'png', 'signal']);
+    expect(Object.keys(input).sort()).toEqual(['effort', 'model', 'page', 'png', 'signal']);
     expect(input.png).toEqual(approved.pages[0]);
     expect(input.png.includes('DEMO-PDF-HIDDEN')).toBe(false);
     expect(input.png.includes('%PDF')).toBe(false);
@@ -593,7 +595,7 @@ describe('T06 文件離線辨識', () => {
     expect(recognize).toHaveBeenCalledTimes(1);
   });
 
-  it('供應商錯誤只原樣回報同範圍操作者，其他文件及本機表格照常完成', async () => {
+  it('供應商錯誤只對同範圍操作者回報固定原因，其他文件及本機表格照常完成', async () => {
     const failed = await upload('hidden-text.pdf');
     const next = await upload('hidden-text.pdf', editor, secondLedger);
     await service.drain();
@@ -605,7 +607,10 @@ describe('T06 文件離線辨識', () => {
     const report = jest.fn<void, [unknown]>();
     expect(await service.drain(undefined, { scope: failed, report })).toBe(3);
     expect(report).toHaveBeenCalledTimes(1);
-    expect(report.mock.calls[0]![0]).toBe(providerError);
+    expect(report.mock.calls[0]![0]).toMatchObject({
+      kind: 'OTHER',
+      message: 'IMPORT_PROCESSING_FAILED',
+    });
     expect(recognize).toHaveBeenCalledTimes(2);
     expect(await service.drain()).toBe(0);
     expect(await collect(failed, 'documents')).toEqual([

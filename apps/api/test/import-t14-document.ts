@@ -80,7 +80,8 @@ async function withStaging<T>(
     },
     ledger: { findUnique: () => ({ archivedAt: null }) },
   } as unknown as PrismaService;
-  const clock = Date.now;
+  let initializingUsage = true;
+  const clock = () => Date.now() - (initializingUsage ? 86_400_000 : 0);
   initializeGenerationMarker({ root, generation: 't14d' });
   const staging = new ImportStagingService({ root, generation: 't14d', clock }, prisma);
   const service = new ImportDocumentService(
@@ -93,6 +94,7 @@ async function withStaging<T>(
   );
   try {
     await staging.onModuleInit();
+    initializingUsage = false;
     return await run(staging, service, ledgers);
   } finally {
     service.close();

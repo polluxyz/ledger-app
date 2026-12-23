@@ -345,7 +345,7 @@ test('桌機逐筆核對 7 類來源，辨識排隊時仍可記帳', async ({ pa
       await leave.click();
     }
 
-    const completed = { ...idle, started: 6, finished: 6, peak: 1 };
+    const completed = { ...idle, started: 5, finished: 5, peak: 1 };
     await expect.poll(harness.recognitionState).toEqual(completed);
     const evidence = [];
     for (const sample of sourceCases) {

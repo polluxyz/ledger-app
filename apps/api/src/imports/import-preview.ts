@@ -66,6 +66,7 @@ export class ImportPreview {
     private readonly canAccess: (scope: Readonly<ImportPreviewScope>) => boolean,
     private readonly now: () => number = Date.now,
     private readonly decode?: typeof decodeImportFile,
+    private readonly completedPages = 0,
   ) {
     this.#scope = Object.freeze({ ...scope });
   }
@@ -115,7 +116,9 @@ export class ImportPreview {
       const digest = digestPages(pages);
       if (this.#sourceDigest !== undefined && this.#sourceDigest !== digest) this.resetReview();
       this.#sourceDigest = digest;
-      this.#pages = decoded.pages;
+      this.#pages = decoded.pages
+        .slice(this.completedPages)
+        .map((page, index) => ({ ...page, index }));
       return true;
     } catch {
       return false;

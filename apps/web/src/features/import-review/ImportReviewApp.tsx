@@ -213,6 +213,10 @@ function ReviewSession({
           return;
         }
         const { statusCode, errorCode } = reason;
+        if (errorCode === 'IMPORT_RECOGNITION_BUSY') {
+          setError(toUserMessage(reason));
+          return;
+        }
         if (isImportNotOpen(reason)) {
           setView(null);
           setDialog(null);

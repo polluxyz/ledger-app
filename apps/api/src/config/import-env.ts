@@ -8,6 +8,16 @@ const rootSchema = z
   .transform((root) => resolve(root));
 const generationSchema = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const enabledSchema = z.enum(['true', 'false']).default('false');
+const dailyPageLimitSchema = z
+  .string()
+  .default('100')
+  .pipe(
+    z
+      .string()
+      .regex(/^[0-9]+$/)
+      .transform(Number)
+      .pipe(z.int().positive()),
+  );
 const allowedSchema = z
   .string()
   .default('')
@@ -24,6 +34,7 @@ export interface ImportSettings {
   invalid: boolean;
   enabled: boolean;
   allowedUserIds: string[];
+  dailyPageLimit?: number;
 }
 
 export function readImportSettings(config: Record<string, unknown>): ImportSettings {
@@ -31,6 +42,7 @@ export function readImportSettings(config: Record<string, unknown>): ImportSetti
   const generation = generationSchema.safeParse(config.IMPORT_STAGING_GENERATION);
   const enabled = enabledSchema.safeParse(config.IMPORT_ENABLED);
   const allowed = allowedSchema.safeParse(config.IMPORT_ALLOWED_USER_IDS);
+  const dailyPageLimit = dailyPageLimitSchema.safeParse(config.IMPORT_DAILY_PAGE_LIMIT);
   const disk =
     root.success && generation.success
       ? { root: root.data, generation: generation.data }
@@ -40,11 +52,13 @@ export function readImportSettings(config: Record<string, unknown>): ImportSetti
     [config.IMPORT_STAGING_ROOT, config.IMPORT_STAGING_GENERATION].some(
       (value) => value !== undefined && value !== '',
     );
-  const invalid = !enabled.success || !allowed.success || (expectsDisk && !disk);
+  const invalid =
+    !enabled.success || !allowed.success || !dailyPageLimit.success || (expectsDisk && !disk);
   return {
     disk,
     invalid,
     enabled: !invalid && enabled.data === 'true',
     allowedUserIds: allowed.data?.map((id) => id.toLowerCase()) ?? [],
+    dailyPageLimit: dailyPageLimit.data,
   };
 }

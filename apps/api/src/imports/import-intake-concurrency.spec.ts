@@ -63,6 +63,23 @@ async function fixture(beforePublish?: () => Promise<void>) {
       items: structuredClone([...documents.values()]),
       total: documents.size,
     })),
+    recognitionDocument: jest.fn((scope: DocumentScope) => ({
+      ...documents.get(scope.documentId),
+      originalPageOffset: 0,
+      recognitionMaxPages: 4,
+    })),
+    deliverRecognition: jest.fn(
+      async (
+        _target: unknown,
+        _limit: number,
+        current: () => boolean,
+        stillAuthorized: (() => Promise<boolean>) | undefined,
+        send: () => unknown,
+      ) =>
+        (!stillAuthorized || (await stillAuthorized())) && current()
+          ? { result: send() }
+          : undefined,
+    ),
     batch: jest.fn(() => ({ version: 1 })),
     mutate: jest.fn(({ scope }: { scope: DocumentScope }) => {
       documents.get(scope.documentId)!.status = 'QUEUED';
@@ -81,6 +98,7 @@ async function fixture(beforePublish?: () => Promise<void>) {
               contentVersion: doc.contentVersion,
               pageCount: 1,
               originalPageOffset: 0,
+              rowsDone: 0,
               pagesDone: 0,
               generation: 'test',
               executionId: 'test',
@@ -98,7 +116,7 @@ async function fixture(beforePublish?: () => Promise<void>) {
               })) {
                 await beforePublish?.();
                 if (authorize && !(await authorize())) break;
-                expect(result).toMatchObject({ page: 1 });
+                expect(result).toMatchObject([{ page: 1 }]);
                 record(doc);
               }
               if (doc.status === 'PROCESSING') doc.status = 'PAUSED';
@@ -147,7 +165,9 @@ async function fixture(beforePublish?: () => Promise<void>) {
   let allowed = true;
   let loggedIn = true;
   let recognizing = 0;
-  const recognize = jest.fn(async ({ page }: { page: number; png: Buffer }) => {
+  const recognize = jest.fn(async ({ pages }: { pages: { page: number; png: Buffer }[] }) => {
+    const first = pages[0];
+    if (!first) throw new Error('測試需要一頁');
     try {
       expect(++recognizing).toBe(1);
       started.resolve();
@@ -155,7 +175,7 @@ async function fixture(beforePublish?: () => Promise<void>) {
     } finally {
       recognizing -= 1;
     }
-    return { page, rows: [] };
+    return [{ page: first.page, rows: [] }];
   });
   const prisma = {
     ledgerMember: {
@@ -176,7 +196,6 @@ async function fixture(beforePublish?: () => Promise<void>) {
       recognition: {
         recognize,
         dailyPageLimit: 10,
-        disclosure: { recipient: 'fake', fields: 'fake', purpose: 'fake', retention: 'fake' },
       },
     },
   );
@@ -331,7 +350,9 @@ describe('匯入文件並行操作', () => {
         unblock();
         await completed.promise;
         expect(recognize).toHaveBeenCalledTimes(2);
-        expect(recognize.mock.calls[1]?.[0].png.toString('base64')).toBe(maskedB.image.pngBase64);
+        expect(recognize.mock.calls[1]?.[0].pages[0]?.png.toString('base64')).toBe(
+          maskedB.image.pngBase64,
+        );
         expect(written).toEqual(['table', 'A', 'B']);
         expect(
           staging.readPreviewOriginal.mock.calls.some(([scope]) => scope.documentId === 'B'),

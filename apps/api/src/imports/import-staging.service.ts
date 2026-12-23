@@ -51,8 +51,11 @@ import {
   type ReviewState,
   type SaveReviewState,
   type SourceType,
+  type StagedRecognitionDocument,
   type StagingWorkerOptions,
 } from './import-staging.types';
+import { ImportRecognitionFailure, type RecognitionAuthorization } from './import-recognition';
+import { taiwanDay } from './import-recognition-day';
 
 export const IMPORT_STAGING_OPTIONS = Symbol('import-staging-options');
 export interface StagingOptions extends StagingWorkerOptions {
@@ -73,6 +76,11 @@ type PublishablePages = ImportPage | ImportPage[];
 /** 同份文件的領件到發布，與人工操作共用順序。 */
 export type DocumentTurn = <T>(scope: DocumentScope, run: () => Promise<T>) => Promise<T>;
 
+export interface RecognitionOpening {
+  id: number;
+  signal: AbortSignal;
+}
+
 class OfflineProcessorError extends Error {}
 class ImportPublicationDenied extends Error {}
 
@@ -89,6 +97,7 @@ async function* processorPages(
   try {
     yield* processor(input);
   } catch (error) {
+    if (error instanceof ImportRecognitionFailure) throw error;
     if (error instanceof AppException && error.getStatus() >= 500) throw error;
     throw new OfflineProcessorError();
   }
@@ -152,6 +161,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   private disk?: StagingDisk;
   private mode: 'off' | 'maintenance' | 'open' = 'off';
   private opening = 0;
+  private openingStop = new AbortController();
   private permitId?: string;
   private areas: { path: string; identity: MountIdentity }[] = [];
   private transition?: Promise<void>;
@@ -209,6 +219,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     this.failed = true;
     this.ready = false;
     this.mode = 'off';
+    this.openingStop.abort();
     this.cancelSchedule();
     this.active?.stop.abort();
     for (const upload of this.incoming.values()) upload.stop.abort();
@@ -239,9 +250,11 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     try {
       const current = readStagingDisk(policy.disk, policy.mount);
       if (!sameStagingDisk(this.disk, current)) throw unavailable();
-      return policy.enabled
+      const currentPermit = policy.enabled
         ? readImportPermit(current, policy.permit ?? productionPermit)
         : undefined;
+      if (this.mode === 'open' && currentPermit !== this.permitId) this.openingStop.abort();
+      return currentPermit;
     } catch {
       this.disable();
       return;
@@ -316,6 +329,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
           mountedDisk: this.options.policy?.mount ? undefined : this.disk,
           permit: this.disk && { disk: this.disk, location: { directory, owner, windowsTestMode } },
           allowedUserIds: this.options.policy?.allowedUserIds,
+          wallClock: this.options.clock === Date.now,
         } satisfies StagingWorkerOptions,
         execArgv: [],
       },
@@ -383,6 +397,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   private markOpen(permitId?: string): void {
     this.permitId = permitId;
     this.opening += 1;
+    this.openingStop = new AbortController();
     this.ready = true;
     this.mode = 'open';
     this.onOpen?.();
@@ -391,6 +406,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   async onModuleDestroy(): Promise<void> {
     if (this.closing) return;
     this.closing = true;
+    this.openingStop.abort();
     this.cancelSchedule();
     this.active?.stop.abort();
     await this.stopFileWork();
@@ -415,6 +431,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   private enterMaintenance(): Promise<void> {
     this.ready = false;
     this.mode = 'maintenance';
+    this.openingStop.abort();
     this.active?.stop.abort();
     this.fileStop ??= this.stopFileWork().finally(() => {
       this.fileStop = undefined;
@@ -523,6 +540,90 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
 
   private async access(scope: OwnerScope): Promise<void> {
     await requireLedgerAccess(this.prisma, scope.uploaderId, scope.ledgerId, 'EDITOR', false);
+  }
+
+  async recognitionDocument(scope: DocumentScope): Promise<StagedRecognitionDocument | undefined> {
+    try {
+      return await this.authorized(scope, { operation: 'recognitionDocument', scope });
+    } catch (error) {
+      if (error instanceof AppException && error.errorCode === 'NOT_FOUND') return;
+      throw error;
+    }
+  }
+
+  recognitionUsage(scope: OwnerScope): Promise<number> {
+    return this.authorized(scope, { operation: 'recognitionUsage', scope });
+  }
+
+  captureRecognitionOpening(scope: OwnerScope): RecognitionOpening {
+    return { id: this.requireOpen(scope.uploaderId), signal: this.openingStop.signal };
+  }
+
+  verifyRecognitionOpening(scope: OwnerScope, opening: RecognitionOpening): void {
+    this.requireOpen(scope.uploaderId, opening.id);
+    if (opening.signal.aborted) throw notOpen();
+  }
+
+  /** 扣頁前後都驗權。最後一次驗權完成後，同步核對交付條件。 */
+  async deliverRecognition<T>(
+    target: Extract<Operation, { operation: 'deductRecognition' }>['target'],
+    limit: number,
+    current: () => boolean,
+    stillAuthorized: RecognitionAuthorization | undefined,
+    deliver: () => T,
+    requestOpening?: RecognitionOpening,
+  ): Promise<{ result: T } | undefined> {
+    const scope = 'job' in target ? target.job : target.scope;
+    const opening = 'job' in target ? target.job.opening : (requestOpening?.id ?? this.opening);
+    const sessionExpiresAt = stillAuthorized?.sessionExpiresAt;
+    const authorize = async () => {
+      if (stillAuthorized && !(await stillAuthorized())) return false;
+      if ('job' in target) await this.checkJobAccess(target.job);
+      else await this.access(scope);
+      return true;
+    };
+    try {
+      this.requireOpen(scope.uploaderId, opening);
+      if (!current()) return;
+      if (!(await authorize())) return;
+      this.requireOpen(scope.uploaderId, opening);
+      const batchKey = postingScopeKey(scope);
+      if (requestOpening?.signal.aborted || !current() || this.posting.has(batchKey)) return;
+      const checkedAt = this.options.clock();
+      const debitedAt = await this.send<number | null>(
+        { operation: 'deductRecognition', target, limit },
+        this.permitId,
+      );
+      const verifyingAt = this.options.clock();
+      if (debitedAt === null || !(await authorize())) return;
+      this.requireOpen(scope.uploaderId, opening);
+      if (requestOpening?.signal.aborted || !current() || this.posting.has(batchKey)) return;
+      const now = this.options.clock();
+      if (
+        (sessionExpiresAt !== undefined && !(now < sessionExpiresAt)) ||
+        now < Math.max(checkedAt, debitedAt, verifyingAt) ||
+        taiwanDay(now) !== taiwanDay(debitedAt)
+      )
+        return;
+    } catch (error) {
+      if (
+        error instanceof AppException &&
+        [
+          'FORBIDDEN',
+          'NOT_FOUND',
+          'LEDGER_ARCHIVED',
+          'UNAUTHORIZED',
+          'IMPORT_NOT_OPEN',
+          'IMPORT_DOCUMENT_REQUIRED',
+          'IMPORT_VERSION_CONFLICT',
+          'IMPORT_STORAGE_UNAVAILABLE',
+          'IMPORT_CAPACITY',
+        ].includes(error.errorCode)
+      )
+        return;
+      throw error;
+    }
+    return { result: deliver() };
   }
 
   private async authorized<T>(
@@ -859,6 +960,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     this.schedule();
     let pageNumber = job.pagesDone;
     let released = false;
+    let validatingCall = false;
     try {
       try {
         const original = await this.readOriginal(job);
@@ -872,6 +974,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
           },
         })) {
           if (stop.signal.aborted || this.closing) break;
+          validatingCall = Array.isArray(result);
           if (canPublish) {
             if (!(await this.publishAuthorized(job, result, canPublish))) break;
             pageNumber = Array.isArray(result) ? result.at(-1)!.page : result.page;
@@ -883,18 +986,28 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
             pageNumber = result.page;
           }
           if (pageNumber === job.pageCount) break;
+          validatingCall = false;
         }
         if (!stop.signal.aborted && pageNumber < job.pageCount) await this.pause(job);
         released = !stop.signal.aborted || pageNumber === job.pageCount;
       } catch (error) {
         const documentFailure =
           error instanceof OfflineProcessorError ||
+          error instanceof ImportRecognitionFailure ||
           (error instanceof AppException &&
             ['VALIDATION_FAILED', 'IMPORT_CAPACITY'].includes(error.errorCode));
         if (!documentFailure) throw error;
         if (!stop.signal.aborted && !this.closing && pageNumber < job.pageCount) {
           stop.abort();
-          await this.fail(job, 'IMPORT_PROCESSING_FAILED');
+          await this.fail(
+            job,
+            'IMPORT_PROCESSING_FAILED',
+            error instanceof ImportRecognitionFailure
+              ? error.reduceBatch
+              : validatingCall &&
+                  error instanceof AppException &&
+                  error.errorCode === 'VALIDATION_FAILED',
+          );
           released = true;
           throw new RecordedImportFailure();
         }
@@ -918,8 +1031,9 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   fail(
     job: ImportJob,
     failureCode: 'IMPORT_DECODE_FAILED' | 'IMPORT_PROCESSING_FAILED',
+    reduceBatch?: boolean,
   ): Promise<void> {
-    return this.releaseJob(job, { operation: 'fail', job, failureCode });
+    return this.releaseJob(job, { operation: 'fail', job, failureCode, reduceBatch });
   }
 
   private async releaseJob(job: ImportJob, operation: Operation): Promise<void> {

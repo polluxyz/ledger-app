@@ -66,7 +66,9 @@ const malformed: Record<string, (reply: ImportPage[]) => ImportPage[]> = {
 // 每個案例使用獨立的 SQLite 暫存。帳本權限及辨識輸出由測試控制。
 describe('T14f 文件合送', () => {
   const owner = { ledgerId: randomUUID(), uploaderId: randomUUID() };
-  const clock = () => Date.UTC(2026, 11, 21);
+  const testTime = Date.UTC(2026, 11, 21);
+  let now: number;
+  const clock = () => now;
   let root: string;
   let staging: ImportStagingService;
   let service: ImportDocumentService;
@@ -83,6 +85,8 @@ describe('T14f 文件合送', () => {
       clock,
       (input, expiresAt) => staging.decodePreview(input, expiresAt),
       recognize,
+      undefined,
+      true,
     );
   }
 
@@ -96,7 +100,9 @@ describe('T14f 文件合送', () => {
     recognize = jest.fn(recognized);
     initializeGenerationMarker({ root, generation: 't14f' });
     staging = new ImportStagingService({ root, generation: 't14f', clock }, prisma);
+    now = testTime - 86_400_000;
     await staging.onModuleInit();
+    now = testTime;
     start();
   });
 
@@ -224,15 +230,15 @@ describe('T14f 文件合送', () => {
       [4, 5, 6, 7],
     ]);
     for (const [input] of recognize.mock.calls) {
-      expect(Object.keys(input).sort()).toEqual(['pages', 'signal']);
+      expect(Object.keys(input).sort()).toEqual(['effort', 'model', 'pages', 'signal']);
       expect(input.signal.aborted).toBe(false);
       for (const item of input.pages) {
         expect(Object.keys(item).sort()).toEqual(['page', 'png']);
         expect(item.png).toEqual(preview.pages[item.page - 1]);
       }
     }
-    // 7 頁交付前各查 1 次。3 次呼叫在辨識回覆後及寫入草稿前各再查 1 次。
-    expect(checks).toHaveBeenCalledTimes(13);
+    // 保留逐頁查驗。每次呼叫另在扣頁前後、辨識回覆後與寫入草稿前各驗權一次。
+    expect(checks).toHaveBeenCalledTimes(19);
     expect(await service.usage(scope)).toBe(7);
     await service.resume(scope);
     expect(await service.drain()).toBe(1);
@@ -285,13 +291,15 @@ describe('T14f 文件合送', () => {
     const credential = jest.fn(() => Promise.resolve(true));
     await approve(scope, [4], credential);
     let reads = 0;
-    const collect = staging.collection.bind(staging);
-    const observation = jest.spyOn(staging, 'collection').mockImplementation(async (...args) => {
-      const reply = await collect(...args);
-      // 領件後先讀文件一次。逐頁檢查時在讀到狀態後撤銷編輯權。
-      if (args[1] === 'documents' && ++reads === lostAt + 1) role = 'VIEWER';
-      return reply;
-    });
+    const collect = staging.recognitionDocument.bind(staging);
+    const observation = jest
+      .spyOn(staging, 'recognitionDocument')
+      .mockImplementation(async (...args) => {
+        const reply = await collect(...args);
+        // 領件後先讀文件一次。逐頁檢查時在讀到狀態後撤銷編輯權。
+        if (++reads === lostAt + 1) role = 'VIEWER';
+        return reply;
+      });
     try {
       expect(await service.drain()).toBe(1);
       expect(credential).toHaveBeenCalledTimes(lostAt);
@@ -415,10 +423,10 @@ describe('T14f 文件合送', () => {
 
   it('回覆後的憑證檢查失敗時採用 0 頁，續辦不重送', async () => {
     const scope = await prepare(2);
-    let checks = 0;
-    await approve(scope, [2], () => Promise.resolve(++checks < 3));
+    const credential = jest.fn(() => Promise.resolve(recognize.mock.calls.length === 0));
+    await approve(scope, [2], credential);
     expect(await service.drain()).toBe(1);
-    expect(checks).toBe(3);
+    expect(credential).toHaveBeenCalledTimes(5);
     expect(await contents(scope)).toEqual({ rows: [], drafts: [] });
     expect(await service.usage(scope)).toBe(2);
     await service.resume(scope);
@@ -426,7 +434,7 @@ describe('T14f 文件合送', () => {
     expect(recognize).toHaveBeenCalledTimes(1);
   });
 
-  it('辨識錯誤沿用原樣回報，保留已用頁數且不重送', async () => {
+  it('辨識錯誤只回報固定訊息，保留已用頁數且不重送', async () => {
     const scope = await prepare(2);
     await approve(scope, [2]);
     const error = new Error('離線替身失敗');
@@ -434,7 +442,9 @@ describe('T14f 文件合送', () => {
     const report = jest.fn<void, [unknown]>();
     expect(await service.drain(undefined, { scope, report })).toBe(1);
     expect(report).toHaveBeenCalledTimes(1);
-    expect(report).toHaveBeenCalledWith(error);
+    expect(report).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'OTHER', message: 'IMPORT_PROCESSING_FAILED' }),
+    );
     expect(await service.usage(scope)).toBe(2);
     expect(await contents(scope)).toEqual({ rows: [], drafts: [] });
     await service.resume(scope);

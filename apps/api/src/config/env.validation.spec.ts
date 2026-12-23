@@ -171,4 +171,26 @@ describe('validateEnv', () => {
 
     expect(env.CORS_ORIGIN).toEqual(['http://localhost:5173']);
   });
+
+  it('匯入頁數上限預設 100 並接受正整數', () => {
+    expect(validateEnv(base).importSettings.dailyPageLimit).toBe(100);
+    expect(
+      validateEnv({ ...base, IMPORT_DAILY_PAGE_LIMIT: '37' }).importSettings.dailyPageLimit,
+    ).toBe(37);
+  });
+
+  it.each(['', '0', '-1', '1.5', '1e2', '1x', '9007199254740992'])(
+    '匯入頁數上限 %j 無效時只停用匯入',
+    (value) => {
+      const env = validateEnv({
+        ...base,
+        IMPORT_ENABLED: 'true',
+        IMPORT_STAGING_ROOT: process.cwd(),
+        IMPORT_STAGING_GENERATION: 'example',
+        IMPORT_DAILY_PAGE_LIMIT: value,
+      });
+      expect(env.importSettings).toMatchObject({ enabled: false, invalid: true });
+      expect(env.importSettings.disk).toBeDefined();
+    },
+  );
 });

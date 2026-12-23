@@ -275,7 +275,9 @@ describe('S4 配對與逐列核對整合', () => {
     } as unknown as PrismaService;
     initializeGenerationMarker({ root, generation: 's4-test' });
     staging = new ImportStagingService({ root, generation: 's4-test', clock: () => now }, prisma);
+    now -= 86_400_000;
     await staging.onModuleInit();
+    now += 86_400_000;
     recognize = jest.fn<
       ReturnType<OfflineDocumentRecognizer>,
       Parameters<OfflineDocumentRecognizer>
@@ -741,7 +743,7 @@ describe('S4 配對與逐列核對整合', () => {
     await expect(pending).rejects.toMatchObject({ errorCode: 'IMPORT_MATCHING_CLOSED' });
   });
 
-  it('保留 S3 離線供應商錯誤原文，後續排空不重試', async () => {
+  it('回報 S3 離線供應商固定錯誤，後續排空不重試', async () => {
     const error = new Error('offline-provider: mocked failure');
     recognize.mockRejectedValue(error);
     const source = await upload(makePdf([{}]), 'PDF');
@@ -753,7 +755,10 @@ describe('S4 配對與逐列核對整合', () => {
     await document.drain(undefined, { scope: source, report });
     expect(recognize).toHaveBeenCalledTimes(1);
     expect(report).toHaveBeenCalledTimes(1);
-    expect(report.mock.calls[0]?.[0]).toBe(error);
+    expect(report.mock.calls[0]?.[0]).toMatchObject({
+      kind: 'OTHER',
+      message: 'IMPORT_PROCESSING_FAILED',
+    });
     const reviewed = await open(stagedReviewSource(staging)).review(scope);
     expect(reviewed.reconciliation.entries).toHaveLength(0);
     expectNoWrites();
