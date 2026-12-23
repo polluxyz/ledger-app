@@ -4,6 +4,7 @@ import { ArrowLeft, BookOpen, Clock3, Paperclip } from 'lucide-react';
 import { Dialog } from '../../components/Dialog';
 import { Pagination } from '../../components/Pagination';
 import { ApiError } from '../../lib/api-client';
+import { isImportNotOpen } from './production-review-service';
 import { toUserMessage } from '../../lib/error-messages';
 import { createIdempotencyKey } from '../../lib/idempotency-key';
 import {
@@ -64,6 +65,7 @@ interface ProductionSession {
   ledgerControl: ReactNode;
   service: ProductionReviewService;
   intakeId?: number;
+  importClosed?: boolean;
   historyTarget?: { batchId: string; confirmationId?: string };
   onMoneyWrite: () => void;
 }
@@ -91,6 +93,7 @@ export function ImportReviewApp({ identity, createService, production }: ImportR
               production?.ledgerId,
               production?.historyTarget,
               production?.intakeId,
+              production?.importClosed,
             ])}
             identity={identity}
             createService={() => production?.service ?? createService!(identity)}
@@ -131,6 +134,7 @@ function ReviewSession({
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [accessLost, setAccessLost] = useState(false);
+  const [importClosed, setImportClosed] = useState(production?.importClosed ?? false);
   const [needsRefresh, setNeedsRefresh] = useState(false);
   const active = useRef<AbortController | null>(null);
   const workspace = useRef<HTMLDivElement>(null);
@@ -152,7 +156,7 @@ function ReviewSession({
         ? accounting.record(targetBatchId, targetConfirmationId, load.signal).then((data) => {
             if (!load.signal.aborted) setRecord({ batchId: targetBatchId, data });
           })
-        : accounting && targetBatchId
+        : accounting && (targetBatchId || importClosed)
           ? accounting.history(1, load.signal).then((data) => {
               if (!load.signal.aborted) setHistory(data);
             })
@@ -168,6 +172,11 @@ function ReviewSession({
               });
     void initial.catch((reason: unknown) => {
       if (!load.signal.aborted) {
+        if (isImportNotOpen(reason)) {
+          setImportClosed(true);
+          setDialog(null);
+          return;
+        }
         setError(accounting ? toUserMessage(reason) : errorMessage(reason));
         if (accounting && reason instanceof ApiError && [401, 403].includes(reason.statusCode)) {
           setAccessLost(true);
@@ -181,7 +190,7 @@ function ReviewSession({
       active.current?.abort();
       accounting?.discardUpload();
     };
-  }, [service, accounting, targetBatchId, targetConfirmationId]);
+  }, [service, accounting, targetBatchId, targetConfirmationId, importClosed]);
 
   function run<T>(operation: (signal: AbortSignal) => Promise<T>, accept: (data: T) => void) {
     if (active.current || accessLost) return;
@@ -204,7 +213,12 @@ function ReviewSession({
           return;
         }
         const { statusCode, errorCode } = reason;
-        if ([401, 403].includes(statusCode) || errorCode === 'LEDGER_ARCHIVED') {
+        if (isImportNotOpen(reason)) {
+          setView(null);
+          setDialog(null);
+          setNeedsRefresh(false);
+          setImportClosed(true);
+        } else if ([401, 403].includes(statusCode) || errorCode === 'LEDGER_ARCHIVED') {
           setAccessLost(true);
           setError('目前無法操作這本帳本的匯入。');
         } else if (statusCode === 404 || statusCode === 410) {
@@ -415,7 +429,8 @@ function ReviewSession({
   const dialogProps = { busy, error: errorNotice, onClose: closeDialog };
   const seedExample = service.seedExample?.bind(service);
   const unavailable = busy || needsRefresh;
-  const canOpenUpload = !unavailable && !(accounting && batches === null && !error);
+  const canOpenUpload =
+    !importClosed && !unavailable && !(accounting && batches === null && !error);
   function openUpload(files?: File[]) {
     if (!canOpenUpload || active.current) return;
     setError('');
@@ -426,7 +441,7 @@ function ReviewSession({
     <div ref={workspace}>
       <header className={styles.topbar}>
         <div className={styles.actions}>
-          {(view || history || record) && (
+          {!importClosed && (view || history || record) && (
             <button type="button" onClick={leave} disabled={busy}>
               <ArrowLeft size={16} aria-hidden="true" /> {view ? '離開審核' : '返回匯入助手'}
             </button>
@@ -436,6 +451,7 @@ function ReviewSession({
         {production?.ledgerControl ?? <small>桌機離線測試 · 虛構資料</small>}
       </header>
       <section aria-label="匯入工作區" aria-busy={busy}>
+        {importClosed && <p role="status">匯入尚未開放</p>}
         {!dialog && errorNotice}
         {accounting && !accessLost && !dialog && (needsRefresh || view) && (
           <div className={styles.content}>
@@ -530,6 +546,15 @@ function ReviewSession({
               />
             </fieldset>
           </div>
+        ) : importClosed ? (
+          accounting &&
+          error && (
+            <div className={styles.home}>
+              <button type="button" disabled={busy} onClick={() => loadHistory(1)}>
+                查看匯入歷史
+              </button>
+            </div>
+          )
         ) : (
           <div className={styles.home}>
             <div className={styles.spread}>

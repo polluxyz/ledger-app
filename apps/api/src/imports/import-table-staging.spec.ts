@@ -1,4 +1,5 @@
 /** 用既有隔離暫存服務核對本機表格的完整讀寫及權限。 */
+import { initializeGenerationMarker } from './import-staging-disk';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -58,6 +59,7 @@ describe('本機讀表接入隔離暫存', () => {
 
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), 'ledger-import-table-'));
+    initializeGenerationMarker({ root, generation: 'test-import-table' });
     members = new Map([
       [ledgerId + uploaderId, 'OWNER'],
       [ledgerId + otherUser, 'EDITOR'],

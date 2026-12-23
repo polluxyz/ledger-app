@@ -204,7 +204,7 @@ export class ImportDocumentReview {
       options.recognize,
       options.dailyPageLimit ?? 0,
       options.clock,
-      (input) => staging.decodePreview(input),
+      (input, expiresAt) => staging.decodePreview(input, expiresAt),
     );
     this.tables = new ImportTableAssistStaging({ staging, ...options });
   }

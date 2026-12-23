@@ -1,4 +1,5 @@
 /** 啟動正式登入及帳務模組，只使用已遷移的專屬本機測試庫。 */
+import { initializeGenerationMarker } from '../src/imports/import-staging-disk';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -8,18 +9,24 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { parseEnv } from 'node:util';
 import { Module, ValidationPipe, type DynamicModule, type INestApplication } from '@nestjs/common';
-import { ConfigModule } from '@nestjs/config';
+import { ConfigModule, ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { PrismaPg } from '@prisma/adapter-pg';
 import type { AuthTokenResponse, AuthUser } from '@ledger/shared';
 import request from 'supertest';
 import { AllExceptionsFilter } from '../src/common/filters/all-exceptions.filter';
+import { validateEnv } from '../src/config/env.validation';
 import { PrismaClient, type Prisma } from '../src/generated/prisma/client';
 import { ImportAccountingModule } from '../src/imports/import-accounting.module';
+import { ImportIntakeModule } from '../src/imports/import-intake.module';
+import { AuthModule } from '../src/auth/auth.module';
+import { PrismaModule } from '../src/prisma/prisma.module';
+import { installImportBodyParsers } from '../src/imports/import-body-parser';
 import { ImportPostingService } from '../src/imports/import-posting.service';
 import {
   IMPORT_STAGING_OPTIONS,
   ImportStagingService,
+  type StagingOptions,
 } from '../src/imports/import-staging.service';
 import type { ReviewVersion } from '../src/imports/import-review-session.types';
 import type { BatchScope, ImportPage } from '../src/imports/import-staging.types';
@@ -49,10 +56,12 @@ function testDatabase(): string {
 @Module({})
 class FixtureStagingModule {
   static register(root: string, clock: () => number): DynamicModule {
+    const generation = randomUUID();
+    initializeGenerationMarker({ root, generation });
     return {
       module: FixtureStagingModule,
       providers: [
-        { provide: IMPORT_STAGING_OPTIONS, useValue: { root, clock, generation: randomUUID() } },
+        { provide: IMPORT_STAGING_OPTIONS, useValue: { root, clock, generation } },
         ImportStagingService,
       ],
       exports: [ImportStagingService],
@@ -65,6 +74,7 @@ export class ImportAccountingFixture {
   private readonly emails: string[] = [];
   private root?: string;
   private app?: INestApplication;
+  private readonly signingKey = randomUUID();
   queries?: Prisma.QueryEvent[];
   prisma!: PrismaService;
   staging!: ImportStagingService;
@@ -72,16 +82,62 @@ export class ImportAccountingFixture {
   now = Date.UTC(2026, 11, 18);
 
   async start(): Promise<void> {
-    const databaseUrl = testDatabase();
     this.root = await mkdtemp(join(tmpdir(), 'ledger-import-accounting-'));
+    await this.boot();
+  }
+
+  async restartProduction(
+    settings: Record<string, unknown>,
+    overrides?: Pick<NonNullable<StagingOptions['policy']>, 'mount' | 'permit'>,
+  ): Promise<void> {
+    await this.app?.close();
+    await this.boot(settings, overrides);
+  }
+
+  async restartWithProductionConfig(settings: Record<string, unknown>): Promise<void> {
+    await this.app?.close();
+    await this.boot(settings, undefined, true);
+  }
+
+  private async boot(
+    settings?: Record<string, unknown>,
+    overrides?: Pick<NonNullable<StagingOptions['policy']>, 'mount' | 'permit'>,
+    realConfig = false,
+  ): Promise<void> {
+    const databaseUrl = testDatabase();
+    const env = validateEnv({
+      ...settings,
+      DATABASE_URL: databaseUrl,
+      JWT_SECRET: this.signingKey,
+      JWT_EXPIRES_IN: '1h',
+      LLM_PROVIDER: 'fake',
+    });
     const client = new PrismaClient({
       adapter: new PrismaPg({ connectionString: databaseUrl }),
       log: [{ level: 'query', emit: 'event' }],
     });
     client.$on('query', (event) => this.queries?.push(event));
     const clock = () => this.now;
-    const testingModule = await Test.createTestingModule({
-      imports: [
+    let imports: (DynamicModule | Promise<DynamicModule>)[];
+    if (realConfig) {
+      imports = [
+        ConfigModule.forRoot({
+          isGlobal: true,
+          ignoreEnvFile: true,
+          skipProcessEnv: true,
+          validate: () => env,
+        }),
+        ImportAccountingModule.register(
+          ImportIntakeModule.register({ imports: [PrismaModule, AuthModule] }),
+        ),
+      ];
+    } else if (settings) {
+      // 根模組載入時也驗證環境。兩份檔案已核對使用同一個測試庫。
+      process.env.JWT_SECRET = this.signingKey;
+      const { AppModule } = await import('../src/app.module.js');
+      imports = [AppModule.withImport()];
+    } else {
+      imports = [
         ConfigModule.forRoot({
           isGlobal: true,
           ignoreEnvFile: true,
@@ -89,18 +145,32 @@ export class ImportAccountingFixture {
           load: [
             () => ({
               DATABASE_URL: databaseUrl,
-              JWT_SECRET: randomUUID(),
+              JWT_SECRET: this.signingKey,
               JWT_EXPIRES_IN: '1h',
             }),
           ],
         }),
-        ImportAccountingModule.register(FixtureStagingModule.register(this.root, clock), { clock }),
-      ],
-    })
+        ImportAccountingModule.register(FixtureStagingModule.register(this.root!, clock), {
+          clock,
+        }),
+      ];
+    }
+    const builder = Test.createTestingModule({ imports })
       .overrideProvider(PrismaService)
-      .useValue(Object.assign(client, { onModuleDestroy: () => client.$disconnect() }))
-      .compile();
-    this.app = testingModule.createNestApplication({ logger: false });
+      .useValue(Object.assign(client, { onModuleDestroy: () => client.$disconnect() }));
+    if (settings && !realConfig)
+      builder.overrideProvider(ConfigService).useValue(new ConfigService(env));
+    if (overrides) {
+      builder.overrideProvider(IMPORT_STAGING_OPTIONS).useValue({
+        root: '',
+        generation: '',
+        ...env.importSettings.disk,
+        clock,
+        policy: { ...env.importSettings, ...overrides },
+      } satisfies StagingOptions);
+    }
+    const testingModule = await builder.compile();
+    this.app = testingModule.createNestApplication({ logger: false, bodyParser: false });
     this.prisma = this.app.get(PrismaService);
     this.staging = this.app.get(ImportStagingService);
     this.posting = this.app.get(ImportPostingService);
@@ -112,6 +182,7 @@ export class ImportAccountingFixture {
     if (target?.db !== database || target.other !== 0)
       throw new Error('實際庫名錯誤或專庫有其他用戶端');
     this.app.setGlobalPrefix('api');
+    installImportBodyParsers(this.app);
     this.app.useGlobalPipes(
       new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }),
     );

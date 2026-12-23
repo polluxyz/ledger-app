@@ -500,7 +500,13 @@ async function run(): Promise<void> {
   const save: SavePage = async (index, png, textProof) => {
     written += png.length;
     if (written > MAX_OUTPUT) throw new Error('輸出超限');
-    await writeFile(join(process.cwd(), `${index}.png`), png, { flag: 'wx', mode: 0o600 });
+    try {
+      await writeFile(join(process.cwd(), `${index}.png`), png, { flag: 'wx', mode: 0o600 });
+    } catch (error) {
+      // 出口碼 74 只代表工作檔寫入失敗。父程序不接收檔案細節。
+      process.exitCode = 74;
+      throw error;
+    }
     if (includePageProof) {
       pageDigests[index] = createHash('sha256')
         .update(png)
@@ -547,5 +553,5 @@ async function run(): Promise<void> {
 
 // 錯誤細節及原始檔內容不離開解碼器。
 run().catch(() => {
-  process.exitCode = 1;
+  process.exitCode ??= 1;
 });

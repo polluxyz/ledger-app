@@ -188,7 +188,10 @@ export class ImportDocumentService {
     private readonly recognize: OfflineDocumentRecognizer | undefined,
     dailyPageLimit: number,
     private readonly clock: () => number,
-    private readonly decode?: typeof decodeImportFile,
+    private readonly decode?: (
+      input: unknown,
+      expiresAt: number,
+    ) => ReturnType<typeof decodeImportFile>,
     private readonly recognizeBatch?: OfflineDocumentBatchRecognizer,
   ) {
     this.simulatedUsage = new SimulatedDocumentUsage(dailyPageLimit, clock);
@@ -539,7 +542,7 @@ export class ImportDocumentService {
       (): boolean =>
         this.reviews.get(key)?.preview === preview && this.clock() < document.expiresAt,
       this.clock,
-      this.decode,
+      this.decode && ((input) => this.decode!(input, document.expiresAt)),
     );
     const expiry = setTimeout(
       () => this.forget(key),

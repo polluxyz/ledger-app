@@ -59,8 +59,8 @@ import { ImportIntakeModule, type ImportIntakeOptions } from './imports/import-i
   providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],
 })
 export class AppModule {
-  /** 由明確提供暫存設定的啟動程式接線。一般啟動只載入上述模組。 */
-  static withImport(options: Omit<ImportIntakeOptions, 'imports'>): DynamicModule {
+  /** 正式啟動讀取已驗證的設定。離線入口可注入自己的暫存及辨識替身。 */
+  static withImport(options?: Omit<ImportIntakeOptions, 'imports'>): DynamicModule {
     const intake = ImportIntakeModule.register({ ...options, imports: [PrismaModule, AuthModule] });
     // 帳務模組匯入同一份暫存註冊，審核版本與入帳鎖才會指向同一個 SQLite。
     return { module: AppModule, imports: [ImportAccountingModule.register(intake)] };

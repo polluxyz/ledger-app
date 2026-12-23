@@ -1,4 +1,5 @@
 /** 專用空庫路徑與真實暫存夾具。只直接建立並清理本輪的虛構樣本。 */
+import { initializeGenerationMarker } from '../src/imports/import-staging-disk';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -16,7 +17,7 @@ import {
 } from '../src/imports/import-posting.service';
 import type { ReceiptControl, RowPointer } from '../src/imports/import-reconciliation.types';
 import type { ReviewDecision } from '../src/imports/import-review-session.types';
-import { ImportStagingService } from '../src/imports/import-staging.service';
+import { ImportStagingService, type StagingOptions } from '../src/imports/import-staging.service';
 import type {
   BatchScope,
   DraftInput,
@@ -125,6 +126,7 @@ export class ImportPostingFixture {
     });
     this.ownsFixture = true;
     this.root = await mkdtemp(join(tmpdir(), 'ledger-t10c-'));
+    initializeGenerationMarker({ root: this.root, generation: this.generation });
     await this.restart();
     await this.newBatch();
   }
@@ -138,18 +140,20 @@ export class ImportPostingFixture {
     this.scope = { ...owner, batchId: id };
   }
 
-  async restart() {
+  async restart(policy?: StagingOptions['policy']) {
     await this.staging?.onModuleDestroy();
     const staging = new ImportStagingService(
       {
         root: this.root!,
         generation: this.generation,
         clock: () => this.now,
+        policy,
       },
       this.prisma,
     );
     this.staging = staging;
     await staging.onModuleInit();
+    if (policy && !(await staging.allows(this.uploaderId))) throw new Error('測試匯入未開放');
     this.posting = new ImportPostingService(this.prisma, staging, {
       clock: () => this.now,
       hints: () =>

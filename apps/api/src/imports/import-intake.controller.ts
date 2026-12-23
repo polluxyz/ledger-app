@@ -1,4 +1,6 @@
 /** 正式文件預覽與審核路由。上傳者只取自已驗證的登入紀錄。 */
+import { ImportAvailabilityGuard } from './import-availability.guard';
+import { ImportBodyParser } from './import-body-parser';
 import {
   Body,
   Controller,
@@ -83,7 +85,7 @@ function reviewScope(input: ReviewQueryDto) {
 
 @ApiTags('Import intake')
 @ApiBearerAuth('jwt')
-@UseGuards(JwtAuthGuard, LedgerAccessGuard)
+@UseGuards(JwtAuthGuard, ImportAvailabilityGuard, LedgerAccessGuard, ImportBodyParser)
 @RequireLedgerRole('EDITOR')
 @UseInterceptors(ImportIntakeCacheInterceptor)
 @UseFilters(ImportIntakeExceptionsFilter)

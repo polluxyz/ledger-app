@@ -41,7 +41,7 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
   private closed = false;
 
   constructor(
-    staging: ImportStagingService,
+    private readonly staging: ImportStagingService,
     private readonly prisma: PrismaService,
     @Inject(IMPORT_INTAKE_OPTIONS) options: ImportIntakeOptions,
   ) {
@@ -81,7 +81,7 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
   }
 
   onApplicationBootstrap(): void {
-    this.processQueued();
+    this.staging.processWhenOpen(() => this.processQueued());
   }
 
   onModuleDestroy(): void {

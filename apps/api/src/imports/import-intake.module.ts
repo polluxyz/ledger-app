@@ -1,5 +1,7 @@
 /** 正式匯入的可組合入口。呼叫端提供已驗證的隔離暫存設定。 */
 import { Module, type DynamicModule, type ModuleMetadata } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import type { Env } from '../config/env.validation';
 import { ImportIntakeController } from './import-intake.controller';
 import { IMPORT_INTAKE_OPTIONS, ImportIntakeService } from './import-intake.service';
 import type { DocumentReviewOptions } from './import-document-review';
@@ -23,14 +25,31 @@ export interface ImportIntakeOptions {
 /** S5c4 與入帳模組須匯入同一個 register 回傳值。 */
 @Module({})
 export class ImportIntakeModule {
-  static register(options: ImportIntakeOptions): DynamicModule {
+  static register(
+    options: ImportIntakeOptions | Pick<ImportIntakeOptions, 'imports'>,
+  ): DynamicModule {
     return {
       module: ImportIntakeModule,
       imports: options.imports,
       controllers: [ImportStagingController, ImportIntakeController],
       providers: [
-        { provide: IMPORT_STAGING_OPTIONS, useValue: options.staging },
-        { provide: IMPORT_INTAKE_OPTIONS, useValue: options },
+        'staging' in options
+          ? { provide: IMPORT_INTAKE_OPTIONS, useValue: options }
+          : {
+              provide: IMPORT_INTAKE_OPTIONS,
+              inject: [ConfigService],
+              useFactory: (config: ConfigService<Env, true>): ImportIntakeOptions => {
+                const policy = config.get('importSettings', { infer: true });
+                return {
+                  staging: { root: '', generation: '', ...policy.disk, clock: Date.now, policy },
+                };
+              },
+            },
+        {
+          provide: IMPORT_STAGING_OPTIONS,
+          inject: [IMPORT_INTAKE_OPTIONS],
+          useFactory: (intake: ImportIntakeOptions): StagingOptions => intake.staging,
+        },
         ImportStagingService,
         ImportIntakeService,
       ],
