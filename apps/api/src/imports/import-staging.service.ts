@@ -51,8 +51,10 @@ import {
   type ReviewState,
   type SaveReviewState,
   type SourceType,
+  type StagedRecognitionDocument,
   type StagingWorkerOptions,
 } from './import-staging.types';
+import { ImportRecognitionFailure } from './import-recognition';
 
 export const IMPORT_STAGING_OPTIONS = Symbol('import-staging-options');
 export interface StagingOptions extends StagingWorkerOptions {
@@ -89,6 +91,7 @@ async function* processorPages(
   try {
     yield* processor(input);
   } catch (error) {
+    if (error instanceof ImportRecognitionFailure) throw error;
     if (error instanceof AppException && error.getStatus() >= 500) throw error;
     throw new OfflineProcessorError();
   }
@@ -316,6 +319,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
           mountedDisk: this.options.policy?.mount ? undefined : this.disk,
           permit: this.disk && { disk: this.disk, location: { directory, owner, windowsTestMode } },
           allowedUserIds: this.options.policy?.allowedUserIds,
+          wallClock: this.options.clock === Date.now,
         } satisfies StagingWorkerOptions,
         execArgv: [],
       },
@@ -523,6 +527,71 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
 
   private async access(scope: OwnerScope): Promise<void> {
     await requireLedgerAccess(this.prisma, scope.uploaderId, scope.ledgerId, 'EDITOR', false);
+  }
+
+  async recognitionDocument(scope: DocumentScope): Promise<StagedRecognitionDocument | undefined> {
+    try {
+      return await this.authorized(scope, { operation: 'recognitionDocument', scope });
+    } catch (error) {
+      if (error instanceof AppException && error.errorCode === 'NOT_FOUND') return;
+      throw error;
+    }
+  }
+
+  recognitionUsage(scope: OwnerScope): Promise<number> {
+    return this.authorized(scope, { operation: 'recognitionUsage', scope });
+  }
+
+  /** 等候與資料庫驗權都在扣頁前完成。成功後同步重查本機放行，再立即交付。 */
+  async deliverRecognition<T>(
+    target: Extract<Operation, { operation: 'deductRecognition' }>['target'],
+    limit: number,
+    current: () => boolean,
+    stillAuthorized: (() => Promise<boolean>) | undefined,
+    deliver: () => T,
+  ): Promise<{ result: T } | undefined> {
+    const scope = 'job' in target ? target.job : target.scope;
+    const opening = 'job' in target ? target.job.opening : this.opening;
+    try {
+      this.requireOpen(scope.uploaderId, opening);
+      if (stillAuthorized && !(await stillAuthorized())) return;
+      if ('job' in target) await this.checkJobAccess(target.job);
+      else await this.access(scope);
+      this.requireOpen(scope.uploaderId, opening);
+      const batchKey = postingScopeKey(scope);
+      if (!current() || this.posting.has(batchKey)) return;
+      const checkedAt = this.options.clock();
+      const debitedAt = await this.send<number | null>(
+        { operation: 'deductRecognition', target, limit },
+        this.permitId,
+      );
+      if (debitedAt === null) return;
+      this.requireOpen(scope.uploaderId, opening);
+      if (
+        !current() ||
+        this.posting.has(batchKey) ||
+        this.options.clock() < Math.max(checkedAt, debitedAt)
+      )
+        return;
+    } catch (error) {
+      if (
+        error instanceof AppException &&
+        [
+          'FORBIDDEN',
+          'NOT_FOUND',
+          'LEDGER_ARCHIVED',
+          'UNAUTHORIZED',
+          'IMPORT_NOT_OPEN',
+          'IMPORT_DOCUMENT_REQUIRED',
+          'IMPORT_VERSION_CONFLICT',
+          'IMPORT_STORAGE_UNAVAILABLE',
+          'IMPORT_CAPACITY',
+        ].includes(error.errorCode)
+      )
+        return;
+      throw error;
+    }
+    return { result: deliver() };
   }
 
   private async authorized<T>(
@@ -859,6 +928,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     this.schedule();
     let pageNumber = job.pagesDone;
     let released = false;
+    let validatingCall = false;
     try {
       try {
         const original = await this.readOriginal(job);
@@ -872,6 +942,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
           },
         })) {
           if (stop.signal.aborted || this.closing) break;
+          validatingCall = Array.isArray(result);
           if (canPublish) {
             if (!(await this.publishAuthorized(job, result, canPublish))) break;
             pageNumber = Array.isArray(result) ? result.at(-1)!.page : result.page;
@@ -883,18 +954,28 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
             pageNumber = result.page;
           }
           if (pageNumber === job.pageCount) break;
+          validatingCall = false;
         }
         if (!stop.signal.aborted && pageNumber < job.pageCount) await this.pause(job);
         released = !stop.signal.aborted || pageNumber === job.pageCount;
       } catch (error) {
         const documentFailure =
           error instanceof OfflineProcessorError ||
+          error instanceof ImportRecognitionFailure ||
           (error instanceof AppException &&
             ['VALIDATION_FAILED', 'IMPORT_CAPACITY'].includes(error.errorCode));
         if (!documentFailure) throw error;
         if (!stop.signal.aborted && !this.closing && pageNumber < job.pageCount) {
           stop.abort();
-          await this.fail(job, 'IMPORT_PROCESSING_FAILED');
+          await this.fail(
+            job,
+            'IMPORT_PROCESSING_FAILED',
+            error instanceof ImportRecognitionFailure
+              ? error.reduceBatch
+              : validatingCall &&
+                  error instanceof AppException &&
+                  error.errorCode === 'VALIDATION_FAILED',
+          );
           released = true;
           throw new RecordedImportFailure();
         }
@@ -918,8 +999,9 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   fail(
     job: ImportJob,
     failureCode: 'IMPORT_DECODE_FAILED' | 'IMPORT_PROCESSING_FAILED',
+    reduceBatch?: boolean,
   ): Promise<void> {
-    return this.releaseJob(job, { operation: 'fail', job, failureCode });
+    return this.releaseJob(job, { operation: 'fail', job, failureCode, reduceBatch });
   }
 
   private async releaseJob(job: ImportJob, operation: Operation): Promise<void> {

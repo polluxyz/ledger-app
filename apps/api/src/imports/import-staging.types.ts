@@ -197,6 +197,19 @@ export interface SaveReviewState {
 
 export const IMPORT_SOURCE_TYPES = ['PDF', 'IMAGE', 'CSV', 'JSON', 'XLSX'] as const;
 export type SourceType = (typeof IMPORT_SOURCE_TYPES)[number];
+export type RecognitionBatchSize = 1 | 2 | 4;
+export interface StagedRecognitionDocument {
+  documentId: string;
+  contentVersion: number;
+  sourceType: SourceType;
+  uploadedAt: number;
+  expiresAt: number;
+  status: string;
+  pageCount: number;
+  pagesDone: number;
+  originalPageOffset: number;
+  recognitionMaxPages: RecognitionBatchSize;
+}
 export type Collection = 'documents' | 'source-rows' | 'drafts' | 'proposals';
 
 export interface UploadInput {
@@ -267,6 +280,20 @@ export type Operation =
       includeReviewExpiry?: true;
     }
   | { operation: 'claim'; scope: DocumentScope }
+  | { operation: 'recognitionDocument'; scope: DocumentScope }
+  | { operation: 'recognitionUsage'; scope: OwnerScope }
+  | {
+      operation: 'deductRecognition';
+      limit: number;
+      target:
+        | {
+            job: ImportJob;
+            firstPage: number;
+            pages: RecognitionBatchSize;
+            maxPages: RecognitionBatchSize;
+          }
+        | { scope: DocumentScope; contentVersion: number };
+    }
   | {
       operation: 'readPreviewOriginal';
       scope: DocumentScope;
@@ -280,6 +307,7 @@ export type Operation =
       operation: 'fail';
       job: ImportJob;
       failureCode: 'IMPORT_DECODE_FAILED' | 'IMPORT_PROCESSING_FAILED';
+      reduceBatch?: boolean;
     }
   | { operation: 'publish'; job: ImportJob; pages: readonly ImportPage[]; callPlan?: true }
   | {
@@ -307,6 +335,7 @@ export interface StagingWorkerOptions {
     location: import('./import-staging-disk').PermitLocation;
   };
   allowedUserIds?: readonly string[];
+  wallClock?: boolean;
 }
 
 export const DAY = 86_400_000;

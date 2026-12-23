@@ -5,6 +5,11 @@ import { requireLedgerAccess } from '../ledgers/require-ledger-access';
 import type { PrismaService } from '../prisma/prisma.service';
 import type { decodeImportFile } from './import-decode';
 import { ImportPreview, type ImportPreviewCopy } from './import-preview';
+import {
+  IMPORT_RECOGNITION_MODEL,
+  ImportRecognitionFailure,
+  ImportRecognitionTurn,
+} from './import-recognition';
 import { importPreviewPixels } from './import-preview-pixels';
 import type { RedactionRectangle } from './import-preview-image';
 import type {
@@ -14,39 +19,32 @@ import type {
 } from './import-staging.service';
 import { convertImportTable, readLocalImportTable } from './import-table';
 import {
-  DAY,
   type DocumentScope,
   type BatchScope,
   type ImportJob,
   type ImportPage,
   type Mutation,
   type OwnerScope,
-  type SourceType,
+  type StagedRecognitionDocument,
+  type RecognitionBatchSize,
 } from './import-staging.types';
 
 /** 單次只交付一頁像素。替身無法從參數取得原檔、帳本或使用者。 */
-export type OfflineDocumentRecognizer = (input: {
-  png: Buffer;
-  page: number;
-  signal: AbortSignal;
-}) => ImportPage | Promise<ImportPage>;
+export type OfflineDocumentRecognizer = (
+  input: {
+    png: Buffer;
+    page: number;
+    signal: AbortSignal;
+  } & typeof IMPORT_RECOGNITION_MODEL,
+) => ImportPage | Promise<ImportPage>;
 
 /** 合送只交付本次的頁碼、像素和中止訊號。 */
-export type OfflineDocumentBatchRecognizer = (input: {
-  pages: { page: number; png: Buffer }[];
-  signal: AbortSignal;
-}) => ImportPage[] | Promise<ImportPage[]>;
-
-interface StagedDocument {
-  documentId: string;
-  contentVersion: number;
-  sourceType: SourceType;
-  uploadedAt: number;
-  expiresAt: number;
-  status: string;
-  pageCount: number;
-  pagesDone: number;
-}
+export type OfflineDocumentBatchRecognizer = (
+  input: {
+    pages: { page: number; png: Buffer }[];
+    signal: AbortSignal;
+  } & typeof IMPORT_RECOGNITION_MODEL,
+) => ImportPage[] | Promise<ImportPage[]>;
 
 interface DocumentReview {
   scope: DocumentScope;
@@ -55,9 +53,14 @@ interface DocumentReview {
   approved?: {
     version: string;
     stillAuthorized?: () => Promise<boolean>;
-    plan?: { firstPage: number; sizes: readonly number[] };
+    plan?: {
+      firstPage: number;
+      sizes: readonly RecognitionBatchSize[];
+      maxPages: RecognitionBatchSize;
+    };
   };
   expiry: NodeJS.Timeout;
+  offset: number;
 }
 
 interface ProviderErrorReport {
@@ -76,40 +79,17 @@ function accessLost(error: unknown): boolean {
   );
 }
 
-/** 模擬額度以世界協調時間日期歸帳。交付後即計入頁數。 */
-class SimulatedDocumentUsage {
-  private day?: number;
-  private total = 0;
-  private readonly byUploader = new Map<string, number>();
-
-  constructor(
-    private readonly limit: number,
-    private readonly clock: () => number,
-  ) {
-    if (!Number.isSafeInteger(limit) || limit < 0) throw new RangeError('模擬頁數上限無效');
-  }
-
-  private rollDay(): void {
-    const day = Math.floor(this.clock() / DAY);
-    if (day !== this.day) {
-      this.day = day;
-      this.total = 0;
-      this.byUploader.clear();
+/** 從剩餘頁數與每次上限排定呼叫順序。 */
+function planCalls(remaining: number, maxPages: RecognitionBatchSize): RecognitionBatchSize[] {
+  const calls: RecognitionBatchSize[] = [];
+  for (const size of [4, 2, 1] as const) {
+    if (size > maxPages) continue;
+    while (remaining >= size) {
+      calls.push(size);
+      remaining -= size;
     }
   }
-
-  used(uploaderId: string): number {
-    this.rollDay();
-    return this.byUploader.get(uploaderId) ?? 0;
-  }
-
-  take(uploaderId: string, pages = 1): boolean {
-    const used = this.used(uploaderId);
-    if (pages > this.limit - this.total) return false;
-    this.total += pages;
-    this.byUploader.set(uploaderId, used + pages);
-    return true;
-  }
+  return calls;
 }
 
 /** S2 核對欄位和金額。此處再核對副本中的頁碼與圖片座標。 */
@@ -176,30 +156,29 @@ function convertBatchPages(
   return converted;
 }
 
-/** 離線服務核心。確認與用量限目前程序。重啟後須重新預覽及確認。 */
+/** 審核暫存在程序內，用量與進度由暫存執行緒保存。 */
 export class ImportDocumentService {
   private readonly reviews = new Map<string, DocumentReview>();
-  private readonly simulatedUsage: SimulatedDocumentUsage;
   private closed = false;
 
   constructor(
     private readonly staging: ImportStagingService,
     private readonly prisma: PrismaService,
     private readonly recognize: OfflineDocumentRecognizer | undefined,
-    dailyPageLimit: number,
+    private readonly dailyPageLimit: number,
     private readonly clock: () => number,
     private readonly decode?: (
       input: unknown,
       expiresAt: number,
     ) => ReturnType<typeof decodeImportFile>,
     private readonly recognizeBatch?: OfflineDocumentBatchRecognizer,
-  ) {
-    this.simulatedUsage = new SimulatedDocumentUsage(dailyPageLimit, clock);
-  }
+    private readonly turn = new ImportRecognitionTurn(),
+    // T14 需要固定對照組與部分送件。正式審核由伺服器排定頁數。
+    private readonly trialPlan = false,
+  ) {}
 
   async usage(scope: OwnerScope): Promise<number> {
-    await this.checkAccess(scope);
-    return this.simulatedUsage.used(scope.uploaderId);
+    return this.staging.recognitionUsage(scope);
   }
 
   async preview(scope: DocumentScope, initialize = false): Promise<ImportPreviewCopy | undefined> {
@@ -266,6 +245,7 @@ export class ImportDocumentService {
     const suppliedPlan: unknown = callPlan;
     if (suppliedPlan !== undefined && !Array.isArray(suppliedPlan)) return false;
     const sizes = callPlan && [...callPlan];
+    if (sizes && !this.trialPlan) return false;
     const suppliedReview: unknown = reviewedPages;
     const reviewed = Array.isArray(suppliedReview) ? [...reviewedPages] : [];
     return (
@@ -278,7 +258,7 @@ export class ImportDocumentService {
   private async approve(
     scope: DocumentScope,
     review: DocumentReview,
-    document: StagedDocument,
+    document: StagedRecognitionDocument,
     version: string,
     reviewed: readonly number[],
     stillAuthorized?: () => Promise<boolean>,
@@ -290,21 +270,29 @@ export class ImportDocumentService {
     ) {
       return false;
     }
+    const { recognitionMaxPages: maxPages, pageCount, pagesDone } = document;
+    const remaining = pageCount - pagesDone;
+    const plan =
+      sizes ??
+      (this.recognizeBatch && !this.trialPlan ? planCalls(remaining, maxPages) : undefined);
+    const validPlan =
+      plan?.length &&
+      plan.every(
+        (size): size is RecognitionBatchSize =>
+          (size === 1 || size === 2 || size === 4) && size <= maxPages,
+      );
     if (
-      sizes &&
-      (!this.recognizeBatch ||
-        !sizes.length ||
-        sizes.some((size) => size !== 1 && size !== 2 && size !== 4) ||
-        sizes.reduce((sum, size) => sum + size, 0) > document.pageCount - document.pagesDone)
+      plan &&
+      (!this.recognizeBatch || !validPlan || plan.reduce((sum, size) => sum + size, 0) > remaining)
     )
       return false;
-    if ((!sizes && !this.recognize) || document.status === 'PROCESSING') return false;
+    if ((!plan && !this.recognize) || document.status === 'PROCESSING') return false;
     review.approved = undefined;
     if (!review.preview?.confirm(scope, version, reviewed, true)) return false;
     const approved = {
       version,
       stillAuthorized,
-      plan: sizes && { sizes, firstPage: document.pagesDone + 1 },
+      plan: validPlan ? { sizes: plan, firstPage: pagesDone + 1, maxPages } : undefined,
     };
     review.approved = approved;
     try {
@@ -405,7 +393,7 @@ export class ImportDocumentService {
     return requireLedgerAccess(this.prisma, scope.uploaderId, scope.ledgerId, 'EDITOR', false);
   }
 
-  /** 合送仍須為本次每一頁驗權及核對工作版本。 */
+  /** T14 的比較測試保留每頁驗權。正式合送每次只做一次驗權。 */
   private async canDeliverCall(
     job: ImportJob,
     start: number,
@@ -431,19 +419,12 @@ export class ImportDocumentService {
     }
   }
 
-  private async document(scope: DocumentScope): Promise<StagedDocument | undefined> {
-    const limit = 100;
-    for (let page = 1; ; page += 1) {
-      const { items, total } = (await this.staging.collection(scope, 'documents', {
-        page,
-        limit,
-      })) as {
-        items: StagedDocument[];
-        total: number;
-      };
-      const document = items.find((item) => item.documentId === scope.documentId);
-      if (document || page * limit >= total) return document;
-    }
+  private async document(scope: DocumentScope): Promise<StagedRecognitionDocument | undefined> {
+    return this.staging.recognitionDocument(scope);
+  }
+
+  async maxPages(scope: DocumentScope): Promise<RecognitionBatchSize> {
+    return (await this.document(scope))?.recognitionMaxPages ?? 4;
   }
 
   private forget(key: string): void {
@@ -459,7 +440,7 @@ export class ImportDocumentService {
 
   private async reviewFor(
     scope: DocumentScope,
-  ): Promise<{ review: DocumentReview; document: StagedDocument } | undefined> {
+  ): Promise<{ review: DocumentReview; document: StagedRecognitionDocument } | undefined> {
     const key = documentKey(scope);
     const review = this.reviews.get(key);
     if (!review) return;
@@ -468,6 +449,7 @@ export class ImportDocumentService {
     if (
       !document ||
       document.contentVersion !== review.contentVersion ||
+      (!this.trialPlan && this.recognizeBatch && document.pagesDone !== review.offset) ||
       document.expiresAt <= this.clock() ||
       document.status === 'CANCELLED' ||
       document.status === 'REVIEW_READY'
@@ -480,7 +462,7 @@ export class ImportDocumentService {
 
   private async withPixels<T>(
     scope: DocumentScope,
-    use: (review: DocumentReview, document: StagedDocument) => T | Promise<T>,
+    use: (review: DocumentReview, document: StagedRecognitionDocument) => T | Promise<T>,
   ): Promise<T | undefined> {
     const state = await this.reviewFor(scope);
     if (!state) return;
@@ -527,7 +509,7 @@ export class ImportDocumentService {
 
   private createReview(
     job: DocumentScope & { contentVersion: number },
-    document: StagedDocument,
+    document: StagedRecognitionDocument,
   ): DocumentReview {
     const key = documentKey(job);
     const scope = {
@@ -536,6 +518,8 @@ export class ImportDocumentService {
       batchId: job.batchId,
       documentId: job.documentId,
     };
+    const offset =
+      this.recognizeBatch && !this.trialPlan ? document.pagesDone : document.originalPageOffset;
     const preview: ImportPreview = new ImportPreview(
       scope,
       document.uploadedAt,
@@ -543,13 +527,14 @@ export class ImportDocumentService {
         this.reviews.get(key)?.preview === preview && this.clock() < document.expiresAt,
       this.clock,
       this.decode && ((input) => this.decode!(input, document.expiresAt)),
+      offset - document.originalPageOffset,
     );
     const expiry = setTimeout(
       () => this.forget(key),
       Math.max(0, document.expiresAt - this.clock()),
     );
     expiry.unref();
-    const review = { scope, contentVersion: job.contentVersion, preview, expiry };
+    const review = { scope, contentVersion: job.contentVersion, preview, expiry, offset };
     this.reviews.set(key, review);
     return review;
   }
@@ -630,7 +615,7 @@ export class ImportDocumentService {
   private async *recognizeReviewed(
     job: ImportJob,
     signal: AbortSignal,
-    document: StagedDocument,
+    document: StagedRecognitionDocument,
     review: DocumentReview,
     approval: NonNullable<DocumentReview['approved']>,
     report: (job: ImportJob, error: unknown) => void,
@@ -663,7 +648,7 @@ export class ImportDocumentService {
         !preview ||
         !candidate ||
         candidate.version !== approval.version ||
-        candidate.pages.length !== job.pageCount - job.originalPageOffset ||
+        candidate.pages.length !== job.pageCount - review.offset ||
         !(await preview.simulateSend(job, candidate, (copy) => {
           pages = copy;
         })) ||
@@ -673,44 +658,61 @@ export class ImportDocumentService {
     }
     if (approval.plan) {
       const recognizeBatch = this.recognizeBatch;
-      const { firstPage, sizes } = approval.plan;
+      const { firstPage, sizes, maxPages } = approval.plan;
       if (!recognizeBatch || firstPage !== job.pagesDone + 1 || job.rowsDone === undefined) return;
       let start = firstPage;
       let rowsDone = job.rowsDone;
-      for (let index = 0; pages && index < sizes.length; index += 1) {
+      for (let index = 0; index < sizes.length; index += 1) {
         const size = sizes[index]!;
         const end = start + size;
-        if (!(await this.canDeliverCall(job, start, end, approval.stillAuthorized))) return;
-        // 最後一次驗權回來後，同步檢查核可及預留整次頁數，再交付副本。
-        if (!current() || !this.simulatedUsage.take(job.uploaderId, size)) return;
-        const copyStart = start - job.originalPageOffset - 1;
+        const copyStart = start - review.offset - 1;
+        const copies = pages.slice(copyStart, copyStart + size);
+        const releaseTurn = await this.turn.document(signal);
+        if (!releaseTurn) return;
         let reply: ImportPage[];
         try {
-          reply = await recognizeBatch({
+          if (
+            this.trialPlan &&
+            !(await this.canDeliverCall(job, start, end, approval.stillAuthorized))
+          )
+            return;
+          const request = {
+            ...IMPORT_RECOGNITION_MODEL,
             signal,
-            pages: pages.slice(copyStart, copyStart + size).map((png, offset) => ({
-              page: start + offset,
-              png: Buffer.from(png),
-            })),
-          });
+            pages: copies.map((png, offset) => ({ page: start + offset, png: Buffer.from(png) })),
+          };
+          const sent = await this.staging.deliverRecognition(
+            { job, firstPage: start, pages: size, maxPages },
+            this.dailyPageLimit,
+            current,
+            this.trialPlan ? undefined : approval.stillAuthorized,
+            () => recognizeBatch(request),
+          );
+          if (!sent) return;
+          reply = await sent.result;
         } catch (error) {
           if (!current()) return;
-          report(job, error);
-          throw new Error('文件離線辨識失敗');
+          const failure =
+            error instanceof ImportRecognitionFailure
+              ? error
+              : new ImportRecognitionFailure('OTHER');
+          report(job, failure);
+          throw failure;
+        } finally {
+          releaseTurn();
         }
         if (!(await canPublish())) return;
-        const result = convertBatchPages(
-          reply,
-          start,
-          pages.slice(copyStart, copyStart + size),
-          rowsDone,
-        );
+        let result: ImportPage[];
+        try {
+          result = convertBatchPages(reply, start, copies, rowsDone);
+        } catch {
+          const failure = new ImportRecognitionFailure('INVALID_FORMAT');
+          report(job, failure);
+          throw failure;
+        }
         rowsDone += result.reduce((sum, page) => sum + page.rows.length, 0);
         start = end;
-        if (index === sizes.length - 1) {
-          pages = undefined;
-          this.forget(key);
-        }
+        if (index === sizes.length - 1) this.forget(key);
         yield result;
       }
       return;
@@ -731,18 +733,24 @@ export class ImportDocumentService {
         this.forget(key);
         return;
       }
-      if (!current() || !this.simulatedUsage.take(job.uploaderId)) return;
       let result: ImportPage;
       try {
-        result = await recognize({
-          png: Buffer.from(pages[page - job.originalPageOffset - 1]!),
-          page,
-          signal,
-        });
+        const png = Buffer.from(pages[page - review.offset - 1]!);
+        const sent = await this.staging.deliverRecognition(
+          { job, firstPage: page, pages: 1, maxPages: document.recognitionMaxPages },
+          this.dailyPageLimit,
+          current,
+          undefined,
+          () => recognize({ ...IMPORT_RECOGNITION_MODEL, png, page, signal }),
+        );
+        if (!sent) return;
+        result = await sent.result;
       } catch (error) {
         if (!current()) return;
-        report(job, error);
-        throw new Error('文件離線辨識失敗');
+        const failure =
+          error instanceof ImportRecognitionFailure ? error : new ImportRecognitionFailure('OTHER');
+        report(job, failure);
+        throw failure;
       }
       if (!(await canPublish())) return;
       validatePage(result, page, pages, job.originalPageOffset);

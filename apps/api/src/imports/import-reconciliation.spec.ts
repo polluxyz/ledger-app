@@ -509,6 +509,21 @@ describe('T08 離線逐列核對', () => {
     let status = 'PROCESSING';
     const published: ImportPage[] = [];
     const staging = {
+      recognitionDocument: () => ({
+        ...job,
+        status,
+        sourceType: 'PDF',
+        uploadedAt: now,
+        expiresAt: now + 60_000,
+        recognitionMaxPages: 4,
+      }),
+      deliverRecognition: (
+        _target: unknown,
+        _limit: unknown,
+        current: () => boolean,
+        _authorized: unknown,
+        send: () => unknown,
+      ) => Promise.resolve(current() ? { result: send() } : undefined),
       collection: () => ({
         total: 1,
         items: [{ ...job, status, sourceType: 'PDF', uploadedAt: now, expiresAt: now + 60_000 }],

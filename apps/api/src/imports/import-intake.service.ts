@@ -35,7 +35,6 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
   private readonly clock: () => number;
   private readonly turns = new Map<string, Promise<unknown>>();
   private readonly pendingResponses = new Set<{ scope: DocumentScope; cancelled: boolean }>();
-  private providerTurn: Promise<unknown> = Promise.resolve();
   private drainRequested = false;
   private draining = false;
   private closed = false;
@@ -49,9 +48,11 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
     this.files = new ImportDocumentReview(staging, prisma, {
       ...options.recognition,
       ...options.tableSuggestion,
+      dailyPageLimit:
+        options.recognition?.dailyPageLimit ?? options.staging.policy?.dailyPageLimit ?? 100,
       accessVersion: (scope) => this.accessVersion(scope),
       clock: this.clock,
-      documentTurn: (scope, run) => this.serialize(scope, () => this.serializeProvider(run)),
+      documentTurn: (scope, run) => this.serialize(scope, run),
     });
     const ledgerCurrency = async ({ ledgerId }: BatchScope) => {
       const ledger = await prisma.ledger.findUnique({
@@ -207,13 +208,19 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
     actor: JwtPayload,
     input: { sheet?: string; headerRow?: number; suggestRevision?: string },
   ) {
-    return this.withDocument(scope, actor, (document, viewer) => {
-      const read = () =>
-        this.files.readColumns(scope, document, viewer, input, async () => {
-          return (await this.viewer(scope, actor)) === viewer;
-        });
-      return input.suggestRevision ? this.serializeProvider(read) : read();
-    });
+    return this.withDocument(
+      scope,
+      actor,
+      (document, viewer) =>
+        this.files.readColumns(
+          scope,
+          document,
+          viewer,
+          input,
+          async () => (await this.viewer(scope, actor)) === viewer,
+        ),
+      !input.suggestRevision,
+    );
   }
 
   async applyColumns(
@@ -260,9 +267,10 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
       document: Awaited<ReturnType<ImportReviewViewService['documents']>>[number],
       viewer: string,
     ) => Promise<T>,
+    serialize = true,
   ): Promise<T> {
     if (scope.uploaderId !== actor.sub) throw notFound();
-    return this.serialize(scope, async () => {
+    const operate = async () => {
       const response = { scope, cancelled: false };
       this.pendingResponses.add(response);
       try {
@@ -296,7 +304,9 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
       } finally {
         this.pendingResponses.delete(response);
       }
-    });
+    };
+    // 欄位建議已有名額與副本版本檢查。人工操作可在建議期間取消該副本。
+    return serialize ? this.serialize(scope, operate) : operate();
   }
 
   private async currentDocument(scope: DocumentScope) {
@@ -321,12 +331,5 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
     return result.finally(() => {
       if (this.turns.get(key) === turn) this.turns.delete(key);
     });
-  }
-
-  /** 圖片辨識和表格建議共用模型名額，本機預覽及套用不必等。 */
-  private serializeProvider<T>(run: () => Promise<T>): Promise<T> {
-    const result = this.providerTurn.then(run);
-    this.providerTurn = result.catch(() => undefined);
-    return result;
   }
 }

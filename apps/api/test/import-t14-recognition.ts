@@ -373,7 +373,9 @@ async function runWithStaging(
   options: TrialOptions,
   report: TrialReport,
 ): Promise<void> {
-  const clock = options.clock ?? Date.now;
+  let initializingUsage = true;
+  const wallClock = options.clock ?? Date.now;
+  const clock = () => wallClock() - (initializingUsage ? 86_400_000 : 0);
   const owner = { ledgerId: randomUUID(), uploaderId: randomUUID() };
   const prisma = {
     ledgerMember: { findUnique: () => ({ role: 'OWNER' }) },
@@ -520,9 +522,12 @@ async function runWithStaging(
     clock,
     (input, expiresAt) => staging.decodePreview(input, expiresAt),
     recognize,
+    undefined,
+    true,
   );
   try {
     await staging.onModuleInit();
+    initializingUsage = false;
     const uploaded: {
       plan: (typeof plans)[number];
       scope: DocumentScope;

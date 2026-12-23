@@ -37,6 +37,12 @@ const reviewModule = import.meta.url.endsWith('.mts')
 const { ReviewStore, ReviewStoreError, reviewDeadlines, reviewSchema, statement } = (await import(
   reviewModule
 )) as typeof import('./import-review-store.mjs');
+const usageModule = import.meta.url.endsWith('.mts')
+  ? './import-recognition-usage.mts'
+  : './import-recognition-usage.mjs';
+const { initializeRecognitionUsage, usedRecognitionPages, updateRecognitionUsage } = (await import(
+  usageModule
+)) as typeof import('./import-recognition-usage.mjs');
 
 const diskModule = import.meta.url.endsWith('.mts')
   ? './import-staging-disk.ts'
@@ -52,7 +58,7 @@ const {
   sameDirectory,
   sameStagingDisk,
 } = (await import(diskModule)) as typeof import('./import-staging-disk.js');
-const { root, generation, capacity, mountedDisk, permit, allowedUserIds } =
+const { root, generation, capacity, mountedDisk, permit, allowedUserIds, wallClock } =
   workerData as StagingWorkerOptions;
 const allowed = allowedUserIds && new Set(allowedUserIds);
 const inAllowList = ({ uploaderId }: OwnerScope): boolean =>
@@ -239,6 +245,7 @@ const schema = `
     progressVersion INTEGER NOT NULL, executionId TEXT, failureCode TEXT,
     originalPageOffset INTEGER NOT NULL, contentDigest TEXT NOT NULL, pageDigests TEXT NOT NULL,
     rowsDone INTEGER NOT NULL DEFAULT 0,
+    recognitionMaxPages INTEGER NOT NULL DEFAULT 4 CHECK (recognitionMaxPages IN (1, 2, 4)),
     PRIMARY KEY (${scopeColumns}, documentId), ${batchParent}
   );
   CREATE INDEX IF NOT EXISTS document_queue ON documents (status, uploadedAt, documentId);
@@ -318,6 +325,7 @@ interface Document extends Row {
   failureCode: string | null;
   progressVersion: number;
   originalPageOffset: number;
+  recognitionMaxPages: 1 | 2 | 4;
   rowsDone: number;
   contentDigest: string;
   pageDigests: string;
@@ -1432,7 +1440,7 @@ function update(request: Extract<WorkerRequest, { operation: 'mutate' }>) {
               );
             } else {
               run(
-                `INSERT INTO documents VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, 'QUEUED', ?, 0, 0, NULL, NULL, 0, ?, ?, 0)`,
+                `INSERT INTO documents VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, 'QUEUED', ?, 0, 0, NULL, NULL, 0, ?, ?, 0, 4)`,
                 ...document(fileScope),
                 upload.sourceType,
                 upload.receivedAt,
@@ -2517,6 +2525,58 @@ function checkPostingMutation(request: WorkerRequest): void {
     throw new ReviewStoreError(409, 'IMPORT_POSTING_LOCKED', 'Import confirmation is active.');
 }
 
+function deductRecognition(
+  request: Extract<WorkerRequest, { operation: 'deductRecognition' }>,
+): number | null {
+  const { target, limit } = request;
+  const scope = 'job' in target ? target.job : target.scope;
+  return transaction(() => {
+    const now = wallClock ? Date.now() : request.now;
+    verifyPermit();
+    if (
+      (permit && !permitId) ||
+      !inAllowList(scope) ||
+      postingLocks.has(JSON.stringify(batch(scope)))
+    )
+      return null;
+    if ('job' in target) {
+      const current = verifyJob(target.job, now);
+      if (
+        !['PDF', 'IMAGE'].includes(current.sourceType) ||
+        ![1, 2, 4].includes(target.pages) ||
+        ![1, 2, 4].includes(current.recognitionMaxPages) ||
+        target.maxPages !== current.recognitionMaxPages ||
+        target.pages > current.recognitionMaxPages ||
+        target.firstPage !== current.pagesDone + 1 ||
+        current.pageCount !== target.job.pageCount ||
+        target.pages > current.pageCount - current.pagesDone
+      )
+        return null;
+    } else {
+      const { current } = currentOriginal(scope, target.contentVersion, now);
+      if (
+        !['CSV', 'JSON', 'XLSX'].includes(current.sourceType) ||
+        !['QUEUED', 'PAUSED'].includes(current.status) ||
+        current.pagesDone !== 0 ||
+        current.pageCount !== 1
+      )
+        return null;
+      requireFile(scope, current, now);
+    }
+    // 用量出錯時取消這筆交易，並保留本機表格操作。
+    try {
+      const charged = updateRecognitionUsage(db, now, {
+        uploaderId: scope.uploaderId,
+        pages: 'job' in target ? target.pages : 1,
+        limit,
+      });
+      return charged ? now : null;
+    } catch {
+      throw new ImportError(503, 'IMPORT_STORAGE_UNAVAILABLE', 'Import storage is unavailable.');
+    }
+  });
+}
+
 function handle(request: WorkerRequest): unknown {
   if (disabled) throw unavailable();
   verifyDisk();
@@ -2539,6 +2599,7 @@ function handle(request: WorkerRequest): unknown {
       transaction(() => {
         db.exec(schema + reviewSchema + postingSchema + postingFailureSchema);
         run('INSERT INTO staging_identity VALUES (1, ?, ?)', identity.id, generation);
+        initializeRecognitionUsage(db, now);
       });
     } else if (
       !get("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'review_state'")
@@ -2556,6 +2617,25 @@ function handle(request: WorkerRequest): unknown {
       transaction(() => db.exec(postingFailureSchema));
     }
     schemaReady = true;
+    if (existingSchema && get('PRAGMA user_version')?.user_version === 0) {
+      transaction(
+        () => {
+          db.exec(
+            'ALTER TABLE documents ADD COLUMN recognitionMaxPages INTEGER NOT NULL DEFAULT 4 CHECK (recognitionMaxPages IN (1, 2, 4))',
+          );
+          initializeRecognitionUsage(db, now);
+        },
+        false,
+        true,
+      );
+    } else if (existingSchema) {
+      try {
+        transaction(() => updateRecognitionUsage(db, now));
+      } catch {
+        if (disabled) throw unavailable();
+        // 用量無法讀寫時，實際外送仍會拒絕。保留清理與本機匯入。
+      }
+    }
     return areas;
   }
   if (request.operation === 'open') {
@@ -2859,6 +2939,19 @@ function handle(request: WorkerRequest): unknown {
     }
     case 'collection':
       return collection(request);
+    case 'recognitionDocument': {
+      getBatch(request.scope, now);
+      const current = getDocument(request.scope);
+      return {
+        ...documentSummary(current),
+        originalPageOffset: current.originalPageOffset,
+        recognitionMaxPages: current.recognitionMaxPages,
+      };
+    }
+    case 'recognitionUsage':
+      return usedRecognitionPages(db, now, request.scope.uploaderId);
+    case 'deductRecognition':
+      return deductRecognition(request);
     case 'claim':
       return transaction(() => {
         const entry = getBatch(request.scope, now);
@@ -2891,9 +2984,12 @@ function handle(request: WorkerRequest): unknown {
       return transaction(() => {
         verifyJob(request.job, now);
         run(
-          `UPDATE documents SET status = ?, failureCode = ?, executionId = NULL WHERE ${documentScoped}`,
+          `UPDATE documents SET status = ?, failureCode = ?, executionId = NULL,
+            recognitionMaxPages = CASE WHEN ? THEN max(1, recognitionMaxPages / 2) ELSE recognitionMaxPages END
+            WHERE ${documentScoped}`,
           request.operation === 'pause' ? 'PAUSED' : 'FAILED',
           request.operation === 'fail' ? request.failureCode : null,
+          request.operation === 'fail' && request.reduceBatch ? 1 : 0,
           ...document(request.job),
         );
         increment(request.job, now);

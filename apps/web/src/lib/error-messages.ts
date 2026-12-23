@@ -18,7 +18,7 @@ const NETWORK_FAILURE_MESSAGE = '無法連線到伺服器，請確認網路後�
  * 這裡只有文案，沒有任何規則判斷（前端零業務邏輯）；沒收錄的代碼由
  * `toUserMessage` 退回後端原文。
  */
-export const ERROR_MESSAGES: Partial<Record<ErrorCode, string>> = {
+export const ERROR_MESSAGES: Partial<Record<ErrorCode | 'IMPORT_RECOGNITION_BUSY', string>> = {
   // ── 驗證與認證 ───────────────────────────────────────────────────────────
   VALIDATION_FAILED: '有欄位不符合要求，請依照下方訊息修改後再送出。',
   INVALID_CREDENTIALS: 'Email 或密碼不正確，請再試一次。',
@@ -26,6 +26,7 @@ export const ERROR_MESSAGES: Partial<Record<ErrorCode, string>> = {
   UNAUTHORIZED: '登入狀態已失效，請重新登入。',
   FORBIDDEN: '你沒有權限執行這個動作。',
   IMPORT_NOT_OPEN: '匯入尚未開放',
+  IMPORT_RECOGNITION_BUSY: '辨識忙碌，請稍後再試。',
   NOT_FOUND: '找不到這筆資料，請重新整理頁面後再試。',
   TOO_MANY_REQUESTS: '操作太頻繁了，請稍待片刻再試。',
   INTERNAL_ERROR: '發生未預期的錯誤，請稍後再試。',

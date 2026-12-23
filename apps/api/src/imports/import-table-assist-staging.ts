@@ -1,5 +1,6 @@
 /** 將欄位協助接到離線暫存。只有確認過的本機結果能發布草稿。 */
 import { randomUUID } from 'node:crypto';
+import type { SuggestionTurn } from './import-recognition';
 import { AppException } from '../common/exceptions/app.exception';
 import type { ImportStagingService } from './import-staging.service';
 import { DAY, type DocumentScope, type ImportPage, type SourceType } from './import-staging.types';
@@ -18,6 +19,7 @@ import type { XlsxSelection } from './import-xlsx';
 interface StagingOptions {
   staging: ImportStagingService;
   transport?: ImportTableAssistTransport;
+  dailyPageLimit?: number;
   /** 由權限來源提供編輯權版本。撤銷再授權也須更換版本。 */
   accessVersion: (scope: Readonly<DocumentScope>) => Promise<number | undefined>;
   clock?: () => number;
@@ -112,6 +114,7 @@ export class ImportTableAssistStaging {
     scope: DocumentScope,
     approval: ImportTableAssistApproval,
     stillAuthorized?: () => Promise<boolean>,
+    turn?: SuggestionTurn,
   ): Promise<StagedResult> {
     const key = scopeKey(scope);
     const attempt = this.current(key);
@@ -124,7 +127,7 @@ export class ImportTableAssistStaging {
       return denied;
     attempt.sent = true;
     return this.runAttempt(key, attempt, () =>
-      attempt.assist.suggest(attempt.scope, approval, undefined, stillAuthorized),
+      attempt.assist.suggest(attempt.scope, approval, undefined, stillAuthorized, turn),
     );
   }
 
@@ -211,6 +214,16 @@ export class ImportTableAssistStaging {
       assist: new ImportTableAssist({
         clock: this.clock,
         transport: this.options.transport,
+        deliver: (source, current, stillAuthorized, send) =>
+          this.options.staging.deliverRecognition(
+            { scope, contentVersion: source.contentVersion },
+            this.options.dailyPageLimit ?? 100,
+            current,
+            async () =>
+              (!stillAuthorized || (await stillAuthorized())) &&
+              (await this.options.accessVersion(scope)) === source.accessVersion,
+            send,
+          ),
         resolve: async () => {
           if (this.current(key) !== attempt) return;
           const source = await this.readSource(scope, selected);

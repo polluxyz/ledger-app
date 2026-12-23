@@ -1,0 +1,620 @@
+/** 以真實暫存庫和離線替身驗收 T15b 的呼叫紀錄。 */
+import { randomUUID } from 'node:crypto';
+import { lstatSync } from 'node:fs';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Readable } from 'node:stream';
+import { DatabaseSync } from 'node:sqlite';
+import type { PrismaService } from '../prisma/prisma.service';
+import { manageImportPermit, IMPORT_RELEASE_CONFIRMATION } from './import-boot-permit';
+import type { OfflineDocumentBatchRecognizer } from './import-document.service';
+import { ImportDocumentReview, type StagedReviewDocument } from './import-document-review';
+import { ImportRecognitionFailure, type ImportRecognitionFailureKind } from './import-recognition';
+import { initializeMountedStaging } from './import-staging-disk';
+import { ImportStagingService } from './import-staging.service';
+import {
+  DAY,
+  type DocumentScope,
+  type DraftValues,
+  type ImportPage,
+  type SourceType,
+} from './import-staging.types';
+import type { ImportTableAssistTransport } from './import-table-assist';
+import { makePdf } from './import-test-pdf.fixture-spec';
+
+type BatchInput = Parameters<OfflineDocumentBatchRecognizer>[0];
+type SuggestInput = Parameters<ImportTableAssistTransport['suggest']>[0];
+const money = { currency: 'TWD', amountMinor: '-125' };
+const tableBytes = Buffer.from(
+  'Day,Value,Note\n2026-12-22,-1.25,虛構明細\n2026-12-22,-2.50,虛構明細',
+);
+const tableMapping = JSON.stringify({
+  status: 'MAPPING',
+  mapping: {
+    dates: { column: 1, format: 'ISO' },
+    amount: { signed: 2, positive: 'CREDIT' },
+    currency: { fixed: 'TWD' },
+    numberFormat: { decimal: 'DOT', grouping: false },
+  },
+});
+
+function answer({ pages }: BatchInput) {
+  return pages.map(({ page }, index) => ({
+    page,
+    rows: [
+      {
+        ordinal: index + 1,
+        reference: String(page),
+        disposition: 'keep' as const,
+        positions: [{ page, row: 1 }],
+        ...money,
+      },
+    ],
+    drafts: [{ rowOrdinals: [index + 1], date: '2026-12-22', issueCodes: [], ...money }],
+  }));
+}
+
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+/** 使用可控時鐘、實際放行檔與可撤銷的成員替身，不開網路服務。 */
+describe('T15b 正式審核與每日頁數', () => {
+  const initial = Date.UTC(2026, 11, 22, 15, 58);
+  const owner = { uploaderId: randomUUID(), ledgerId: randomUUID() };
+  const generation = 'recognition';
+  const mount = () => ({ device: 'mock-disk', inode: '215' });
+  let temp: string, root: string, now: number;
+  let staging: ImportStagingService, review: ImportDocumentReview;
+  let role: 'EDITOR' | 'VIEWER';
+  let permit: {
+    directory: string;
+    owner: number;
+    uid: number;
+    mount: typeof mount;
+    windowsTestMode: true;
+  };
+  let allowList: string[];
+  let recognize: jest.Mock<ReturnType<OfflineDocumentBatchRecognizer>, [BatchInput]>;
+  let suggest: jest.Mock<Promise<string>, [SuggestInput, AbortSignal]>;
+  const clock = () => now;
+  const prisma = {
+    ledgerMember: { findUnique: () => ({ role }) },
+    ledger: { findUnique: () => ({ archivedAt: null }) },
+  } as unknown as PrismaService;
+
+  async function start() {
+    staging = new ImportStagingService(
+      {
+        root,
+        generation,
+        clock,
+        policy: {
+          invalid: false,
+          enabled: true,
+          allowedUserIds: allowList,
+          disk: { root, generation },
+          permit,
+          mount,
+        },
+      },
+      prisma,
+    );
+    await staging.onModuleInit();
+    review = new ImportDocumentReview(staging, prisma, {
+      clock,
+      recognize,
+      transport: { suggest },
+      documentTurn: (_scope, run) => run(),
+      accessVersion: () => Promise.resolve(role === 'EDITOR' ? 1 : undefined),
+    });
+  }
+
+  async function restart() {
+    review.close();
+    await staging.onModuleDestroy();
+    await start();
+  }
+
+  beforeEach(async () => {
+    temp = await mkdtemp(join(tmpdir(), 'ledger-t15b-'));
+    root = join(temp, 'disk');
+    await mkdir(root);
+    now = initial;
+    role = 'EDITOR';
+    allowList = [owner.uploaderId];
+    const uid = lstatSync(temp).uid;
+    permit = { directory: join(temp, 'run'), uid, owner: uid, mount, windowsTestMode: true };
+    initializeMountedStaging({ root, generation }, mount);
+    manageImportPermit([IMPORT_RELEASE_CONFIRMATION], { root, generation }, permit);
+    recognize = jest.fn(answer);
+    suggest = jest
+      .fn<Promise<string>, [SuggestInput, AbortSignal]>()
+      .mockResolvedValue(tableMapping);
+    await start();
+  });
+
+  afterEach(async () => {
+    review.close();
+    await staging.onModuleDestroy();
+    await rm(temp, { recursive: true, force: true });
+  });
+
+  function sql(query: string): void {
+    const db = new DatabaseSync(join(root, 'staging.sqlite'), { timeout: 1000 });
+    try {
+      db.exec(query);
+    } finally {
+      db.close();
+    }
+  }
+
+  async function upload(type: SourceType, pages = 1): Promise<DocumentScope> {
+    const { id: batchId, version } = (await staging.mutate(
+      { action: 'create', scope: owner },
+      randomUUID(),
+    )) as { id: string; version: number };
+    const batch = { ...owner, batchId };
+    const bytes =
+      type === 'PDF'
+        ? makePdf(
+            Array.from({ length: pages }, (_, index) => ({
+              box: '0 0 48 32',
+              paint: `1 0 0 rg ${index} 0 4 4 re f`,
+            })),
+          )
+        : tableBytes;
+    const file = await staging.receive(batch, Readable.from([bytes]));
+    try {
+      const { documentId } = (await staging.upload(batch, version, type, file, randomUUID())) as {
+        documentId: string;
+      };
+      return { ...batch, documentId };
+    } finally {
+      await staging.discard(file.fileId);
+    }
+  }
+
+  async function document(scope: DocumentScope): Promise<StagedReviewDocument> {
+    const doc = await staging.recognitionDocument(scope);
+    if (!doc) throw new Error('虛構文件不存在');
+    return doc;
+  }
+
+  async function retry(scope: DocumentScope) {
+    const { version } = (await staging.batch(scope)) as { version: number };
+    await staging.mutate(
+      { action: 'retry', scope, version, documentVersion: (await document(scope)).contentVersion },
+      randomUUID(),
+    );
+  }
+
+  async function approve(scope: DocumentScope, stillAuthorized?: () => Promise<boolean>) {
+    const stored = await document(scope);
+    const first = await review.preview(scope, stored, 'session', 1);
+    let last = first;
+    const reviewedPages = Array.from({ length: first.pageCount }, (_, index) => index + 1);
+    for (const page of reviewedPages.slice(1))
+      last = await review.preview(scope, stored, 'session', page);
+    await review.consent(
+      scope,
+      'session',
+      { consent: true, reviewedPages, revision: last.revision },
+      stillAuthorized,
+    );
+    return first;
+  }
+
+  async function table(scope?: DocumentScope) {
+    const file = scope ?? (await upload('CSV'));
+    const doc = await document(file);
+    const view = await review.readColumns(file, doc, 'session', {});
+    expect(view.canSuggest).toBe(true);
+    return { file, doc, view };
+  }
+
+  function suggestColumns({ file, doc, view }: Awaited<ReturnType<typeof table>>) {
+    return review.readColumns(file, doc, 'session', { suggestRevision: view.revision });
+  }
+
+  const sent = () => recognize.mock.calls.map(([input]) => input.pages.map(({ page }) => page));
+
+  it('33 頁送 9 次且兩種替身共用固定模型與告知', async () => {
+    now += DAY;
+    const pdf = await upload('PDF', 33);
+    const first = await approve(pdf);
+    expect(first.disclosure.fields).toContain('這次送 33 頁，每次最多 4 頁');
+    await review.drain();
+    expect(sent().map((pages) => pages.length)).toEqual([4, 4, 4, 4, 4, 4, 4, 4, 1]);
+    expect(sent().flat()).toEqual(Array.from({ length: 33 }, (_, i) => i + 1));
+    const columns = await table();
+    expect(first.disclosure).toMatchObject({
+      recipient: columns.view.disclosure!.recipient,
+      purpose: columns.view.disclosure!.purpose,
+      retention: columns.view.disclosure!.retention,
+    });
+    await suggestColumns(columns);
+    for (const [input] of [...recognize.mock.calls, ...suggest.mock.calls])
+      expect(input).toMatchObject({ model: 'claude-sonnet-5-5', effort: 'medium' });
+  });
+
+  it('第 3 次失敗後從原第 9 頁重新同意，已完成的頁及草稿只保留 1 份', async () => {
+    now += DAY;
+    const pdf = await upload('PDF', 13);
+    recognize
+      .mockImplementationOnce(answer)
+      .mockImplementationOnce(answer)
+      .mockRejectedValueOnce(new ImportRecognitionFailure('OTHER'));
+    const prior = await approve(pdf);
+    await review.drain();
+    await retry(pdf);
+    await review.drain();
+    expect(sent()).toEqual([
+      [1, 2, 3, 4],
+      [5, 6, 7, 8],
+      [9, 10, 11, 12],
+    ]);
+    await expect(
+      review.consent(pdf, 'session', { consent: true, revision: prior.revision }),
+    ).rejects.toBeDefined();
+    const next = await approve(pdf);
+    expect(next).toMatchObject({ sourcePage: 9, pageCount: 5 });
+    expect(next.revision).not.toBe(prior.revision);
+    await review.drain();
+    expect(sent().slice(3)).toEqual([[9, 10, 11, 12], [13]]);
+    const drafts = (await staging.collection(pdf, 'drafts', { page: 1, limit: 100 })) as {
+      items: { sourceOrdinals: number[] }[];
+    };
+    expect(
+      drafts.items.map(({ sourceOrdinals }) => sourceOrdinals[0]).sort((a, b) => a! - b!),
+    ).toEqual(Array.from({ length: 13 }, (_, i) => i + 1));
+  });
+
+  it('交易跨第 4 與第 5 頁時只保留 1 筆草稿及 2 處來源', async () => {
+    now += DAY;
+    const pdf = await upload('PDF', 5);
+    recognize.mockImplementation(({ pages }) =>
+      pages.map(({ page }): ImportPage => {
+        if (page < 4) return { page, rows: [] };
+        const values: DraftValues = {
+          currency: 'TWD',
+          ...(page === 4 ? { date: '2026-12-22' } : { amountMinor: '-125' }),
+        };
+        return {
+          page,
+          rows: [
+            {
+              ordinal: 1,
+              disposition: 'continuation',
+              reference: page === 4 ? 'DEMO' : 'DEMO+',
+              currency: values.currency,
+              amountMinor: values.amountMinor,
+              positions: [{ page, row: 1 }],
+            },
+          ],
+          drafts: [{ ...values, rowOrdinals: [1], issueCodes: [] }],
+        };
+      }),
+    );
+    await approve(pdf);
+    await review.drain();
+    expect(sent()).toEqual([[1, 2, 3, 4], [5]]);
+    const drafts = (await staging.collection(pdf, 'drafts', { page: 1, limit: 100 })) as {
+      items: { sourceOrdinals: number[] }[];
+    };
+    const rows = (await staging.collection(pdf, 'source-rows', { page: 1, limit: 100 })) as {
+      items: { ordinal: number; positions: { page: number }[] }[];
+    };
+    expect(drafts.items).toHaveLength(1);
+    const positions = rows.items
+      .filter(({ ordinal }) => drafts.items[0]?.sourceOrdinals.includes(ordinal))
+      .flatMap(({ positions }) => positions);
+    expect(positions).toEqual([
+      { page: 4, row: 1 },
+      { page: 5, row: 1 },
+    ]);
+  });
+
+  it('逾時、輸出過長與格式錯誤依序降至 2、1、1，重啟仍有效', async () => {
+    now += DAY;
+    const pdf = await upload('PDF', 4);
+    const failures: ImportRecognitionFailureKind[] = [
+      'TIMEOUT',
+      'OUTPUT_TOO_LONG',
+      'INVALID_FORMAT',
+    ];
+    for (const [index, kind] of failures.entries()) {
+      const max = [4, 2, 1][index]!;
+      expect((await approve(pdf)).disclosure.fields).toContain(`每次最多 ${max} 頁`);
+      recognize.mockRejectedValueOnce(new ImportRecognitionFailure(kind));
+      await review.drain();
+      await restart();
+      await retry(pdf);
+      expect((await staging.recognitionDocument(pdf))?.recognitionMaxPages).toBe([2, 1, 1][index]);
+    }
+    expect(sent()).toEqual([[1, 2, 3, 4], [1, 2], [1]]);
+    expect((await approve(pdf)).disclosure.fields).toContain('每次最多 1 頁');
+  });
+
+  it.each(['LOGIN_EXPIRED', 'QUOTA_EXHAUSTED'] as const)(
+    '%s 後仍維持每次 4 頁',
+    async (failure) => {
+      now += DAY;
+      const pdf = await upload('PDF', 4);
+      await approve(pdf);
+      recognize.mockRejectedValueOnce(new ImportRecognitionFailure(failure));
+      await review.drain();
+      await restart();
+      await retry(pdf);
+      expect((await approve(pdf)).disclosure.fields).toContain('每次最多 4 頁');
+      await review.drain();
+      expect(sent()).toEqual([
+        [1, 2, 3, 4],
+        [1, 2, 3, 4],
+      ]);
+    },
+  );
+
+  it('每天最多 100 頁且重啟保留用量，兩次同時扣除只允許 1 次', async () => {
+    now += DAY;
+    for (const count of [64, 35]) {
+      const pdf = await upload('PDF', count);
+      await approve(pdf);
+      await review.drain();
+    }
+    expect(await staging.recognitionUsage(owner)).toBe(99);
+    await restart();
+    expect(await staging.recognitionUsage(owner)).toBe(99);
+    const file = await upload('CSV');
+    const send = jest.fn();
+    const deliver = () =>
+      staging.deliverRecognition(
+        { scope: file, contentVersion: 1 },
+        100,
+        () => true,
+        undefined,
+        send,
+      );
+    await Promise.all([deliver(), deliver()]);
+    expect(send).toHaveBeenCalledTimes(1);
+    const pdf = await upload('PDF');
+    await approve(pdf);
+    await review.drain();
+    await expect(suggestColumns(await table())).rejects.toBeDefined();
+    expect(sent().flat()).toHaveLength(99);
+    expect(suggest).not.toHaveBeenCalled();
+    expect(await staging.recognitionUsage(owner)).toBe(100);
+  });
+
+  it('台灣 23:59 與 00:00 分天，UTC 換日時仍沿用用量', async () => {
+    now = initial + DAY + 60_000;
+    await suggestColumns(await table());
+    expect(await staging.recognitionUsage(owner)).toBe(1);
+    now += 60_000;
+    expect(await staging.recognitionUsage(owner)).toBe(0);
+    await suggestColumns(await table());
+    now += 8 * 60 * 60_000;
+    expect(await staging.recognitionUsage(owner)).toBe(1);
+    await suggestColumns(await table());
+    expect(suggest).toHaveBeenCalledTimes(3);
+    expect(await staging.recognitionUsage(owner)).toBe(2);
+  });
+
+  it.each(['新世代', '既有暫存庫補表'])(
+    '%s 當天與重啟後不外送，隔天開放且可人工對應',
+    async (scenario) => {
+      if (scenario === '既有暫存庫補表') {
+        review.close();
+        await staging.onModuleDestroy();
+        sql(
+          'DROP TABLE recognition_usage; ALTER TABLE documents DROP COLUMN recognitionMaxPages; PRAGMA user_version = 0',
+        );
+        await start();
+      }
+      const pdf = await upload('PDF');
+      await approve(pdf);
+      await review.drain();
+      await expect(suggestColumns(await table())).rejects.toBeDefined();
+      await restart();
+      await approve(pdf);
+      await review.drain();
+      const manual = await table();
+      await expect(suggestColumns(manual)).rejects.toBeDefined();
+      await review.applyColumns(manual.file, manual.doc, 'session', {
+        revision: manual.view.revision,
+        fields: {
+          date: 'Day',
+          amount: 'Value',
+          title: 'Note',
+          direction: '',
+          currency: '',
+          transfer: '',
+        },
+      });
+      expect(recognize).not.toHaveBeenCalled();
+      expect(suggest).not.toHaveBeenCalled();
+      now += 120_000;
+      await approve(pdf);
+      await review.drain();
+      await suggestColumns(await table());
+      expect(sent()).toEqual([[1]]);
+      expect(suggest).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(['寫入失敗', '紀錄毀損', '讀不到紀錄', '時間倒退'])(
+    '%s 時兩種替身都不呼叫',
+    async (scenario) => {
+      now += DAY;
+      const pdf = await upload('PDF');
+      const columns = await table();
+      if (scenario === '寫入失敗')
+        sql(
+          "CREATE TRIGGER stop_usage BEFORE UPDATE ON recognition_usage BEGIN SELECT RAISE(ABORT, 'fault'); END",
+        );
+      if (scenario === '紀錄毀損') sql("UPDATE recognition_usage SET perUser = '{'");
+      if (scenario === '讀不到紀錄') {
+        sql('DROP TABLE recognition_usage');
+        await restart();
+      }
+      if (scenario === '時間倒退') {
+        now += 120_000;
+        await suggestColumns(columns);
+        now -= 1;
+        suggest.mockClear();
+      }
+      await approve(pdf);
+      await review.drain();
+      await expect(suggestColumns(await table())).rejects.toBeDefined();
+      expect(recognize).not.toHaveBeenCalled();
+      expect(suggest).not.toHaveBeenCalled();
+      if (scenario === '時間倒退') {
+        now += 1;
+        await approve(pdf);
+        await review.drain();
+        await suggestColumns(await table());
+        expect(sent()).toEqual([[1]]);
+        expect(suggest).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
+
+  it.each(['撤銷放行', '移出名單', '失去編輯權', '登入失效', '到期', '取消'])(
+    '%s 後不交付下一次',
+    async (scenario) => {
+      now += DAY;
+      const pdf = await upload('PDF', 5);
+      let checks = 0;
+      await approve(pdf, async () => {
+        if (++checks !== 4) return true;
+        if (scenario === '撤銷放行') manageImportPermit(['--revoke'], undefined, permit);
+        if (scenario === '移出名單') allowList.length = 0;
+        if (scenario === '失去編輯權') role = 'VIEWER';
+        if (scenario === '登入失效') return false;
+        if (scenario === '到期') now += DAY;
+        if (scenario === '取消') {
+          const { version } = (await staging.batch(pdf)) as { version: number };
+          await staging.mutate(
+            { action: 'cancel', scope: pdf, version, documentVersion: 1 },
+            randomUUID(),
+          );
+          review.invalidate(pdf);
+        }
+        return true;
+      });
+      const draining = review.drain();
+      if (scenario === '撤銷放行' || scenario === '移出名單')
+        await expect(draining).rejects.toMatchObject({ errorCode: 'IMPORT_NOT_OPEN' });
+      else await draining;
+      expect(checks).toBe(4);
+      expect(sent()).toEqual([[1, 2, 3, 4]]);
+    },
+  );
+
+  it('核可後每次上限變更時不交付，重建預覽後使用新計畫', async () => {
+    now += DAY;
+    const pdf = await upload('PDF', 7);
+    await approve(pdf);
+    sql('UPDATE documents SET recognitionMaxPages = 2');
+    await review.drain();
+    expect(sent()).toEqual([]);
+    expect((await approve(pdf)).disclosure.fields).toContain('每次最多 2 頁');
+    await review.drain();
+    expect(sent()).toEqual([[1, 2], [3, 4], [5, 6], [7]]);
+  });
+
+  it('文件呼叫中欄位建議立刻忙碌，同意與用量保留', async () => {
+    now += DAY;
+    const pdf = await upload('PDF');
+    const columns = await table();
+    const started = deferred();
+    const finish = deferred();
+    recognize.mockImplementationOnce(async (input) => {
+      started.resolve();
+      await finish.promise;
+      return answer(input);
+    });
+    await approve(pdf);
+    const processing = review.drain();
+    await started.promise;
+    try {
+      await expect(suggestColumns(columns)).rejects.toMatchObject({
+        errorCode: 'IMPORT_RECOGNITION_BUSY',
+      });
+      expect(suggest).not.toHaveBeenCalled();
+      expect(await staging.recognitionUsage(owner)).toBe(1);
+    } finally {
+      finish.resolve();
+      await processing;
+    }
+    await expect(suggestColumns(columns)).resolves.toMatchObject({ suggested: true });
+    expect(suggest).toHaveBeenCalledTimes(1);
+    expect(await staging.recognitionUsage(owner)).toBe(2);
+  });
+
+  it('欄位建議限 60 秒，捨棄晚到結果，文件等名額後成功', async () => {
+    now += DAY;
+    const pdf = await upload('PDF');
+    const columns = await table();
+    const other = await table();
+    await review.drain();
+    const started = deferred();
+    const finish = deferred();
+    let stopTimeout: (() => void) | undefined;
+    const originalTimer = global.setTimeout;
+    const timer = jest.spyOn(global, 'setTimeout').mockImplementation(((
+      run: () => void,
+      delay: number,
+    ) => {
+      if (delay === 60_000) stopTimeout = run;
+      return originalTimer(run, delay);
+    }) as typeof setTimeout);
+    suggest.mockImplementationOnce(async () => {
+      started.resolve();
+      await finish.promise;
+      return tableMapping;
+    });
+    const suggestion = suggestColumns(columns);
+    const manual = expect(suggestion).rejects.toBeDefined();
+    let processing: Promise<number> | undefined;
+    try {
+      await started.promise;
+      await expect(suggestColumns(other)).rejects.toMatchObject({
+        errorCode: 'IMPORT_RECOGNITION_BUSY',
+      });
+      await approve(pdf);
+      processing = review.drain();
+      expect(stopTimeout).toBeDefined();
+      stopTimeout!();
+      await manual;
+      expect(suggest.mock.calls[0]?.[1].aborted).toBe(true);
+      expect(suggest).toHaveBeenCalledTimes(1);
+      await expect(suggestColumns(other)).rejects.toMatchObject({
+        errorCode: 'IMPORT_RECOGNITION_BUSY',
+      });
+      expect(recognize).not.toHaveBeenCalled();
+      await review.applyColumns(columns.file, columns.doc, 'session', {
+        revision: columns.view.revision,
+        fields: {
+          date: 'Day',
+          amount: 'Value',
+          title: 'Note',
+          direction: '',
+          currency: '',
+          transfer: '',
+        },
+      });
+    } finally {
+      timer.mockRestore();
+      finish.resolve();
+      await processing;
+    }
+    expect(sent()).toEqual([[1]]);
+    await expect(suggestColumns(other)).resolves.toMatchObject({ suggested: true });
+  });
+});

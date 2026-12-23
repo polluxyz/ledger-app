@@ -375,6 +375,62 @@ describe('正式桌機匯入', () => {
     await screen.findByRole('heading', { name: batch.title });
   };
 
+  it('欄位建議忙碌時保留已選欄位與同意，使用原副本重試', async () => {
+    const doc = {
+      id: 'table',
+      name: '虛構匯出.csv',
+      state: 'columns' as const,
+      pageCount: 1,
+      draftCount: 0,
+      exclusion: null,
+      error: null,
+    };
+    const columns = {
+      revision: 'table-copy',
+      columns: ['Day', 'Note', 'Value'],
+      fields: { date: '', title: '', amount: '', direction: '', currency: '', transfer: '' },
+      sample: [['2026-12-23', '—', '-1.25']],
+      canSuggest: true,
+      suggested: false,
+      disclosure: { recipient: '替身', purpose: '辨識', fields: '表頭', retention: '暫存' },
+    };
+    const submitted: string[] = [];
+    serve.mockImplementation((url, init) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith('/reviews')) return Promise.resolve(json({ ...view, documents: [doc] }));
+      if (path.endsWith('/columns')) {
+        if (init.method !== 'POST') return Promise.resolve(json(columns));
+        if (typeof init.body !== 'string') throw new Error('預期收到欄位建議請求');
+        const { action } = JSON.parse(init.body) as { action: { revision: string } };
+        submitted.push(action.revision);
+        return Promise.resolve(
+          submitted.length === 1
+            ? json({ statusCode: 409, errorCode: 'IMPORT_RECOGNITION_BUSY', message: 'busy' }, 409)
+            : json({ ...columns, suggested: true }),
+        );
+      }
+      return Promise.resolve(offlineResponse(url, init));
+    });
+    const user = userEvent.setup();
+    mount();
+    await openBatch(user);
+    await user.click(screen.getByRole('button', { name: '檢查欄位 虛構匯出.csv' }));
+    const dialog = await screen.findByRole('dialog', { name: '檢查表格欄位' });
+    const date = within(dialog).getByLabelText('日期欄');
+    await user.selectOptions(date, 'Day');
+    const consent = within(dialog).getByRole('checkbox', { name: '同意送出表頭與遮蔽樣本' });
+    await user.click(consent);
+    const suggest = within(dialog).getByRole('button', { name: '同意外傳並取得建議' });
+    await user.click(suggest);
+    expect(await within(dialog).findByText('辨識忙碌，請稍後再試。')).toBeInTheDocument();
+    expect(date).toHaveValue('Day');
+    expect(consent).toBeChecked();
+    expect(suggest).toBeEnabled();
+    await user.click(suggest);
+    expect(await screen.findByText('已取得欄位建議')).toBeInTheDocument();
+    expect(submitted).toEqual(['table-copy', 'table-copy']);
+  });
+
   async function openReceipt(user: ReturnType<typeof userEvent.setup>) {
     await user.click(screen.getByRole('button', { name: '核對 虛構商店收據' }));
     return screen.findByRole('region', { name: '收據核對' });

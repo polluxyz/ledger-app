@@ -147,7 +147,7 @@ describe('欄位協助的副本與授權', () => {
     expect(await assist.suggest(scope, reviewed.approval)).toMatchObject({ status: 'SUGGESTED' });
     expect(suggest.mock.calls).toHaveLength(1);
     expect(suggest.mock.calls[0]?.[0]).toEqual({
-      model: 'sonnet',
+      model: 'claude-sonnet-5-5',
       effort: 'medium',
       copy: reviewed.copy,
     });
@@ -434,7 +434,8 @@ describe('欄位協助副本清理', () => {
     const other = { ...scope, documentId: 'another-document' };
     resolve.mockResolvedValueOnce({ ...state.source!, documentId: other.documentId });
     await expect(assist.prepare(other, selection)).resolves.toMatchObject({ status: 'REVIEW' });
-    expect(jest.getTimerCount()).toBe(2);
+    // 兩份同意各有期限，進行中的呼叫另有 60 秒時限。
+    expect(jest.getTimerCount()).toBe(3);
 
     assist.close();
     assist.close();

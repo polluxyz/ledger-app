@@ -69,7 +69,9 @@ function fragment(page: number, ordinal = 1): ImportPage {
 // 權限和辨識為替身。選取及入帳計畫使用正式服務與各案例獨立的暫存。
 describe('T14 合送與續行回歸', () => {
   const owner = { ledgerId: randomUUID(), uploaderId: randomUUID() };
-  const clock = () => Date.UTC(2026, 11, 21);
+  const testTime = Date.UTC(2026, 11, 21);
+  let now: number;
+  const clock = () => now;
   const cash = randomUUID();
   const expense = randomUUID();
   let root: string;
@@ -99,7 +101,9 @@ describe('T14 合送與續行回歸', () => {
     } as unknown as PrismaService;
     initializeGenerationMarker({ root, generation: 't14-review' });
     staging = new ImportStagingService({ root, generation: 't14-review', clock }, prisma);
+    now = testTime - 86_400_000;
     await staging.onModuleInit();
+    now = testTime;
     recognize = jest.fn(({ pages }) => pages.map(({ page }, index) => fragment(page, index + 1)));
     recognizeSingle = jest.fn(({ page }) => fragment(page, page));
     service = new ImportDocumentService(
@@ -110,6 +114,8 @@ describe('T14 合送與續行回歸', () => {
       clock,
       (input, expiresAt) => staging.decodePreview(input, expiresAt),
       recognize,
+      undefined,
+      true,
     );
     review = createStagedReviewSession(staging, {
       canEdit: () => role === 'OWNER',

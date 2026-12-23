@@ -2,7 +2,15 @@
 import { randomUUID } from 'node:crypto';
 import { AppException } from '../common/exceptions/app.exception';
 import type { PrismaService } from '../prisma/prisma.service';
-import { ImportDocumentService, type OfflineDocumentRecognizer } from './import-document.service';
+import {
+  ImportDocumentService,
+  type OfflineDocumentBatchRecognizer,
+} from './import-document.service';
+import {
+  IMPORT_RECOGNITION_DISCLOSURE,
+  ImportRecognitionTurn,
+  type SuggestionTurn,
+} from './import-recognition';
 import type { ColumnFields } from './import-review-view.types';
 import type { RedactionRectangle } from './import-preview-image';
 import { invalidDesktop, staleDesktop } from './import-review-view';
@@ -41,11 +49,9 @@ export interface ImportDisclosure {
 }
 
 export interface DocumentReviewOptions {
-  recognize?: OfflineDocumentRecognizer;
+  recognize?: OfflineDocumentBatchRecognizer;
   dailyPageLimit?: number;
   transport?: ImportTableAssistTransport;
-  disclosure?: ImportDisclosure;
-  tableDisclosure?: ImportDisclosure;
   previewPolicy?: {
     defaultRectangle: (width: number, height: number) => RedactionRectangle;
     requireMask: boolean;
@@ -187,6 +193,7 @@ function columnFields(
 /** 拒用另一個畫面的暫時同意。重啟後由隔離暫存重新產生副本。 */
 export class ImportDocumentReview {
   private readonly images: ImportDocumentService;
+  private readonly recognitionTurn = new ImportRecognitionTurn();
   private readonly tables: ImportTableAssistStaging;
   private readonly pages = new Map<string, PageProgress>();
   private readonly columns = new Map<string, TableProgress>();
@@ -201,10 +208,12 @@ export class ImportDocumentReview {
     this.images = new ImportDocumentService(
       staging,
       prisma,
-      options.recognize,
-      options.dailyPageLimit ?? 0,
+      undefined,
+      options.dailyPageLimit ?? 100,
       options.clock,
       (input, expiresAt) => staging.decodePreview(input, expiresAt),
+      options.recognize,
+      this.recognitionTurn,
     );
     this.tables = new ImportTableAssistStaging({ staging, ...options });
   }
@@ -373,6 +382,8 @@ export class ImportDocumentReview {
     }
     progress.seen.add(index);
     const sourcePage = document.pageCount - copy.pages.length + page;
+    const maxPages = await this.images.maxPages(scope);
+    const disclosure = this.options.recognize ? IMPORT_RECOGNITION_DISCLOSURE : disabledDisclosure;
     return {
       page,
       sourcePage,
@@ -385,7 +396,10 @@ export class ImportDocumentReview {
       lines: [],
       image: { pngBase64: png.toString('base64'), alt: `第 ${sourcePage} 頁預覽副本` },
       canConsent: this.options.recognize !== undefined,
-      disclosure: this.options.disclosure ?? disabledDisclosure,
+      disclosure: {
+        ...disclosure,
+        fields: `${disclosure.fields}。這次送 ${copy.pages.length} 頁，每次最多 ${maxPages} 頁。`,
+      },
     };
   }
 
@@ -395,38 +409,17 @@ export class ImportDocumentReview {
     viewer: string,
     op: Columns,
     stillAuthorized?: () => Promise<boolean>,
-  ) {
+  ): Promise<ColumnPreview & { disclosure?: ImportDisclosure }> {
     this.prune();
     if (document.sourceType === 'PDF' || document.sourceType === 'IMAGE')
       throw invalidDesktop('這份文件不是表格');
     if ((op.sheet && document.sourceType !== 'XLSX') || (op.headerRow && !op.sheet))
       throw invalidDesktop('只有 Excel 可指定工作表與表頭');
-    if (op.suggestRevision) {
-      if (!this.options.transport) throw unavailable();
-      const pending = this.columns.get(this.key(scope));
-      if (
-        !pending ||
-        pending.viewer !== viewer ||
-        pending.revision !== op.suggestRevision ||
-        pending.version !== document.contentVersion ||
-        !pending.approval
-      )
-        throw staleDesktop();
-      const approval = pending.approval;
-      pending.approval = undefined;
-      const result = await this.tables.suggest(scope, approval, stillAuthorized);
-      if (result.status !== 'SUGGESTED' || !result.confirmationId || !result.mapping)
-        throw invalidDesktop('無法取得可用建議，請手動指定欄位');
-      pending.revision = randomUUID();
-      pending.confirmationId = result.confirmationId;
-      pending.view = {
-        ...pending.view,
-        revision: pending.revision,
-        suggested: true,
-        fields: columnFields(pending.view.columns, result.mapping),
-      };
-      return pending.view;
-    }
+    const revisionToSuggest = op.suggestRevision;
+    if (revisionToSuggest)
+      return this.recognitionTurn.suggestion((turn) =>
+        this.suggestColumns(scope, document, viewer, revisionToSuggest, stillAuthorized, turn),
+      );
 
     const xlsx = op.sheet ? { sheet: op.sheet, headerRow: op.headerRow ?? 1 } : undefined;
     const loaded = await readLocalImportTable(
@@ -490,7 +483,43 @@ export class ImportDocumentReview {
         ),
       );
     }
-    return { ...view, disclosure: view.canSuggest ? this.options.tableDisclosure : undefined };
+    return { ...view, disclosure: view.canSuggest ? IMPORT_RECOGNITION_DISCLOSURE : undefined };
+  }
+
+  private async suggestColumns(
+    scope: DocumentScope,
+    document: StagedReviewDocument,
+    viewer: string,
+    revision: string,
+    stillAuthorized: (() => Promise<boolean>) | undefined,
+    turn: SuggestionTurn,
+  ): Promise<ColumnPreview> {
+    if (!this.options.transport) throw unavailable();
+    const pending = this.columns.get(this.key(scope));
+    if (
+      !pending ||
+      pending.viewer !== viewer ||
+      pending.revision !== revision ||
+      pending.version !== document.contentVersion ||
+      !pending.approval
+    )
+      throw staleDesktop();
+    const approval = pending.approval;
+    pending.approval = undefined;
+    const result = await this.tables.suggest(scope, approval, stillAuthorized, turn);
+    if (this.columns.get(this.key(scope)) !== pending || pending.revision !== revision)
+      throw staleDesktop();
+    if (result.status !== 'SUGGESTED' || !result.confirmationId || !result.mapping)
+      throw invalidDesktop('無法取得可用建議，請手動指定欄位');
+    pending.revision = randomUUID();
+    pending.confirmationId = result.confirmationId;
+    pending.view = {
+      ...pending.view,
+      revision: pending.revision,
+      suggested: true,
+      fields: columnFields(pending.view.columns, result.mapping),
+    };
+    return pending.view;
   }
 
   async applyColumns(
