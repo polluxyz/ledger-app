@@ -2,7 +2,7 @@
 
 > 狀態：2026-12-23 開發者核可 T16a 離線實作。決定 1 選同一台 Proxmox 上的測試 VM。決定 2 照建議，T15a 至 T15c 都合併後開始計日。
 > 未核可：T16b 至 T16e。核可前不建 VM、不連主機、不開始計日。
-> 待決定：決定 3（開機放行）。
+> 2026-12-23 開發者決定 3 採 A：開機後匯入先關閉，需要匯入時再放行。
 > 需求見[規格](../docs/specs/phase-4d-transaction-import.md) §5.2 與 IMP-14，起算前檢查見 [T14 手冊](phase-4d-transaction-import-t14.md#起算前書面檢查第-2-批)，正式接線見 [T15 方案](phase-4d-transaction-import-wiring.md)。
 
 ## 要證明什麼
