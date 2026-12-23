@@ -29,7 +29,7 @@
 ## 3. 開發者 10-22 的回答
 
 - 順序 L1 → L2 → L3 → L4 核可。
-- 壓縮值維持 150K。
+- 壓縮值維持 150K。（2026-12-23 已被取代：現行值是 250000，見 [`docs/multi-agent-local.md`](../docs/multi-agent-local.md#dated-notes)。）
 - handoff 不再單獨開 PR，有變動就併進該工作最後一個 PR。
 - 總控不是不能傳訊息給其他 session，而是不要每個工作都互相匯報。這次的改動由總控直接讓其他 session 換新 session。
 - handoff 依工作區拆檔：不同工作區的內容不同，共用一份反而讓每個 session 多讀別人的內容。（推翻 Pollux 清單「handoff 拆檔不用搬」的判斷。）
