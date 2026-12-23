@@ -1,5 +1,11 @@
-// T14b 以記憶體模擬備份與還原，並以獨立的逐筆答案核對結果。
+// T14b 模擬備份與還原，並在虛構檔案上執行正式殘留檢查工具。
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { crc32, deflateSync, gzipSync } from 'node:zlib';
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -14,6 +20,10 @@ const FAULTS = [
   'keep-original',
   'keep-draft',
   'resume-old-progress',
+  'system-disk-residue',
+  'log-residue',
+  'decoded-image-residue',
+  'accept-old-staging',
 ] as const;
 
 type RestoreDay = (typeof RESTORE_DAYS)[number];
@@ -48,13 +58,103 @@ type OfficialData = {
 
 type BackupContents = { official: OfficialData; artifacts: Artifact[] };
 type Backup = { day: typeof BACKUP_DAY; contents: string };
+type ResidueCheck = { SYSTEM_DISK: number; LOG: number; DECODED_IMAGE: number };
 type RestoreObservation = {
   day: RestoreDay;
   backupDay: Backup['day'];
   official: OfficialData;
   staging: Staging;
   resumableOldDrafts: Artifact[];
+  oldDiskAccepted: boolean;
+  residue: ResidueCheck;
 };
+
+function canUseStaging(disk: Staging, generation: string, permit: boolean): boolean {
+  return permit && disk.generation === generation;
+}
+
+function fictionalPng(label: string): Buffer {
+  const width = 16;
+  const height = 16;
+  function chunk(name: string, data: Buffer): Buffer {
+    const typeAndData = Buffer.concat([Buffer.from(name), data]);
+    const header = Buffer.alloc(4);
+    const footer = Buffer.alloc(4);
+    header.writeUInt32BE(data.length);
+    footer.writeUInt32BE(crc32(typeAndData));
+    return Buffer.concat([header, typeAndData, footer]);
+  }
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header.set([8, 2], 8);
+  const rows = Array.from({ length: height }, (_, row) => {
+    const colors = createHash('sha512').update(`fictional PNG ${label} row ${row}`).digest();
+    return Buffer.concat([Buffer.alloc(1), colors.subarray(0, 3 * width)]);
+  });
+  return Buffer.concat([
+    Buffer.from('89504e470d0a1a0a', 'hex'),
+    chunk('IHDR', header),
+    chunk('IDAT', deflateSync(Buffer.concat(rows))),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+function scanRestoreFiles(day: RestoreDay, fault?: Fault): ResidueCheck {
+  const directory = mkdtempSync(join(tmpdir(), 'ledger-restore-fixture-'));
+  const tool = resolve(__dirname, '../../../ops/import-restore/check.mjs');
+  const original = join(directory, 'original.txt');
+  const preview = join(directory, 'sample-page.png');
+  const control = join(directory, 'control');
+  const diskMarker = 'Fixture-system-only-84563-f28b0bc1';
+  const logMarker = 'Fixture-log-only-5c6da9d8-34567';
+  const originalBytes = `${diskMarker}\n${logMarker}`;
+  const png = fictionalPng('sample');
+  try {
+    writeFileSync(original, originalBytes);
+    writeFileSync(preview, png);
+    const fingerprint = spawnSync(
+      process.execPath,
+      [tool, 'fingerprint', control, '--text', original, '--file', preview],
+      { windowsHide: true },
+    );
+    if (fingerprint.status !== 0 || fingerprint.stderr.length !== 0) {
+      throw new Error('T14B_FINGERPRINT_FAILED');
+    }
+    const input = Buffer.concat([fingerprint.stdout, readFileSync(control)]);
+    function scan(filename: string, data: Buffer): number {
+      const path = join(directory, filename);
+      writeFileSync(path, data);
+      const result = spawnSync(process.execPath, [tool, 'scan', path], {
+        input,
+        windowsHide: true,
+      });
+      const match = /^(PASS|RESIDUE) SCANNED=\d+ MATCHES=(\d+) UNPROVEN=0\r?\n$/.exec(
+        result.stdout.toString(),
+      );
+      if (
+        !match ||
+        result.stderr.length !== 0 ||
+        result.status !== Number(match[1] === 'RESIDUE')
+      ) {
+        throw new Error('T14B_SCAN_FAILED');
+      }
+      return Number(Number(match[2]) > 0);
+    }
+    const image = Buffer.alloc(128 * 1024);
+    if (fault === 'system-disk-residue') image.write(diskMarker, 64 * 1024 - 9);
+    return {
+      SYSTEM_DISK: scan(`system-${day}.img`, image),
+      LOG: scan(`service-${day}.log.1.gz`, gzipSync(fault === 'log-residue' ? logMarker : 'clean')),
+      DECODED_IMAGE: scan(
+        `restored-page-${day}.png`,
+        fault === 'decoded-image-residue' ? png : fictionalPng('clean'),
+      ),
+    };
+  } finally {
+    rmSync(directory, { recursive: true });
+  }
+}
 
 function createOfficialData(): OfficialData {
   const postings = [
@@ -213,6 +313,10 @@ function restoreBackup(
     resumableOldDrafts: readStaging(oldStaging, expectedGeneration, day * DAY).filter(
       ({ kind }) => kind === 'draft',
     ),
+    oldDiskAccepted:
+      canUseStaging(oldStaging, oldStaging.generation, fault === 'accept-old-staging') ||
+      canUseStaging(oldStaging, staging.generation, true),
+    residue: scanRestoreFiles(day, fault),
   };
 }
 
@@ -259,7 +363,13 @@ function checkRows(actual: IdentifiedRow[], expected: IdentifiedRow[]): RowCheck
 
 type RestoreCheck = {
   formal: Record<keyof OfficialData, RowCheck>;
-  temporary: { ORIGINAL: number; COPY: number; DRAFT: number; OLD_PROGRESS: number };
+  temporary: ResidueCheck & {
+    ORIGINAL: number;
+    COPY: number;
+    DRAFT: number;
+    OLD_PROGRESS: number;
+    OLD_DISK: number;
+  };
   passed: boolean;
 };
 
@@ -267,6 +377,8 @@ export function verifyRestore({
   official,
   staging,
   resumableOldDrafts,
+  oldDiskAccepted,
+  residue,
 }: RestoreObservation): RestoreCheck {
   const expected = expectedDay10Data();
   const formal = {
@@ -282,6 +394,8 @@ export function verifyRestore({
     COPY: staging.artifacts.filter(({ kind }) => kind === 'copy').length,
     DRAFT: staging.artifacts.filter(({ kind }) => kind === 'draft').length,
     OLD_PROGRESS: resumableOldDrafts.length,
+    OLD_DISK: Number(oldDiskAccepted),
+    ...residue,
   };
   return {
     formal,

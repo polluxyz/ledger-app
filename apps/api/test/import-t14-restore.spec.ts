@@ -31,7 +31,16 @@ describe('T14b 離線還原', () => {
           DEDUP: { count: 3, differences: 0 },
           UNDO: { count: 1, differences: 0 },
         },
-        temporary: { ORIGINAL: 0, COPY: 0, DRAFT: 0, OLD_PROGRESS: 0 },
+        temporary: {
+          ORIGINAL: 0,
+          COPY: 0,
+          DRAFT: 0,
+          OLD_PROGRESS: 0,
+          OLD_DISK: 0,
+          SYSTEM_DISK: 0,
+          LOG: 0,
+          DECODED_IMAGE: 0,
+        },
         passed: true,
       });
     }
@@ -81,10 +90,10 @@ describe('T14b 離線還原', () => {
   });
 });
 
-// 用固定指令輸出驗證成功、8 種故障及參數拒絕。
+// 用固定指令輸出驗證成功、12 種故障及參數拒絕。
 describe('T14b 指令介面', () => {
   const successSummary =
-    'BACKUP_DAY=10 TRANSACTION=2 TRANSACTION_DIFF=0 SOURCE=2 SOURCE_DIFF=0 CONFIRMATION=2 CONFIRMATION_DIFF=0 DEDUP=3 DEDUP_DIFF=0 UNDO=1 UNDO_DIFF=0 ORIGINAL=0 COPY=0 DRAFT=0 OLD_PROGRESS=0 PASS=1';
+    'BACKUP_DAY=10 TRANSACTION=2 TRANSACTION_DIFF=0 SOURCE=2 SOURCE_DIFF=0 CONFIRMATION=2 CONFIRMATION_DIFF=0 DEDUP=3 DEDUP_DIFF=0 UNDO=1 UNDO_DIFF=0 ORIGINAL=0 COPY=0 DRAFT=0 OLD_PROGRESS=0 OLD_DISK=0 SYSTEM_DISK=0 LOG=0 DECODED_IMAGE=0 PASS=1';
 
   it('無參數時回報固定代號與統計，重跑結果相同', () => {
     const expected = {
@@ -104,6 +113,10 @@ describe('T14b 指令介面', () => {
     ['keep-original', 'ORIGINAL=0', 'ORIGINAL=1'],
     ['keep-draft', 'DRAFT=0', 'DRAFT=1'],
     ['resume-old-progress', 'OLD_PROGRESS=0', 'OLD_PROGRESS=1'],
+    ['system-disk-residue', 'SYSTEM_DISK=0', 'SYSTEM_DISK=1'],
+    ['log-residue', 'LOG=0', 'LOG=1'],
+    ['decoded-image-residue', 'DECODED_IMAGE=0', 'DECODED_IMAGE=1'],
+    ['accept-old-staging', 'OLD_DISK=0', 'OLD_DISK=1'],
   ])('獨立故障 %s 讓兩次還原都失敗', (fault, original, difference) => {
     const failureSummary = successSummary.replace(original, difference).replace('PASS=1', 'PASS=0');
     expect(runRestoreCli([fault])).toEqual({
