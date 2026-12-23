@@ -1,6 +1,7 @@
 import {
   centsToInput,
   isDraftComplete,
+  parseMoneyInput,
   type LedgerSummary,
   type ManualTransactionType,
   type TransactionDraft,
@@ -13,13 +14,19 @@ export interface AiDraftItem {
   draft: TransactionDraft;
   error?: string;
   messageId?: number;
+  messagePosition?: number;
   note?: string;
   status?: 'superseded' | 'confirmed';
   needsReview?: boolean;
   previousKey?: string;
   replacementType?: ManualTransactionType;
   edit?: DraftEditFields;
+  editedFields?: ReadonlySet<RetypeField>;
+  retype?: { type: ManualTransactionType; error?: string };
 }
+
+export const retypeFields = ['amount', 'title', 'date', 'account', 'note'] as const;
+type RetypeField = (typeof retypeFields)[number];
 
 export interface AiMessage {
   id: number;
@@ -27,7 +34,17 @@ export interface AiMessage {
 }
 
 export function canConfirmDraft(item: AiDraftItem): boolean {
-  return !item.status && !item.needsReview && !item.edit && isDraftComplete(item.draft);
+  return (
+    !item.status &&
+    !item.needsReview &&
+    !item.edit &&
+    !isDraftRetyping(item) &&
+    isDraftComplete(item.draft)
+  );
+}
+
+export function isDraftRetyping(item: AiDraftItem): boolean {
+  return item.retype !== undefined && item.retype.error === undefined;
 }
 
 export const proposedCategory = '__proposed_category__';
@@ -43,7 +60,10 @@ export interface DraftEditFields {
 }
 
 /** 編輯中可保存未完成的輸入，正式草稿仍維持原內容。 */
-export function draftEditFields({ draft, note }: AiDraftItem): DraftEditFields {
+export function draftEditFields({
+  draft,
+  note,
+}: Pick<AiDraftItem, 'draft' | 'note'>): DraftEditFields {
   return {
     amount: draft.amount === null ? '' : centsToInput(draft.amount),
     title: draft.title ?? '',
@@ -52,6 +72,63 @@ export function draftEditFields({ draft, note }: AiDraftItem): DraftEditFields {
     category: draft.categoryId ?? (draft.newCategoryName ? proposedCategory : ''),
     account: draft.accountId ?? '',
     toAccount: draft.toAccountId ?? '',
+  };
+}
+
+/** 轉出帳戶以最後的選擇為準，只有轉入與轉出相同時才清掉轉入帳戶。 */
+export function clearMatchingDestination(fields: DraftEditFields): DraftEditFields {
+  return fields.toAccount && fields.account === fields.toAccount
+    ? { ...fields, toAccount: '' }
+    : fields;
+}
+
+/** 表單與草稿相同時，移除未更新內容。 */
+export function draftEditIfChanged(
+  original: DraftEditFields,
+  values: DraftEditFields,
+): DraftEditFields | undefined {
+  const changed = (Object.keys(original) as Array<keyof DraftEditFields>).some(
+    (field) => original[field] !== values[field],
+  );
+  return changed ? values : undefined;
+}
+
+/** 欄位操作紀錄跨類型保留，未儲存內容仍依表單值判斷。 */
+export function applyDraftFieldEdit(
+  item: AiDraftItem,
+  field: keyof DraftEditFields,
+  value: string,
+): AiDraftItem {
+  const original = draftEditFields(item);
+  const values = clearMatchingDestination({ ...(item.edit ?? original), [field]: value });
+  const editedField = retypeFields.find((key) => key === field);
+  return {
+    ...item,
+    edit: draftEditIfChanged(original, values),
+    editedFields: editedField
+      ? new Set([...(item.editedFields ?? []), editedField])
+      : item.editedFields,
+  };
+}
+
+/** 將表單值整理成草稿，未填或不合法的金額保持空值。 */
+export function draftFromEditFields(
+  draft: TransactionDraft,
+  fields: DraftEditFields,
+): TransactionDraft {
+  const cents = parseMoneyInput(fields.amount);
+  const transfer = draft.type === 'TRANSFER';
+  return {
+    ...draft,
+    amount: cents !== null && cents > 0 ? cents : null,
+    title: fields.title.trim() || null,
+    date: fields.date || null,
+    accountId: fields.account || null,
+    accountCandidateIds: [],
+    toAccountId: transfer ? fields.toAccount || null : null,
+    toAccountCandidateIds: [],
+    categoryId: transfer || fields.category === proposedCategory ? null : fields.category || null,
+    newCategoryName: fields.category === proposedCategory ? draft.newCategoryName : null,
   };
 }
 

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from 'react';
-import { parseMoneyInput, type LedgerSummary, type TransactionDraft } from '@ledger/shared';
+import type { LedgerSummary, TransactionDraft } from '@ledger/shared';
 import { ChevronLeft } from 'lucide-react';
 import { Button } from '../../components/Button';
 import { FormError } from '../../components/FormError';
@@ -11,6 +11,7 @@ import { useCategories } from '../categories/use-categories';
 import { isLedgerWritable } from '../ledgers/use-ledgers';
 import {
   draftEditFields,
+  draftFromEditFields,
   missingDraftFields,
   proposedCategory,
   type AiDraftItem,
@@ -43,19 +44,7 @@ export function AssistantDraftEditor({
   const fields = latest.edit ?? draftEditFields(latest);
   const { amount, title, date, note, category, account, toAccount } = fields;
   const back = useRef<HTMLButtonElement>(null);
-  const cents = parseMoneyInput(amount);
-  const updatedDraft: TransactionDraft = {
-    ...draft,
-    amount: cents !== null && cents > 0 ? cents : null,
-    title: title.trim() || null,
-    date: date || null,
-    accountId: account || null,
-    accountCandidateIds: [],
-    toAccountId: transfer ? toAccount || null : null,
-    toAccountCandidateIds: [],
-    categoryId: transfer || category === proposedCategory ? null : category || null,
-    newCategoryName: category === proposedCategory ? draft.newCategoryName : null,
-  };
+  const updatedDraft = draftFromEditFields(draft, fields);
   const missing = missingDraftFields({ ...latest, draft: updatedDraft });
   const validCategory =
     category === proposedCategory || categories.data?.some((entry) => entry.id === category);
@@ -65,8 +54,7 @@ export function AssistantDraftEditor({
   const canUpdate =
     isLedgerWritable(ledger) &&
     !!date &&
-    cents !== null &&
-    cents > 0 &&
+    updatedDraft.amount !== null &&
     validAccount &&
     (transfer ? validDestination : validCategory);
 
@@ -121,9 +109,7 @@ export function AssistantDraftEditor({
             inputMode="decimal"
             required
             value={amount}
-            onChange={(event) =>
-              session.setDraftEdit(item.key, { ...fields, amount: event.target.value })
-            }
+            onChange={(event) => session.setDraftEdit(item.key, 'amount', event.target.value)}
           />
         </div>
         <TextField
@@ -131,18 +117,14 @@ export function AssistantDraftEditor({
           type="date"
           required
           value={date}
-          onChange={(event) =>
-            session.setDraftEdit(item.key, { ...fields, date: event.target.value })
-          }
+          onChange={(event) => session.setDraftEdit(item.key, 'date', event.target.value)}
         />
         {!transfer && (
           <Select
             label="分類"
             required
             value={category}
-            onChange={(event) =>
-              session.setDraftEdit(item.key, { ...fields, category: event.target.value })
-            }
+            onChange={(event) => session.setDraftEdit(item.key, 'category', event.target.value)}
           >
             <option value="">請選擇</option>
             {draft.newCategoryName && (
@@ -159,14 +141,7 @@ export function AssistantDraftEditor({
           label={transfer ? '轉出帳戶' : '帳戶'}
           required
           value={account}
-          onChange={(event) => {
-            const value = event.target.value;
-            session.setDraftEdit(item.key, {
-              ...fields,
-              account: value,
-              toAccount: toAccount === value ? '' : toAccount,
-            });
-          }}
+          onChange={(event) => session.setDraftEdit(item.key, 'account', event.target.value)}
         >
           <option value="">請選擇</option>
           {accountOptions.map((entry) => (
@@ -180,9 +155,7 @@ export function AssistantDraftEditor({
             label="轉入帳戶"
             required
             value={toAccount}
-            onChange={(event) =>
-              session.setDraftEdit(item.key, { ...fields, toAccount: event.target.value })
-            }
+            onChange={(event) => session.setDraftEdit(item.key, 'toAccount', event.target.value)}
           >
             <option value="">請選擇</option>
             {accountOptions
@@ -198,17 +171,13 @@ export function AssistantDraftEditor({
           label="名稱"
           maxLength={100}
           value={title}
-          onChange={(event) =>
-            session.setDraftEdit(item.key, { ...fields, title: event.target.value })
-          }
+          onChange={(event) => session.setDraftEdit(item.key, 'title', event.target.value)}
         />
         <TextField
           label="備註"
           maxLength={500}
           value={note}
-          onChange={(event) =>
-            session.setDraftEdit(item.key, { ...fields, note: event.target.value })
-          }
+          onChange={(event) => session.setDraftEdit(item.key, 'note', event.target.value)}
         />
         <Button type="submit" disabled={!canUpdate}>
           更新草稿

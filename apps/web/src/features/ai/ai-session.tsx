@@ -27,9 +27,10 @@ import { ActiveLedgerContext } from '../ledgers/active-ledger-context';
 import { ledgersKey, readLedgers } from '../ledgers/use-ledgers';
 import { useCreateTransactionForLedger } from '../transactions/use-transactions';
 import {
+  applyDraftFieldEdit,
   canConfirmDraft,
-  draftEditFields,
   draftLedgerBlockReason,
+  isDraftRetyping,
   type AiDraftItem,
   type AiMessage,
   type DraftEditFields,
@@ -37,13 +38,19 @@ import {
 import { useAiParse } from './use-ai-parse';
 import { rebuildDraft } from './rebuild-draft';
 
+interface ParsedMessage extends AiMessage {
+  ledgerId: string;
+  today: string;
+  originalAmounts: TransactionDraft['amount'][];
+}
+
 interface AiSessionState {
   text: string;
   error: string | null;
   isParsing: boolean;
   drafts: AiDraftItem[];
   history: AiDraftItem[];
-  messages: AiMessage[];
+  messages: ParsedMessage[];
   writingKey: string | null;
   busyKeys: ReadonlySet<string>;
   isConfirmingAll: boolean;
@@ -82,11 +89,13 @@ interface AiSessionValue extends AiSessionState {
   confirmAll: (editingKey: string | null, candidateKeys: readonly string[]) => Promise<void>;
   updateDraftAccount: (key: string, field: 'accountId' | 'toAccountId', accountId: string) => void;
   discardDraft: (key: string) => boolean;
-  setDraftEdit: (key: string, values: DraftEditFields) => void;
+  setDraftEdit: (key: string, field: keyof DraftEditFields, value: string) => void;
   hasPendingWrite: () => boolean;
   markDraftSaving: (key: string, saving: boolean) => boolean;
   removeSavedDraft: (key: string) => boolean;
-  replaceDraftType: (key: string, type: ManualTransactionType) => string | null;
+  retypeDraft: (key: string, type: ManualTransactionType) => Promise<string | null>;
+  cancelRetype: (key: string) => void;
+  fillRetypedDraft: (key: string) => string | null;
   updateReviewedDraft: (key: string, draft: TransactionDraft, note: string) => boolean;
 }
 
@@ -134,6 +143,7 @@ export function AiSessionProvider({
   const parseLockRef = useRef(false);
   const parseRequestIdRef = useRef(0);
   const parseAbortRef = useRef<AbortController | null>(null);
+  const pendingRetypes = useRef(new Map<string, AbortController>()).current;
   const parseScopeRef = useRef({ ledgerId, ledgerAccess });
   const writeLockRef = useRef<WriteLock | null>(null);
   const nextWriteIdRef = useRef(0);
@@ -156,9 +166,11 @@ export function AiSessionProvider({
       // 其他分頁更換登入時，AuthProvider 會重建這棵樹；作廢舊閉包內的操作。
       identityRef.current.generation += 1;
       parseAbortRef.current?.abort();
+      for (const request of pendingRetypes.values()) request.abort();
+      pendingRetypes.clear();
       confirmAllRef.current = null;
     },
-    [],
+    [pendingRetypes],
   );
 
   useLayoutEffect(() => {
@@ -176,6 +188,8 @@ export function AiSessionProvider({
     parseRequestIdRef.current += 1;
     parseAbortRef.current?.abort();
     parseAbortRef.current = null;
+    for (const request of pendingRetypes.values()) request.abort();
+    pendingRetypes.clear();
     confirmAllRef.current = null;
 
     // 已送出的新增請求仍持有寫入鎖，直到 API 請求真正結束；其餘使用者狀態立即清空。
@@ -185,7 +199,7 @@ export function AiSessionProvider({
       writingKey: pendingWrite?.key ?? null,
       busyKeys: pendingWrite ? new Set([pendingWrite.key]) : new Set<string>(),
     }));
-  }, [currentUser.data?.id, token, updateState]);
+  }, [currentUser.data?.id, pendingRetypes, token, updateState]);
 
   useLayoutEffect(() => {
     const previous = parseScopeRef.current;
@@ -244,18 +258,12 @@ export function AiSessionProvider({
       const request = new AbortController();
       parseAbortRef.current = request;
       const snapshot = { ...identity };
+      const source = { text: sentence, ledgerId, today: toDateInputValue() };
       if (stateRef.current.text !== sentence) textVersionRef.current += 1;
       updateState((current) => ({ ...current, text: sentence, error: null, isParsing: true }));
 
       try {
-        const response = await requestParse(
-          {
-            text: sentence,
-            ledgerId,
-            today: toDateInputValue(),
-          },
-          request.signal,
-        );
+        const response = await requestParse(source, request.signal);
         if (!isCurrentSession(snapshot) || parseRequestIdRef.current !== requestId) return false;
         if (response.drafts.length === 0) {
           updateState((current) => ({
@@ -266,13 +274,14 @@ export function AiSessionProvider({
           return false;
         }
 
-        const items = response.drafts.map((draft) => {
+        const items = response.drafts.map((draft, messagePosition) => {
           draftSequenceRef.current += 1;
           return {
             key: `ai-draft-${draftSequenceRef.current}`,
             idempotencyKey: createIdempotencyKey(),
             draft,
             messageId: requestId,
+            messagePosition,
           };
         });
         if (stateRef.current.text !== '') textVersionRef.current += 1;
@@ -281,7 +290,14 @@ export function AiSessionProvider({
           text: '',
           error: null,
           drafts: [...current.drafts, ...items],
-          messages: [...current.messages, { id: requestId, text: sentence }],
+          messages: [
+            ...current.messages,
+            {
+              id: requestId,
+              ...source,
+              originalAmounts: response.drafts.map(({ amount }) => amount),
+            },
+          ],
         }));
         return true;
       } catch (error) {
@@ -479,7 +495,7 @@ export function AiSessionProvider({
       updateState((state) => ({
         ...state,
         drafts: state.drafts.map((item) => {
-          if (item.key !== key || item.edit) return item;
+          if (item.key !== key || item.edit || isDraftRetyping(item)) return item;
           const candidates =
             field === 'accountId'
               ? item.draft.accountCandidateIds
@@ -490,11 +506,31 @@ export function AiSessionProvider({
             (item.draft.type === 'TRANSFER' && opposite === accountId)
           )
             return item;
-          return { ...item, draft: { ...item.draft, [field]: accountId } };
+          return applyDraftFieldEdit(
+            { ...item, draft: { ...item.draft, [field]: accountId } },
+            field === 'accountId' ? 'account' : 'toAccount',
+            accountId,
+          );
         }),
       }));
     },
     [updateState],
+  );
+
+  const cancelRetype = useCallback(
+    (key: string) => {
+      const request = pendingRetypes.get(key);
+      if (!request) return;
+      pendingRetypes.delete(key);
+      request.abort();
+      updateState((state) => ({
+        ...state,
+        drafts: state.drafts.map((item) =>
+          item.key === key ? { ...item, retype: undefined } : item,
+        ),
+      }));
+    },
+    [pendingRetypes, updateState],
   );
 
   const discardDraft = useCallback(
@@ -504,25 +540,21 @@ export function AiSessionProvider({
       const item = current.drafts.find((entry) => entry.key === key);
       if (!item || (item.edit && !window.confirm('這筆草稿有未儲存的內容。要放棄修改嗎？')))
         return false;
+      cancelRetype(key);
       updateState((state) => ({
         ...state,
         drafts: state.drafts.filter((item) => item.key !== key),
       }));
       return true;
     },
-    [updateState],
+    [cancelRetype, updateState],
   );
 
   const replaceDraftType = useCallback(
-    (key: string, type: ManualTransactionType): string | null => {
-      const current = stateRef.current;
-      if (current.isConfirmingAll || current.busyKeys.size > 0) return null;
-      const item = current.drafts.find((entry) => entry.key === key);
-      if (!item || item.draft.type === type) return null;
-      if (item.edit && !window.confirm('這筆草稿有未儲存的內容。要放棄修改嗎？')) return null;
-      const sentence =
-        current.messages.find((message) => message.id === item.messageId)?.text ?? '';
-      const revised = rebuildDraft(sentence, { draft: item.draft, note: item.note }, type);
+    (item: AiDraftItem, type: ManualTransactionType, parsed?: TransactionDraft): string => {
+      const { key } = item;
+      const original = { ...item, retype: undefined };
+      const revised = rebuildDraft(original, type, parsed);
       const newKey = `ai-draft-${++draftSequenceRef.current}`;
       // 若之前的確認已入帳但回應遺失，沿用原防重鍵可阻止同一筆再寫入。
       updateState((state) => ({
@@ -530,24 +562,105 @@ export function AiSessionProvider({
         drafts: state.drafts.map((entry) =>
           entry.key === key
             ? {
-                ...item,
+                ...original,
                 ...revised,
                 key: newKey,
                 previousKey: item.previousKey ?? key,
                 error: undefined,
                 needsReview: true,
-                edit: undefined,
               }
             : entry,
         ),
         history: [
           ...state.history,
-          { ...item, edit: undefined, status: 'superseded', replacementType: type },
+          { ...original, edit: undefined, status: 'superseded', replacementType: type },
         ],
       }));
       return newKey;
     },
     [updateState],
+  );
+
+  const retypeDraft = useCallback(
+    async (key: string, type: ManualTransactionType): Promise<string | null> => {
+      const current = stateRef.current;
+      const snapshot = { ...identityRef.current };
+      if (
+        current.isConfirmingAll ||
+        current.busyKeys.size > 0 ||
+        pendingRetypes.has(key) ||
+        !snapshot.userId ||
+        !snapshot.token ||
+        readToken() !== snapshot.token
+      )
+        return null;
+      const item = current.drafts.find((entry) => entry.key === key);
+      if (!item || item.draft.type === type) return null;
+      const message = current.messages.find(({ id }) => id === item.messageId);
+      if (!message || item.messagePosition === undefined) return replaceDraftType(item, type);
+
+      const { text, ledgerId, today, originalAmounts } = message;
+      const position = item.messagePosition;
+      const request = new AbortController();
+      pendingRetypes.set(key, request);
+      updateState((state) => ({
+        ...state,
+        drafts: state.drafts.map((entry) =>
+          entry.key === key ? { ...entry, retype: { type } } : entry,
+        ),
+      }));
+      // 同一筆可取消再送，只有仍在等的請求能更新目前登入的草稿。
+      const currentItem = () => {
+        if (
+          pendingRetypes.get(key) !== request ||
+          !isCurrentSession(snapshot) ||
+          readToken() !== snapshot.token
+        )
+          return undefined;
+        return stateRef.current.drafts.find((entry) => entry.key === key);
+      };
+      try {
+        const { drafts } = await requestParse(
+          { text, ledgerId, today, requestedType: type },
+          request.signal,
+        );
+        const latest = currentItem();
+        if (!latest) return null;
+        const candidate = drafts[position];
+        const matched =
+          drafts.length === originalAmounts.length &&
+          candidate?.type === type &&
+          candidate.ledgerId === latest.draft.ledgerId &&
+          (drafts.length === 1 ||
+            candidate.amount === null ||
+            candidate.amount === originalAmounts[position]);
+        return replaceDraftType(latest, type, matched ? candidate : undefined);
+      } catch (error) {
+        if (currentItem()) {
+          const message = getParseErrorMessage(error);
+          updateState((state) => ({
+            ...state,
+            drafts: state.drafts.map((entry) =>
+              entry.key === key ? { ...entry, retype: { type, error: message } } : entry,
+            ),
+          }));
+        }
+        return null;
+      } finally {
+        if (pendingRetypes.get(key) === request) pendingRetypes.delete(key);
+      }
+    },
+    [isCurrentSession, pendingRetypes, replaceDraftType, requestParse, updateState],
+  );
+
+  const fillRetypedDraft = useCallback(
+    (key: string): string | null => {
+      const current = stateRef.current;
+      if (current.isConfirmingAll || current.busyKeys.size > 0) return null;
+      const item = current.drafts.find((entry) => entry.key === key);
+      return item?.retype?.error ? replaceDraftType(item, item.retype.type) : null;
+    },
+    [replaceDraftType],
   );
 
   const updateReviewedDraft = useCallback(
@@ -556,13 +669,25 @@ export function AiSessionProvider({
       if (current.isConfirmingAll || current.busyKeys.size > 0 || !isDraftComplete(draft))
         return false;
       const item = current.drafts.find((entry) => entry.key === key);
-      if (!item || item.draft.ledgerId !== draft.ledgerId || item.draft.type !== draft.type)
+      if (
+        !item ||
+        isDraftRetyping(item) ||
+        item.draft.ledgerId !== draft.ledgerId ||
+        item.draft.type !== draft.type
+      )
         return false;
       updateState((state) => ({
         ...state,
         drafts: state.drafts.map((entry) =>
           entry.key === key
-            ? { ...entry, draft, note, needsReview: false, error: undefined, edit: undefined }
+            ? {
+                ...entry,
+                draft,
+                note,
+                needsReview: false,
+                error: undefined,
+                edit: undefined,
+              }
             : entry,
         ),
       }));
@@ -574,32 +699,27 @@ export function AiSessionProvider({
   const markDraftSaving = useCallback(
     (key: string, saving: boolean): boolean => {
       if (saving) {
-        if (stateRef.current.isConfirmingAll) return false;
+        if (stateRef.current.isConfirmingAll || pendingRetypes.has(key)) return false;
         return acquireWriteLock(key, 'form') !== null;
       }
       const lock = writeLockRef.current;
       if (lock?.owner === 'form' && lock.key === key) releaseWriteLock(lock);
       return true;
     },
-    [acquireWriteLock, releaseWriteLock],
+    [acquireWriteLock, pendingRetypes, releaseWriteLock],
   );
 
   const setDraftEdit = useCallback(
-    (key: string, values: DraftEditFields) => {
-      if (hasPendingWrite()) return;
+    (key: string, field: keyof DraftEditFields, value: string) => {
+      if (hasPendingWrite() || pendingRetypes.has(key)) return;
       updateState((state) => ({
         ...state,
-        drafts: state.drafts.map((item) => {
-          if (item.key !== key) return item;
-          const existing = draftEditFields(item);
-          const changed = (Object.keys(existing) as Array<keyof DraftEditFields>).some(
-            (field) => existing[field] !== values[field],
-          );
-          return { ...item, edit: changed ? values : undefined };
-        }),
+        drafts: state.drafts.map((item) =>
+          item.key === key ? applyDraftFieldEdit(item, field, value) : item,
+        ),
       }));
     },
-    [hasPendingWrite, updateState],
+    [hasPendingWrite, pendingRetypes, updateState],
   );
 
   const removeSavedDraft = useCallback(
@@ -642,7 +762,9 @@ export function AiSessionProvider({
       hasPendingWrite,
       markDraftSaving,
       removeSavedDraft,
-      replaceDraftType,
+      retypeDraft,
+      cancelRetype,
+      fillRetypedDraft,
       updateReviewedDraft,
     }),
     [
@@ -661,7 +783,9 @@ export function AiSessionProvider({
       hasPendingWrite,
       markDraftSaving,
       removeSavedDraft,
-      replaceDraftType,
+      retypeDraft,
+      cancelRetype,
+      fillRetypedDraft,
       updateReviewedDraft,
     ],
   );

@@ -61,7 +61,7 @@ const other: LedgerPerson = {
   status: 'MEMBER',
 };
 
-let parseResponses: Array<ParseTransactionResponse | Error> = [];
+let parseResponses: Array<ParseTransactionResponse | Error | Promise<unknown>> = [];
 let transactionResponses: Array<Record<string, unknown> | Error | Promise<unknown>> = [];
 let ledgerResponses = [personalLedger, sharedLedger];
 let importProbe: (() => Promise<unknown>) | undefined;
@@ -1909,10 +1909,14 @@ describe('AI drafts on the transactions page', () => {
     expect(restoredSwitch).toHaveFocus();
     await user.click(restoredSwitch);
     await user.click(within(assistant).getByRole('radio', { name: /^轉帳/ }));
+    // 回傳筆數不符時，沿用本機整理。
+    parseResponses.push({ drafts: [transferDraft({ title: '不要採用' })] });
     await user.click(within(assistant).getByRole('button', { name: '重新檢整' }));
-    const oldCard = within(assistant).getByRole('region', { name: '原草稿已取代' });
+    const oldCard = await within(assistant).findByRole('region', { name: '原草稿已取代' }, WAIT);
     expect(within(oldCard).queryByRole('button', { name: /確認入帳/ })).not.toBeInTheDocument();
     const replacement = within(assistant).getByRole('region', { name: '已重新檢整' });
+    expect(within(replacement).getByText('待補')).toBeVisible();
+    expect(within(assistant).queryByRole('button', { name: '自行補齊' })).toBeNull();
     expect(within(replacement).getByRole('button', { name: '確認入帳：早餐' })).toBeDisabled();
     await user.click(within(replacement).getByRole('button', { name: '補欄位草稿：早餐' }));
     const review = screen.getByRole('region', { name: '修改轉帳草稿' });
@@ -1932,7 +1936,571 @@ describe('AI drafts on the transactions page', () => {
       note: '測試備註',
     });
     expect(requestApi.mock.calls.filter(([path]) => path === '/ai/parse-transaction')).toHaveLength(
-      1,
+      2,
+    );
+  });
+
+  function transferDraft(overrides: Partial<TransactionDraft> = {}) {
+    return makeDraft({
+      type: 'TRANSFER',
+      categoryId: null,
+      title: 'AI 轉帳',
+      toAccountId: 'acc-bank',
+      ...overrides,
+    });
+  }
+
+  async function retype(
+    assistant: HTMLElement,
+    user: ReturnType<typeof userEvent.setup>,
+    title = '早餐',
+    type = /^轉帳/,
+  ) {
+    const card = within(assistant)
+      .getByRole('button', { name: `確認入帳：${title}` })
+      .closest('section')!;
+    await user.click(within(card).getByRole('button', { name: '切換類型' }));
+    await user.click(within(assistant).getByRole('radio', { name: type }));
+    await user.click(within(assistant).getByRole('button', { name: '重新檢整' }));
+  }
+
+  it('T17a 只送 1 次原句、原帳本與原日期，並採用單筆 AI 結果', async () => {
+    vi.unstubAllGlobals();
+    const actual = await vi.importActual<typeof import('../lib/api-client')>('../lib/api-client');
+    const fakeApi = requestApi.getMockImplementation()!;
+    const pending = deferredResponse();
+    const fetchParse = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ drafts: [makeDraft({ ledgerId: sharedLedger.id })] })),
+      )
+      .mockImplementationOnce(async () => {
+        const response = await pending.promise;
+        return new Response(JSON.stringify(response));
+      });
+    vi.stubGlobal('fetch', fetchParse);
+    requestApi.mockImplementation((path, options) =>
+      path === '/ai/parse-transaction' ? actual.apiRequest(path, options) : fakeApi(path, options),
+    );
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date(2026, 9, 23, 23, 59));
+      const { assistant, user } = await openDesktopDrafts([]);
+      vi.setSystemTime(new Date(2026, 9, 24, 0, 1));
+      await retype(assistant, user);
+
+      const original = within(assistant).getByRole('region', { name: '請核對交易草稿' });
+      expect(within(original).getByRole('status')).toHaveTextContent('處理中');
+      expect(within(original).getByRole('button', { name: '確認入帳：早餐' })).toBeDisabled();
+      const switchType = within(original).getByRole('button', { name: '切換類型' });
+      expect(switchType).toBeDisabled();
+      await user.click(switchType);
+      expect(fetchParse).toHaveBeenCalledTimes(2);
+      const initial = { text: '早餐 60 現金', ledgerId: personalLedger.id, today: '2026-10-23' };
+      for (const [index, body] of [initial, { ...initial, requestedType: 'TRANSFER' }].entries()) {
+        expect(fetchParse).toHaveBeenNthCalledWith(
+          index + 1,
+          expect.stringMatching(/\/ai\/parse-transaction$/),
+          expect.objectContaining({ method: 'POST', body: JSON.stringify(body) }),
+        );
+      }
+
+      await resolveResponse(pending, {
+        drafts: [transferDraft({ ledgerId: sharedLedger.id, amount: 8200 })],
+      });
+      const replacement = await within(assistant).findByRole(
+        'region',
+        { name: '已重新檢整' },
+        WAIT,
+      );
+      expect(within(replacement).getByText('AI 轉帳')).toBeVisible();
+      expect(within(replacement).getByRole('button', { name: '確認入帳：AI 轉帳' })).toBeDisabled();
+      expect(transactionRequests).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { amount: 12000, expectedTitle: 'AI 午餐', missing: null },
+    { amount: null, expectedTitle: 'AI 午餐', missing: '金額' },
+    { amount: 6000, expectedTitle: '午餐', missing: '轉入帳戶' },
+  ])(
+    'T17a 多筆回傳的第 2 筆金額為 $amount 時顯示 $expectedTitle',
+    async ({ amount, expectedTitle, missing }) => {
+      vi.unstubAllGlobals();
+      const { assistant, user } = await openDesktopDrafts([
+        makeDraft(),
+        makeDraft({ title: '午餐', amount: 12000 }),
+      ]);
+      // 移除第一筆也不改變原本筆數與第二筆的位置。
+      await user.click(within(assistant).getByRole('button', { name: '移除草稿：早餐' }));
+      parseResponses.push({
+        drafts: [transferDraft({ title: 'AI 早餐' }), transferDraft({ title: 'AI 午餐', amount })],
+      });
+      await retype(assistant, user, '午餐');
+
+      const replacement = await within(assistant).findByRole(
+        'region',
+        { name: '已重新檢整' },
+        WAIT,
+      );
+      expect(within(replacement).getByText(expectedTitle)).toBeVisible();
+      if (missing)
+        expect(
+          within(replacement).getByText(missing, { exact: false, selector: 'p' }),
+        ).toBeVisible();
+      expect(within(assistant).queryByRole('button', { name: '自行補齊' })).toBeNull();
+      expect(
+        requestApi.mock.calls.filter(([path]) => path === '/ai/parse-transaction'),
+      ).toHaveLength(2);
+    },
+  );
+
+  it('T17a 用原 AI 金額配對並保留已更新的金額、名稱、日期、帳戶與備註', async () => {
+    vi.unstubAllGlobals();
+    const { assistant, user } = await openDesktopDrafts([
+      makeDraft(),
+      makeDraft({ title: '午餐' }),
+    ]);
+    await user.click(within(assistant).getByRole('button', { name: '修改草稿：早餐' }));
+    const editor = within(screen.getByRole('region', { name: '修改支出草稿' }));
+    await user.clear(editor.getByLabelText('金額'));
+    await user.type(editor.getByLabelText('金額'), '99');
+    await user.clear(editor.getByLabelText('名稱'));
+    await user.type(editor.getByLabelText('名稱'), '人工名稱');
+    fireEvent.change(editor.getByLabelText('日期'), { target: { value: '2026-10-25' } });
+    await user.selectOptions(editor.getByLabelText('帳戶'), 'acc-bank');
+    await user.type(editor.getByLabelText('備註'), '人工備註');
+    await user.click(editor.getByRole('button', { name: '更新草稿' }));
+    parseResponses.push({
+      drafts: [
+        makeDraft({
+          type: 'INCOME',
+          title: 'AI 收入',
+          date: '2026-10-28',
+          categoryId: 'cat-salary',
+        }),
+        makeDraft({ type: 'INCOME', categoryId: null }),
+      ],
+    });
+    await retype(assistant, user, '人工名稱', /^收入/);
+
+    const replacement = await within(assistant).findByRole('region', { name: '已重新檢整' }, WAIT);
+    expect(within(replacement).getByRole('button', { name: '確認入帳：人工名稱' })).toBeDisabled();
+    await user.click(within(replacement).getByRole('button', { name: '修改草稿：人工名稱' }));
+    const review = within(screen.getByRole('region', { name: '修改收入草稿' }));
+    expect(review.getByLabelText('金額')).toHaveValue('99');
+    expect(review.getByLabelText('日期')).toHaveValue('2026-10-25');
+    expect(review.getByLabelText('分類')).toHaveValue('cat-salary');
+    expect(review.getByLabelText('帳戶')).toHaveValue('acc-bank');
+    expect(review.getByLabelText('備註')).toHaveValue('人工備註');
+  });
+
+  it('T17a 切換類型後保留相容的未儲存修改', async () => {
+    vi.unstubAllGlobals();
+    const { assistant, user } = await openDesktopDrafts([makeDraft()]);
+    await user.click(within(assistant).getByRole('button', { name: '修改草稿：早餐' }));
+    const editor = within(screen.getByRole('region', { name: '修改支出草稿' }));
+    await user.clear(editor.getByLabelText('名稱'));
+    await user.type(editor.getByLabelText('名稱'), '尚未更新');
+    await user.type(editor.getByLabelText('備註'), '人工備註');
+    await user.click(editor.getByRole('button', { name: '回到助手' }));
+
+    parseResponses.push({ drafts: [transferDraft()] });
+    await retype(assistant, user);
+    const replacement = await within(assistant).findByRole('region', { name: '已重新檢整' }, WAIT);
+    await user.click(within(replacement).getByRole('button', { name: '修改草稿：尚未更新' }));
+    const review = within(screen.getByRole('region', { name: '修改轉帳草稿' }));
+    expect(review.getByLabelText('名稱')).toHaveValue('尚未更新');
+    expect(review.getByLabelText('備註')).toHaveValue('人工備註');
+    expect(review.queryByLabelText('分類')).toBeNull();
+  });
+
+  async function openRetypeEditor(
+    assistant: HTMLElement,
+    user: ReturnType<typeof userEvent.setup>,
+    transactionType: '支出' | '轉帳' | '收入',
+    title: string,
+  ) {
+    const card = within(assistant)
+      .getByRole('button', { name: `確認入帳：${title}` })
+      .closest('section')!;
+    await user.click(within(card).getByRole('button', { name: /^(修改|補欄位)草稿/ }));
+    return within(screen.getByRole('region', { name: `修改${transactionType}草稿` }));
+  }
+
+  it('T17a 複查：人工值與 AI 相同也保留紀錄，更新後再次切換仍保留 5 個欄位', async () => {
+    vi.unstubAllGlobals();
+    const { assistant, user } = await openDesktopDrafts([makeDraft()]);
+    const editor = await openRetypeEditor(assistant, user, '支出', '早餐');
+    await user.clear(editor.getByLabelText('金額'));
+    await user.type(editor.getByLabelText('金額'), '99');
+    fireEvent.change(editor.getByLabelText('日期'), { target: { value: '2026-10-25' } });
+    await user.clear(editor.getByLabelText('名稱'));
+    await user.type(editor.getByLabelText('名稱'), '人工名稱');
+    await user.selectOptions(editor.getByLabelText('帳戶'), 'acc-bank');
+    await user.type(editor.getByLabelText('備註'), '人工備註');
+    await user.click(editor.getByRole('button', { name: '回到助手' }));
+
+    parseResponses.push({
+      drafts: [
+        transferDraft({
+          amount: 9900,
+          date: '2026-10-25',
+          title: '人工名稱',
+          accountId: 'acc-bank',
+          toAccountId: 'acc-cash',
+        }),
+      ],
+    });
+    await retype(assistant, user);
+    const transfer = await openRetypeEditor(assistant, user, '轉帳', '人工名稱');
+    expect(transfer.getByLabelText('金額')).toHaveValue('99');
+    expect(transfer.getByLabelText('日期')).toHaveValue('2026-10-25');
+    expect(transfer.getByLabelText('轉出帳戶')).toHaveValue('acc-bank');
+    expect(transfer.getByLabelText('備註')).toHaveValue('人工備註');
+    await user.click(transfer.getByRole('button', { name: '更新草稿' }));
+
+    parseResponses.push({
+      drafts: [
+        makeDraft({
+          type: 'INCOME',
+          title: 'AI 收入',
+          amount: 12300,
+          date: '2026-11-09',
+          categoryId: 'cat-salary',
+        }),
+      ],
+    });
+    await retype(assistant, user, '人工名稱', /^收入/);
+    const income = within(
+      (await within(assistant).findAllByRole('region', { name: '已重新檢整' }, WAIT)).at(-1)!,
+    );
+    await user.click(income.getByRole('button', { name: /^(修改|補欄位)草稿/ }));
+    const review = within(screen.getByRole('region', { name: '修改收入草稿' }));
+    expect(review.getByLabelText('金額')).toHaveValue('99');
+    expect(review.getByLabelText('日期')).toHaveValue('2026-10-25');
+    expect(review.getByLabelText('名稱')).toHaveValue('人工名稱');
+    expect(review.getByLabelText('帳戶')).toHaveValue('acc-bank');
+    expect(review.getByLabelText('備註')).toHaveValue('人工備註');
+    expect(review.getByLabelText('分類')).toHaveValue('cat-salary');
+    expect(transactionRequests).toHaveLength(0);
+  });
+
+  it('T17a 複查：清空金額和日期後，連續切換 2 次仍保留空白', async () => {
+    vi.unstubAllGlobals();
+    const { assistant, user } = await openDesktopDrafts([makeDraft()]);
+    const editor = await openRetypeEditor(assistant, user, '支出', '早餐');
+    await user.clear(editor.getByLabelText('金額'));
+    fireEvent.change(editor.getByLabelText('日期'), { target: { value: '' } });
+    await user.click(editor.getByRole('button', { name: '回到助手' }));
+
+    parseResponses.push({ drafts: [transferDraft({ amount: null, date: null })] });
+    await retype(assistant, user);
+    const transfer = await openRetypeEditor(assistant, user, '轉帳', 'AI 轉帳');
+    expect(transfer.getByLabelText('金額')).toHaveValue('');
+    expect(transfer.getByLabelText('日期')).toHaveValue('');
+    await user.click(transfer.getByRole('button', { name: '回到助手' }));
+
+    parseResponses.push({
+      drafts: [
+        makeDraft({
+          type: 'INCOME',
+          title: 'AI 收入',
+          amount: 12300,
+          date: '2026-11-09',
+          categoryId: 'cat-salary',
+        }),
+      ],
+    });
+    await retype(assistant, user, 'AI 轉帳', /^收入/);
+    const income = await openRetypeEditor(assistant, user, '收入', 'AI 收入');
+    expect(income.getByLabelText('金額')).toHaveValue('');
+    expect(income.getByLabelText('日期')).toHaveValue('');
+  });
+
+  it('T17a 複查：原本金額空白，填過再清空後不讓 AI 補回', async () => {
+    vi.unstubAllGlobals();
+    const { assistant, user } = await openDesktopDrafts([makeDraft({ amount: null })]);
+    const editor = await openRetypeEditor(assistant, user, '支出', '早餐');
+    await user.type(editor.getByLabelText('金額'), '99');
+    await user.clear(editor.getByLabelText('金額'));
+    await user.click(editor.getByRole('button', { name: '回到助手' }));
+
+    parseResponses.push({ drafts: [transferDraft({ amount: 12300 })] });
+    await retype(assistant, user);
+    const transfer = await openRetypeEditor(assistant, user, '轉帳', 'AI 轉帳');
+    expect(transfer.getByLabelText('金額')).toHaveValue('');
+    expect(transfer.getByRole('button', { name: '更新草稿' })).toBeDisabled();
+  });
+
+  it.each([
+    { saved: 'acc-bank', latest: 'acc-cash', expected: 'acc-bank' },
+    { saved: 'acc-cash', latest: 'acc-bank', expected: '' },
+  ])(
+    'T17a 複查：依最後選的轉出帳戶 $latest 判斷是否保留轉入帳戶',
+    async ({ saved, latest, expected }) => {
+      vi.unstubAllGlobals();
+      const { assistant, user } = await openDesktopDrafts([makeDraft({ accountId: latest })]);
+      const editor = await openRetypeEditor(assistant, user, '支出', '早餐');
+      await user.selectOptions(editor.getByLabelText('帳戶'), saved);
+      await user.click(editor.getByRole('button', { name: '更新草稿' }));
+      const reopened = await openRetypeEditor(assistant, user, '支出', '早餐');
+      await user.selectOptions(reopened.getByLabelText('帳戶'), latest);
+      await user.click(reopened.getByRole('button', { name: '回到助手' }));
+
+      parseResponses.push({ drafts: [transferDraft()] });
+      await retype(assistant, user);
+      const replacement = within(
+        await within(assistant).findByRole('region', { name: '已重新檢整' }, WAIT),
+      );
+      if (expected) expect(replacement.queryByText('待補')).toBeNull();
+      else expect(replacement.getByText('待補')).toBeVisible();
+      const review = await openRetypeEditor(assistant, user, '轉帳', 'AI 轉帳');
+      expect(review.getByLabelText('轉出帳戶')).toHaveValue(latest);
+      expect(review.getByLabelText('轉入帳戶')).toHaveValue(expected);
+    },
+  );
+
+  it('T17a 複查：只開過表單的欄位仍採用 AI 新值', async () => {
+    vi.unstubAllGlobals();
+    const { assistant, user } = await openDesktopDrafts([makeDraft()]);
+    const editor = await openRetypeEditor(assistant, user, '支出', '早餐');
+    await user.click(editor.getByRole('button', { name: '回到助手' }));
+    parseResponses.push({
+      drafts: [
+        transferDraft({
+          amount: 12300,
+          date: '2026-11-09',
+          accountId: 'acc-bank',
+          toAccountId: 'acc-cash',
+        }),
+      ],
+    });
+    await retype(assistant, user);
+    const review = await openRetypeEditor(assistant, user, '轉帳', 'AI 轉帳');
+    expect(review.getByLabelText('金額')).toHaveValue('123');
+    expect(review.getByLabelText('日期')).toHaveValue('2026-11-09');
+    expect(review.getByLabelText('名稱')).toHaveValue('AI 轉帳');
+    expect(review.getByLabelText('轉出帳戶')).toHaveValue('acc-bank');
+    expect(review.getByLabelText('轉入帳戶')).toHaveValue('acc-cash');
+  });
+
+  it('T17a 複查：欄位改回原值後移除草稿，不會詢問放棄修改', async () => {
+    vi.unstubAllGlobals();
+    const { assistant, user } = await openDesktopDrafts([makeDraft()]);
+    const editor = await openRetypeEditor(assistant, user, '支出', '早餐');
+    await user.type(editor.getByLabelText('備註'), '測試');
+    await user.clear(editor.getByLabelText('備註'));
+    await user.click(editor.getByRole('button', { name: '回到助手' }));
+
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    try {
+      await user.click(within(assistant).getByRole('button', { name: '移除草稿：早餐' }));
+      expect(confirm).not.toHaveBeenCalled();
+      expect(within(assistant).queryByRole('button', { name: '確認入帳：早餐' })).toBeNull();
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
+  it.each([
+    { amount: 6000, action: '不動欄位', repeat: false },
+    { amount: 7000, action: '不動欄位', repeat: false },
+    { amount: 6000, action: '備註填過再清空', repeat: false },
+    { amount: 7000, action: '備註填過再清空', repeat: false },
+    { amount: 6000, action: '還原金額', repeat: false },
+    { amount: 7000, action: '還原金額', repeat: false },
+    { amount: 7000, action: '備註填過再清空', repeat: true },
+  ])(
+    'T17a 移除保護：AI 回 $amount，$action，連續切換=$repeat',
+    async ({ amount, action, repeat }) => {
+      vi.unstubAllGlobals();
+      const { assistant, user } = await openDesktopDrafts([makeDraft()]);
+      const original = await openRetypeEditor(assistant, user, '支出', '早餐');
+      await user.clear(original.getByLabelText('金額'));
+      await user.type(original.getByLabelText('金額'), '99');
+      await user.click(original.getByRole('button', { name: '回到助手' }));
+
+      parseResponses.push({ drafts: [transferDraft({ amount })] });
+      await retype(assistant, user);
+      if (repeat) {
+        parseResponses.push({
+          drafts: [
+            makeDraft({ type: 'INCOME', title: 'AI 收入', categoryId: 'cat-salary', amount: 7500 }),
+          ],
+        });
+        await retype(assistant, user, 'AI 轉帳', /^收入/);
+      }
+
+      const title = repeat ? 'AI 收入' : 'AI 轉帳';
+      const type = repeat ? '收入' : '轉帳';
+      const review = await openRetypeEditor(assistant, user, type, title);
+      expect(review.getByLabelText('金額')).toHaveValue('99');
+      if (action === '備註填過再清空') {
+        await user.type(review.getByLabelText('備註'), '測試');
+        await user.clear(review.getByLabelText('備註'));
+      }
+      if (action === '還原金額') {
+        await user.clear(review.getByLabelText('金額'));
+        await user.type(review.getByLabelText('金額'), '60');
+      }
+      await user.click(review.getByRole('button', { name: '回到助手' }));
+
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+      try {
+        const remove = within(assistant).getByRole('button', { name: `移除草稿：${title}` });
+        await user.click(remove);
+        if (action === '還原金額') {
+          expect(confirm).not.toHaveBeenCalled();
+          expect(remove).not.toBeInTheDocument();
+        } else {
+          expect(confirm).toHaveBeenCalledExactlyOnceWith('這筆草稿有未儲存的內容。要放棄修改嗎？');
+          expect(remove).toBeVisible();
+          const reopened = await openRetypeEditor(assistant, user, type, title);
+          expect(reopened.getByLabelText('金額')).toHaveValue('99');
+        }
+        expect(transactionRequests).toHaveLength(0);
+      } finally {
+        confirm.mockRestore();
+      }
+    },
+  );
+
+  it.each([1, 2])('T17a 複查：原句有 %i 筆時，AI 回不同帳本也使用本機整理', async (count) => {
+    vi.unstubAllGlobals();
+    const original = makeDraft({ ledgerId: sharedLedger.id });
+    const other = makeDraft({ title: '午餐', amount: 12000 });
+    const { assistant, user } = await openDesktopDrafts(
+      count === 1 ? [original] : [original, other],
+    );
+    parseResponses.push({
+      drafts: count === 1 ? [transferDraft()] : [transferDraft(), transferDraft({ amount: 12000 })],
+    });
+    await retype(assistant, user);
+    const replacement = within(
+      await within(assistant).findByRole('region', { name: '已重新檢整' }, WAIT),
+    );
+    expect(replacement.getByText(sharedLedger.name)).toBeVisible();
+    expect(replacement.getByText('待補')).toBeVisible();
+    expect(replacement.queryByRole('button', { name: '自行補齊' })).toBeNull();
+    const review = await openRetypeEditor(assistant, user, '轉帳', '早餐');
+    expect(review.getByText(sharedLedger.name)).toBeVisible();
+    expect(review.getByLabelText('轉入帳戶')).toHaveValue('');
+    expect(transactionRequests).toHaveLength(0);
+  });
+
+  it.each([
+    ['額度', new ApiError(429, 'AI_DAILY_LIMIT', 'private'), '今天的 AI 次數用完了'],
+    ['忙碌', new ApiError(429, 'TOO_MANY_REQUESTS', 'private'), '太頻繁了，等一分鐘再試。'],
+    ['逾時', new ApiError(503, 'AI_UNAVAILABLE', 'private'), 'AI 暫時沒有回應，請稍後再試。'],
+    ['斷線', new TypeError('private'), 'AI 暫時沒有回應，請稍後再試。'],
+    ['未設定', new ApiError(503, 'AI_NOT_CONFIGURED', 'private'), 'AI 記帳還沒啟用。'],
+  ])('T17a %s時原草稿仍可確認', async (_name, error, message) => {
+    vi.unstubAllGlobals();
+    const { assistant, user } = await openDesktopDrafts([makeDraft()]);
+    parseResponses.push(error);
+    await retype(assistant, user);
+
+    expect(await within(assistant).findByText(message, undefined, WAIT)).toBeVisible();
+    expect(within(assistant).getAllByRole('button', { name: '自行補齊' })).toHaveLength(1);
+    const confirm = within(assistant).getByRole('button', { name: '確認入帳：早餐' });
+    expect(confirm).toBeEnabled();
+    await user.click(confirm);
+    await waitFor(() => expect(transactionRequests).toHaveLength(1), WAIT);
+    expect(transactionRequests[0]?.body).toMatchObject({ type: 'EXPENSE', amount: 6000 });
+    expect(requestApi.mock.calls.filter(([path]) => path === '/ai/parse-transaction')).toHaveLength(
+      2,
+    );
+  });
+
+  it('T17a 失敗時可自行補齊，過程不再送出請求', async () => {
+    vi.unstubAllGlobals();
+    const { assistant, user } = await openDesktopDrafts([makeDraft()]);
+    parseResponses.push(new TypeError('offline'));
+    await retype(assistant, user);
+    await user.click(await within(assistant).findByRole('button', { name: '自行補齊' }, WAIT));
+    const replacement = within(assistant).getByRole('region', { name: '已重新檢整' });
+    expect(within(replacement).getByText('待補')).toBeVisible();
+    expect(within(replacement).getByRole('button', { name: '確認入帳：早餐' })).toBeDisabled();
+    expect(requestApi.mock.calls.filter(([path]) => path === '/ai/parse-transaction')).toHaveLength(
+      2,
+    );
+  });
+
+  it.each(['取消', '取消後確認', '移除', '換帳號', '登出'])(
+    'T17a %s後丟棄晚到的草稿',
+    async (action) => {
+      vi.unstubAllGlobals();
+      const { assistant, user } = await openDesktopDrafts([makeDraft()]);
+      const pending = deferredResponse();
+      parseResponses.push(pending.promise);
+      await retype(assistant, user);
+      const card = within(assistant).getByRole('region', { name: '請核對交易草稿' });
+      expect(within(card).getByRole('status')).toHaveTextContent('處理中');
+
+      if (action === '取消' || action === '取消後確認') {
+        await user.click(within(card).getByRole('button', { name: '取消' }));
+        const original = within(card).getByRole('button', { name: '確認入帳：早餐' });
+        expect(original).toBeEnabled();
+        if (action === '取消後確認') {
+          await user.click(original);
+          expect(
+            await within(assistant).findByRole('region', { name: '已確認入帳' }, WAIT),
+          ).toBeVisible();
+        }
+      } else if (action === '移除') {
+        await user.click(within(card).getByRole('button', { name: '移除草稿：早餐' }));
+        expect(card).not.toBeInTheDocument();
+      } else if (action === '換帳號') {
+        currentUserResponse = () => Promise.resolve({ id: 'user-2', name: '小明' });
+        act(() => {
+          localStorage.setItem('ledger.accessToken', 'jwt-other');
+          window.dispatchEvent(
+            new StorageEvent('storage', { key: 'ledger.accessToken', storageArea: localStorage }),
+          );
+        });
+        await waitFor(() => expect(card).not.toBeInTheDocument(), WAIT);
+      } else {
+        await user.click(screen.getByRole('button', { name: 'Alice的選單' }));
+        await user.click(screen.getByRole('button', { name: '登出' }));
+        await waitFor(() => expect(card).not.toBeInTheDocument(), WAIT);
+      }
+
+      const call = requestApi.mock.calls
+        .filter(([path]) => path === '/ai/parse-transaction')
+        .at(-1);
+      expect(call?.[1]?.signal?.aborted).toBe(true);
+      await resolveResponse(pending, { drafts: [transferDraft()] });
+      expect(screen.queryByText('AI 轉帳')).not.toBeInTheDocument();
+      expect(screen.queryByText('原草稿已取代')).not.toBeInTheDocument();
+      if (action === '取消') {
+        expect(within(card).getByRole('button', { name: '確認入帳：早餐' })).toBeEnabled();
+      }
+    },
+  );
+
+  it('T17a 取消後再次送出，舊結果不會取代新請求', async () => {
+    vi.unstubAllGlobals();
+    const { assistant, user } = await openDesktopDrafts([makeDraft()]);
+    const cancelled = deferredResponse();
+    const current = deferredResponse();
+    parseResponses.push(cancelled.promise, current.promise);
+    await retype(assistant, user);
+    const card = within(assistant).getByRole('region', { name: '請核對交易草稿' });
+    await user.click(within(card).getByRole('button', { name: '取消' }));
+    await retype(assistant, user);
+
+    await resolveResponse(cancelled, { drafts: [transferDraft({ title: '晚到結果' })] });
+    const pendingCard = within(assistant).getByRole('region', { name: '請核對交易草稿' });
+    expect(within(pendingCard).getByRole('status')).toHaveTextContent('處理中');
+    await resolveResponse(current, { drafts: [transferDraft()] });
+    const replacement = await within(assistant).findByRole('region', { name: '已重新檢整' }, WAIT);
+    expect(within(replacement).getByText('AI 轉帳')).toBeVisible();
+    expect(within(assistant).queryByText('晚到結果')).toBeNull();
+    expect(requestApi.mock.calls.filter(([path]) => path === '/ai/parse-transaction')).toHaveLength(
+      3,
     );
   });
 

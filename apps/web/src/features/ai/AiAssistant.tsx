@@ -272,11 +272,11 @@ export function AiAssistant({
               }
               onBack={() => setTypeKey(null)}
               onRebuild={(type) => {
-                const key = session.replaceDraftType(typeItem.key, type);
-                if (!key) return;
-                returnTo.current = { id: key };
-                setTypeAnnouncement('已重新檢整，請核對新草稿。');
+                setTypeAnnouncement('');
                 setTypeKey(null);
+                void session.retypeDraft(typeItem.key, type).then((key) => {
+                  if (key) setTypeAnnouncement('已重新檢整，請核對新草稿。');
+                });
               }}
             />
           ) : (
@@ -355,6 +355,7 @@ export function AiAssistant({
                     rememberCard(item.key);
                     setTypeKey(item.key);
                   }}
+                  onFillRetyped={() => setTypeAnnouncement('已重新檢整，請核對新草稿。')}
                 />
                 {active && attachment.desktop && importSession && (
                   <AssistantImportCards

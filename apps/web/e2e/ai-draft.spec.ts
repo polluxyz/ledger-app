@@ -1,3 +1,4 @@
+import type { ParseTransactionRequest } from '@ledger/shared';
 import {
   createAccount,
   createCategory,
@@ -59,9 +60,11 @@ test.describe('AI 文字記帳草稿', () => {
     request,
   }) => {
     const { personal } = await createAiDraftCatalog(request, userA.token);
-    let parses = 0;
-    page.on('request', (request) => {
-      if (request.url().endsWith('/ai/parse-transaction')) parses += 1;
+    const parseRequests: ParseTransactionRequest[] = [];
+    page.on('request', (sent) => {
+      if (sent.method() === 'POST' && sent.url().endsWith('/ai/parse-transaction')) {
+        parseRequests.push(sent.postDataJSON() as ParseTransactionRequest);
+      }
     });
     await page.reload();
     await openTransactions(page);
@@ -79,13 +82,20 @@ test.describe('AI 文字記帳草稿', () => {
       .press('Enter');
     await assistant.getByRole('radio', { name: /^收入/ }).press('Space');
     await assistant.getByRole('button', { name: '重新檢整' }).press('Enter');
-    await expect(
-      assistant
-        .getByRole('region', { name: '原草稿已取代' })
-        .getByRole('button', { name: /確認入帳/ }),
-    ).toHaveCount(0);
+    await expect(assistant.getByRole('region', { name: '已重新檢整' })).toBeVisible();
+    const original = assistant.getByRole('region', { name: '原草稿已取代' });
+    await expect(original).toBeVisible();
+    await expect(original.getByRole('button', { name: /確認入帳/ })).toHaveCount(0);
     await expect(assistant.getByRole('button', { name: '確認入帳：早餐' })).toBeDisabled();
-    expect(parses).toBe(1);
+    expect(parseRequests).toHaveLength(2);
+    const [firstParse, retype] = parseRequests;
+    expect(firstParse).toEqual({
+      text: TWO_MEALS_TEXT,
+      ledgerId: personal.id,
+      today: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+    });
+    expect(firstParse).not.toHaveProperty('requestedType');
+    expect(retype).toEqual({ ...firstParse, requestedType: 'INCOME' });
     await assistant.getByRole('button', { name: '確認入帳：午餐' }).press('Enter');
     await expect(transactionRow(page, '-$120')).toContainText('午餐');
     await assistant.getByRole('button', { name: '關閉助手' }).press('Enter');

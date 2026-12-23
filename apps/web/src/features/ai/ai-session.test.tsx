@@ -94,7 +94,7 @@ function SessionControls({ formKey = 'form-draft' }: { formKey?: string } = {}) 
       <button type="button" onClick={() => void session.confirmDraft('ai-draft-1')}>
         確認第一筆
       </button>
-      <button type="button" onClick={() => session.replaceDraftType('ai-draft-1', 'TRANSFER')}>
+      <button type="button" onClick={() => void session.retypeDraft('ai-draft-1', 'TRANSFER')}>
         改成轉帳
       </button>
       <button type="button" onClick={() => void session.confirmDraft('ai-draft-1', 'ai-draft-1')}>
@@ -310,17 +310,29 @@ describe('AI session', () => {
     expect(snapshot().isParsing).toBe(false);
   });
 
-  it('AP-04 blocks both obsolete and unreviewed drafts from individual and bulk confirmation', async () => {
+  it('AP-04 blocks pending, obsolete and unreviewed drafts from confirmation', async () => {
     const user = userEvent.setup();
     setParseDrafts(firstDraft);
+    const pending = deferred<ParseTransactionResponse>();
+    mocks.parse.mockReturnValueOnce(pending.promise);
     renderControls();
     await user.click(screen.getByRole('button', { name: '解析' }));
     await waitFor(() => expect(snapshot().drafts).toEqual(['ai-draft-1']));
     await user.click(screen.getByRole('button', { name: '改成轉帳' }));
+    await user.click(screen.getByRole('button', { name: '確認第一筆' }));
+    await user.click(screen.getByRole('button', { name: '全部確認' }));
+    expect(mocks.mutateAsync).not.toHaveBeenCalled();
+
+    await act(async () => {
+      pending.resolve({
+        drafts: [{ ...firstDraft, type: 'TRANSFER', categoryId: null, toAccountId: 'account-b' }],
+      });
+      await pending.promise;
+    });
     expect(snapshot().drafts).toEqual(['ai-draft-2']);
     await user.click(screen.getByRole('button', { name: '確認第一筆' }));
     await user.click(screen.getByRole('button', { name: '全部確認' }));
-    expect(mocks.parse).toHaveBeenCalledTimes(1);
+    expect(mocks.parse).toHaveBeenCalledTimes(2);
     expect(mocks.mutateAsync).not.toHaveBeenCalled();
   });
 

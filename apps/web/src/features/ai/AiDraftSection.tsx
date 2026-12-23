@@ -9,6 +9,7 @@ interface AiDraftSectionProps {
   activeDraftKey?: string | null;
   onSelect: (key: string) => void;
   onSwitch?: (item: AiDraftItem) => void;
+  onFillRetyped?: () => void;
 }
 
 /** 兩頁共用同一份草稿清單，並以草稿自己的帳本決定能否編輯與寫入。 */
@@ -17,6 +18,7 @@ export function AiDraftSection({
   activeDraftKey = null,
   onSelect,
   onSwitch,
+  onFillRetyped,
 }: AiDraftSectionProps) {
   const session = useAiSession();
   const ledgers = useLedgers(true, session.drafts.length > 0);
@@ -89,6 +91,10 @@ export function AiDraftSection({
       }}
       onConfirmAll={() => void session.confirmAll(activeDraftKey, candidateKeys)}
       onSwitch={onSwitch}
+      onCancelRetype={session.cancelRetype}
+      onFillRetype={(key) => {
+        if (session.fillRetypedDraft(key)) onFillRetyped?.();
+      }}
       conversation={
         onSwitch
           ? {

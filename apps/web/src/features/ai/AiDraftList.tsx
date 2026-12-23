@@ -11,6 +11,8 @@ import { useLedgers } from '../ledgers/use-ledgers';
 import { ArrowLeftRight, Sparkles } from 'lucide-react';
 import {
   canConfirmDraft,
+  draftFromEditFields,
+  isDraftRetyping,
   missingDraftFields,
   type AiDraftItem,
   type AiMessage,
@@ -34,9 +36,11 @@ interface AiDraftListProps {
   onUpdateDraftAccount: (key: string, field: AccountField, accountId: string) => void;
   conversation?: { messages: AiMessage[]; pendingText?: string };
   onSwitch?: (item: AiDraftItem) => void;
+  onCancelRetype?: (key: string) => void;
+  onFillRetype?: (key: string) => void;
 }
 
-/** 草稿列只呈現後端提供的欄位；可直接寫入的條件統一交給 shared 判斷。 */
+/** 顯示草稿與重新檢整後保留的表單內容。確認條件仍依草稿狀態判斷。 */
 export function AiDraftList({
   items,
   currentLedgerId,
@@ -51,6 +55,8 @@ export function AiDraftList({
   onUpdateDraftAccount,
   conversation,
   onSwitch,
+  onCancelRetype,
+  onFillRetype,
 }: AiDraftListProps) {
   const accounts = useAccounts();
   const [selection, setSelection] = useState<{ key: string; field: AccountField } | null>(null);
@@ -98,16 +104,19 @@ export function AiDraftList({
     isConfirmingAll ||
     editingKey === key ||
     blockedReasons.has(key) ||
-    Boolean(items.find((item) => item.key === key)?.edit);
+    items.some((item) => item.key === key && (item.edit || isDraftRetyping(item)));
   const selectionTitle = (draft: TransactionDraft, field: AccountField) =>
     draft.type !== 'TRANSFER' ? '選擇帳戶' : field === 'accountId' ? '轉出帳戶' : '轉入帳戶';
 
   function renderItem(item: AiDraftItem) {
-    const { draft, key } = item;
+    const { key } = item;
+    const { draft, note } = draftCardContent(item);
     const complete = canConfirmDraft(item);
     const blockedReason = blockedReasons.get(key);
     const busy = busyKeys.size > 0 || isConfirmingAll;
+    const retyping = isDraftRetyping(item);
     const editing = editingKey === key;
+    const actionDisabled = busy || editing || retyping || blockedReason !== undefined;
     const type = draft.type === 'INCOME' ? 'INCOME' : 'EXPENSE';
     const categoryName =
       draft.categoryId === null
@@ -128,6 +137,27 @@ export function AiDraftList({
         : (accounts.data?.find((account) => account.id === draft.toAccountId)?.name ?? null);
     const ledgerName = ledgers.data?.find((ledger) => ledger.id === draft.ledgerId)?.name;
     const title = draft.title ?? '名稱未提供';
+    const retypeStatus = item.retype && (
+      <div className={styles.retypeStatus}>
+        <p className={retyping ? styles.blockedReason : styles.error} role="status">
+          {retyping ? '處理中…' : item.retype.error}
+        </p>
+        {retyping ? (
+          <Button type="button" variant="secondary" onClick={() => onCancelRetype?.(key)}>
+            取消
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={actionDisabled}
+            onClick={() => onFillRetype?.(key)}
+          >
+            自行補齊
+          </Button>
+        )}
+      </div>
+    );
     const candidateButtons = (['accountId', 'toAccountId'] as const)
       .filter(
         (field) =>
@@ -147,9 +177,8 @@ export function AiDraftList({
       ));
 
     if (conversation) {
-      const missing = missingDraftFields(item);
+      const missing = missingDraftFields({ ...item, draft });
       const inactive = item.status !== undefined;
-      const actionDisabled = busy || editing || blockedReason !== undefined;
       const heading =
         item.status === 'superseded'
           ? '原草稿已取代'
@@ -221,7 +250,7 @@ export function AiDraftList({
                           {field('帳戶', accountName)}
                         </>
                       )}
-                      {item.note && field('備註', item.note)}
+                      {note && field('備註', note)}
                     </dl>
                     {missing.length > 0 ? (
                       <p className={chat.needs}>
@@ -267,6 +296,7 @@ export function AiDraftList({
                         {item.error}
                       </p>
                     )}
+                    {retypeStatus}
                     {blockedReason && <p className={styles.blockedReason}>{blockedReason}</p>}
                   </>
                 )}
@@ -285,7 +315,7 @@ export function AiDraftList({
         <button
           className={styles.draft}
           type="button"
-          disabled={busy || editing || blockedReason !== undefined}
+          disabled={actionDisabled}
           onClick={() => onSelect(item)}
           aria-label={`編輯草稿：${title}`}
         >
@@ -349,7 +379,7 @@ export function AiDraftList({
             className={styles.iconButton}
             type="button"
             aria-label={`確認草稿：${title}`}
-            disabled={!complete || busy || editing || blockedReason !== undefined}
+            disabled={!complete || actionDisabled}
             onClick={() => onConfirm(item)}
           >
             ✓
@@ -365,6 +395,7 @@ export function AiDraftList({
           </button>
         </div>
         <div className={styles.candidates}>{candidateButtons}</div>
+        {retypeStatus}
         {item.error && (
           <p className={styles.error} role="alert">
             {item.error}
@@ -443,4 +474,16 @@ export function AiDraftList({
       )}
     </>
   );
+}
+
+function draftCardContent(item: AiDraftItem): Pick<AiDraftItem, 'draft' | 'note'> {
+  if (!item.previousKey || !item.edit) return item;
+  const { amount, title, date, accountId, toAccountId } = draftFromEditFields(
+    item.draft,
+    item.edit,
+  );
+  return {
+    draft: { ...item.draft, amount, title, date, accountId, toAccountId },
+    note: item.edit.note.trim(),
+  };
 }
