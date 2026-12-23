@@ -32,8 +32,8 @@ export function checkedPagesLabel(progress: CheckedPages | undefined): string {
   if (!progress) return '繼續檢查';
   const { pageCount, allChecked } = progress.latest;
   if (allChecked) return `已檢查 ${pageCount}／${pageCount} 頁`;
-  if (progress.pages.size !== pageCount) return '還有頁面未檢查';
   const checked = [...progress.pages.values()].filter(Boolean).length;
+  if (progress.pages.size !== pageCount && checked !== pageCount - 1) return '繼續檢查';
   return `已檢查 ${checked}／${pageCount} 頁`;
 }
 

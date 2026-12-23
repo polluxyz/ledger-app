@@ -1,6 +1,6 @@
-/** ?????????????????????????? */
+/** 驗證桌機匯入各類來源、逐筆核對及辨識排隊期間的記帳。 */
 import { randomUUID } from 'node:crypto';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page, type Response } from '@playwright/test';
 import type { Transaction } from '@ledger/shared';
 import type { ImportSource } from '../src/features/import-review/import-accounting';
 import type { ReviewView } from '../src/features/import-review/review-service';
@@ -184,6 +184,15 @@ test('桌機逐筆核對 7 類來源，辨識排隊時仍可記帳', async ({ pa
       // 上傳回應會等檔案解碼。PDF 解碼本身最多可用 30 秒。
       const uploaded = observe(page, '/documents', 'POST', 35_000);
       const opened = observe(page, '/reviews', 'GET', 40_000);
+      const reads: Response[] = [];
+      const observeRead = (response: Response) => {
+        if (
+          response.request().method() === 'GET' &&
+          new URL(response.url()).pathname.endsWith('/reviews')
+        )
+          reads.push(response);
+      };
+      page.on('response', observeRead);
       await page.getByRole('button', { name: '建立匯入批次' }).click();
       const response = await created;
       expect(response.status()).toBe(201);
@@ -191,24 +200,42 @@ test('桌機逐筆核對 7 類來源，辨識排隊時仍可記帳', async ({ pa
       const document = await uploaded;
       expect(document.status(), `${sample.file} 上傳狀態`).toBe(201);
       const review = await opened;
+      const heading = page.getByRole('heading', { name: batchTitle(sample.file) });
       if (review.status() === 409) {
         const { errorCode } = (await review.json()) as { errorCode: string };
         expect(['IMPORT_SNAPSHOT_CHANGED', 'IMPORT_VERSION_CONFLICT']).toContain(errorCode);
         uploadConflicts.push({ file: sample.file, errorCode });
-        await expect(page.getByRole('alert')).toContainText('請重新讀取後再確認');
-        // 合法的背景進度會改版。等文件離開處理中，再走畫面提供的重新讀取。
-        await expect
-          .poll(async () => {
-            const progress = await collection<{ status: string }>(sample.file, 'documents');
-            return progress[0]?.status;
-          })
-          .toMatch(/^(PAUSED|REVIEW_READY)$/);
-        await refresh.click();
-        await resume(sample.file);
+        if (errorCode === 'IMPORT_SNAPSHOT_CHANGED') {
+          const attempts = () =>
+            reads.filter(
+              (response) =>
+                new URL(response.url()).pathname ===
+                new URL(batchUrl(sample.file) + '/reviews').pathname,
+            );
+          await expect
+            .poll(
+              () =>
+                attempts().some((attempt) => attempt.status() === 200) || attempts().length === 3,
+            )
+            .toBe(true);
+          const responses = attempts();
+          for (const attempt of responses.filter((item) => item.status() !== 200)) {
+            expect(attempt.status()).toBe(409);
+            expect(await attempt.json()).toMatchObject({ errorCode: 'IMPORT_SNAPSHOT_CHANGED' });
+          }
+          if (!responses.some((attempt) => attempt.status() === 200)) {
+            await expect(page.getByRole('alert')).toContainText('無法讀取最新匯入進度');
+            await refresh.click();
+          }
+        } else {
+          await expect(page.getByRole('alert')).toContainText('無法讀取最新匯入進度');
+          await refresh.click();
+        }
       } else {
         expect(review.status(), `${sample.file} 上傳後的首個審核`).toBe(200);
-        await expect(page.getByRole('heading', { name: batchTitle(sample.file) })).toBeVisible();
       }
+      await expect(heading).toBeVisible();
+      page.off('response', observeRead);
     }
     async function resume(file: string, target = page) {
       const title = batchTitle(file);

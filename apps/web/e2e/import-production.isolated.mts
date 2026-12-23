@@ -1,6 +1,6 @@
 /** 以真登入及真 HTTP 驗收桌機匯入、正式帳務和停用。 */
 import { randomUUID } from 'node:crypto';
-import { expect, test, type Page, type Response } from '@playwright/test';
+import { expect, test, type FileChooser, type Page, type Response } from '@playwright/test';
 import type { ParseTransactionResponse } from '@ledger/shared';
 import type {
   ImportSource,
@@ -29,6 +29,10 @@ function repeat(response: Response) {
 }
 
 test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({ page, context, request }) => {
+  const choosers: FileChooser[] = [];
+  // 在任何頁面切換前就監聽。鍵盤開啟的選檔視窗可能在 click 當下回報。
+  const rememberChooser = (chooser: FileChooser) => choosers.push(chooser);
+  page.on('filechooser', rememberChooser);
   const harness = await startProductionImport();
   const origin = harness.url;
   const outside: string[] = [];
@@ -112,11 +116,10 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
     const add = page.getByRole('button', { name: '加入附件', exact: true });
     await expect(add).toBeEnabled();
     await add.focus();
-    const picking = page.waitForEvent('filechooser');
     await page.keyboard.press('Enter');
-    await (
-      await picking
-    ).setFiles({
+    await expect.poll(() => choosers.length).toBe(1);
+    page.off('filechooser', rememberChooser);
+    await choosers[0]!.setFiles({
       name: '虛構收據.png',
       mimeType: 'image/png',
       buffer: Buffer.from(harness.receipt, 'base64'),

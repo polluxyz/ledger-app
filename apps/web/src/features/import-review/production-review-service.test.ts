@@ -82,6 +82,46 @@ describe('正式匯入 HTTP 用戶端', () => {
     );
   });
 
+  it('F2 429 後續傳第 2 檔，沿用批次與防重鍵', async () => {
+    serve.mockResolvedValueOnce(json(batch, 201));
+    serve.mockResolvedValueOnce(json({ version: 8 }, 201));
+    serve.mockResolvedValueOnce(json({ errorCode: 'TOO_MANY_REQUESTS' }, 429));
+    serve.mockResolvedValueOnce(json({ version: 9 }, 201));
+    const service = createProductionReviewService('ledger-a');
+    const files = [new File(['one'], 'first.pdf'), new File(['two'], 'second.pdf')];
+    await expect(service.upload(files, signal)).rejects.toMatchObject({ statusCode: 429 });
+    await expect(service.upload(files, signal)).resolves.toMatchObject({ id: 'batch' });
+    const writes = serve.mock.calls.filter(([, init]) => init.body instanceof FormData);
+    expect(
+      writes.map(([url, init]) => [
+        new URL(url).pathname.split('/').at(-2),
+        ((init.body as FormData).get('file') as File).name,
+      ]),
+    ).toEqual([
+      ['batch', 'first.pdf'],
+      ['batch', 'second.pdf'],
+      ['batch', 'second.pdf'],
+    ]);
+    const keys = writes.map(([, init]) => new Headers(init.headers).get('Idempotency-Key'));
+    expect(keys[1]).toBe(keys[2]);
+    expect(keys[0]).not.toBe(keys[1]);
+  });
+
+  it('F12 同意成功後快照衝突，只重讀進度', async () => {
+    serve.mockResolvedValueOnce(json({ consent: true }));
+    serve.mockResolvedValueOnce(json({ errorCode: 'IMPORT_SNAPSHOT_CHANGED' }, 409));
+    serve.mockResolvedValueOnce(json({ batch, version: 'updated', scope }));
+    const service = createProductionReviewService('ledger-a');
+    await expect(
+      service.apply(request, { kind: 'consent', documentId: 'document', revision: 'copy' }),
+    ).resolves.toMatchObject({ version: 'updated' });
+    expect(serve.mock.calls.map(([, init]) => init.method ?? 'GET')).toEqual([
+      'POST',
+      'GET',
+      'GET',
+    ]);
+  });
+
   it('由伺服器套用頁面選取，確認與續辦送回原核可及同鍵', async () => {
     const approval = {
       review: { filter: 'READY', version: 'server-version' },

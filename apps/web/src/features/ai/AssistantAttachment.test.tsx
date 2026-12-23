@@ -1,7 +1,15 @@
 /** 用虛構的匯入回應驗證面板的同意與請求隔離。 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { LedgerSummary } from '@ledger/shared';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ComponentProps } from 'react';
 import { MemoryRouter } from 'react-router-dom';
@@ -10,6 +18,8 @@ import { PageToolbarSlotProvider } from '../../app/PageToolbarSlotProvider';
 import { usePageToolbarSlot } from '../../app/PageToolbarSlotContext';
 import { RightPanel } from '../../app/RightPanel';
 import { RightPanelProvider } from '../../app/RightPanelProvider';
+import { writeToken, clearToken } from '../../lib/token-storage';
+import { useSessionState } from '../import-review/use-import-review-session-state';
 import { ApiError } from '../../lib/api-client';
 import { AuthContext } from '../auth/auth-context';
 import { ImportReviewProvider } from '../import-review/ImportReviewProvider';
@@ -20,8 +30,10 @@ import {
   type ImportReviewService,
   type ReviewView,
 } from '../import-review/review-service';
+import { importRequestTrace, writeFailures } from '../import-review/import-write-test-cases';
 import { AiAssistant } from './AiAssistant';
 import { AiSessionProvider } from './ai-session';
+import { installFakeSpeechRecognition } from './test-support/fake-speech-recognition';
 
 const ledger: LedgerSummary = {
   id: 'daily',
@@ -89,16 +101,19 @@ function Slot() {
   return <div ref={setElement} />;
 }
 
-function setup() {
+function setup(realUpload = false) {
   const probe = vi.spyOn(production, 'probeImport').mockResolvedValue('open');
+  const real = production.createProductionReviewService(ledger.id);
   const service = {
-    ...production.createProductionReviewService(ledger.id),
+    ...real,
     listPage: vi.fn().mockResolvedValue({ items: [], page: 1, total: 0, limit: 20 }),
-    upload: vi.fn<ImportReviewService['upload']>().mockResolvedValue(batch),
+    upload: vi.fn<ImportReviewService['upload']>(
+      realUpload ? (...args) => real.upload(...args) : () => Promise.resolve(batch),
+    ),
     review: vi.fn().mockResolvedValue(view),
     preview: vi.fn().mockResolvedValue(preview),
     columns: vi.fn(),
-    apply: vi.fn().mockResolvedValue(view),
+    apply: vi.fn<ImportReviewService['apply']>().mockResolvedValue(view),
   };
   const queryClient = new QueryClient();
   function App({
@@ -145,6 +160,7 @@ function setup() {
   const result = render(<App />);
   return {
     service,
+    real,
     probe,
     change: (props: ComponentProps<typeof App>) => result.rerender(<App {...props} />),
   };
@@ -346,4 +362,1152 @@ describe('助手附件', () => {
     expect(service.columns).toHaveBeenCalledTimes(2);
     expect(service.columns.mock.calls[1]?.[1]).toBe('table');
   });
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
+const reply = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
+
+/** 各案例使用虛構檔與可控制的回應順序重現審查項目。 */
+describe('T17c 第一輪', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    clearToken();
+  });
+
+  it('F1 只移除已收到的檔案，剩餘檔續傳同批', async () => {
+    const { service } = setup(true);
+    const user = await open();
+    writeToken('offline-example');
+    const send = vi
+      .fn<(url: string, init: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(reply({ id: batch.id, version: 1 }, 201))
+      .mockResolvedValueOnce(reply({ version: 2 }, 201))
+      .mockResolvedValueOnce(reply({ errorCode: 'IMPORT_VERSION_CONFLICT' }, 409))
+      .mockResolvedValueOnce(reply({ id: batch.id, version: 3 }))
+      .mockResolvedValueOnce(reply({ version: 4 }, 201))
+      .mockResolvedValueOnce(reply({ version: 5 }, 201));
+    vi.stubGlobal('fetch', send);
+    const pdfs = ['first.pdf', 'second.pdf', 'third.pdf'].map(
+      (name) => new File(['fictional'], name),
+    );
+    fireEvent.drop(textbox(), { dataTransfer: { files: pdfs } });
+    await user.click(button('送出'));
+    await screen.findByRole('button', { name: '檢查頁面' });
+    expect(screen.queryByRole('button', { name: '移除 first.pdf' })).toBeNull();
+    expect(screen.getByRole('button', { name: '移除 second.pdf' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '移除 third.pdf' })).toBeVisible();
+    expect(send).toHaveBeenCalledTimes(3);
+    await user.click(button('送出'));
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: '移除 third.pdf' })).toBeNull(),
+    );
+    const writes = send.mock.calls.filter(([, init]) => init.body instanceof FormData);
+    expect(
+      writes.map(([url, init]) => [
+        new URL(url).pathname.split('/').at(-2),
+        ((init.body as FormData).get('file') as File).name,
+      ]),
+    ).toEqual([
+      [batch.id, 'first.pdf'],
+      [batch.id, 'second.pdf'],
+      [batch.id, 'second.pdf'],
+      [batch.id, 'third.pdf'],
+    ]);
+    const keys = writes.map(([, init]) => new Headers(init.headers).get('Idempotency-Key'));
+    expect(keys).toEqual([
+      expect.any(String),
+      expect.any(String),
+      expect.any(String),
+      expect.any(String),
+    ]);
+    expect(keys[1]).toBe(keys[2]);
+    expect(new Set(keys).size).toBe(3);
+    expect(new Headers(writes[2]?.[1].headers).get('Import-Batch-Version')).toBe('3');
+    expect(service.upload).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([409, 429, 503])('F3 續辦清單晚到 %i 不關閉欄位視窗', async (status) => {
+    const { service } = setup();
+    const pending = deferred<ReviewView>();
+    const tableView: ReviewView = {
+      ...view,
+      documents: [{ ...view.documents[0]!, state: 'columns' }],
+    };
+    service.listPage.mockResolvedValue({
+      items: [{ ...batch, id: 'other' }],
+      total: 1,
+      limit: 20,
+      page: 1,
+    });
+    service.review.mockImplementation(({ batchId }: { batchId: string }) =>
+      batchId === 'other' ? pending.promise : Promise.resolve(tableView),
+    );
+    service.columns.mockResolvedValue({
+      columns: ['測試欄'],
+      fields: {},
+      revision: 'columns',
+      sample: [],
+    });
+    const user = await open();
+    attach();
+    await user.click(button('送出'));
+    await user.click(await screen.findByRole('button', { name: '檢查欄位' }));
+    const dialog = await screen.findByRole('dialog', { name: '檢查表格欄位' });
+    await user.selectOptions(within(dialog).getByLabelText('日期欄'), '測試欄');
+    await act(async () => {
+      pending.reject(new ApiError(status, 'IMPORT_VERSION_CONFLICT', 'offline'));
+      await Promise.resolve();
+    });
+    expect(dialog).toBeInTheDocument();
+    expect(button('重試續辦清單')).toBeInTheDocument();
+    expect(screen.queryByText('offline', { exact: true })).toBeNull();
+    expect(within(dialog).getByLabelText('日期欄')).toHaveValue('測試欄');
+  });
+
+  it('F3 背景失權後丟棄晚到的前景預覽', async () => {
+    const { service } = setup();
+    const denied = deferred<ReviewView>();
+    const delayed = deferred<DocumentPreview>();
+    service.listPage.mockResolvedValue({
+      items: [{ ...batch, id: 'other' }],
+      total: 1,
+      limit: 20,
+      page: 1,
+    });
+    service.review.mockImplementation(({ batchId }: { batchId: string }) =>
+      batchId === 'other' ? denied.promise : Promise.resolve(view),
+    );
+    service.preview.mockReturnValue(delayed.promise);
+    const user = await open();
+    attach();
+    await user.click(button('送出'));
+    await user.click(await screen.findByRole('button', { name: '檢查頁面' }));
+    await act(async () => {
+      denied.reject(new ApiError(403, 'FORBIDDEN', 'offline'));
+      await Promise.resolve();
+    });
+    await act(async () => {
+      delayed.resolve(preview);
+      await delayed.promise;
+    });
+    expect(screen.queryByRole('dialog', { name: '逐頁預覽' })).toBeNull();
+  });
+
+  it('F4 重讀晚到與失敗期間鎖定，重讀成功才可重新檢查', async () => {
+    const { service } = setup();
+    const user = await open();
+    attach();
+    await user.click(button('送出'));
+    service.preview.mockResolvedValueOnce({ ...preview, checked: true, allChecked: true });
+    await user.click(await screen.findByRole('button', { name: '檢查頁面' }));
+    await user.click(await screen.findByRole('button', { name: '完成檢查' }));
+    await user.click(button('查看外傳說明'));
+    const delayed = deferred<ReviewView>();
+    service.review.mockReturnValueOnce(delayed.promise);
+    service.apply.mockRejectedValueOnce(new ApiError(409, 'IMPORT_VERSION_CONFLICT', 'offline'));
+    await user.click(button('同意外傳'));
+    expect(screen.queryByRole('button', { name: '同意外傳' })).toBeNull();
+    await act(async () => {
+      delayed.reject(new ApiError(503, 'INTERNAL_ERROR', 'offline'));
+      await Promise.resolve();
+    });
+    expect(button('檢查頁面')).toBeDisabled();
+    await user.click(button('重新讀取'));
+    await waitFor(() => expect(button('檢查頁面')).toBeEnabled());
+    expect(button('查看外傳說明')).toBeDisabled();
+  });
+
+  it('F4 重新進同批會丟棄舊檢查，保留較新的文件版本', async () => {
+    const { service } = setup();
+    const altered = { ...view, documents: [{ ...view.documents[0]!, contentVersion: 2 }] };
+    service.listPage.mockResolvedValue({ items: [batch], total: 1, limit: 20, page: 1 });
+    const user = await open();
+    attach();
+    await user.click(button('送出'));
+    service.preview.mockResolvedValueOnce({ ...preview, checked: true, allChecked: true });
+    await user.click(await screen.findByRole('button', { name: '檢查頁面' }));
+    await user.click(await screen.findByRole('button', { name: '完成檢查' }));
+    await user.click(await screen.findByRole('button', { name: '續辦 1 批' }));
+    const delayed = deferred<ReviewView>();
+    service.review.mockReturnValueOnce(delayed.promise);
+    await user.click(button('續辦 測試批次'));
+    expect(button('查看外傳說明')).toBeDisabled();
+    await act(async () => {
+      delayed.resolve(altered);
+      await delayed.promise;
+    });
+    expect(button('查看外傳說明')).toBeDisabled();
+  });
+
+  it('F5 拒收檔可獨立移除，完成的檔仍可核對', async () => {
+    const { service, real } = setup(true);
+    const document = view.documents[0]!;
+    service.review.mockImplementation((request: Parameters<ImportReviewService['review']>[0]) =>
+      real.review(request),
+    );
+    const user = await open();
+    writeToken('offline-example');
+    const send = vi
+      .fn<(url: string, init: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(reply({ id: batch.id, version: 1 }, 201))
+      .mockResolvedValueOnce(reply({ version: 2 }, 201))
+      .mockResolvedValueOnce(reply({ errorCode: 'IMPORT_FORMAT', message: '不支援' }, 415))
+      .mockResolvedValueOnce(
+        reply({
+          ...view,
+          documents: [{ ...document, state: 'ready', contentVersion: 1 }],
+        }),
+      );
+    vi.stubGlobal('fetch', send);
+    fireEvent.drop(textbox(), {
+      dataTransfer: { files: [file, new File(['fictional'], '拒收檔.pdf')] },
+    });
+    await user.click(button('送出'));
+    expect(await screen.findByRole('link', { name: '打開完整核對' })).toBeVisible();
+    await user.click(button('移除 拒收檔.pdf'));
+    expect(screen.queryByText('拒收檔.pdf')).toBeNull();
+  });
+
+  it('F7 續辦先顯示第一頁，後頁失敗可重試', async () => {
+    const { service } = setup();
+    const second = deferred<unknown>();
+    service.listPage
+      .mockResolvedValueOnce({ items: [batch], total: 2, limit: 1, page: 1 })
+      .mockReturnValueOnce(second.promise);
+    await open();
+    expect(await screen.findByRole('button', { name: '續辦 1 批' })).toBeEnabled();
+    await act(async () => {
+      second.reject(new ApiError(503, 'INTERNAL_ERROR', 'offline'));
+      await Promise.resolve();
+    });
+    expect(button('續辦 1 批')).toBeInTheDocument();
+    expect(button('重試續辦清單')).toBeEnabled();
+  });
+
+  it('F7 進度連續失敗三次就停止', async () => {
+    const { service } = setup();
+    const user = await open();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    service.review.mockResolvedValueOnce({
+      ...view,
+      documents: [{ ...view.documents[0]!, state: 'reading' }],
+    });
+    attach();
+    await user.click(button('送出'));
+    await screen.findByText('辨識中 · 0／2 頁');
+    service.review.mockRejectedValue(new ApiError(503, 'INTERNAL_ERROR', 'offline'));
+    for (let index = 0; index < 5; index++)
+      await act(async () => vi.advanceTimersByTimeAsync(2500));
+    expect(service.review).toHaveBeenCalledTimes(4);
+    expect(button('重新讀取')).toBeEnabled();
+  });
+
+  it('F10 Escape 先取消桌機語音並保留面板', async () => {
+    const speech = installFakeSpeechRecognition({ global: 'SpeechRecognition' });
+    try {
+      setup();
+      const user = await open();
+      await user.click(button('開始語音記帳'));
+      await user.keyboard('{Escape}');
+      expect(speech.latest().abortCalls).toBe(1);
+      expect(button('開始語音記帳')).toHaveFocus();
+      expect(button('關閉助手')).toBeVisible();
+    } finally {
+      speech.uninstall();
+    }
+  });
+
+  it('F2 前往歷史中止請求後，用原批次與防重鍵續傳剩餘檔', async () => {
+    const delayed = deferred<Response>();
+    writeToken('offline-example');
+    const send = vi
+      .fn<(url: string, init: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(reply({ id: batch.id, version: 1 }, 201))
+      .mockResolvedValueOnce(reply({ version: 2 }, 201))
+      .mockReturnValueOnce(delayed.promise)
+      .mockResolvedValueOnce(reply({ version: 3 }, 201));
+    vi.stubGlobal('fetch', send);
+    const service = {
+      ...production.createProductionReviewService(ledger.id),
+      review: vi.fn().mockResolvedValue(view),
+      history: vi.fn().mockResolvedValue({ items: [], limit: 20, page: 1, total: 0 }),
+    };
+    const { result } = renderHook(() =>
+      useSessionState({ identity: 'offline-test', createService: () => service, production: true }),
+    );
+    const files = ['first.pdf', 'second.pdf'].map((name) => new File(['fictional'], name));
+    act(() => result.current.panel.setFiles(files));
+    act(() => result.current.panel.submitFiles());
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(3));
+    expect(result.current.panel.files).toEqual([files[1]]);
+    let dispose: () => void;
+    act(() => {
+      dispose = result.current.initializePage(
+        undefined,
+        undefined,
+        undefined,
+        ledger.id,
+        false,
+        undefined,
+        true,
+      );
+    });
+    expect(send.mock.calls[2]?.[1].signal?.aborted).toBe(true);
+    act(() => dispose());
+    await act(async () => {
+      delayed.resolve(reply({ version: 9 }));
+      await delayed.promise;
+    });
+    expect(result.current.panel.files).toEqual([files[1]]);
+    act(() => result.current.panel.submitFiles());
+    await waitFor(() => expect(result.current.panel.view?.batch.id).toBe(batch.id));
+    const writes = send.mock.calls.filter(([, init]) => init.body instanceof FormData);
+    expect(
+      writes.map(([url, init]) => [
+        new URL(url).pathname.split('/').at(-2),
+        ((init.body as FormData).get('file') as File).name,
+      ]),
+    ).toEqual([
+      [batch.id, 'first.pdf'],
+      [batch.id, 'second.pdf'],
+      [batch.id, 'second.pdf'],
+    ]);
+    expect(new Headers(writes[2]?.[1].headers).get('Idempotency-Key')).toBe(
+      new Headers(writes[1]?.[1].headers).get('Idempotency-Key'),
+    );
+  });
+
+  it('F12 快照重讀耗盡後，使用者只能重讀，舊副本無法再同意', async () => {
+    const { service } = setup();
+    const user = await open();
+    attach();
+    await user.click(button('送出'));
+    const checked = { ...preview, checked: true, allChecked: true };
+    service.preview.mockResolvedValue(checked);
+    await user.click(await screen.findByRole('button', { name: '檢查頁面' }));
+    await user.click(await screen.findByRole('button', { name: '完成檢查' }));
+    await user.click(button('查看外傳說明'));
+    writeToken('offline-example');
+    const send = vi
+      .fn<(url: string, init: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(reply({ consent: true }))
+      .mockImplementation(() =>
+        Promise.resolve(reply({ errorCode: 'IMPORT_SNAPSHOT_CHANGED' }, 409)),
+      );
+    vi.stubGlobal('fetch', send);
+    const real = production.createProductionReviewService(ledger.id);
+    service.apply.mockImplementation((...args) => real.apply(...args));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await act(async () => {
+      fireEvent.click(button('同意外傳'));
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    vi.useRealTimers();
+    expect(screen.getByText('已送出')).toBeVisible();
+    await user.click(await screen.findByRole('button', { name: '重新讀取' }));
+    await waitFor(() => expect(button('檢查頁面')).toBeEnabled());
+    await user.click(button('檢查頁面'));
+    await user.click(await screen.findByRole('button', { name: '完成檢查' }));
+    expect(button('查看外傳說明')).toBeDisabled();
+    expect(send.mock.calls.map(([, init]) => init.method ?? 'GET')).toEqual([
+      'POST',
+      'GET',
+      'GET',
+      'GET',
+    ]);
+  });
+
+  it('F10 帶待送附件重開，焦點移到第一個按鈕', async () => {
+    setup();
+    const user = await open();
+    attach();
+    await user.click(button('關閉助手'));
+    await user.click(button('AI 記帳'));
+    expect(button('關閉助手')).toHaveFocus();
+  });
+
+  it('F6 離開完整核對時關閉頁面視窗；F9 讀取成功後解除失權', async () => {
+    const service = {
+      ...production.createProductionReviewService(ledger.id),
+      resume: vi
+        .fn()
+        .mockRejectedValueOnce(new ApiError(403, 'FORBIDDEN', 'offline'))
+        .mockResolvedValue(view),
+    };
+    const { result } = renderHook(() =>
+      useSessionState({ identity: 'offline-test', createService: () => service, production: true }),
+    );
+    const init = () =>
+      result.current.initializePage(undefined, undefined, undefined, ledger.id, false, batch.id);
+    act(() => {
+      init();
+    });
+    await waitFor(() => expect(result.current.accessLost).toBe(true));
+    let dispose: () => void;
+    act(() => {
+      dispose = init();
+    });
+    await waitFor(() => expect(result.current.view?.batch.id).toBe(batch.id));
+    expect.soft(result.current.accessLost).toBe(false);
+    act(() => result.current.setDialog({ kind: 'upload', document: view.documents[0] }));
+    act(() => dispose());
+    expect(result.current.dialog).toBeNull();
+  });
+});
+
+/** 多批次和同批文件的讀寫順序，以測試替身觀察實際目標與版本。 */
+describe('T17c 第二輪', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    clearToken();
+  });
+
+  async function upload(user: ReturnType<typeof userEvent.setup>) {
+    attach();
+    await user.click(button('送出'));
+  }
+
+  async function checkPages(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByRole('button', { name: '檢查頁面' }));
+    await user.click(await screen.findByRole('button', { name: '完成檢查' }));
+  }
+
+  const doc = { ...view.documents[0]!, contentVersion: 1 };
+  const failed = { ...doc, id: 'second', name: '待重試文件', state: 'failed' as const };
+  const checked = { ...preview, revision: 'copy-v1', checked: true, allChecked: true };
+  const modern = { ...doc, contentVersion: 2 };
+  const snapshot = (batchId: string) => new ApiError(409, 'IMPORT_SNAPSHOT_CHANGED', batchId);
+
+  it.each(['retry', 'replace'] as const)('B %s 改版後只可同意 A 的新版副本', async (kind) => {
+    const { service } = setup();
+    const target = kind === 'replace' ? { ...failed, error: 'IMPORT_DOCUMENT_REQUIRED' } : failed;
+    const current = { ...view, documents: [doc, target] };
+    service.review.mockResolvedValue(current);
+    service.preview.mockResolvedValue(checked);
+    const user = await open();
+    await upload(user);
+    await checkPages(user);
+    await user.click(button('查看外傳說明'));
+    const updated = { ...current, documents: [modern, { ...target, state: 'ready', error: null }] };
+    writeToken('offline-example');
+    const send = vi
+      .fn<(url: string, init: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(reply({ id: batch.id, version: 6 }))
+      .mockResolvedValueOnce(reply({ version: 7 }, 201))
+      .mockResolvedValueOnce(reply(updated));
+    vi.stubGlobal('fetch', send);
+    if (kind === 'replace') {
+      await user.click(button('補上原始文件'));
+      fireEvent.change(screen.getByLabelText('選擇附件'), {
+        target: { files: [new File(['new'], 'replacement.pdf')] },
+      });
+      await user.click(button('補上檔案'));
+    } else {
+      await user.click(button('重新準備文件'));
+    }
+    await waitFor(() => expect(button('檢查頁面')).toBeEnabled());
+    const [url, init] = send.mock.calls[1]!;
+    expect(new URL(url).pathname).toContain('/' + batch.id + '/documents');
+    expect(new Headers(init.headers).get('Idempotency-Key')).toEqual(expect.any(String));
+    if (kind === 'replace')
+      expect(((init.body as FormData).get('file') as File).name).toBe('replacement.pdf');
+    expect(button('查看外傳說明')).toBeDisabled();
+    expect(screen.queryByRole('button', { name: '同意外傳' })).toBeNull();
+    service.preview.mockResolvedValue({ ...checked, revision: 'copy-v2' });
+    await checkPages(user);
+    await user.click(button('查看外傳說明'));
+    await user.click(button('同意外傳'));
+    expect(service.apply).toHaveBeenCalledTimes(1);
+    expect(service.apply.mock.calls[0]?.slice(0, 2)).toEqual([
+      expect.objectContaining({ batchId: batch.id }),
+      expect.objectContaining({ documentId: doc.id, revision: 'copy-v2' }),
+    ]);
+  });
+
+  it('C 補件寫入成功後，三次快照衝突只重讀並可回到檢查', async () => {
+    const { service } = setup();
+    service.review.mockResolvedValue({ ...view, documents: [doc] });
+    const user = await open();
+    await upload(user);
+    service.preview.mockRejectedValueOnce(new ApiError(409, 'IMPORT_DOCUMENT_REQUIRED', 'offline'));
+    await user.click(await screen.findByRole('button', { name: '檢查頁面' }));
+    const replacement = await screen.findByRole('button', { name: '補上原始文件' });
+    await waitFor(() => expect(replacement).toBeEnabled());
+    await user.click(replacement);
+    fireEvent.change(screen.getByLabelText('選擇附件'), {
+      target: { files: [new File(['new'], 'replacement.pdf')] },
+    });
+    writeToken('offline-example');
+    const send = vi
+      .fn<(url: string, init: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(reply({ id: batch.id, version: 6 }))
+      .mockResolvedValueOnce(reply({ version: 7 }, 201))
+      .mockImplementation(() =>
+        Promise.resolve(reply({ errorCode: 'IMPORT_SNAPSHOT_CHANGED' }, 409)),
+      );
+    vi.stubGlobal('fetch', send);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await act(async () => {
+      fireEvent.click(button('補上檔案'));
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    vi.useRealTimers();
+    service.review.mockResolvedValueOnce({ ...view, documents: [modern] });
+    await user.click(await screen.findByRole('button', { name: '重新讀取' }));
+    await waitFor(() => expect(button('檢查頁面')).toBeEnabled());
+    expect(screen.queryByRole('button', { name: '補上原始文件' })).toBeNull();
+    const writes = send.mock.calls.filter(([, init]) => init.method === 'POST');
+    expect(writes).toHaveLength(1);
+    expect(new URL(writes[0]![0]).pathname).toContain('/' + batch.id + '/documents');
+    expect(((writes[0]![1].body as FormData).get('file') as File).name).toBe('replacement.pdf');
+    expect(new Headers(writes[0]![1].headers).get('Idempotency-Key')).toEqual(expect.any(String));
+    expect(
+      send.mock.calls.filter(([url]) => new URL(url).pathname.endsWith('/reviews')),
+    ).toHaveLength(3);
+    expect(service.review.mock.lastCall?.[0]).toMatchObject({ batchId: batch.id });
+    expect(service.apply).not.toHaveBeenCalled();
+  });
+
+  it('D 輪詢 503 停止後仍可套用已填的日期欄', async () => {
+    const { service } = setup();
+    const current = {
+      ...view,
+      documents: [
+        { ...doc, state: 'reading' },
+        { ...failed, state: 'columns' },
+      ],
+    };
+    service.review.mockResolvedValue(current);
+    service.columns.mockResolvedValue({
+      columns: ['日期測試', '金額測試'],
+      fields: {},
+      revision: 'draft-columns',
+      sample: [],
+    });
+    const user = await open();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    await upload(user);
+    await user.click(await screen.findByRole('button', { name: '檢查欄位' }));
+    const dialog = await screen.findByRole('dialog', { name: '檢查表格欄位' });
+    await user.selectOptions(within(dialog).getByLabelText('日期欄'), '日期測試');
+    await user.selectOptions(within(dialog).getByLabelText('金額欄'), '金額測試');
+    service.review.mockRejectedValue(new ApiError(503, 'INTERNAL_ERROR', 'offline'));
+    for (let i = 0; i < 3; i++) await act(async () => vi.advanceTimersByTimeAsync(2500));
+    const submit = within(dialog).getByRole('button', { name: '套用欄位' });
+    expect(submit).toBeEnabled();
+    expect(within(dialog).queryByText('無法讀取最新匯入進度。')).toBeNull();
+    await user.click(submit);
+    expect(service.apply.mock.calls[0]?.slice(0, 2)).toEqual([
+      expect.objectContaining({ batchId: batch.id }),
+      expect.objectContaining({
+        revision: 'draft-columns',
+        fields: { date: '日期測試', amount: '金額測試' },
+      }),
+    ]);
+  });
+
+  it.each([true, false])('E/H 429 後續傳原批次並顯示完整已收名單，另批失效=%s', async (missing) => {
+    const { service } = setup(true);
+    const other = { ...batch, id: 'other', title: '另一批' };
+    service.listPage.mockResolvedValue({ items: [other], total: 1, limit: 20, page: 1 });
+    service.review.mockImplementation(({ batchId }: { batchId: string }) =>
+      Promise.resolve(batchId === other.id ? { ...view, batch: other } : view),
+    );
+    const user = await open();
+    await screen.findByRole('button', { name: '續辦 1 批' });
+    writeToken('offline-example');
+    const send = vi
+      .fn<(url: string, init: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(reply({ id: batch.id, version: 1 }, 201))
+      .mockResolvedValueOnce(reply({ version: 2 }, 201))
+      .mockResolvedValueOnce(reply({ errorCode: 'TOO_MANY_REQUESTS' }, 429))
+      .mockResolvedValueOnce(reply({ version: 3 }, 201));
+    vi.stubGlobal('fetch', send);
+    fireEvent.drop(textbox(), {
+      dataTransfer: {
+        files: ['first.pdf', 'second.pdf'].map((name) => new File(['fictional'], name)),
+      },
+    });
+    await user.click(button('送出'));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(button('送出')).toBeEnabled());
+    if (missing) {
+      await user.click(button('續辦 1 批'));
+      service.review.mockRejectedValueOnce(new ApiError(410, 'IMPORT_BATCH_EXPIRED', 'offline'));
+      await user.click(button('續辦 另一批'));
+      await waitFor(() =>
+        expect(service.review.mock.lastCall?.[0]).toMatchObject({ batchId: other.id }),
+      );
+      await screen.findByText('這筆匯入資料已到期、已清除或無法存取。');
+      expect(button('移除 second.pdf')).toBeEnabled();
+    }
+    await user.click(button('送出'));
+    await screen.findByRole('button', { name: '檢查頁面' });
+    expect(screen.getByText('first.pdf、second.pdf')).toBeVisible();
+    const writes = send.mock.calls.filter(([, init]) => init.body instanceof FormData);
+    expect(
+      writes.map(([url, init]) => [
+        new URL(url).pathname.split('/').at(-2),
+        ((init.body as FormData).get('file') as File).name,
+      ]),
+    ).toEqual([
+      [batch.id, 'first.pdf'],
+      [batch.id, 'second.pdf'],
+      [batch.id, 'second.pdf'],
+    ]);
+    const initialKey = new Headers(writes[1]?.[1].headers).get('Idempotency-Key');
+    expect(initialKey).toEqual(expect.any(String));
+    expect(new Headers(writes[2]?.[1].headers).get('Idempotency-Key')).toBe(initialKey);
+  });
+
+  it('F 預覽有焦點時第一次 Esc 取消語音，第二次才關閉', async () => {
+    const speech = installFakeSpeechRecognition({ global: 'SpeechRecognition' });
+    try {
+      const { service } = setup();
+      const user = await open();
+      await upload(user);
+      const entry = await screen.findByRole('button', { name: '檢查頁面' });
+      await user.click(button('開始語音記帳'));
+      await user.click(entry);
+      const dialog = await screen.findByRole('dialog', { name: '逐頁預覽' });
+      expect(service.preview.mock.lastCall?.[0]).toMatchObject({
+        batchId: batch.id,
+        documentId: doc.id,
+      });
+      fireEvent.keyDown(within(dialog).getByRole('button', { name: '完成檢查' }), {
+        key: 'Escape',
+      });
+      expect(speech.latest().abortCalls).toBe(1);
+      expect(dialog).toBeInTheDocument();
+      expect(service.apply).not.toHaveBeenCalled();
+      fireEvent.keyDown(within(dialog).getByRole('button', { name: '完成檢查' }), {
+        key: 'Escape',
+      });
+      expect(dialog).not.toBeInTheDocument();
+    } finally {
+      speech.uninstall();
+    }
+  });
+
+  it('G 使用者續辦的批次快照三次衝突後，仍重讀同一批', async () => {
+    const { service } = setup();
+    const other = { ...batch, id: 'second-batch', title: '待續辦批次' };
+    service.listPage.mockResolvedValue({ items: [other], total: 1, limit: 20, page: 1 });
+    service.review.mockResolvedValue({ ...view, batch: other });
+    const user = await open();
+    await user.click(await screen.findByRole('button', { name: '續辦 1 批' }));
+    writeToken('offline-example');
+    const send = vi
+      .fn<(url: string, init: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(reply({ errorCode: snapshot(other.id).errorCode }, 409))
+      .mockResolvedValueOnce(reply({ errorCode: 'IMPORT_SNAPSHOT_CHANGED' }, 409))
+      .mockResolvedValueOnce(reply({ errorCode: 'IMPORT_SNAPSHOT_CHANGED' }, 409))
+      .mockResolvedValueOnce(reply({ ...view, batch: other }));
+    vi.stubGlobal('fetch', send);
+    const real = production.createProductionReviewService(ledger.id);
+    service.review.mockImplementation((request: Parameters<ImportReviewService['review']>[0]) =>
+      real.review(request),
+    );
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await act(async () => {
+      fireEvent.click(button('續辦 待續辦批次'));
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    vi.useRealTimers();
+    expect(send).toHaveBeenCalledTimes(3);
+    await user.click(await screen.findByRole('button', { name: '重新讀取' }));
+    await screen.findByRole('button', { name: '檢查頁面' });
+    expect(
+      send.mock.calls.map(([url, init]) => [
+        new URL(url).pathname.split('/').at(-2),
+        init.method ?? 'GET',
+      ]),
+    ).toEqual(Array.from({ length: 4 }, () => [other.id, 'GET']));
+  });
+});
+
+/** 驗證面板在批次失效、文件改版及輪詢恢復時仍可繼續操作。 */
+describe('T17c 第三輪', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    clearToken();
+  });
+
+  const pending = new File(['fictional'], '另一份待送.pdf', { type: 'application/pdf' });
+  const expired = new ApiError(410, 'IMPORT_BATCH_EXPIRED', 'offline');
+  const snapshot = new ApiError(409, 'IMPORT_SNAPSHOT_CHANGED', 'offline');
+  const offline = new ApiError(503, 'INTERNAL_ERROR', 'offline');
+  const document = { ...view.documents[0]!, contentVersion: 1 };
+  const queued = { ...document, id: 'queued', name: '排隊中 PDF', state: 'queued' as const };
+
+  function setList(service: ReturnType<typeof setup>['service'], items: (typeof batch)[]) {
+    service.listPage.mockResolvedValue({ items, page: 1, total: items.length, limit: 20 });
+    service.review.mockImplementation(({ batchId }: { batchId: string }) =>
+      Promise.resolve({ ...view, batch: items.find(({ id }) => id === batchId) ?? batch }),
+    );
+  }
+
+  it('R3-1 重讀已到期的續辦批次會解除面板鎖定', async () => {
+    const { service } = setup();
+    const other = { ...batch, id: 'other', title: '另一個批次' };
+    setList(service, [batch, other]);
+    const user = await open();
+    await user.click(await screen.findByRole('button', { name: '續辦 2 批' }));
+    fireEvent.drop(textbox(), { dataTransfer: { files: [pending] } });
+    const before = service.review.mock.calls.length;
+    service.listPage.mockResolvedValue({ items: [other], page: 1, total: 1, limit: 20 });
+    service.review.mockRejectedValueOnce(snapshot).mockRejectedValueOnce(expired);
+    await user.click(button('續辦 測試批次'));
+    await user.click(await screen.findByRole('button', { name: '重新讀取' }));
+    await screen.findByText('這筆匯入資料已到期、已清除或無法存取。');
+    expect(button('移除 另一份待送.pdf')).toBeVisible();
+    expect(button('送出')).toBeEnabled();
+    await user.click(button('續辦 1 批'));
+    await user.click(button('續辦 另一個批次'));
+    await screen.findByRole('button', { name: '檢查頁面' });
+    expect(service.review).toHaveBeenNthCalledWith(
+      before + 1,
+      expect.objectContaining({ batchId: batch.id }),
+    );
+    expect(service.review).toHaveBeenNthCalledWith(
+      before + 2,
+      expect.objectContaining({ batchId: batch.id }),
+    );
+    expect(service.review).toHaveBeenNthCalledWith(
+      before + 3,
+      expect.objectContaining({ batchId: other.id }),
+    );
+  });
+
+  it('R3-2 已完成的批次失效不刪除尚未送出的新檔', async () => {
+    const { service } = setup(true);
+    setList(service, [batch]);
+    const user = await open();
+    await screen.findByRole('button', { name: '續辦 1 批' });
+    writeToken('offline-example');
+    const send = vi
+      .fn<(url: string, init: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(reply({ id: batch.id, version: 1 }, 201))
+      .mockResolvedValueOnce(reply({ version: 2 }, 201))
+      .mockResolvedValueOnce(reply({ id: 'new-upload', version: 1 }, 201))
+      .mockResolvedValueOnce(reply({ version: 2 }, 201));
+    vi.stubGlobal('fetch', send);
+    attach();
+    await user.click(button('送出'));
+    await screen.findByRole('button', { name: '檢查頁面' });
+    fireEvent.drop(textbox(), { dataTransfer: { files: [pending] } });
+    await user.click(button('續辦 1 批'));
+    service.review.mockRejectedValueOnce(expired);
+    await user.click(button('續辦 測試批次'));
+    await screen.findByText('這筆匯入資料已到期、已清除或無法存取。');
+    expect(screen.queryByText(file.name)).toBeNull();
+    expect(button('移除 另一份待送.pdf')).toBeVisible();
+    const next = { ...batch, id: 'new-upload' };
+    service.review.mockImplementation(({ batchId }: { batchId: string }) =>
+      Promise.resolve({ ...view, batch: batchId === next.id ? next : batch }),
+    );
+    expect(button('送出')).toBeEnabled();
+    await user.click(button('送出'));
+    expect(service.review).toHaveBeenCalledWith(expect.objectContaining({ batchId: next.id }));
+    const uploads = send.mock.calls.filter(([, init]) => init.body instanceof FormData);
+    expect(
+      uploads.map(([url, init]) => [
+        new URL(url).pathname.split('/').at(-2),
+        ((init.body as FormData).get('file') as File).name,
+      ]),
+    ).toEqual([
+      [batch.id, file.name],
+      [next.id, pending.name],
+    ]);
+  });
+
+  it('R3-3 輪詢發現改版後不能提交舊版補件', async () => {
+    const { service } = setup();
+    const original = { ...document, state: 'paused' as const, error: 'IMPORT_DOCUMENT_REQUIRED' };
+    const current = { ...view, documents: [queued, original] };
+    const changed = { ...current, documents: [queued, { ...original, contentVersion: 2 }] };
+    service.review.mockResolvedValue(current);
+    const user = await open();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    attach();
+    await user.click(button('送出'));
+    await user.click(await screen.findByRole('button', { name: '補上原始文件' }));
+    fireEvent.change(screen.getByLabelText('選擇附件'), { target: { files: [pending] } });
+    expect(button('補上檔案')).toBeEnabled();
+    service.review.mockResolvedValueOnce(changed);
+    await act(async () => vi.advanceTimersByTimeAsync(2500));
+    expect(screen.queryByRole('button', { name: '補上檔案' })).toBeNull();
+    await user.click(button('補上原始文件'));
+    fireEvent.change(screen.getByLabelText('選擇附件'), { target: { files: [pending] } });
+    writeToken('offline-example');
+    const send = vi
+      .fn<(url: string, init: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(reply({ id: batch.id, version: 6 }))
+      .mockResolvedValueOnce(reply({ version: 7 }, 201))
+      .mockResolvedValueOnce(reply(changed));
+    vi.stubGlobal('fetch', send);
+    await user.click(button('補上檔案'));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(3));
+    const [url, init] = send.mock.calls[1]!;
+    expect(new URL(url).pathname).toContain('/example/documents');
+    expect(new Headers(init.headers).get('Import-Document-Version')).toBe('2');
+    expect(((init.body as FormData).get('file') as File).name).toBe(pending.name);
+  });
+
+  it('R3-4 同意成功取得新快照後啟動輪詢並重新計數', async () => {
+    const { service, real } = setup();
+    const current = { ...view, documents: [queued, document] };
+    const afterConsent = { ...view, documents: [queued, { ...document, state: 'queued' }] };
+    service.review.mockResolvedValue(current);
+    service.preview.mockResolvedValue({ ...preview, checked: true, allChecked: true });
+    const user = await open();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    attach();
+    await user.click(button('送出'));
+    await user.click(await screen.findByRole('button', { name: '檢查頁面' }));
+    await user.click(button('完成檢查'));
+    await user.click(button('查看外傳說明'));
+    service.review.mockRejectedValue(offline);
+    for (let i = 0; i < 3; i++) await act(async () => vi.advanceTimersByTimeAsync(2500));
+    expect(button('重新讀取')).toBeEnabled();
+    writeToken('offline-example');
+    const send = vi
+      .fn<(url: string, init: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(reply({ consent: true }))
+      .mockResolvedValueOnce(reply(afterConsent));
+    vi.stubGlobal('fetch', send);
+    service.apply.mockImplementation((...args) => real.apply(...args));
+    await user.click(button('同意外傳'));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole('button', { name: '重新讀取' })).toBeNull();
+    const count = service.review.mock.calls.length;
+    for (let i = 0; i < 2; i++) await act(async () => vi.advanceTimersByTimeAsync(2500));
+    expect(service.review).toHaveBeenCalledTimes(count + 2);
+    expect(screen.queryByRole('button', { name: '重新讀取' })).toBeNull();
+    expect(service.review.mock.lastCall?.[0]).toMatchObject({ batchId: batch.id });
+    await act(async () => vi.advanceTimersByTimeAsync(2500));
+    expect(button('重新讀取')).toBeEnabled();
+  });
+
+  it.each([
+    ['IMPORT_SNAPSHOT_CHANGED', 409],
+    ['IMPORT_VERSION_CONFLICT', 409],
+  ] as const)('R3-matrix 輪詢 %s 不會丟掉另一份文件已填欄位', async (code, status) => {
+    const { service } = setup();
+    service.review.mockResolvedValue({
+      ...view,
+      documents: [queued, { ...document, state: 'columns' }],
+    });
+    service.columns.mockResolvedValue({
+      columns: ['日期測試', '金額測試'],
+      fields: {},
+      revision: 'draft-columns',
+      sample: [],
+    });
+    const user = await open();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    attach();
+    await user.click(button('送出'));
+    await user.click(await screen.findByRole('button', { name: '檢查欄位' }));
+    const dialog = screen.getByRole('dialog', { name: '檢查表格欄位' });
+    await user.selectOptions(within(dialog).getByLabelText('日期欄'), '日期測試');
+    await user.selectOptions(within(dialog).getByLabelText('金額欄'), '金額測試');
+    service.review.mockRejectedValueOnce(new ApiError(status, code, 'offline'));
+    await act(async () => vi.advanceTimersByTimeAsync(2500));
+    expect(button('重新讀取')).toBeEnabled();
+    expect(within(dialog).getByLabelText('日期欄')).toHaveValue('日期測試');
+    expect(within(dialog).getByLabelText('金額欄')).toHaveValue('金額測試');
+    const submit = within(dialog).getByRole('button', { name: '套用欄位' });
+    expect(submit).toBeEnabled();
+    await user.click(submit);
+    expect(service.apply.mock.calls[0]?.slice(0, 2)).toEqual([
+      expect.objectContaining({ batchId: batch.id }),
+      expect.objectContaining({
+        revision: 'draft-columns',
+        fields: { date: '日期測試', amount: '金額測試' },
+      }),
+    ]);
+  });
+  it('R4-2 同批續辦重試成功後舊同意作廢', async () => {
+    const { service } = setup();
+    setList(service, [batch]);
+    service.preview.mockResolvedValue({ ...preview, allChecked: true, checked: true });
+    const user = await open();
+    attach();
+    await user.click(button('送出'));
+    await user.click(await screen.findByRole('button', { name: '檢查頁面' }));
+    await user.click(button('完成檢查'));
+    await user.click(button('查看外傳說明'));
+    await user.click(button('續辦 1 批'));
+    service.review.mockRejectedValueOnce(offline);
+    await user.click(button('續辦 測試批次'));
+    await user.click(await screen.findByRole('button', { name: '重新讀取' }));
+    await waitFor(() => expect(button('檢查頁面')).toBeEnabled());
+    expect(button('查看外傳說明')).toBeDisabled();
+    expect(screen.queryByRole('button', { name: '同意外傳' })).toBeNull();
+    expect(service.apply).not.toHaveBeenCalled();
+  });
+
+  it('R4-3 補件讀批次明細 404 後不能再送同批', async () => {
+    const { service } = setup();
+    service.review.mockResolvedValue({
+      ...view,
+      documents: [{ ...document, error: 'IMPORT_DOCUMENT_REQUIRED', state: 'paused' }],
+    });
+    const user = await open();
+    attach();
+    await user.click(button('送出'));
+    await user.click(await screen.findByRole('button', { name: '補上原始文件' }));
+    fireEvent.change(screen.getByLabelText('選擇附件'), { target: { files: [pending] } });
+    writeToken('offline-example');
+    const send = vi
+      .fn<(url: string, init: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(reply({ errorCode: 'NOT_FOUND' }, 404));
+    vi.stubGlobal('fetch', send);
+    await user.click(button('補上檔案'));
+    await screen.findByText('這筆匯入資料已到期、已清除或無法存取。');
+    expect(screen.queryByRole('button', { name: '補上檔案' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '補上原始文件' })).toBeNull();
+    expect(
+      send.mock.calls.map(([url, init]) => [
+        new URL(url).pathname.split('/').at(-1),
+        init.method ?? 'GET',
+      ]),
+    ).toEqual([[batch.id, 'GET']]);
+  });
+});
+
+/** 透過面板的實際按鈕，記錄寫入失敗到下一步的請求順序。 */
+describe('R4 寫入組合／面板', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    clearToken();
+  });
+  const flows = [
+    {
+      entry: '面板上傳',
+      path: '/documents',
+      buttonName: '送出',
+      documentMissing: false,
+      hasKey: true,
+    },
+    {
+      entry: '檢查',
+      path: '/redactions',
+      buttonName: '已檢查這一頁',
+      documentMissing: true,
+      hasKey: false,
+    },
+    {
+      entry: '同意',
+      path: '/consents',
+      buttonName: '同意外傳',
+      documentMissing: true,
+      hasKey: false,
+    },
+    {
+      entry: '欄位對應',
+      path: '/columns',
+      buttonName: '套用欄位',
+      documentMissing: true,
+      hasKey: false,
+    },
+    {
+      entry: '補件',
+      path: '/documents',
+      buttonName: '補上檔案',
+      documentMissing: true,
+      hasKey: true,
+    },
+    {
+      entry: '文件重試',
+      path: '/retries',
+      buttonName: '重新準備文件',
+      documentMissing: true,
+      hasKey: true,
+    },
+  ] as const;
+  const cases = flows.flatMap((flow) =>
+    writeFailures
+      .filter(({ failure }) => flow.documentMissing || failure !== '文件 404')
+      .map((failure) => ({ ...flow, ...failure })),
+  );
+  it.each(cases)(
+    '$entry／$failure',
+    async ({ entry, path, buttonName, failure, status, errorCode, hasKey }) => {
+      const { service, real } = setup(true);
+      service.review.mockImplementation((request: Parameters<ImportReviewService['review']>[0]) =>
+        real.review(request),
+      );
+      service.preview.mockImplementation((...args: Parameters<ImportReviewService['preview']>) =>
+        real.preview(...args),
+      );
+      service.columns.mockImplementation((...args: Parameters<ImportReviewService['columns']>) =>
+        real.columns(...args),
+      );
+      service.apply.mockImplementation((...args) => real.apply(...args));
+      writeToken('offline-example');
+      const upload = entry === '面板上傳';
+      const terminal = (!upload && status === 410) || (upload && [404, 410].includes(status));
+      const columns = {
+        columns: ['日期測試', '金額測試'],
+        fields: {},
+        sample: [],
+        revision: 'columns-v1',
+      };
+      const doc = {
+        ...view.documents[0]!,
+        state:
+          entry === '欄位對應'
+            ? 'columns'
+            : entry === '補件'
+              ? 'paused'
+              : entry === '文件重試'
+                ? 'failed'
+                : 'preview',
+        contentVersion: 1,
+        error: entry === '補件' ? 'IMPORT_DOCUMENT_REQUIRED' : null,
+      };
+      const revised = { ...doc, state: 'ready', contentVersion: 2, error: null };
+      const sent = new File(['fictional'], '新待送.pdf', { type: 'application/pdf' });
+      let failing = false;
+      let attempted = false;
+      let created = 0;
+      const trace: ReturnType<typeof importRequestTrace>[] = [];
+      const send = vi.fn((url: string, init: RequestInit) => {
+        const item = importRequestTrace(url, init);
+        trace.push(item);
+        if (item.path.endsWith('/import-batches'))
+          return Promise.resolve(
+            reply({ id: ++created === 1 ? batch.id : 'fresh', version: 1 }, 201),
+          );
+        if (item.method === 'POST' && item.path.endsWith(path) && failing && !attempted) {
+          attempted = true;
+          return Promise.resolve(reply({ errorCode }, status));
+        }
+        if (item.path.endsWith('/reviews')) {
+          if (attempted && failure === '批次 404' && !upload && item.batchId === batch.id)
+            return Promise.resolve(reply({ errorCode: 'NOT_FOUND' }, 404));
+          return Promise.resolve(
+            reply({
+              ...view,
+              batch: { ...batch, id: item.batchId },
+              documents: attempted
+                ? [{ ...revised, id: failure === '文件 404' ? 'other-doc' : doc.id }]
+                : [doc],
+            }),
+          );
+        }
+        if (item.path.endsWith('/pages') || item.path.endsWith('/redactions'))
+          return Promise.resolve(
+            reply({ ...preview, allChecked: entry === '同意', checked: entry === '同意' }),
+          );
+        if (item.path.endsWith('/columns') && item.method === 'GET')
+          return Promise.resolve(reply(columns));
+        return Promise.resolve(reply({ id: item.batchId, version: 2 }, 201));
+      });
+      vi.stubGlobal('fetch', send);
+      const user = await open();
+      attach();
+      if (!upload) {
+        await user.click(button('送出'));
+        await waitFor(() => expect(send).toHaveBeenCalledTimes(3));
+        await waitFor(() => expect(button('加入附件')).toBeEnabled());
+        fireEvent.drop(textbox(), { dataTransfer: { files: [sent] } });
+        if (entry === '檢查' || entry === '同意') {
+          await user.click(button('檢查頁面'));
+          if (entry === '同意') {
+            await user.click(button('完成檢查'));
+            await user.click(button('查看外傳說明'));
+          }
+        } else if (entry === '欄位對應') {
+          await user.click(button('檢查欄位'));
+          await user.selectOptions(screen.getByLabelText('日期欄'), '日期測試');
+          await user.selectOptions(screen.getByLabelText('金額欄'), '金額測試');
+        } else if (entry === '補件') {
+          await user.click(button('補上原始文件'));
+          fireEvent.change(screen.getByLabelText('選擇附件'), { target: { files: [file] } });
+        }
+      }
+      const submit = () =>
+        entry === '檢查' ? screen.getByRole('checkbox', { name: buttonName }) : button(buttonName);
+      const first = trace.length;
+      failing = true;
+      await user.click(submit());
+      const firstWrite = trace
+        .slice(first)
+        .find(({ method, path: requested }) => method === 'POST' && requested.endsWith(path));
+      expect(firstWrite).toMatchObject({ method: 'POST', batchId: batch.id });
+      expect(firstWrite?.path).toMatch(new RegExp(path + '$'));
+      if (!upload) expect(button('移除 新待送.pdf')).toBeVisible();
+      if (status === 503) {
+        await waitFor(() => expect(submit()).toBeEnabled());
+        if (entry === '欄位對應') {
+          expect(screen.getByLabelText('日期欄')).toHaveValue('日期測試');
+          expect(screen.getByLabelText('金額欄')).toHaveValue('金額測試');
+        }
+        const before = trace.length;
+        await user.click(submit());
+        expect(trace[before]).toEqual(firstWrite);
+        if (hasKey) expect(firstWrite?.key).toEqual(expect.any(String));
+        return;
+      }
+      const automatic = status === 409 && failure === '409 版本';
+      if (!terminal && !automatic) {
+        const recovery = await screen.findByRole('button', { name: '重新讀取' });
+        expect(
+          trace.slice(first).filter(({ method, path: p }) => method === 'POST' && p.endsWith(path)),
+        ).toHaveLength(1);
+        if (entry === '檢查')
+          expect(screen.queryByRole('checkbox', { name: buttonName })).toBeNull();
+        else if (!upload && entry !== '文件重試')
+          expect(screen.queryByRole('button', { name: buttonName })).toBeNull();
+        else expect(submit()).toBeDisabled();
+        const before = trace.length;
+        await user.click(recovery);
+        expect(trace[before]).toMatchObject({
+          method: 'GET',
+          batchId: batch.id,
+        });
+        expect(trace[before]?.path).toMatch(/\/reviews$/);
+      }
+      if (terminal || failure === '批次 404') {
+        expect(screen.queryByRole('button', { name: '重新讀取' })).toBeNull();
+        if (upload) fireEvent.drop(textbox(), { dataTransfer: { files: [sent] } });
+        await waitFor(() => expect(button('送出')).toBeEnabled());
+        const before = trace.length;
+        await user.click(button('送出'));
+        expect(trace.slice(before).map(({ method, batchId }) => [method, batchId])).toEqual([
+          ['POST', ''],
+          ['POST', 'fresh'],
+          ['GET', 'fresh'],
+        ]);
+      } else {
+        await screen.findByRole('link', { name: '打開完整核對' });
+        expect(trace.at(-1)).toMatchObject({
+          method: 'GET',
+          batchId: batch.id,
+        });
+        expect(trace.at(-1)?.path).toMatch(/\/reviews$/);
+        if (!upload) expect(button('移除 新待送.pdf')).toBeVisible();
+      }
+    },
+  );
 });

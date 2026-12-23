@@ -16,7 +16,7 @@ import { importIntakeEvents } from './import-intake';
 import { ReceiptCorrectionDialog } from './ReceiptReview';
 import { ConfirmationDialog, DraftEditDialog, MatchingDialog } from './ReviewDialogs';
 import { ReviewWorkspace } from './ReviewWorkspace';
-import { INITIAL_SCOPE, type CreateReviewService } from './review-service';
+import type { CreateReviewService } from './review-service';
 import { ImportReviewProvider } from './ImportReviewProvider';
 import { useImportReviewSession } from './import-review-context';
 import type { ProductionSession } from './use-import-review-session-state';
@@ -87,6 +87,9 @@ function ReviewSession({
     accessLost,
     importClosed,
     needsRefresh,
+    pageRefresh,
+    retryPageProgress,
+    resumePage,
     setNeedsRefresh,
     active,
     initializePage,
@@ -169,13 +172,14 @@ function ReviewSession({
       <section aria-label="匯入工作區" aria-busy={busy}>
         {importClosed && <p role="status">匯入尚未開放</p>}
         {!dialog && errorNotice}
-        {accounting && !accessLost && !dialog && (needsRefresh || view) && (
+        {accounting && !accessLost && !dialog && (pageRefresh || needsRefresh || view) && (
           <div className={styles.content}>
             <button
               type="button"
               disabled={busy}
               onClick={() => {
-                if (record) openRecord(record.batchId, record.data.id);
+                if (pageRefresh) retryPageProgress();
+                else if (record) openRecord(record.batchId, record.data.id);
                 else if (view) changeScope(view.scope);
                 else if (history) loadHistory(history.page);
                 else {
@@ -317,9 +321,9 @@ function ReviewSession({
               <h2>
                 <Clock3 size={18} aria-hidden="true" /> 續辦匯入
               </h2>
-              {batches === null && !error && <p role="status">讀取批次中。</p>}
-              {accounting && batches === null && error && (
-                <button type="button" disabled={busy} onClick={() => loadBatches(1)}>
+              {batches === null && busy && !dialog && <p role="status">讀取批次中。</p>}
+              {accounting && batches === null && !busy && (
+                <button type="button" onClick={() => loadBatches(1)}>
                   重讀批次
                 </button>
               )}
@@ -333,16 +337,7 @@ function ReviewSession({
                       {batch.expiryNotice && ` · ${batch.expiryNotice}`}
                     </small>
                   </div>
-                  <button
-                    type="button"
-                    disabled={unavailable}
-                    onClick={() =>
-                      run((signal) => {
-                        const request = { batchId: batch.id, scope: INITIAL_SCOPE, signal };
-                        return service.resume ? service.resume(request) : service.review(request);
-                      }, enter)
-                    }
-                  >
+                  <button type="button" disabled={unavailable} onClick={() => resumePage(batch.id)}>
                     續辦 {batch.title}
                   </button>
                 </div>
@@ -370,13 +365,13 @@ function ReviewSession({
           canPhotograph={Boolean(accounting)}
           initialFiles={dialog.files}
           onSubmitFiles={(files) => {
-            if (accessLost || !canOpenUpload) return;
             const { document } = dialog;
+            if (accessLost || (document ? unavailable || importClosed : !canOpenUpload)) return;
             if (document && accounting && files[0]) {
               const file = files[0];
               run((signal) => accounting.replace(request(signal), document, file), enter);
             } else {
-              openBatch((signal) => service.upload(files, signal));
+              openBatch((signal, onBatch) => service.upload(files, signal, onBatch));
             }
           }}
         />

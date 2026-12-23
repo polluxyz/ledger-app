@@ -39,6 +39,7 @@ export interface ResumableBatch extends ReviewBatch {
 }
 
 export interface ReviewDocument {
+  uploadRejected?: boolean;
   id: string;
   name: string;
   state: 'preview' | 'declined' | 'columns' | 'ready' | 'failed' | 'paused' | 'queued' | 'reading';
@@ -254,11 +255,16 @@ export interface ImportReviewService {
     files: File[],
     signal: AbortSignal,
     onBatch?: (batchId: string) => void,
+    onFile?: (file: File, accepted: boolean) => void,
   ): Promise<ReviewBatch>;
   seedExample?(signal: AbortSignal): Promise<ReviewBatch>;
   review(request: ReviewRequest): Promise<ReviewView>;
   resume?(request: ReviewRequest): Promise<ReviewView>;
-  apply(request: VersionedReviewRequest, action: ReviewAction): Promise<ReviewView>;
+  apply(
+    request: VersionedReviewRequest,
+    action: ReviewAction,
+    onWritten?: () => void,
+  ): Promise<ReviewView>;
   preview(
     request: DocumentRequest,
     page: number,
@@ -284,7 +290,11 @@ export type CreateReviewService = (identity: string) => ImportReviewService;
 
 /** 正式入口才提供正式寫入與歷史。 */
 export interface ProductionReviewService extends ImportReviewService {
-  listPage(page: number, signal: AbortSignal): Promise<Page<ReviewBatch>>;
+  listPage(
+    page: number,
+    signal: AbortSignal,
+    batchStatus?: { isExpired: (id: string) => boolean; expire: (id: string) => void },
+  ): Promise<Page<ReviewBatch>>;
   retry(request: ReviewRequest, document: ReviewDocument): Promise<ReviewView>;
   replace(request: ReviewRequest, document: ReviewDocument, file: File): Promise<ReviewView>;
   post(
@@ -309,6 +319,8 @@ export interface ProductionReviewService extends ImportReviewService {
     signal: AbortSignal,
   ): Promise<UndoResult>;
   undoRecord(batchId: string, undoId: string, signal: AbortSignal): Promise<UndoResult>;
+  dismissRejected(batchId: string, documentId: string): void;
   discardUpload(): void;
+  discardPanelUpload(batchId: string): ReadonlySet<File> | undefined;
   clearSession(): void;
 }

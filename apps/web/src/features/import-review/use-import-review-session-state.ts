@@ -4,6 +4,7 @@ import {
   useEffect,
   useEffectEvent,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -12,7 +13,13 @@ import { ApiError } from '../../lib/api-client';
 import { toUserMessage } from '../../lib/error-messages';
 import { discardImportIntake, readImportIntake } from './import-intake';
 import { collectCheckedPage, type CheckedPages } from './checked-pages';
-import { isImportNotOpen, type ImportCapability } from './production-review-service';
+import {
+  ImportBatchUnavailable,
+  ImportProgressError,
+  readAfterWrite,
+  isImportNotOpen,
+  type ImportCapability,
+} from './production-review-service';
 import type {
   ConfirmationDetail,
   ConfirmationRecord,
@@ -72,7 +79,13 @@ export interface SessionOptions {
   onMoneyWrite?: () => void;
 }
 
-type ProgressTarget = { batchId: string; scope: ReviewScope; uploadNames?: string[] };
+type ProgressTarget = {
+  batchId: string;
+  scope: ReviewScope;
+  resume?: boolean;
+};
+
+type ProgressRefresh = ProgressTarget & { source: 'page' | 'panel' | 'poll' };
 
 function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
@@ -81,7 +94,7 @@ function errorMessage(error: unknown): string {
 
 function hasPendingReview(view: ReviewView) {
   return (
-    view.documents.some(({ state }) => state !== 'ready') ||
+    view.documents.some(({ state, uploadRejected }) => !uploadRejected && state !== 'ready') ||
     [
       view.counts.ready,
       view.counts.missing,
@@ -93,6 +106,8 @@ function hasPendingReview(view: ReviewView) {
 }
 
 const isActiveDocument = ({ state }: ReviewDocument) => state === 'queued' || state === 'reading';
+const isMissingBatch = (reason: unknown) =>
+  reason instanceof ApiError && [404, 410].includes(reason.statusCode);
 
 export function useSessionState({
   identity,
@@ -107,6 +122,7 @@ export function useSessionState({
   const [batches, setBatches] = useState<ReviewBatch[] | null>(null);
   const [batchPage, setBatchPage] = useState<Page<ReviewBatch> | null>(null);
   const [view, setView] = useState<ReviewView | null>(null);
+  const currentView = useRef<ReviewView | null>(null);
   const [history, setHistory] = useState<Page<ConfirmationRecord> | null>(null);
   const [historyBatch, setHistoryBatch] = useState<string>();
   const [record, setRecord] = useState<{ batchId: string; data: ConfirmationDetail } | null>(null);
@@ -117,20 +133,28 @@ export function useSessionState({
   const [accessLost, setAccessLost] = useState(false);
   const [importClosed, setImportClosed] = useState(false);
   const [needsRefresh, setNeedsRefresh] = useState(false);
+  const [refresh, setRefresh] = useState<ProgressRefresh | null>(null);
+  const pageRefresh = refresh?.source === 'page' ? refresh : null;
+  const panelRefresh = refresh && refresh.source !== 'page' ? refresh : null;
+  const panelBlocked = refresh?.source === 'panel';
   const [files, setFiles] = useState<File[]>([]);
-  const [sentNames, setSentNames] = useState<string[]>([]);
+  const [uploadReceipt, setUploadReceipt] = useState<{ batchId: string; names: string[] } | null>(
+    null,
+  );
   const [panelBatch, setPanelBatch] = useState<string | null>(null);
+  const [resumeFailed, setResumeFailed] = useState(false);
+  const pollFailures = useRef(0);
   const [resumable, setResumable] = useState<ResumableBatch[]>([]);
   const [rejections, setRejections] = useState(0);
   const [checks, setChecks] = useState<Record<string, CheckedPages>>({});
-  const [submittedCopies, setSubmittedCopies] = useState<ReadonlySet<string>>(new Set());
+  const [submittedCopies, setSubmittedCopies] = useState<ReadonlyMap<string, string>>(new Map());
   const [columnPreview, setColumnPreview] = useState<{
     doc: ReviewDocument;
     data: ColumnPreview;
   } | null>(null);
   const [disclosureDoc, setDisclosureDoc] = useState<string | null>(null);
-  const [replacement, setReplacement] = useState<ReviewDocument | null>(null);
-  const active = useRef<AbortController | null>(null);
+  const active = useRef<(AbortController & { target: () => ProgressTarget | null }) | null>(null);
+  const expiredBatches = useRef(new Set<string>());
   const pageLoad = useRef<AbortController | null>(null);
   const pollLoad = useRef<AbortController | null>(null);
   const resumeLoad = useRef<AbortController | null>(null);
@@ -151,46 +175,202 @@ export function useSessionState({
     setAccessLost(false);
     setImportClosed(false);
     setNeedsRefresh(false);
+    setRefresh(null);
     setFiles([]);
-    setSentNames([]);
+    setUploadReceipt(null);
     setPanelBatch(null);
     setResumable([]);
+    setResumeFailed(false);
     setRejections(0);
     setChecks({});
-    setSubmittedCopies(new Set());
+    setSubmittedCopies(new Map());
     setColumnPreview(null);
     setDisclosureDoc(null);
-    setReplacement(null);
   }
   useLayoutEffect(() => {
     mounted.current = true;
+    const expired = expiredBatches.current;
     return () => {
       mounted.current = false;
+      currentView.current = null;
       pageLoad.current?.abort();
       pollLoad.current?.abort();
       resumeLoad.current?.abort();
       active.current?.abort();
       active.current = null;
+      expired.clear();
       accounting?.clearSession();
     };
   }, [accounting, service, identity, ledgerId]);
+
+  // 文件改版時只作廢綁定該文件的資料。
+  const updateProgress = useCallback((next: ReviewView | null) => {
+    const previous = currentView.current;
+    currentView.current = next;
+    setView(next);
+    if (!previous || !next || previous.batch.id !== next.batch.id) return;
+    const changed = new Set(
+      previous.documents
+        .filter((doc) => {
+          const latest = next.documents.find(({ id }) => id === doc.id);
+          return (
+            !latest ||
+            latest.contentVersion !== doc.contentVersion ||
+            latest.pageCount !== doc.pageCount
+          );
+        })
+        .map(({ id }) => id),
+    );
+    if (!changed.size) return;
+    const keys = [...changed].map((id) => JSON.stringify([next.batch.id, id]));
+    setChecks((current) => {
+      const remaining = { ...current };
+      for (const key of keys) delete remaining[key];
+      return remaining;
+    });
+    setSubmittedCopies((current) => {
+      const remaining = new Map(current);
+      for (const key of keys) remaining.delete(key);
+      return remaining;
+    });
+    setColumnPreview((current) => (current && changed.has(current.doc.id) ? null : current));
+    setDisclosureDoc((current) => (current && changed.has(current) ? null : current));
+    setDialog((current) => {
+      if (!current) return current;
+      const documentId =
+        'doc' in current
+          ? current.doc.id
+          : current.kind === 'upload'
+            ? current.document?.id
+            : current.kind === 'edit'
+              ? current.row.documentId
+              : current.kind === 'correctReceipt'
+                ? previous.rows.find(({ draftId, id }) => (draftId ?? id) === current.draftId)
+                    ?.documentId
+                : undefined;
+      return documentId && changed.has(documentId) ? null : current;
+    });
+  }, []);
+
+  const acceptSnapshot = useCallback(
+    (next: ReviewView) => {
+      if (expiredBatches.current.has(next.batch.id)) return;
+      pollFailures.current = 0;
+      setRefresh((current) => (current?.batchId === next.batch.id ? null : current));
+      updateProgress(next);
+    },
+    [updateProgress],
+  );
+
+  const expireBatch = useCallback(
+    (batchId: string) => {
+      expiredBatches.current.add(batchId);
+      if (active.current?.target()?.batchId === batchId) {
+        active.current.abort();
+        active.current = null;
+        setBusy(false);
+      }
+      setRefresh((current) => (current?.batchId === batchId ? null : current));
+      setUploadReceipt((current) => (current?.batchId === batchId ? null : current));
+      // 防重鍵只屬於未完成的上傳。已收名單不能拿來判斷待送檔案的批次。
+      const expiredFiles = accounting?.discardPanelUpload(batchId);
+      if (expiredFiles) setFiles((current) => current.filter((file) => !expiredFiles.has(file)));
+      setResumable((current) => current.filter(({ id }) => id !== batchId));
+      setBatches((current) => current?.filter(({ id }) => id !== batchId) ?? null);
+      if (currentView.current?.batch.id !== batchId) return;
+      updateProgress(null);
+      pollFailures.current = 0;
+      setPanelBatch(null);
+      setNeedsRefresh(false);
+      setChecks({});
+      setColumnPreview(null);
+      setDisclosureDoc(null);
+      setDialog(null);
+      setInspectedId(null);
+    },
+    [accounting, updateProgress],
+  );
+
+  const batchStatus = useMemo(
+    () => ({ isExpired: (id: string) => expiredBatches.current.has(id), expire: expireBatch }),
+    [expireBatch],
+  );
 
   const clearAttachments = useCallback(() => {
     accounting?.clearSession();
     pollLoad.current?.abort();
     resumeLoad.current?.abort();
     setFiles([]);
-    setSentNames([]);
-    setView(null);
+    setUploadReceipt(null);
+    updateProgress(null);
     setPanelBatch(null);
     setResumable([]);
+    setResumeFailed(false);
+    setRefresh(null);
     setChecks({});
-    setSubmittedCopies(new Set());
+    setSubmittedCopies(new Map());
     setColumnPreview(null);
     setDisclosureDoc(null);
-    setReplacement(null);
     setDialog(null);
-  }, [accounting]);
+  }, [accounting, updateProgress]);
+
+  const loseAccess = useCallback(
+    (reason: unknown) => {
+      if (!(reason instanceof ApiError)) return false;
+      const closed = isImportNotOpen(reason);
+      if (
+        !closed &&
+        ![401, 403].includes(reason.statusCode) &&
+        reason.errorCode !== 'LEDGER_ARCHIVED'
+      )
+        return false;
+      active.current?.abort();
+      active.current = null;
+      pageLoad.current?.abort();
+      setBusy(false);
+      clearAttachments();
+      setNeedsRefresh(false);
+      setRefresh(null);
+      setImportClosed(closed);
+      setAccessLost(!closed);
+      if (!closed) {
+        setRecord(null);
+        setHistory(null);
+        setBatches(null);
+        setBatchPage(null);
+        setError('目前無法操作這本帳本的匯入。');
+      }
+      return true;
+    },
+    [clearAttachments],
+  );
+
+  const failProgressRead = useCallback(
+    (reason: unknown, target: ProgressTarget, source: ProgressRefresh['source']) => {
+      if (expiredBatches.current.has(target.batchId)) return;
+      if (loseAccess(reason)) return;
+      if (
+        source === 'panel' &&
+        reason instanceof ApiError &&
+        reason.errorCode !== 'IMPORT_SNAPSHOT_CHANGED'
+      )
+        setRejections((count) => count + 1);
+      if (
+        reason instanceof ImportBatchUnavailable ||
+        (isMissingBatch(reason) && !target.scope.documentId)
+      ) {
+        expireBatch(target.batchId);
+        setError('這筆匯入資料已到期、已清除或無法存取。');
+        return;
+      }
+      const recovery = isMissingBatch(reason)
+        ? { batchId: target.batchId, scope: INITIAL_SCOPE }
+        : target;
+      setRefresh({ ...recovery, source });
+      if (source !== 'poll') setError('無法讀取最新匯入進度。');
+    },
+    [expireBatch, loseAccess],
+  );
 
   const initializePage = useCallback(
     (
@@ -210,19 +390,21 @@ export function useSessionState({
       active.current?.abort();
       active.current = null;
       accounting?.discardUpload();
-      setBusy(false);
+      setBusy(true);
       setImportClosed(closed);
-      setView(null);
+      setBatches(null);
+      setBatchPage(null);
+      updateProgress(null);
       setPanelBatch(null);
-      setSentNames([]);
+      setChecks({});
       setDisclosureDoc(null);
       setColumnPreview(null);
-      setReplacement(null);
       setRecord(null);
       setHistory(null);
       setError('');
       setInspectedId(null);
       setNeedsRefresh(false);
+      setRefresh(null);
       setHistoryBatch(targetConfirmationId ? undefined : targetBatchId);
       const files = readImportIntake(intakeId, ledgerId, identity);
       discardImportIntake(intakeId);
@@ -231,7 +413,10 @@ export function useSessionState({
       const initial =
         accounting && targetBatchId && targetConfirmationId
           ? accounting.record(targetBatchId, targetConfirmationId, load.signal).then((data) => {
-              if (!load.signal.aborted) setRecord({ batchId: targetBatchId, data });
+              if (!load.signal.aborted) {
+                setAccessLost(false);
+                setRecord({ batchId: targetBatchId, data });
+              }
             })
           : accounting && reviewTarget && !closed
             ? (service.resume ?? service.review)({
@@ -239,39 +424,73 @@ export function useSessionState({
                 scope: INITIAL_SCOPE,
                 signal: load.signal,
               }).then((data) => {
-                if (!load.signal.aborted) setView(data);
+                if (!load.signal.aborted) {
+                  // 新網址允許重查，但只在收到該批的快照後解除失效。
+                  if (data.batch.id === reviewTarget) expiredBatches.current.delete(reviewTarget);
+                  setAccessLost(false);
+                  acceptSnapshot(data);
+                }
               })
             : accounting && (targetBatchId || closed || showHistory)
               ? accounting.history(1, load.signal).then((data) => {
-                  if (!load.signal.aborted) setHistory(data);
+                  if (!load.signal.aborted) {
+                    setAccessLost(false);
+                    setHistory(data);
+                  }
                 })
               : accounting
-                ? accounting.listPage(1, load.signal).then((data) => {
+                ? accounting.listPage(1, load.signal, batchStatus).then((data) => {
                     if (!load.signal.aborted) {
+                      setAccessLost(false);
                       setBatchPage(data);
-                      setBatches(data.items);
+                      setBatches(data.items.filter(({ id }) => !batchStatus.isExpired(id)));
                     }
                   })
                 : service.list(load.signal).then((items) => {
                     if (!load.signal.aborted) setBatches(items);
                   });
-      void initial.catch((reason: unknown) => {
-        if (!load.signal.aborted) {
-          if (isImportNotOpen(reason)) {
-            setImportClosed(true);
-            clearAttachments();
-            return;
+      void initial
+        .catch((reason: unknown) => {
+          if (!load.signal.aborted) {
+            if (reviewTarget && !closed && !batchStatus.isExpired(reviewTarget))
+              failProgressRead(
+                reason,
+                { batchId: reviewTarget, scope: INITIAL_SCOPE, resume: true },
+                'page',
+              );
+            else if (!loseAccess(reason)) {
+              const message =
+                reviewTarget && isMissingBatch(reason)
+                  ? new ImportBatchUnavailable(reviewTarget).message
+                  : accounting
+                    ? toUserMessage(reason)
+                    : errorMessage(reason);
+              setError(message);
+            }
           }
-          setError(accounting ? toUserMessage(reason) : errorMessage(reason));
-          if (accounting && reason instanceof ApiError && [401, 403].includes(reason.statusCode)) {
-            setAccessLost(true);
-            clearAttachments();
-          }
-        }
-      });
-      return () => load.abort();
+        })
+        .finally(() => {
+          if (!load.signal.aborted) setBusy(false);
+        });
+      return () => {
+        if (pageLoad.current !== load) return;
+        load.abort();
+        active.current?.abort();
+        active.current = null;
+        setBusy(false);
+        setDialog(null);
+      };
     },
-    [service, accounting, identity, clearAttachments],
+    [
+      service,
+      accounting,
+      identity,
+      loseAccess,
+      updateProgress,
+      acceptSnapshot,
+      failProgressRead,
+      batchStatus,
+    ],
   );
 
   const applyCapability = useCallback(
@@ -300,13 +519,30 @@ export function useSessionState({
     reason: unknown,
     signal: AbortSignal,
     panel: boolean,
-    doc?: ReviewDocument,
-    refreshVersion = true,
-    target: ProgressTarget | undefined = view
-      ? { batchId: view.batch.id, scope: view.scope }
-      : undefined,
+    doc: ReviewDocument | undefined,
+    readSource: ProgressRefresh['source'] | undefined,
+    target: ProgressTarget | null = view ? { batchId: view.batch.id, scope: view.scope } : null,
   ) {
     if (signal.aborted) return;
+    const source = readSource ?? (panel ? 'panel' : 'page');
+    if (reason instanceof ImportProgressError) {
+      setDialog(null);
+      if (doc) forgetDocument(doc.id, true);
+      if (target) failProgressRead(reason.reason, target, source);
+      else setError(reason.message);
+      return;
+    }
+    if (target && readSource) {
+      failProgressRead(reason, target, source);
+      return;
+    }
+    if (loseAccess(reason)) return;
+    if (reason instanceof ImportBatchUnavailable) {
+      if (!batchStatus.isExpired(reason.batchId)) setDialog(null);
+      expireBatch(reason.batchId);
+      setError(reason.message);
+      return;
+    }
     if (!accounting || !(reason instanceof ApiError)) {
       setError(accounting ? toUserMessage(reason) : errorMessage(reason));
       return;
@@ -317,31 +553,45 @@ export function useSessionState({
       setError(toUserMessage(reason));
       return;
     }
-    if (isImportNotOpen(reason)) {
-      clearAttachments();
-      setNeedsRefresh(false);
-      setImportClosed(true);
-    } else if ([401, 403].includes(statusCode) || errorCode === 'LEDGER_ARCHIVED') {
-      setAccessLost(true);
-      setError('目前無法操作這本帳本的匯入。');
-    } else if (statusCode === 404 || statusCode === 410) {
-      setError('這筆匯入資料已到期、已清除或無法存取。');
-    } else if (statusCode === 409) {
-      setError(
-        errorCode === 'IMPORT_DOCUMENT_REQUIRED'
-          ? '原檔已無法使用，請補上原始文件。'
-          : '匯入資料或權限已變更。請重新讀取後再確認。',
-      );
-      setNeedsRefresh(!panel);
+    const missing = isMissingBatch(reason);
+    if (missing || statusCode === 409) {
       setInspectedId(null);
       setDialog(null);
       setChecks({});
       setColumnPreview(null);
       setDisclosureDoc(null);
-      if (panel && errorCode === 'IMPORT_DOCUMENT_REQUIRED' && doc) setReplacement(doc);
       if (dialog?.kind === 'summary' || dialog?.kind === 'posted' || dialog?.kind === 'undo')
         onMoneyWrite?.();
-      if (panel && refreshVersion && errorCode === 'IMPORT_VERSION_CONFLICT' && target) {
+    }
+    if (missing) {
+      if (record && dialog?.kind === 'undo') {
+        setNeedsRefresh(true);
+      } else if (target) {
+        if (statusCode === 410) expireBatch(target.batchId);
+        // 文件、草稿和批次共用 NOT_FOUND。先回到不限定文件的批次範圍。
+        else setRefresh({ batchId: target.batchId, scope: INITIAL_SCOPE, source });
+      }
+      setError('這筆匯入資料已到期、已清除或無法存取。');
+    } else if (statusCode === 409) {
+      const needsOriginal = errorCode === 'IMPORT_DOCUMENT_REQUIRED';
+      setError(
+        needsOriginal
+          ? panel && doc && view
+            ? ''
+            : '原檔已無法使用，請補上原始文件。'
+          : '匯入資料或權限已變更。請重新讀取後再確認。',
+      );
+      if (!panel && !target) setNeedsRefresh(true);
+      if (panel && needsOriginal && doc && view) {
+        updateProgress({
+          ...view,
+          documents: view.documents.map((item) =>
+            item.id === doc.id ? { ...item, error: errorCode } : item,
+          ),
+        });
+      }
+      if (target && (!needsOriginal || !panel)) setRefresh({ ...target, source });
+      if (panel && errorCode === 'IMPORT_VERSION_CONFLICT' && target) {
         // 只重新讀取目前批次。任何寫入都要等使用者再次操作。
         try {
           const next = await service.review({
@@ -350,28 +600,17 @@ export function useSessionState({
             signal,
           });
           if (!signal.aborted && next.batch.id === target.batchId) {
-            if (target.uploadNames) setFiles([]);
-            if (next.batch.id !== panelBatch) enterPanel(next, target.uploadNames ?? []);
-            else setView(next);
+            if (next.batch.id !== panelBatch) enterPanel(next);
+            else acceptSnapshot(next);
             setError('匯入進度已更新，請重新檢查。');
           }
         } catch (refreshError) {
           if (signal.aborted) return;
-          if (refreshError instanceof ApiError && refreshError.statusCode !== 409)
-            await reject(refreshError, signal, panel);
-          else setError('無法重新讀取進度，請重試。');
+          failProgressRead(refreshError, target, 'panel');
         }
       }
     } else {
       setError(toUserMessage(reason));
-    }
-    if ([401, 403, 404, 410].includes(statusCode) || errorCode === 'LEDGER_ARCHIVED') {
-      clearAttachments();
-      setRecord(null);
-      setHistory(null);
-      setBatches(null);
-      setBatchPage(null);
-      setInspectedId(null);
     }
   }
 
@@ -381,12 +620,22 @@ export function useSessionState({
     panel = false,
     doc?: ReviewDocument,
     recovery?: () => ProgressTarget | null,
+    readSource?: ProgressRefresh['source'],
   ) {
-    if (!mounted.current || active.current || accessLost) return;
+    const target =
+      recovery ?? (() => (view ? { batchId: view.batch.id, scope: view.scope } : null));
+    const batchId = target()?.batchId;
+    if (
+      !mounted.current ||
+      active.current ||
+      accessLost ||
+      (batchId && expiredBatches.current.has(batchId))
+    )
+      return;
     pageLoad.current?.abort();
     pollLoad.current?.abort();
     pollLoad.current = null;
-    const controller = new AbortController();
+    const controller = Object.assign(new AbortController(), { target });
     active.current = controller;
     setBusy(true);
     setError('');
@@ -399,8 +648,7 @@ export function useSessionState({
         if (!controller.signal.aborted) accept(data);
       })
       .catch((reason: unknown) => {
-        const target = recovery?.();
-        return reject(reason, controller.signal, panel, doc, target !== null, target ?? undefined);
+        return reject(reason, controller.signal, panel, doc, readSource, recovery?.());
       })
       .finally(() => {
         if (active.current !== controller) return;
@@ -411,28 +659,70 @@ export function useSessionState({
 
   function enter(next: ReviewView) {
     accounting?.discardUpload();
-    setView(next);
+    acceptSnapshot(next);
     setNeedsRefresh(false);
+    setRefresh(null);
     setDialog(null);
     setInspectedId(null);
+    setChecks({});
+    setColumnPreview(null);
+    setDisclosureDoc(null);
   }
 
-  function openBatch(getBatch: (signal: AbortSignal) => Promise<ReviewBatch>) {
-    run(async (signal) => {
-      const batch = await getBatch(signal);
-      signal.throwIfAborted();
-      return service.review({ batchId: batch.id, scope: INITIAL_SCOPE, signal });
-    }, enter);
+  function openBatch(
+    getBatch: (signal: AbortSignal, onBatch: (id: string) => void) => Promise<ReviewBatch>,
+  ) {
+    let target: ProgressTarget | null = null;
+    run(
+      async (signal) => {
+        const batch = await getBatch(signal, (batchId) => {
+          if (batchStatus.isExpired(batchId)) throw new ImportBatchUnavailable(batchId);
+          target = { batchId, scope: INITIAL_SCOPE };
+        });
+        signal.throwIfAborted();
+        target = { batchId: batch.id, scope: INITIAL_SCOPE };
+        const reading = service.review({ ...target, signal });
+        return accounting ? readAfterWrite(reading) : reading;
+      },
+      enter,
+      false,
+      undefined,
+      () => target,
+    );
+  }
+
+  function readPageProgress(target: ProgressTarget) {
+    run(
+      (signal) => {
+        const { batchId, scope, resume } = target;
+        const request = { batchId, scope, signal };
+        return resume && service.resume ? service.resume(request) : service.review(request);
+      },
+      enter,
+      false,
+      undefined,
+      () => target,
+      'page',
+    );
+  }
+
+  function retryPageProgress() {
+    if (pageRefresh) readPageProgress(pageRefresh);
+  }
+
+  function resumePage(batchId: string) {
+    readPageProgress({ batchId, scope: INITIAL_SCOPE, resume: true });
   }
 
   function leave() {
-    setView(null);
+    updateProgress(null);
     setInspectedId(null);
     setDialog(null);
     setRecord(null);
     setHistory(null);
     setHistoryBatch(undefined);
     setNeedsRefresh(false);
+    setRefresh(null);
     if (accounting) loadBatches(1);
     else run((signal) => service.list(signal), setBatches);
   }
@@ -440,10 +730,10 @@ export function useSessionState({
   function loadBatches(page: number) {
     if (!accounting) return;
     run(
-      (signal) => accounting.listPage(page, signal),
+      (signal) => accounting.listPage(page, signal, batchStatus),
       (data) => {
         setBatchPage(data);
-        setBatches(data.items);
+        setBatches(data.items.filter(({ id }) => !batchStatus.isExpired(id)));
       },
     );
   }
@@ -455,7 +745,7 @@ export function useSessionState({
       (data) => {
         setNeedsRefresh(false);
         setDialog(null);
-        setView(null);
+        updateProgress(null);
         setRecord(null);
         setHistory(data);
       },
@@ -465,11 +755,21 @@ export function useSessionState({
   function openRecord(batchId: string, confirmationId: string) {
     if (!accounting) return;
     run(
-      (signal) => accounting.record(batchId, confirmationId, signal),
+      async (signal) => {
+        try {
+          return await accounting.record(batchId, confirmationId, signal);
+        } catch (reason) {
+          if (!signal.aborted && isMissingBatch(reason)) {
+            setRecord(null);
+            setNeedsRefresh(false);
+          }
+          throw reason;
+        }
+      },
       (data) => {
         setNeedsRefresh(false);
         setDialog(null);
-        setView(null);
+        updateProgress(null);
         setRecord({ batchId, data });
       },
     );
@@ -493,7 +793,7 @@ export function useSessionState({
     if (dialog?.kind === 'upload') accounting?.discardUpload();
     if (dialog?.kind === 'posted' && view) changeScope(view.scope);
     if (dialog?.kind === 'undone' && record) openRecord(record.batchId, record.data.id);
-    setError('');
+    if (dialog?.kind !== 'upload' || dialog.document || batches !== null) setError('');
     setDialog(null);
   }
 
@@ -505,8 +805,12 @@ export function useSessionState({
         setNeedsRefresh(false);
         setDialog(null);
         setInspectedId(null);
-        setView(next);
+        acceptSnapshot(next);
       },
+      false,
+      undefined,
+      () => ({ batchId: view.batch.id, scope }),
+      'page',
     );
   }
 
@@ -522,11 +826,30 @@ export function useSessionState({
   }
 
   function apply(action: ReviewAction, panel = false, doc?: ReviewDocument) {
+    if (
+      action.kind === 'consent' &&
+      submittedCopies.get(checkKey(action.documentId)) === action.revision
+    )
+      return;
     const changesReceipt = action.kind === 'receipt' || action.kind === 'correctRow';
+    function accepted() {
+      if (action.kind === 'consent' || action.kind === 'decline') {
+        forgetDocument(action.documentId);
+        if (action.kind === 'consent') {
+          const key = checkKey(action.documentId);
+          setSubmittedCopies((current) => new Map(current).set(key, action.revision));
+        }
+      }
+      if (action.kind === 'applyColumns') {
+        setColumnPreview(null);
+        setDisclosureDoc(null);
+      }
+      setDialog(null);
+    }
     run(
       async (signal) => {
         try {
-          return await service.apply(request(signal), action);
+          return await service.apply(request(signal), action, accepted);
         } catch (reason) {
           // 寫入或重讀失敗時，舊版本可能已失效。欄位錯誤可留在表單修正。
           const invalidInput = reason instanceof ApiError && [400, 422].includes(reason.statusCode);
@@ -538,19 +861,8 @@ export function useSessionState({
         }
       },
       (next) => {
-        setView(next);
-        setDialog(null);
-        if (action.kind === 'consent' || action.kind === 'decline') {
-          forgetDocument(action.documentId);
-          if (panel && action.kind === 'consent') {
-            const key = checkKey(action.documentId);
-            setSubmittedCopies((current) => new Set(current).add(key));
-          }
-        }
-        if (action.kind === 'applyColumns') {
-          setColumnPreview(null);
-          setDisclosureDoc(null);
-        }
+        acceptSnapshot(next);
+        accepted();
       },
       panel,
       doc,
@@ -567,14 +879,19 @@ export function useSessionState({
       (signal) => service.preview({ ...request(signal), documentId: doc.id }, page, change),
       (data) => {
         const version = data.reviewVersion;
-        if (version) setView((current) => current && { ...current, version });
+        if (version && view) updateProgress({ ...view, version });
         const key = checkKey(doc.id);
         setChecks((current) => ({
           ...current,
           [key]: collectCheckedPage(current[key], data, Boolean(change)),
         }));
         setDisclosureDoc(null);
-        setDialog({ kind: 'preview', doc, data, panel });
+        setDialog({
+          kind: 'preview',
+          doc,
+          panel,
+          data: submittedCopies.get(key) === data.revision ? { ...data, canConsent: false } : data,
+        });
       },
       panel,
       doc,
@@ -592,7 +909,7 @@ export function useSessionState({
         service.columns({ ...request(signal), documentId: doc.id }, suggestRevision, worksheet),
       (data) => {
         const version = data.reviewVersion;
-        if (version) setView((current) => current && { ...current, version });
+        if (version && view) updateProgress({ ...view, version });
         if (panel) {
           setColumnPreview({ doc, data });
           setDisclosureDoc(null);
@@ -608,61 +925,82 @@ export function useSessionState({
     return JSON.stringify([view?.batch.id, docId]);
   }
 
-  function forgetDocument(docId: string) {
+  function forgetDocument(docId: string, keepSubmitted = false) {
     const key = checkKey(docId);
     setChecks((current) => {
       const next = { ...current };
       delete next[key];
       return next;
     });
-    setSubmittedCopies((current) => {
-      const next = new Set(current);
-      next.delete(key);
-      return next;
-    });
+    if (!keepSubmitted) {
+      setSubmittedCopies((current) => {
+        const next = new Map(current);
+        next.delete(key);
+        return next;
+      });
+    }
     setDisclosureDoc(null);
   }
 
-  function enterPanel(next: ReviewView, names: string[]) {
+  function enterPanel(next: ReviewView) {
     enter(next);
     setPanelBatch(next.batch.id);
-    setSentNames(names);
-    setReplacement(null);
-    setColumnPreview(null);
-    setDisclosureDoc(null);
   }
 
   function submitFiles() {
-    if (!files.length || importClosed) return;
-    const names = files.map(({ name }) => name);
+    if (!files.length || importClosed || panelBlocked) return;
     let batchId: string | undefined;
     run(
       async (signal) => {
-        const batch = await service.upload(files, signal, (id) => {
-          batchId = id;
-        });
+        const batch = await service.upload(
+          files,
+          signal,
+          (id) => {
+            if (signal.aborted) return;
+            if (batchStatus.isExpired(id)) throw new ImportBatchUnavailable(id);
+            batchId = id;
+            setUploadReceipt((current) =>
+              current?.batchId === id ? current : { batchId: id, names: [] },
+            );
+          },
+          (file, accepted) => {
+            if (signal.aborted) return;
+            if (accepted && batchId) {
+              const id = batchId;
+              setUploadReceipt((current) => ({
+                batchId: id,
+                names: [...(current?.batchId === id ? current.names : []), file.name],
+              }));
+            }
+            setFiles((current) => current.filter((item) => item !== file));
+          },
+        );
         batchId = batch.id;
         signal.throwIfAborted();
-        return service.review({ batchId: batch.id, scope: INITIAL_SCOPE, signal });
+        setFiles((current) => current.filter((file) => !files.includes(file)));
+        return readAfterWrite(service.review({ batchId: batch.id, scope: INITIAL_SCOPE, signal }));
       },
-      (next) => {
-        setFiles([]);
-        enterPanel(next, names);
-      },
+      enterPanel,
       true,
       undefined,
-      () => (batchId ? { batchId, scope: INITIAL_SCOPE, uploadNames: names } : null),
+      () => (batchId ? { batchId, scope: INITIAL_SCOPE } : null),
     );
   }
 
   function resumePanel(batchId: string) {
-    if (importClosed) return;
+    if (importClosed || panelBlocked || active.current) return;
+    if (view?.batch.id === batchId) {
+      setChecks({});
+      setDisclosureDoc(null);
+      setColumnPreview(null);
+    }
     run(
       (signal) => service.review({ batchId, scope: INITIAL_SCOPE, signal }),
-      (next) => enterPanel(next, next.batch.id === panelBatch ? sentNames : []),
+      enterPanel,
       true,
       undefined,
       () => ({ batchId, scope: INITIAL_SCOPE }),
+      'panel',
     );
   }
 
@@ -672,7 +1010,7 @@ export function useSessionState({
       (signal) => accounting.retry(request(signal), doc),
       (next) => {
         forgetDocument(doc.id);
-        setView(next);
+        acceptSnapshot(next);
       },
       true,
       doc,
@@ -685,8 +1023,7 @@ export function useSessionState({
       (signal) => accounting.replace(request(signal), doc, file),
       (next) => {
         forgetDocument(doc.id);
-        setView(next);
-        setReplacement(null);
+        acceptSnapshot(next);
         setDialog(null);
       },
       true,
@@ -694,49 +1031,63 @@ export function useSessionState({
     );
   }
 
-  function loadResumable() {
-    if (!accounting) return;
+  function loadResumable(retry = false) {
+    if (!accounting || accessLost || (resumeFailed && !retry)) return;
+    const importer = accounting;
     resumeLoad.current?.abort();
     const controller = new AbortController();
     resumeLoad.current = controller;
     const { signal } = controller;
+    setResumeFailed(false);
     async function load() {
       const result: ResumableBatch[] = [];
       for (let page = 1; ; page++) {
         signal.throwIfAborted();
-        const list = await accounting!.listPage(page, signal);
-        const batchViews = await Promise.all(
-          list.items.map(async (batch) => {
-            signal.throwIfAborted();
-            try {
-              const current =
-                view?.batch.id === batch.id && view.scope.documentId === ''
-                  ? view
-                  : await service.review({
-                      batchId: batch.id,
-                      scope: INITIAL_SCOPE,
-                      signal,
-                    });
-              return hasPendingReview(current)
-                ? { ...batch, title: current.batch.title, matches: current.counts.match }
-                : null;
-            } catch (reason) {
-              if (reason instanceof ApiError && [404, 410].includes(reason.statusCode)) return null;
-              throw reason;
-            }
-          }),
-        );
-        result.push(...batchViews.filter((batch) => batch !== null));
-        if (page * list.limit >= list.total || !list.items.length) return result;
+        const list = await importer.listPage(page, signal, batchStatus);
+        for (const batch of list.items) {
+          signal.throwIfAborted();
+          if (batchStatus.isExpired(batch.id)) continue;
+          try {
+            const current =
+              view?.batch.id === batch.id && view.scope.documentId === ''
+                ? view
+                : await service.review({ batchId: batch.id, scope: INITIAL_SCOPE, signal });
+            if (hasPendingReview(current))
+              result.push({ ...batch, title: current.batch.title, matches: current.counts.match });
+          } catch (reason) {
+            if (!isMissingBatch(reason)) throw reason;
+            if (!signal.aborted) expireBatch(batch.id);
+          }
+        }
+        if (!signal.aborted) setResumable(result.filter(({ id }) => !batchStatus.isExpired(id)));
+        if (page * list.limit >= list.total || !list.limit) return;
       }
     }
-    void load()
-      .then((result) => {
-        if (!signal.aborted) setResumable(result);
-      })
-      .catch((reason: unknown) => {
-        void reject(reason, signal, true, undefined, false);
-      });
+    void load().catch((reason: unknown) => {
+      if (!signal.aborted && !loseAccess(reason)) setResumeFailed(true);
+    });
+  }
+
+  function retryProgress() {
+    const target = panelRefresh;
+    if (!target) return;
+    run(
+      (signal) => service.review({ batchId: target.batchId, scope: target.scope, signal }),
+      (next) => {
+        if (next.batch.id !== panelBatch) enterPanel(next);
+        else acceptSnapshot(next);
+      },
+      true,
+      undefined,
+      () => target,
+      target.source,
+    );
+  }
+
+  function dismissRejected(documentId: string) {
+    if (!view || !accounting) return;
+    accounting.dismissRejected(view.batch.id, documentId);
+    updateProgress({ ...view, documents: view.documents.filter(({ id }) => id !== documentId) });
   }
 
   const poll = useEffectEvent((batchId: string) => {
@@ -748,30 +1099,40 @@ export function useSessionState({
       .review({ batchId, scope: view.scope, signal })
       .then((next) => {
         if (signal.aborted || next.batch.id !== batchId) return;
-        setView((current) => (current?.batch.id === batchId ? next : current));
+        acceptSnapshot(next);
       })
-      .catch((reason: unknown) => reject(reason, signal, true))
+      .catch((reason: unknown) => {
+        if (signal.aborted || loseAccess(reason)) return;
+        pollFailures.current++;
+        if (
+          pollFailures.current >= 3 ||
+          isMissingBatch(reason) ||
+          (reason instanceof ApiError &&
+            ['IMPORT_SNAPSHOT_CHANGED', 'IMPORT_VERSION_CONFLICT'].includes(reason.errorCode ?? ''))
+        ) {
+          failProgressRead(reason, { batchId, scope: view.scope }, 'poll');
+        }
+      })
       .finally(() => {
         if (pollLoad.current === controller) pollLoad.current = null;
       });
   });
   const polling = panelBatch === view?.batch.id && view?.documents.some(isActiveDocument);
   useEffect(() => {
-    if (!panelBatch || !polling || importClosed || accessLost) return;
+    if (!panelBatch || !polling || importClosed || accessLost || panelRefresh) return;
     const interval = setInterval(() => poll(panelBatch), 2500);
     return () => {
       clearInterval(interval);
       pollLoad.current?.abort();
       pollLoad.current = null;
     };
-  }, [panelBatch, polling, importClosed, accessLost, service]);
+  }, [panelBatch, polling, importClosed, accessLost, panelRefresh, service]);
 
-  const unavailable = busy || needsRefresh;
-  const canOpenUpload =
-    !importClosed && !unavailable && !(accounting && batches === null && !error);
+  const unavailable = busy || needsRefresh || pageRefresh !== null;
+  const canOpenUpload = !importClosed && !unavailable;
   function openUpload(files?: File[]) {
     if (!canOpenUpload || active.current) return;
-    setError('');
+    if (batches !== null) setError('');
     setDialog({ kind: 'upload', files });
   }
   return {
@@ -792,6 +1153,9 @@ export function useSessionState({
     accessLost,
     importClosed,
     needsRefresh,
+    pageRefresh,
+    retryPageProgress,
+    resumePage,
     setNeedsRefresh,
     active,
     initializePage,
@@ -815,15 +1179,22 @@ export function useSessionState({
     panel: {
       files,
       setFiles,
-      sentNames,
+      sentNames:
+        uploadReceipt && (!panelBatch || uploadReceipt.batchId === panelBatch)
+          ? uploadReceipt.names
+          : [],
       view: panelBatch === view?.batch.id ? view : null,
       checks: (docId: string) => checks[checkKey(docId)],
-      submittedCopy: (docId: string) => submittedCopies.has(checkKey(docId)),
+      submittedCopy: (docId: string) => submittedCopies.get(checkKey(docId)),
       columnPreview,
       disclosureDoc,
       setDisclosureDoc,
-      replacement,
       resumable,
+      resumeFailed,
+      panelRefresh,
+      panelBlocked,
+      retryProgress,
+      dismissRejected,
       rejections,
       applyCapability,
       loadResumable,

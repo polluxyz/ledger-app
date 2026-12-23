@@ -3,12 +3,13 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { LedgerSummary } from '@ledger/shared';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { useRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthContext } from '../auth/auth-context';
 import { ActiveLedgerContext } from '../ledgers/active-ledger-context';
 import { writeToken, clearToken } from '../../lib/token-storage';
+import { importRequestTrace, writeFailures } from './import-write-test-cases';
 import ImportPage from './ImportPage';
 import ImportedTransactionPage from './ImportedTransactionPage';
 import { ImportEntry } from './ImportEntry';
@@ -325,7 +326,7 @@ function EntryHarness({ active }: { active: LedgerSummary }) {
   );
 }
 
-function mount(initialPath = '/imports') {
+function mount(initialPath = '/imports', navigation?: string) {
   const client = new QueryClient();
   function element(active = ledger, token: string | null = 'session-a') {
     return (
@@ -349,6 +350,7 @@ function mount(initialPath = '/imports') {
                 error: null,
               }}
             >
+              {navigation && <Link to={navigation}>切換驗收批次</Link>}
               <Routes>
                 <Route path="/" element={<EntryHarness active={active} />} />
                 <Route path="/imports" element={<ImportPage />} />
@@ -374,6 +376,103 @@ describe('正式桌機匯入', () => {
     await user.click(await screen.findByRole('button', { name: /續辦 匯入批次/ }));
     await screen.findByRole('heading', { name: batch.title });
   };
+
+  it('A 切換網址後只重讀目前批次', async () => {
+    const reads: string[] = [];
+    serve.mockImplementation((url, init) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith('/reviews')) {
+        const id = path.split('/').at(-2)!;
+        reads.push(id);
+        return Promise.resolve(
+          id === 'old'
+            ? json({ errorCode: 'INTERNAL_ERROR' }, 503)
+            : json({ ...view, batch: { ...batch, id, title: '目前批次' } }),
+        );
+      }
+      return Promise.resolve(offlineResponse(url, init));
+    });
+    mount(
+      '/imports?ledger=ledger-a&batch=old&review=1',
+      '/imports?ledger=ledger-a&batch=new&review=1',
+    );
+    const user = userEvent.setup();
+    await screen.findByRole('button', { name: '重新讀取進度' });
+    await user.click(screen.getByRole('link', { name: '切換驗收批次' }));
+    await screen.findByRole('heading', { name: '目前批次' });
+    await user.click(screen.getByRole('button', { name: '重新讀取進度' }));
+    await waitFor(() => expect(reads).toEqual(['old', 'new', 'new']));
+  });
+
+  it('R3-5 清單續辦快照衝突後仍以 resume 讀取點選的批次', async () => {
+    const reads: string[] = [];
+    serve.mockImplementation((url, init) => {
+      const path = new URL(url);
+      if (path.pathname.endsWith('/reviews')) {
+        reads.push(`${path.pathname.split('/').at(-2)}:${path.searchParams.get('resume')}`);
+        return Promise.resolve(
+          reads.length <= 3 ? json({ errorCode: 'IMPORT_SNAPSHOT_CHANGED' }, 409) : json(view),
+        );
+      }
+      return Promise.resolve(offlineResponse(url, init));
+    });
+    mount();
+    await screen.findByRole('button', { name: '續辦 匯入批次 batch' });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: '續辦 匯入批次 batch' }));
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(reads).toEqual(Array.from({ length: 3 }, () => 'batch:true'));
+    await userEvent.click(screen.getByRole('button', { name: '重新讀取進度' }));
+    expect(reads).toEqual(Array.from({ length: 4 }, () => 'batch:true'));
+    await screen.findByRole('heading', { name: batch.title });
+  });
+
+  it('F6 直接核對不必先讀批次清單就能補件', async () => {
+    serve.mockImplementation((url, init) => {
+      const pathname = new URL(url).pathname;
+      if (pathname.endsWith('/reviews'))
+        return Promise.resolve(
+          json({
+            ...view,
+            documents: [
+              {
+                id: 'original',
+                name: '待補件 PDF',
+                state: 'paused',
+                pageCount: 1,
+                draftCount: 0,
+                contentVersion: 1,
+                exclusion: null,
+                error: 'IMPORT_DOCUMENT_REQUIRED',
+              },
+            ],
+          }),
+        );
+      if (pathname.endsWith('/documents') && init.method === 'POST')
+        return Promise.resolve(json({ version: 2 }, 201));
+      return Promise.resolve(offlineResponse(url, init));
+    });
+    mount('/imports?ledger=ledger-a&batch=batch&review=1');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: '補上 待補件 PDF' }));
+    fireEvent.change(screen.getByLabelText('選擇附件'), {
+      target: { files: [new File(['fictional'], 'replacement.pdf', { type: 'application/pdf' })] },
+    });
+    await user.click(screen.getByRole('button', { name: '補上檔案' }));
+    await waitFor(() =>
+      expect(
+        serve.mock.calls.some(
+          ([url, init]) => new URL(url).pathname.endsWith('/documents') && init.method === 'POST',
+        ),
+      ).toBe(true),
+    );
+  });
 
   it('欄位建議忙碌時保留已選欄位與同意，使用原副本重試', async () => {
     const doc = {
@@ -1184,5 +1283,313 @@ describe('正式桌機匯入', () => {
     if (status === 409)
       expect(screen.getByRole('button', { name: '查看確認前摘要' })).toBeDisabled();
     else expect(screen.queryByRole('heading', { name: batch.title })).not.toBeInTheDocument();
+  });
+  it('R4-1 快照衝突作廢入帳摘要，先重讀同批再確認', async () => {
+    const user = userEvent.setup();
+    const invalidate = vi.spyOn(QueryClient.prototype, 'invalidateQueries');
+    mount();
+    await openBatch(user);
+    await user.click(screen.getByRole('button', { name: '查看確認前摘要' }));
+    serve.mockResolvedValueOnce(json({ errorCode: 'IMPORT_SNAPSHOT_CHANGED' }, 409));
+    await user.click(screen.getByRole('button', { name: '確認入帳' }));
+    await screen.findByRole('alert');
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['transactions'] });
+    expect(screen.queryByRole('button', { name: '確認入帳' })).toBeNull();
+    expect(screen.getByRole('button', { name: '查看確認前摘要' })).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: '重新讀取進度' }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: '查看確認前摘要' })).toBeEnabled(),
+    );
+    expect(requestCount('/batch/reviews')).toBe(2);
+    expect(requestCount('/confirmations')).toBe(1);
+  });
+
+  it('R4-3 整頁上傳發現批次失效後，新檔建立另一批', async () => {
+    const user = userEvent.setup();
+    mount();
+    const dialog = await openUpload(user);
+    await user.upload(
+      within(dialog).getByLabelText('選擇附件'),
+      new File(['a'], 'old.pdf', { type: 'application/pdf' }),
+    );
+    let created = 0;
+    serve.mockImplementation((url, init) => {
+      const path = new URL(url).pathname;
+      if (init.method === 'POST' && path.endsWith('/import-batches'))
+        return Promise.resolve(json({ id: ++created === 1 ? 'batch' : 'new', version: 1 }, 201));
+      if (path.endsWith('/batch/documents'))
+        return Promise.resolve(json({ errorCode: 'NOT_FOUND' }, 404));
+      if (path.endsWith('/new/reviews'))
+        return Promise.resolve(json({ ...view, batch: { ...batch, id: 'new' } }));
+      return Promise.resolve(offlineResponse(url, init));
+    });
+    await user.click(within(dialog).getByRole('button', { name: '建立匯入批次' }));
+    await screen.findByRole('alert');
+    expect(screen.queryByRole('button', { name: '建立匯入批次' })).toBeNull();
+    const next = await openUpload(user);
+    await user.upload(
+      within(next).getByLabelText('選擇附件'),
+      new File(['b'], 'new.pdf', { type: 'application/pdf' }),
+    );
+    await user.click(within(next).getByRole('button', { name: '建立匯入批次' }));
+    await screen.findByRole('heading', { name: batch.title });
+    expect(requestCount('/batch/documents')).toBe(1);
+    expect(requestCount('/new/documents')).toBe(1);
+    expect(created).toBe(2);
+  });
+
+  it('R4-4 撤銷確認回 404 後不能用舊預覽重送', async () => {
+    const user = userEvent.setup();
+    mount('/imports?ledger=ledger-a&batch=batch&confirmation=record');
+    await user.click(await screen.findByRole('button', { name: '預覽撤銷' }));
+    serve.mockResolvedValueOnce(json({ errorCode: 'NOT_FOUND' }, 404));
+    await user.click(screen.getByRole('button', { name: '確認撤銷' }));
+    await screen.findByRole('alert');
+    expect(screen.queryByRole('button', { name: '確認撤銷' })).toBeNull();
+    expect(screen.getByRole('button', { name: '預覽撤銷' })).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: '重新讀取進度' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '預覽撤銷' })).toBeEnabled());
+    expect(requestCount('/confirmations/record')).toBe(2);
+    expect(requestCount('/undos')).toBe(1);
+  });
+
+  it('R4-5 新網址待回應時舊清單不可操作', async () => {
+    const user = userEvent.setup();
+    let resolve!: (response: Response) => void;
+    const delayed = new Promise<Response>((done) => {
+      resolve = done;
+    });
+    serve.mockImplementation((url, init) =>
+      new URL(url).pathname.endsWith('/new/reviews')
+        ? delayed
+        : Promise.resolve(offlineResponse(url, init)),
+    );
+    mount('/imports', '/imports?ledger=ledger-a&batch=new&review=1');
+    await screen.findByRole('button', { name: '續辦 匯入批次 batch' });
+    await user.click(screen.getByRole('link', { name: '切換驗收批次' }));
+    await waitFor(() => expect(requestCount('/new/reviews')).toBe(1));
+    expect(screen.queryByRole('button', { name: '續辦 匯入批次 batch' })).toBeNull();
+    const req = serve.mock.calls.find(([url]) => url.includes('/new/reviews'));
+    expect(req?.[1].signal?.aborted).toBe(false);
+    await act(async () => {
+      resolve(json({ ...view, batch: { ...batch, id: 'new', title: '新網址批次' } }));
+      await delayed;
+    });
+    await screen.findByRole('heading', { name: '新網址批次' });
+    expect(requestCount('/batch/reviews')).toBe(0);
+  });
+  it('R5-1 完整核對收到補件 409 後先作廢舊的重試', async () => {
+    const user = userEvent.setup();
+    const document = {
+      id: 'old',
+      name: 'old.pdf',
+      state: 'failed',
+      pageCount: 2,
+      contentVersion: 1,
+      draftCount: 0,
+      error: null,
+      exclusion: null,
+    };
+    let retries = 0;
+    serve.mockImplementation((url, init) => {
+      const { pathname } = new URL(url);
+      if (pathname.endsWith('/reviews'))
+        return Promise.resolve(
+          json({
+            ...view,
+            documents: [
+              retries
+                ? { ...document, state: 'paused', error: 'IMPORT_DOCUMENT_REQUIRED' }
+                : document,
+            ],
+          }),
+        );
+      if (pathname.endsWith('/retries')) {
+        retries++;
+        return Promise.resolve(json({ errorCode: 'IMPORT_DOCUMENT_REQUIRED' }, 409));
+      }
+      return Promise.resolve(offlineResponse(url, init));
+    });
+    mount();
+    await openBatch(user);
+    await user.click(screen.getByRole('button', { name: '重試 old.pdf' }));
+    await screen.findByRole('alert');
+    const stale = screen.getByRole('button', { name: '重試 old.pdf' });
+    await user.click(stale);
+    expect(requestCount('/retries')).toBe(1);
+    expect(stale).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: '重新讀取進度' }));
+    expect(await screen.findByRole('button', { name: '補上 old.pdf' })).toBeEnabled();
+    expect(requestCount('/batch/reviews')).toBe(2);
+  });
+
+  it.each([200, 404])('R5-3 網址重開已失效批次時重新確認一次（%i）', async (status) => {
+    const user = userEvent.setup();
+    let reads = 0;
+    serve.mockImplementation((url, init) => {
+      if (new URL(url).pathname.endsWith('/batch/reviews')) {
+        reads++;
+        return Promise.resolve(
+          reads === 1 || status === 404 ? json({ errorCode: 'NOT_FOUND' }, 404) : json(view),
+        );
+      }
+      return Promise.resolve(offlineResponse(url, init));
+    });
+    mount('/imports', '/imports?ledger=ledger-a&batch=batch&review=1');
+    await user.click(await screen.findByRole('button', { name: /續辦 匯入批次/ }));
+    await screen.findByRole('alert');
+    await user.click(screen.getByRole('link', { name: '切換驗收批次' }));
+    await waitFor(() =>
+      expect(screen.getByRole('region', { name: '匯入工作區' })).toHaveAttribute(
+        'aria-busy',
+        'false',
+      ),
+    );
+    expect(reads).toBe(2);
+    expect(screen.queryByText('讀取批次中。')).toBeNull();
+    if (status === 200) {
+      await screen.findByRole('heading', { name: batch.title });
+      await user.click(screen.getByRole('button', { name: '重新讀取進度' }));
+      await waitFor(() => expect(reads).toBe(3));
+    } else {
+      expect(screen.getByRole('alert')).toHaveTextContent('已到期');
+      expect(screen.getByRole('button', { name: '上傳附件' })).toBeEnabled();
+      await user.click(screen.getByRole('button', { name: '重讀批次' }));
+      await screen.findByText('目前沒有可續辦的批次。');
+      expect(reads).toBe(2);
+    }
+  });
+
+  it('R5-3 完整核對遇 410 後取消上傳仍顯示原因及下一步', async () => {
+    const user = userEvent.setup();
+    mount('/imports?ledger=ledger-a&batch=batch&review=1');
+    await user.click(await screen.findByRole('button', { name: '查看確認前摘要' }));
+    serve.mockResolvedValueOnce(json({ errorCode: 'NOT_FOUND' }, 410));
+    await user.click(screen.getByRole('button', { name: '確認入帳' }));
+    await screen.findByRole('alert');
+    const dialog = await openUpload(user);
+    await user.click(within(dialog).getByRole('button', { name: '取消' }));
+    expect(screen.queryByText('讀取批次中。')).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent('已到期');
+    expect(screen.getByRole('button', { name: '上傳附件' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '重讀批次' })).toBeEnabled();
+  });
+
+  /** 以完整頁的實際按鈕驗證寫入後只讀正確的目標。 */
+  describe('R4 寫入組合／完整頁', () => {
+    const flows = [
+      { entry: '完整頁上傳', path: '/documents', submit: '建立匯入批次', key: true },
+      { entry: '草稿編輯', path: '/decisions', submit: '儲存修正', key: false },
+      { entry: '入帳確認', path: '/confirmations', submit: '確認入帳', key: true },
+      { entry: '撤銷確認', path: '/undos', submit: '確認撤銷', key: true },
+    ] as const;
+    const cases = flows.flatMap((flow) =>
+      writeFailures
+        .filter(({ failure }) => failure !== '文件 404' || flow.entry === '草稿編輯')
+        .map((failure) => ({ ...flow, ...failure })),
+    );
+    it.each(cases)(
+      '$entry／$failure',
+      async ({ entry, path, submit, key, failure, status, errorCode }) => {
+        const user = userEvent.setup();
+        const upload = entry === '完整頁上傳';
+        const edit = entry === '草稿編輯';
+        const undo = entry === '撤銷確認';
+        const terminal = !undo && (status === 410 || (status === 404 && upload));
+        const file = new File(['fictional'], '完整頁附件.pdf', { type: 'application/pdf' });
+        const row = { ...receiptDraft, title: '測試草稿', staged: false };
+        const testView = { ...view, rows: [row] };
+        const trace: ReturnType<typeof importRequestTrace>[] = [];
+        let created = 0;
+        let submitted = 0;
+        serve.mockImplementation((url, init) => {
+          const req = importRequestTrace(url, init);
+          trace.push(req);
+          if (req.method === 'POST' && req.path.endsWith(path)) {
+            submitted++;
+            if (submitted === 1) return Promise.resolve(json({ errorCode }, status));
+            if (edit) return Promise.resolve(json(testView));
+          }
+          if (req.method === 'POST' && req.path.endsWith('/import-batches'))
+            return Promise.resolve(
+              json({ id: ++created === 1 && !submitted ? batch.id : 'new', version: 1 }, 201),
+            );
+          if (req.path.endsWith('/reviews')) {
+            if (!upload && submitted && failure === '批次 404')
+              return Promise.resolve(json({ errorCode: 'NOT_FOUND' }, 404));
+            return Promise.resolve(json({ ...testView, batch: { ...batch, id: req.batchId } }));
+          }
+          if (
+            undo &&
+            submitted &&
+            failure === '批次 404' &&
+            req.path.endsWith('/confirmations/record')
+          )
+            return Promise.resolve(json({ errorCode: 'NOT_FOUND' }, 404));
+          return Promise.resolve(offlineResponse(url, init));
+        });
+        mount(
+          undo
+            ? '/imports?ledger=ledger-a&batch=batch&confirmation=record'
+            : upload
+              ? '/imports'
+              : '/imports?ledger=ledger-a&batch=batch&review=1',
+        );
+        if (upload) {
+          const dialog = await openUpload(user);
+          await user.upload(within(dialog).getByLabelText('選擇附件'), file);
+        } else if (edit) {
+          await user.click(await screen.findByRole('button', { name: '核對 測試草稿' }));
+          await user.click(screen.getByRole('button', { name: '修正草稿' }));
+          fireEvent.change(screen.getByLabelText('摘要'), { target: { value: '保留的摘要' } });
+        } else if (undo) {
+          await user.click(await screen.findByRole('button', { name: '預覽撤銷' }));
+        } else {
+          await user.click(await screen.findByRole('button', { name: '查看確認前摘要' }));
+        }
+        await user.click(await screen.findByRole('button', { name: submit }));
+        const failed = trace.find((req) => req.method === 'POST' && req.path.endsWith(path));
+        expect(failed).toMatchObject({ method: 'POST', batchId: batch.id });
+        await screen.findByRole('alert');
+        if (status === 503) {
+          const retry = screen.getByRole('button', { name: submit });
+          await waitFor(() => expect(retry).toBeEnabled());
+          if (edit) expect(screen.getByLabelText('摘要')).toHaveValue('保留的摘要');
+          if (upload)
+            expect(screen.getByRole('button', { name: '移除 完整頁附件.pdf' })).toBeVisible();
+          const before = trace.length;
+          await user.click(retry);
+          expect(trace[before]).toEqual(failed);
+          if (key) expect(failed?.key).toEqual(expect.any(String));
+        } else {
+          expect(screen.queryByRole('button', { name: submit })).toBeNull();
+          expect(submitted).toBe(1);
+          if (terminal) {
+            const dialog = await openUpload(user);
+            await user.upload(within(dialog).getByLabelText('選擇附件'), file);
+            const before = trace.length;
+            await user.click(within(dialog).getByRole('button', { name: '建立匯入批次' }));
+            expect(trace.slice(before).map(({ method, batchId }) => [method, batchId])).toEqual([
+              ['POST', ''],
+              ['POST', 'new'],
+              ['GET', 'new'],
+            ]);
+          } else {
+            const before = trace.length;
+            await user.click(screen.getByRole('button', { name: '重新讀取進度' }));
+            expect(trace[before]).toMatchObject({
+              method: 'GET',
+              batchId: batch.id,
+            });
+            expect(trace[before]?.path).toMatch(undo ? /\/confirmations\/record$/ : /\/reviews$/);
+            if (failure === '批次 404')
+              expect(screen.getByRole('button', { name: '上傳附件' })).toBeEnabled();
+            else if (undo) expect(screen.getByRole('button', { name: '預覽撤銷' })).toBeEnabled();
+            else expect(screen.getByRole('button', { name: '查看確認前摘要' })).toBeEnabled();
+            expect(submitted).toBe(1);
+          }
+        }
+      },
+    );
   });
 });

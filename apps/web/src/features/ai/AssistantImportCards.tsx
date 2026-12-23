@@ -66,15 +66,15 @@ export function AssistantImportCards({
     operation();
   }
 
-  const disabled = !enabled || busy;
+  const disabled = !enabled || busy || panel.panelBlocked;
   const dialogError = session.error && (
     <p className={styles.notice} role="status">
       {session.error}
     </p>
   );
-  const complete = Boolean(
-    view?.documents.length && view.documents.every(({ state }) => state === 'ready'),
-  );
+  const documents = view?.documents.filter(({ uploadRejected }) => !uploadRejected) ?? [];
+  const rejected = view?.documents.filter(({ uploadRejected }) => uploadRejected) ?? [];
+  const complete = documents.length > 0 && documents.every(({ state }) => state === 'ready');
   const target =
     view && new URLSearchParams({ ledger: ledgerId, batch: view.batch.id, review: '1' });
   return (
@@ -108,6 +108,28 @@ export function AssistantImportCards({
           ))}
         </section>
       )}
+      {panel.resumeFailed && (
+        <Button type="button" variant="secondary" onClick={() => panel.loadResumable(true)}>
+          重試續辦清單
+        </Button>
+      )}
+      {panel.panelRefresh && (
+        <div>
+          {panel.panelRefresh.source === 'poll' && (
+            <p className={styles.notice} role="status">
+              無法讀取最新匯入進度。
+            </p>
+          )}
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={!enabled || busy}
+            onClick={panel.retryProgress}
+          >
+            重新讀取
+          </Button>
+        </div>
+      )}
       {sentNames.length > 0 && <p className={styles.mine}>{sentNames.join('、')}</p>}
       {view && (
         <div className={styles.assist}>
@@ -126,7 +148,7 @@ export function AssistantImportCards({
                 )}
               </article>
             ) : (
-              view.documents.map((doc) => (
+              documents.map((doc) => (
                 <AttachmentCard
                   key={doc.id}
                   doc={doc}
@@ -136,6 +158,20 @@ export function AssistantImportCards({
                 />
               ))
             )}
+            {rejected.map((doc) => (
+              <article className={styles.card} key={doc.id}>
+                <strong>{doc.name}</strong>
+                <p role="status">{failureMessage(doc)}</p>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={disabled}
+                  onClick={() => panel.dismissRejected(doc.id)}
+                >
+                  移除 {doc.name}
+                </Button>
+              </article>
+            ))}
           </div>
         </div>
       )}
@@ -215,10 +251,13 @@ function AttachmentCard({
   const table = doc.state === 'columns';
   const preview = doc.state === 'preview' || doc.state === 'declined';
   const suggestion = panel.columnPreview?.doc.id === doc.id ? panel.columnPreview.data : null;
-  const fileRequired = doc.error === 'IMPORT_DOCUMENT_REQUIRED' || panel.replacement?.id === doc.id;
+  const fileRequired = doc.error === 'IMPORT_DOCUMENT_REQUIRED';
+  const submitted = panel.submittedCopy(doc.id);
+  const awaitingProgress =
+    doc.state === 'preview' && submitted && (session.busy || panel.panelRefresh);
   const paused =
     fileRequired ||
-    (doc.state === 'preview' && Boolean(doc.pagesDone || panel.submittedCopy(doc.id)));
+    (doc.state === 'preview' && !awaitingProgress && Boolean(doc.pagesDone || submitted));
   const reason =
     failureMessage(doc) || (paused && !fileRequired ? '請重新檢查剩餘頁，再同意外傳。' : '');
   const disclosure = table ? suggestion?.disclosure : latest?.disclosure;
@@ -226,16 +265,18 @@ function AttachmentCard({
     disclosure &&
     (table
       ? suggestion?.canSuggest && suggestion.columns.length
-      : latest?.allChecked && latest.canConsent),
+      : latest?.allChecked && latest.canConsent && submitted !== latest.revision),
   );
   const revealing = panel.disclosureDoc === doc.id && canDisclose;
-  const status = paused
-    ? '已暫停'
-    : preview && latest?.allChecked && doc.state !== 'declined'
-      ? latest.canConsent
-        ? '待確認外傳'
-        : '目前未開放外傳辨識'
-      : attachmentStatus[doc.state];
+  const status = awaitingProgress
+    ? '已送出'
+    : paused
+      ? '已暫停'
+      : preview && latest?.allChecked && doc.state !== 'declined'
+        ? latest.canConsent
+          ? '待確認外傳'
+          : '目前未開放外傳辨識'
+        : attachmentStatus[doc.state];
   return (
     <article className={styles.card} tabIndex={-1}>
       <div className={styles.row}>

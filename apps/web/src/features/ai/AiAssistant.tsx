@@ -99,8 +99,7 @@ export function AiAssistant({
       if (card) return;
     }
     if (input.current && !input.current.disabled) input.current.focus();
-    else
-      root.current?.querySelector<HTMLElement>('header button:not(:disabled), header a')?.focus();
+    else root.current?.querySelector<HTMLElement>('button:not(:disabled)')?.focus();
   }, [active, typeItem]);
 
   useLayoutEffect(() => {
@@ -248,16 +247,20 @@ export function AiAssistant({
           onPaste={(event) => {
             if (event.target === input.current) attachmentEvents.onPaste(event);
           }}
-          onKeyDown={(event) => {
-            if (event.key !== 'Escape' || event.defaultPrevented) return;
-            if (voice.isActive) {
-              event.preventDefault();
-              voice.cancel();
+          onKeyDownCapture={(event) => {
+            if (event.key !== 'Escape' || event.defaultPrevented || !voice.isActive) return;
+            // 保留預覽視窗的焦點。下一次按 Esc 才關閉視窗。
+            event.preventDefault();
+            event.stopPropagation();
+            voice.cancel();
+            if (!(event.target instanceof HTMLElement && event.target.closest('dialog'))) {
               microphone.current?.focus();
-            } else if (typeItem) {
-              event.preventDefault();
-              setTypeKey(null);
             }
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== 'Escape' || event.defaultPrevented || !typeItem) return;
+            event.preventDefault();
+            setTypeKey(null);
           }}
         >
           {typeItem ? (
@@ -477,7 +480,9 @@ export function AiAssistant({
                         aria-label={isParsing ? '處理中…' : '送出'}
                         disabled={
                           hasAttachments
-                            ? !attachment.canOperate || attachDisabled
+                            ? !attachment.canOperate ||
+                              attachDisabled ||
+                              attachment.workspace?.panelBlocked
                             : inputDisabled || !text.trim()
                         }
                       >
