@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import { usePanelFormFields } from '../../app/panel-form-fields';
 import type { LedgerSummary, Transaction } from '@ledger/shared';
 import { Button } from '../../components/Button';
 import { FormError } from '../../components/FormError';
@@ -23,13 +24,14 @@ export function FillAccountForm({ ledger, transaction, onSaved }: FillAccountFor
   const setTransactionAccount = useSetTransactionAccount(ledger.id);
   const setSettlementAccount = useSetSettlementAccount(ledger.id);
   const [accountId, setAccountId] = useState('');
+  usePanelFormFields({ accountId });
   const isSettlement = Boolean(transaction.settlement);
   const mutation = isSettlement ? setSettlementAccount : setTransactionAccount;
   const error = accounts.error ?? mutation.error;
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (accountId === '') {
+    if (accountId === '' || mutation.isPending) {
       return;
     }
 
@@ -52,6 +54,7 @@ export function FillAccountForm({ ledger, transaction, onSaved }: FillAccountFor
         label="帳戶"
         value={accountId}
         required
+        disabled={mutation.isPending}
         onChange={(event) => setAccountId(event.target.value)}
       >
         <option value="">選擇帳戶</option>

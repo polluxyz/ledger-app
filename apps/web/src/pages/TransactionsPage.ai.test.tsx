@@ -40,6 +40,25 @@ let transactionResponses: Array<Record<string, unknown> | Error | Promise<unknow
 let ledgerResponses = [personalLedger, sharedLedger];
 let importProbe: (() => Promise<unknown>) | undefined;
 let transactionRequests: Array<{ path: string; body: Record<string, unknown> }> = [];
+let listedTransactions: unknown[] = [];
+let debtCounterparties: {
+  id: string;
+  name: string;
+  displayName: string;
+  balance: number;
+  link: null;
+}[] = [];
+let debtWrite: (() => Promise<unknown>) | undefined;
+
+const lunch = {
+  ...makeDraft({ amount: 12000, title: '午餐' }),
+  id: 'txn-lunch',
+  category: { id: 'cat-food', name: '飲食', type: 'EXPENSE' },
+  account: { id: 'acc-cash', name: '現金' },
+  toAccount: null,
+  creator: { id: 'user-1', name: 'Alice' },
+  createdAt: '2026-10-23T04:00:00.000Z',
+};
 
 function parseBody(options?: { body?: unknown }): Record<string, unknown> {
   return (options?.body ?? {}) as Record<string, unknown>;
@@ -71,6 +90,14 @@ function configureApi() {
       return Promise.resolve(response);
     }
     if (path.includes('/import-batches') && importProbe) return importProbe();
+    if (path === '/debt-entries' && method === 'POST' && debtWrite) return debtWrite();
+    if (path.startsWith('/counterparties'))
+      return Promise.resolve({
+        items: debtCounterparties,
+        page: 1,
+        limit: 100,
+        total: debtCounterparties.length,
+      });
     if (path.includes('/transactions') && method === 'POST') {
       transactionRequests.push({ path, body: parseBody(options) });
       const response = transactionResponses.shift() ?? {
@@ -79,8 +106,18 @@ function configureApi() {
       if (response instanceof Error) return Promise.reject(response);
       return Promise.resolve(response);
     }
+    if (path.endsWith('/transactions/txn-lunch') && method === 'PATCH') {
+      const saved = { ...lunch, ...parseBody(options) };
+      listedTransactions = listedTransactions.map((item) => (item === lunch ? saved : item));
+      return Promise.resolve(saved);
+    }
     if (path.includes('/transactions')) {
-      return Promise.resolve({ items: [], page: 1, limit: 20, total: 0 });
+      return Promise.resolve({
+        items: listedTransactions,
+        page: 1,
+        limit: 20,
+        total: listedTransactions.length,
+      });
     }
     if (path === '/accounts') return Promise.resolve(accounts);
     if (path === '/users/me')
@@ -119,6 +156,9 @@ describe('AI drafts on the transactions page', () => {
     parseResponses = [];
     transactionResponses = [];
     transactionRequests = [];
+    listedTransactions = [];
+    debtCounterparties = [];
+    debtWrite = undefined;
     ledgerResponses = [personalLedger, sharedLedger];
     importProbe = undefined;
     configureApi();
@@ -138,6 +178,432 @@ describe('AI drafts on the transactions page', () => {
     });
     return { promise, resolve };
   }
+
+  function newForm() {
+    return within(screen.getByRole('group', { name: '新增一筆交易' }));
+  }
+
+  function editForm() {
+    return within(screen.getByRole('dialog', { name: '編輯交易' }));
+  }
+
+  async function openNew(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByRole('button', { name: '新增交易' }, WAIT));
+  }
+
+  it('修正 2 R1 窄版草稿儲存時鎖欄位與類型，失敗後保留值', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await parseDrafts(user, [makeDraft()]);
+    await user.click(screen.getByRole('button', { name: '編輯草稿：早餐' }));
+    const pending = deferredResponse();
+    transactionResponses.push(
+      pending.promise.then(() => {
+        throw new Error('寫入失敗');
+      }),
+    );
+    await user.click(newForm().getByRole('button', { name: '新增' }));
+    await waitFor(() => expect(transactionRequests).toHaveLength(1));
+    try {
+      expect(newForm().getByRole('button', { name: '借還' })).toBeDisabled();
+      expect(newForm().getByLabelText('金額')).toBeDisabled();
+      expect(newForm().getByLabelText('備註')).toBeDisabled();
+    } finally {
+      await act(async () => {
+        pending.resolve(undefined);
+        await pending.promise;
+      });
+    }
+    await waitFor(() => expect(newForm().getByRole('button', { name: '借還' })).toBeEnabled());
+    expect(newForm().getByLabelText('金額')).toHaveValue('60');
+  }, 15000);
+
+  it('修正 2 R3a 編輯只改類型也需詢問，拒絕保留原表單', async () => {
+    const user = userEvent.setup();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    try {
+      listedTransactions = [lunch];
+      render(<App />);
+      await user.click(await screen.findByText('午餐'));
+      await user.click(editForm().getByRole('button', { name: '收入' }));
+      await openNew(user);
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(editForm().getByRole('button', { name: '收入' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      );
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
+  it('修正 2 R3b 點同一列並同意放棄後重建，下一次關閉不再詢問', async () => {
+    const user = userEvent.setup();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    try {
+      listedTransactions = [lunch];
+      render(<App />);
+      const row = await screen.findByText('午餐');
+      await user.click(row);
+      fireEvent.change(editForm().getByLabelText('金額'), { target: { value: '999' } });
+      await user.click(row);
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(editForm().getByLabelText('金額')).toHaveValue('120');
+      await user.click(editForm().getByRole('button', { name: '關閉' }));
+      expect(confirm).toHaveBeenCalledTimes(1);
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
+  it('修正 2 R3c 同意側欄交易導覽後，重新新增無舊金額', async () => {
+    const user = userEvent.setup();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    try {
+      render(<App />);
+      await openNew(user);
+      fireEvent.change(newForm().getByLabelText('金額'), { target: { value: '725' } });
+      await user.click(screen.getByRole('link', { name: '交易' }));
+      expect(confirm).toHaveBeenCalledTimes(1);
+      await openNew(user);
+      expect(newForm().getByLabelText('金額')).toHaveValue('');
+      await user.click(newFormClose());
+      expect(confirm).toHaveBeenCalledTimes(1);
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
+  function newFormClose() {
+    return screen.getByRole('button', { name: '收起新增面板' });
+  }
+
+  it('修正 2 R3d 共享帳本的空白新增只切換類型，關閉不詢問', async () => {
+    const user = userEvent.setup();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    try {
+      localStorage.setItem('ledger.activeLedgerId', sharedLedger.id);
+      render(<App />);
+      await openNew(user);
+      await waitFor(() => expect(newForm().getByRole('checkbox', { name: '分帳' })).toBeChecked());
+      await user.click(newForm().getByRole('button', { name: '轉帳' }));
+      await user.click(newForm().getByRole('button', { name: '收入' }));
+      expect(newForm().getByRole('checkbox', { name: '分帳' })).toBeChecked();
+      expect(newForm().getByLabelText('金額')).toHaveValue('');
+      await user.click(newFormClose());
+      expect(confirm).not.toHaveBeenCalled();
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
+  it.each(['還原金額', '離開借還', '新增只改類型'])(
+    '修正 2 R3d %s後關閉空表單不詢問',
+    async (action) => {
+      const user = userEvent.setup();
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+      try {
+        render(<App />);
+        await openNew(user);
+        if (action === '還原金額') {
+          fireEvent.change(newForm().getByLabelText('金額'), { target: { value: '725' } });
+          fireEvent.change(newForm().getByLabelText('金額'), { target: { value: '' } });
+        } else if (action === '離開借還') {
+          await user.click(newForm().getByRole('button', { name: '借還' }));
+          fireEvent.change(newForm().getByLabelText('金額'), { target: { value: '725' } });
+          await user.click(newForm().getByRole('button', { name: '支出' }));
+        } else {
+          await user.click(newForm().getByRole('button', { name: '收入' }));
+        }
+        expect(newForm().getByLabelText('金額')).toHaveValue('');
+        await user.click(newFormClose());
+        expect(confirm).toHaveBeenCalledTimes(action === '離開借還' ? 1 : 0);
+      } finally {
+        confirm.mockRestore();
+      }
+    },
+  );
+
+  it('修正 2 R11 借出成功清空金額，關閉時不詢問', async () => {
+    const user = userEvent.setup();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    try {
+      debtWrite = () => Promise.resolve({ counterparty: { id: 'person-debt', balance: 12000 } });
+      render(<App />);
+      await openNew(user);
+      await user.click(newForm().getByRole('button', { name: '借還' }));
+      fireEvent.change(newForm().getByRole('combobox', { name: /對象/ }), {
+        target: { value: '測試對象' },
+      });
+      fireEvent.change(newForm().getByLabelText('金額'), { target: { value: '120' } });
+      const submit = newForm().getByRole('button', { name: '新增' });
+      await waitFor(() => expect(submit).toBeEnabled());
+      await user.click(submit);
+      await waitFor(() => expect(newForm().getByLabelText('金額')).toHaveValue(''));
+      await user.click(newFormClose());
+      expect(confirm).not.toHaveBeenCalled();
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
+  it.each([
+    { label: '借入', kind: 'BORROW', settle: false, balance: -12000 },
+    { label: '還款', kind: 'REPAYMENT', settle: false, balance: 8000 },
+    { label: '還款並結清', kind: 'REPAYMENT', settle: true, balance: 0 },
+  ])(
+    '修正 2 R11 $label 鎖住借還表單，存好可直接開啟另一列',
+    async ({ label, kind, settle, balance }) => {
+      const user = userEvent.setup();
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+      const pending = deferredResponse();
+      try {
+        listedTransactions = [lunch];
+        const person = {
+          id: 'person-debt',
+          name: '測試對象',
+          displayName: '測試對象',
+          balance: 20000,
+          link: null,
+        };
+        debtCounterparties = [person];
+        debtWrite = () => pending.promise;
+        render(<App />);
+        await openNew(user);
+        await user.click(newForm().getByRole('button', { name: '借還' }));
+        await user.type(newForm().getByRole('combobox', { name: '對象' }), person.name);
+        await user.click(await screen.findByRole('option', { name: person.name }));
+        await user.click(newForm().getByRole('button', { name: settle ? '還款' : label }));
+        if (settle) await user.click(newForm().getByRole('checkbox', { name: '以此結清' }));
+        fireEvent.change(newForm().getByLabelText('金額'), { target: { value: '120' } });
+        const submit = newForm().getByRole('button', { name: '新增' });
+        await waitFor(() => expect(submit).toBeEnabled());
+        await user.click(submit);
+        await waitFor(() => expect(newForm().getByRole('button', { name: '支出' })).toBeDisabled());
+        expect(newForm().getByRole('button', { name: '借出' })).toBeDisabled();
+        expect(newForm().getByLabelText('金額')).toBeDisabled();
+        const write = requestApi.mock.calls.find(
+          ([path, options]) => path === '/debt-entries' && options?.method === 'POST',
+        );
+        expect(parseBody(write?.[1])).toMatchObject({ kind, amount: 12000 });
+        expect(parseBody(write?.[1]).settle).toBe(settle ? true : undefined);
+        await act(async () => {
+          pending.resolve({ counterparty: { ...person, balance } });
+          await pending.promise;
+        });
+        await waitFor(() => expect(newForm().getByLabelText('金額')).toHaveValue(''));
+        await user.click(screen.getByText('午餐'));
+        expect(confirm).not.toHaveBeenCalled();
+        expect(editForm().getByLabelText('金額')).toHaveValue('120');
+      } finally {
+        pending.resolve({ counterparty: { id: 'person-debt', balance } });
+        confirm.mockRestore();
+      }
+    },
+    15000,
+  );
+
+  const matrixActions = [
+    { action: '同一列', origin: 'edit', destination: 'edit', value: '120' },
+    { action: '另一列', origin: 'edit', destination: 'edit', value: '240' },
+    { action: '新增', origin: 'edit', destination: 'new', value: '' },
+    { action: '複製', origin: 'edit', destination: 'new', value: '240' },
+    { action: '刪除', origin: 'edit', destination: 'edit', value: '240' },
+    { action: '側欄連結', origin: 'new', destination: 'new', value: '' },
+    { action: '收起', origin: 'new', destination: 'new', value: '' },
+    { action: 'Escape', origin: 'edit', destination: 'edit', value: '120' },
+    { action: '離開借還', origin: 'debt', destination: 'new', value: '' },
+    { action: '換複製帳本', origin: 'copy', destination: 'new', value: '240' },
+    { action: '開助手草稿', origin: 'new', destination: 'draft', value: '60' },
+  ] as const;
+  const matrixStates = ['未改', '改了', '改了又還原', '只改類型', '剛儲存成功'] as const;
+  const replacementMatrix = matrixActions.flatMap((route) =>
+    matrixStates.flatMap((state) =>
+      [true, false].map((answer) => ({
+        ...route,
+        state,
+        answer,
+        prompted:
+          state === '改了' ||
+          (state === '只改類型' && (route.origin === 'edit' || route.origin === 'copy')),
+      })),
+    ),
+  );
+
+  it.each(replacementMatrix)(
+    '捨棄矩陣 $action｜$state｜同意 $answer',
+    async (testCase) => {
+      const user = userEvent.setup();
+      const { action, origin, destination, state, answer, prompted } = testCase;
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(answer);
+      const secondRow = { ...lunch, id: 'txn-dinner', title: '晚餐', amount: 24000 };
+      listedTransactions = [lunch, secondRow];
+      debtWrite = () => Promise.resolve({ counterparty: { id: 'person-debt', balance: 12000 } });
+      if (action === '開助手草稿') vi.unstubAllGlobals();
+
+      const chooseRow = (name: string) => screen.findByText(name, { selector: 'span' }, WAIT);
+      const clickRow = async (name: string) => user.click(await chooseRow(name));
+      async function rowMenu(name: string, option: '複製' | '刪除') {
+        const row = (await chooseRow(name)).closest('li');
+        if (!row) throw new Error('找不到交易列');
+        await user.click(within(row).getByRole('button', { name: /更多交易動作/ }));
+        await user.click(screen.getByRole('menuitem', { name: option }));
+      }
+      const sourceForm = () => (origin === 'edit' ? editForm() : newForm());
+      const amountField = () => sourceForm().getByLabelText('金額');
+      const setAmount = (value: string) => fireEvent.change(amountField(), { target: { value } });
+      const initialValue = origin === 'edit' ? '120' : origin === 'copy' ? '240' : '';
+
+      async function openSource() {
+        if (origin === 'edit') await clickRow('午餐');
+        else if (origin === 'copy') await rowMenu('晚餐', '複製');
+        else await openNew(user);
+        if (origin === 'debt') {
+          await user.click(newForm().getByRole('button', { name: '借還' }));
+        }
+      }
+
+      async function saveSource() {
+        if (origin === 'debt') {
+          fireEvent.change(sourceForm().getByRole('combobox', { name: /對象/ }), {
+            target: { value: '測試對象' },
+          });
+        } else if (origin === 'new') {
+          await user.click(sourceForm().getByRole('combobox', { name: '分類' }));
+          await user.click(screen.getByRole('option', { name: '早餐' }));
+        } else if (origin === 'edit') {
+          fireEvent.change(sourceForm().getByLabelText('備註'), { target: { value: '已存備註' } });
+        }
+        if (origin !== 'edit' && origin !== 'copy') setAmount('120');
+        const submit = sourceForm().getByRole('button', {
+          name: origin === 'edit' ? '儲存' : '新增',
+        });
+        await waitFor(() => expect(submit).toBeEnabled());
+        await user.click(submit);
+        if (origin === 'edit') {
+          await waitFor(() =>
+            expect(
+              screen.getByRole('dialog', { name: '編輯交易' }).closest('[inert]'),
+            ).not.toBeNull(),
+          );
+          await openSource();
+          expect(sourceForm().getByLabelText('備註')).toHaveValue('已存備註');
+        } else {
+          await waitFor(() => expect(amountField()).toHaveValue(''));
+        }
+      }
+
+      try {
+        render(<App />);
+        await openSource();
+        if (state === '改了' || state === '改了又還原') {
+          setAmount('725');
+          if (state === '改了又還原') setAmount(initialValue);
+        } else if (state === '只改類型') {
+          await user.click(
+            sourceForm().getByRole('button', { name: origin === 'debt' ? '借入' : '收入' }),
+          );
+        } else if (state === '剛儲存成功') {
+          await saveSource();
+        }
+        expect(confirm).not.toHaveBeenCalled();
+        const sourceAmount = amountField();
+
+        switch (action) {
+          case '同一列':
+            await clickRow('午餐');
+            break;
+          case '另一列':
+            await clickRow('晚餐');
+            break;
+          case '新增':
+            await openNew(user);
+            break;
+          case '複製':
+          case '刪除':
+            await rowMenu('晚餐', action);
+            break;
+          case '側欄連結':
+            await user.click(screen.getByRole('link', { name: '交易' }));
+            break;
+          case '收起':
+            await user.click(newFormClose());
+            break;
+          case 'Escape':
+            fireEvent.keyDown(amountField(), { key: 'Escape' });
+            break;
+          case '離開借還':
+            await user.click(newForm().getByRole('button', { name: '支出' }));
+            break;
+          case '換複製帳本':
+            await user.selectOptions(newForm().getByLabelText('帳本'), sharedLedger.id);
+            break;
+          case '開助手草稿': {
+            parseResponses.push({ drafts: [makeDraft()] });
+            await user.click(screen.getByRole('button', { name: 'AI 記帳' }));
+            const assistant = within(screen.getByRole('region', { name: 'AI 記帳助手' }));
+            await user.type(assistant.getByRole('textbox'), '早餐 60');
+            await user.click(assistant.getByRole('button', { name: '送出' }));
+            await user.click(
+              await assistant.findByRole('button', { name: '修改草稿：早餐' }, WAIT),
+            );
+            break;
+          }
+        }
+
+        expect(confirm).toHaveBeenCalledTimes(prompted ? 1 : 0);
+        const cancelled = prompted && !answer;
+        if (cancelled) {
+          if (action === '開助手草稿')
+            await user.click(screen.getByRole('button', { name: '回到編輯' }));
+          expect(amountField()).toHaveValue(state === '改了' ? '725' : initialValue);
+          expect(amountField()).toBe(sourceAmount);
+          if (state === '只改類型') {
+            expect(sourceForm().getByRole('button', { name: '收入' })).toHaveAttribute(
+              'aria-pressed',
+              'true',
+            );
+          }
+          if (action === '換複製帳本')
+            expect(newForm().getByLabelText('帳本')).toHaveValue(personalLedger.id);
+        } else {
+          if (action === 'Escape' || action === '側欄連結' || action === '收起') await openSource();
+          if (action === '刪除') {
+            const dialog = within(await screen.findByRole('dialog', { name: '刪除交易' }));
+            await user.click(dialog.getByRole('button', { name: '取消' }));
+          }
+          const targetForm =
+            destination === 'edit'
+              ? editForm()
+              : destination === 'draft'
+                ? within(screen.getByRole('region', { name: '修改支出草稿' }))
+                : newForm();
+          expect(targetForm.getByLabelText('金額')).toHaveValue(testCase.value);
+          if (action === '換複製帳本')
+            await waitFor(() =>
+              expect(newForm().getByLabelText('帳本')).toHaveValue(sharedLedger.id),
+            );
+          if (action === '離開借還')
+            expect(newForm().getByRole('button', { name: '支出' })).toHaveAttribute(
+              'aria-pressed',
+              'true',
+            );
+        }
+
+        confirm.mockClear().mockReturnValue(false);
+        const closeTarget = cancelled ? origin : destination;
+        if (closeTarget === 'edit')
+          await user.click(editForm().getByRole('button', { name: '關閉' }));
+        else if (closeTarget === 'draft')
+          await user.click(screen.getByRole('button', { name: '回到助手' }));
+        else await user.click(newFormClose());
+        expect(confirm).toHaveBeenCalledTimes(cancelled ? 1 : 0);
+      } finally {
+        confirm.mockRestore();
+      }
+    },
+    15000,
+  );
 
   async function openDesktopDrafts(drafts: TransactionDraft[]) {
     const user = userEvent.setup();

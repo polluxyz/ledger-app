@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { NavigationType, useLocation, useNavigationType } from 'react-router-dom';
-import { RightPanelContext } from './right-panel-context';
+import {
+  RightPanelContext,
+  type PanelFormGuard,
+  type PanelFormReplacement,
+} from './right-panel-context';
 import { useOptionalAiSession } from '../features/ai/ai-session';
 
 /**
@@ -56,7 +60,7 @@ export function RightPanelProvider({ children }: { children: ReactNode }) {
   // 打開右側欄時焦點所在的元素（通常是被點的那一列或按鈕），收起時把焦點還給它。
   const triggerRef = useRef<Element | null>(null);
   const assistantTriggerRef = useRef<Element | null>(null);
-  const formGuardRef = useRef<(() => { dirty: boolean; saving: boolean }) | null>(null);
+  const formGuardRef = useRef<PanelFormGuard | null>(null);
 
   const isRegistered = registrations + assistantRegistrations > 0;
   const keepForm =
@@ -80,17 +84,21 @@ export function RightPanelProvider({ children }: { children: ReactNode }) {
   }
 
   const canSwitchForm = useCallback(
-    () => !hasPendingAiWrite?.() && !formGuardRef.current?.().saving,
+    () => !hasPendingAiWrite?.() && !formGuardRef.current?.isSaving(),
     [hasPendingAiWrite],
   );
-  const canReplaceForm = useCallback(() => {
-    if (!canSwitchForm()) return false;
-    return (
-      !isOpen ||
-      !formGuardRef.current?.().dirty ||
-      window.confirm('目前表單有未儲存的內容。要放棄修改嗎？')
-    );
-  }, [canSwitchForm, isOpen]);
+  const canReplaceForm = useCallback(
+    (replacement?: PanelFormReplacement) => {
+      if (!canSwitchForm()) return false;
+      const guard = formGuardRef.current;
+      const dirty = isOpen && guard?.isDirty(replacement?.scope);
+      if (dirty && !window.confirm('目前表單有未儲存的內容。要放棄修改嗎？')) return false;
+      if (replacement) replacement.apply();
+      else if (dirty) guard?.reset();
+      return true;
+    },
+    [canSwitchForm, isOpen],
+  );
 
   useEffect(() => {
     function protectLink(event: MouseEvent) {
@@ -123,7 +131,7 @@ export function RightPanelProvider({ children }: { children: ReactNode }) {
       }
     }
     function protectReload(event: BeforeUnloadEvent) {
-      if (hasDraftEdits || (isOpen && formGuardRef.current?.().dirty) || !canSwitchForm()) {
+      if (hasDraftEdits || (isOpen && formGuardRef.current?.isDirty()) || !canSwitchForm()) {
         event.preventDefault();
         event.returnValue = '';
       }
@@ -185,7 +193,7 @@ export function RightPanelProvider({ children }: { children: ReactNode }) {
     return () => setCount((count) => count - 1);
   }, []);
 
-  const registerFormGuard = useCallback((guard: () => { dirty: boolean; saving: boolean }) => {
+  const registerFormGuard = useCallback((guard: PanelFormGuard) => {
     formGuardRef.current = guard;
     return () => {
       if (formGuardRef.current === guard) formGuardRef.current = null;

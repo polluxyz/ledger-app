@@ -1,4 +1,17 @@
 import { createContext, useContext } from 'react';
+import type { PanelFormScope } from './panel-form-fields';
+
+export interface PanelFormReplacement {
+  /** 表單內換頁時，由呼叫端提供重建目標。 */
+  apply: () => void;
+  scope?: PanelFormScope;
+}
+
+export interface PanelFormGuard {
+  isDirty: (scope?: PanelFormScope) => boolean;
+  isSaving: () => boolean;
+  reset: () => void;
+}
 
 /**
  * 右側欄的共用狀態（spec 2i §4.2、plan D21）。
@@ -24,10 +37,10 @@ export interface RightPanelState {
   closeAssistant: () => void;
   resumeForm: () => void;
   formReturnRequest: number;
-  canReplaceForm: () => boolean;
+  canReplaceForm: (replacement?: PanelFormReplacement) => boolean;
   canSwitchForm: () => boolean;
   canLeavePanel: () => boolean;
-  registerFormGuard: (guard: () => { dirty: boolean; saving: boolean }) => () => void;
+  registerFormGuard: (guard: PanelFormGuard) => () => void;
   open: () => void;
   close: () => void;
   /** 打開，並要求表單把焦點移到第一個欄位（「＋ 新增交易」用）。 */

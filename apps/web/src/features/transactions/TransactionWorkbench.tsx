@@ -1,5 +1,5 @@
-import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { QueryClientContext } from '@tanstack/react-query';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useIsMutating, useQueryClient } from '@tanstack/react-query';
 import {
   actualAmountOf,
   type Cents,
@@ -9,6 +9,7 @@ import {
 } from '@ledger/shared';
 import { RightPanelContent } from '../../app/RightPanel';
 import { useRightPanel } from '../../app/right-panel-context';
+import { PanelFormFieldsContext, type PanelFormScope } from '../../app/panel-form-fields';
 import { Dialog } from '../../components/Dialog';
 import { FormError } from '../../components/FormError';
 import { Icon } from '../../components/Icon';
@@ -106,16 +107,24 @@ export function TransactionWorkbench({
     registerFormGuard,
     canReplaceForm,
   } = useRightPanel();
-  const queryClient = useContext(QueryClientContext);
+  const queryClient = useQueryClient();
+  const mutationCount = useIsMutating();
   const formRoot = useRef<HTMLDivElement>(null);
   const lastFormFocus = useRef<HTMLElement | null>(null);
-  const dirty = useRef(false);
+  const fieldReaders = useRef(new Map<() => boolean, PanelFormScope | undefined>());
+  const registerFields = useCallback((read: () => boolean, scope?: PanelFormScope) => {
+    const readers = fieldReaders.current;
+    readers.set(read, scope);
+    return () => {
+      readers.delete(read);
+    };
+  }, []);
   const lastReturnRequest = useRef(formReturnRequest);
   const amountFieldId = useId();
   // 初值就是目前的計數，所以「第一次 render」永遠不算一次 focus 要求。
   const seenFocusRequest = useRef(focusRequest);
   const [panelOpening, setPanelOpening] = useState({ isOpen, count: 0 });
-  const [manualVersion, setManualVersion] = useState(0);
+  const [formVersion, setFormVersion] = useState(0);
   // 收起時保留表單供動畫顯示。重開時才重建編輯表單，避免沿用未儲存的欄位。
   if (panelOpening.isOpen !== isOpen) {
     setPanelOpening({ isOpen, count: panelOpening.count + (isOpen ? 1 : 0) });
@@ -140,30 +149,20 @@ export function TransactionWorkbench({
       : undefined;
   const draftReview = activeTarget.kind === 'draft' && activeTarget.review;
   const manualEntry = activeTarget.kind === 'new' || activeTarget.kind === 'copy';
-  const targetKey =
-    activeTarget.kind === 'draft'
-      ? activeTarget.item.key
-      : activeTarget.kind === 'split'
-        ? activeTarget.splitId
-        : 'transaction' in activeTarget
-          ? `${activeTarget.transaction.id}:${activeTarget.kind === 'transaction' && activeTarget.initialDeleteOpen ? 'delete' : 'edit'}`
-          : activeTarget.kind === 'settlement'
-            ? activeTarget.settlement?.id
-            : ledger.id;
-
-  const formVersion = manualEntry ? manualVersion : editSessionKey;
-  useLayoutEffect(() => {
-    dirty.current = false;
-    lastFormFocus.current = null;
-  }, [activeTarget.kind, targetKey, ledger.id, formVersion]);
+  const saving = protectForm && isOpen && mutationCount > 0;
 
   useLayoutEffect(() => {
     if (!protectForm) return;
-    return registerFormGuard(() => ({
-      saving: isOpen && Boolean(queryClient?.isMutating()),
+    return registerFormGuard({
+      isSaving: () => isOpen && queryClient.isMutating() > 0,
       // 助手表單的未存內容以草稿為單位保留，返回時不丟棄。
-      dirty: !draftReview && dirty.current,
-    }));
+      isDirty: (scope) =>
+        !draftReview &&
+        [...fieldReaders.current].some(
+          ([read, fieldScope]) => (!scope || scope === fieldScope) && read(),
+        ),
+      reset: () => setFormVersion((version) => version + 1),
+    });
   }, [draftReview, isOpen, protectForm, queryClient, registerFormGuard]);
 
   useLayoutEffect(() => {
@@ -193,208 +192,190 @@ export function TransactionWorkbench({
 
   return (
     <RightPanelContent fullHeight={Boolean(draftReview)}>
-      <div
-        ref={formRoot}
-        className={draftReview ? styles.review : undefined}
-        onChangeCapture={(event) => {
-          if (event.target instanceof Element && !event.target.matches('[data-copy-ledger]'))
-            dirty.current = true;
-        }}
-        onClickCapture={(event) => {
-          // 分段選單與分帳切換也會改表單，原生 change 事件只涵蓋欄位。
-          if (
-            event.target instanceof Element &&
-            event.target
-              .closest('[role="radio"], [role="option"], [role="tab"], [aria-pressed]')
-              ?.matches(':not([aria-selected="true"], [aria-pressed="true"], [data-form-type])')
-          ) {
-            dirty.current = true;
-          }
-        }}
-        onFocusCapture={(event) => {
-          lastFormFocus.current = event.target;
-        }}
-      >
-        {activeTarget.kind === 'draft' && draftReview && draftLedger && (
-          <AssistantDraftEditor
-            key={activeTarget.item.key}
-            item={activeTarget.item}
-            ledger={draftLedger}
-            onBack={requestClose}
-            onUpdate={(draft, note) => onDraftReview?.(activeTarget.item.key, draft, note) ?? false}
-          />
-        )}
-        {(activeTarget.kind === 'new' ||
-          activeTarget.kind === 'copy' ||
-          (activeTarget.kind === 'draft' && !draftReview && draftLedger !== undefined)) && (
-          <div className={styles.add}>
-            {/*
+      <PanelFormFieldsContext.Provider value={registerFields}>
+        <div
+          key={formVersion}
+          ref={formRoot}
+          className={draftReview ? styles.review : undefined}
+          onFocusCapture={(event) => {
+            lastFormFocus.current = event.target;
+          }}
+        >
+          <fieldset className={styles.controls} disabled={saving}>
+            {activeTarget.kind === 'draft' && draftReview && draftLedger && (
+              <AssistantDraftEditor
+                key={activeTarget.item.key}
+                item={activeTarget.item}
+                ledger={draftLedger}
+                onBack={requestClose}
+                onUpdate={(draft, note) =>
+                  onDraftReview?.(activeTarget.item.key, draft, note) ?? false
+                }
+              />
+            )}
+            {(activeTarget.kind === 'new' ||
+              activeTarget.kind === 'copy' ||
+              (activeTarget.kind === 'draft' && !draftReview && draftLedger !== undefined)) && (
+              <div className={styles.add}>
+                {/*
             收起鈕疊在表單標題那一列的右邊，而不是放進 `<legend>` 裡：legend 的文字
             就是 fieldset 的無障礙名稱，把一顆有 `aria-label` 的按鈕放進去，名稱會
             變成「新增一筆交易 收起新增面板」，既有的選取器全部對不到。
           */}
-            <button
-              type="button"
-              className={styles.collapse}
-              aria-label="收起新增面板"
-              onClick={() => {
-                if (!canReplaceForm()) return;
-                if (activeTarget.kind === 'draft') handleClose();
-                else {
-                  if (dirty.current) setManualVersion((version) => version + 1);
-                  close();
-                }
-              }}
-            >
-              <Icon name="chevronRight" size={18} />
-            </button>
-            <TransactionForm
-              key={`${ledger.id}:${formVersion}:${
-                activeTarget.kind === 'copy'
-                  ? activeTarget.transaction.id
-                  : activeTarget.kind === 'draft'
-                    ? activeTarget.item.key
-                    : 'new'
-              }`}
-              ledger={activeTarget.kind === 'draft' ? draftLedger! : ledger}
-              amountFieldId={amountFieldId}
-              copyFrom={activeTarget.kind === 'copy' ? activeTarget.transaction : undefined}
-              draft={activeTarget.kind === 'draft' ? activeTarget.item.draft : undefined}
-              draftNote={activeTarget.kind === 'draft' ? activeTarget.item.note : undefined}
-              beforeCopyLedgerChange={() => {
-                if (!canReplaceForm()) return false;
-                dirty.current = false;
-                return true;
-              }}
-              beforeLeavingDebtForm={canReplaceForm}
-              idempotencyKey={
-                activeTarget.kind === 'draft' ? activeTarget.item.idempotencyKey : undefined
-              }
-              onNewSaved={() => {
-                dirty.current = false;
-              }}
-              onSaved={
-                activeTarget.kind === 'draft'
-                  ? () => onDraftSaved?.(activeTarget.item.key)
-                  : undefined
-              }
-              onDraftSavingChange={
-                activeTarget.kind === 'draft'
-                  ? (saving) => onDraftSavingChange?.(activeTarget.item.key, saving)
-                  : undefined
-              }
-            />
-          </div>
-        )}
-        {activeTarget.kind === 'draft' && !draftLedger && (
-          <p role={ledgers.isLoading ? undefined : 'alert'}>
-            {ledgers.isLoading ? '載入中…' : '找不到草稿的帳本，請重新解析。'}
-          </p>
-        )}
-        {activeTarget.kind === 'transaction' && (
-          <TransactionDialog
-            key={`${editSessionKey}:${activeTarget.transaction.id}:${activeTarget.initialDeleteOpen ? 'delete' : 'edit'}`}
-            ledger={ledger}
-            transaction={activeTarget.transaction}
-            initialDeleteOpen={activeTarget.initialDeleteOpen}
-            onClose={requestClose}
-            onSaved={handleClose}
-          />
-        )}
-        {activeTarget.kind === 'split' && (
-          <Dialog
-            key={editSessionKey}
-            open={true}
-            title="編輯交易"
-            variant="panel"
-            onClose={requestClose}
-          >
-            <SplitEditPanel
-              ledger={ledger}
-              splitId={activeTarget.splitId}
-              onClose={requestClose}
-              onSaved={handleClose}
-            />
-          </Dialog>
-        )}
-        {activeTarget.kind === 'debtTransaction' && activeTarget.transaction.debt && (
-          <Dialog
-            key={editSessionKey}
-            open={true}
-            title="編輯交易"
-            variant="panel"
-            onClose={requestClose}
-          >
-            {ledgers.isLoading ? (
-              <p>載入中…</p>
-            ) : ledgers.error ? (
-              <FormError error={ledgers.error} />
-            ) : (
-              isLedgerWritable(debtLedger) && (
-                <>
-                  <p>{getTransactionLabel(activeTarget.transaction)}</p>
-                  <DebtEntryEditForm
-                    key={activeTarget.transaction.debt.entryId}
-                    entryId={activeTarget.transaction.debt.entryId}
-                    amount={editableAmountOf(activeTarget.transaction)}
-                    date={activeTarget.transaction.date}
-                    note={activeTarget.transaction.debt.note}
-                    title={activeTarget.transaction.title}
-                    accountId={activeTarget.transaction.account?.id ?? null}
-                    categoryId={activeTarget.transaction.category?.id ?? null}
-                    ledgerId={ledger.id}
-                    kind={activeTarget.transaction.debt.kind}
-                    paired={activeTarget.transaction.debt.paired}
-                    counterpartyName={activeTarget.transaction.debt.counterpartyName}
-                    hasRecordedTransaction
-                    onClose={handleClose}
-                    onCancel={requestClose}
-                  />
-                </>
-              )
+                <button
+                  type="button"
+                  className={styles.collapse}
+                  aria-label="收起新增面板"
+                  onClick={() => {
+                    if (!canReplaceForm()) return;
+                    if (activeTarget.kind === 'draft') handleClose();
+                    else close();
+                  }}
+                >
+                  <Icon name="chevronRight" size={18} />
+                </button>
+                <TransactionForm
+                  key={`${ledger.id}:${manualEntry ? 'manual' : editSessionKey}:${
+                    activeTarget.kind === 'copy'
+                      ? activeTarget.transaction.id
+                      : activeTarget.kind === 'draft'
+                        ? activeTarget.item.key
+                        : 'new'
+                  }`}
+                  ledger={activeTarget.kind === 'draft' ? draftLedger! : ledger}
+                  amountFieldId={amountFieldId}
+                  copyFrom={activeTarget.kind === 'copy' ? activeTarget.transaction : undefined}
+                  draft={activeTarget.kind === 'draft' ? activeTarget.item.draft : undefined}
+                  draftNote={activeTarget.kind === 'draft' ? activeTarget.item.note : undefined}
+                  replaceCopyLedger={(apply) => canReplaceForm({ apply })}
+                  replaceDebtForm={(apply) => canReplaceForm({ scope: 'debt', apply })}
+                  idempotencyKey={
+                    activeTarget.kind === 'draft' ? activeTarget.item.idempotencyKey : undefined
+                  }
+                  onSaved={
+                    activeTarget.kind === 'draft'
+                      ? () => onDraftSaved?.(activeTarget.item.key)
+                      : undefined
+                  }
+                  onDraftSavingChange={
+                    activeTarget.kind === 'draft'
+                      ? (saving) => onDraftSavingChange?.(activeTarget.item.key, saving)
+                      : undefined
+                  }
+                />
+              </div>
             )}
-          </Dialog>
-        )}
-        {activeTarget.kind === 'settlement' && (
-          <Dialog
-            key={editSessionKey}
-            open={true}
-            title="結清"
-            variant="panel"
-            onClose={requestClose}
-          >
-            <SettlementForm
-              key={
-                activeTarget.settlement?.id ??
-                (activeTarget.prefill
-                  ? `${activeTarget.prefill.fromPersonId}-${activeTarget.prefill.toPersonId}-${activeTarget.prefill.amount}`
-                  : 'new')
-              }
-              ledger={ledger}
-              transaction={activeTarget.settlement}
-              prefill={activeTarget.prefill}
-              onSaved={handleClose}
-              onDeleted={handleClose}
-            />
-          </Dialog>
-        )}
-        {activeTarget.kind === 'fillAccount' && (
-          <Dialog
-            key={editSessionKey}
-            open={true}
-            title="補帳戶"
-            variant="panel"
-            onClose={requestClose}
-          >
-            <FillAccountForm
-              key={activeTarget.transaction.id}
-              ledger={ledger}
-              transaction={activeTarget.transaction}
-              onSaved={handleClose}
-            />
-          </Dialog>
-        )}
-      </div>
+            {activeTarget.kind === 'draft' && !draftLedger && (
+              <p role={ledgers.isLoading ? undefined : 'alert'}>
+                {ledgers.isLoading ? '載入中…' : '找不到草稿的帳本，請重新解析。'}
+              </p>
+            )}
+            {activeTarget.kind === 'transaction' && (
+              <TransactionDialog
+                key={`${editSessionKey}:${activeTarget.transaction.id}:${activeTarget.initialDeleteOpen ? 'delete' : 'edit'}`}
+                ledger={ledger}
+                transaction={activeTarget.transaction}
+                initialDeleteOpen={activeTarget.initialDeleteOpen}
+                onClose={requestClose}
+                onSaved={handleClose}
+              />
+            )}
+            {activeTarget.kind === 'split' && (
+              <Dialog
+                key={`${editSessionKey}:${activeTarget.splitId}`}
+                open={true}
+                title="編輯交易"
+                variant="panel"
+                onClose={requestClose}
+              >
+                <SplitEditPanel
+                  ledger={ledger}
+                  splitId={activeTarget.splitId}
+                  onClose={requestClose}
+                  onSaved={handleClose}
+                />
+              </Dialog>
+            )}
+            {activeTarget.kind === 'debtTransaction' && activeTarget.transaction.debt && (
+              <Dialog
+                key={editSessionKey}
+                open={true}
+                title="編輯交易"
+                variant="panel"
+                onClose={requestClose}
+              >
+                {ledgers.isLoading ? (
+                  <p>載入中…</p>
+                ) : ledgers.error ? (
+                  <FormError error={ledgers.error} />
+                ) : (
+                  isLedgerWritable(debtLedger) && (
+                    <>
+                      <p>{getTransactionLabel(activeTarget.transaction)}</p>
+                      <DebtEntryEditForm
+                        key={activeTarget.transaction.debt.entryId}
+                        entryId={activeTarget.transaction.debt.entryId}
+                        amount={editableAmountOf(activeTarget.transaction)}
+                        date={activeTarget.transaction.date}
+                        note={activeTarget.transaction.debt.note}
+                        title={activeTarget.transaction.title}
+                        accountId={activeTarget.transaction.account?.id ?? null}
+                        categoryId={activeTarget.transaction.category?.id ?? null}
+                        ledgerId={ledger.id}
+                        kind={activeTarget.transaction.debt.kind}
+                        paired={activeTarget.transaction.debt.paired}
+                        counterpartyName={activeTarget.transaction.debt.counterpartyName}
+                        hasRecordedTransaction
+                        onClose={handleClose}
+                        onCancel={requestClose}
+                      />
+                    </>
+                  )
+                )}
+              </Dialog>
+            )}
+            {activeTarget.kind === 'settlement' && (
+              <Dialog
+                key={editSessionKey}
+                open={true}
+                title="結清"
+                variant="panel"
+                onClose={requestClose}
+              >
+                <SettlementForm
+                  key={
+                    activeTarget.settlement?.id ??
+                    (activeTarget.prefill
+                      ? `${activeTarget.prefill.fromPersonId}-${activeTarget.prefill.toPersonId}-${activeTarget.prefill.amount}`
+                      : 'new')
+                  }
+                  ledger={ledger}
+                  transaction={activeTarget.settlement}
+                  prefill={activeTarget.prefill}
+                  onSaved={handleClose}
+                  onDeleted={handleClose}
+                />
+              </Dialog>
+            )}
+            {activeTarget.kind === 'fillAccount' && (
+              <Dialog
+                key={editSessionKey}
+                open={true}
+                title="補帳戶"
+                variant="panel"
+                onClose={requestClose}
+              >
+                <FillAccountForm
+                  key={activeTarget.transaction.id}
+                  ledger={ledger}
+                  transaction={activeTarget.transaction}
+                  onSaved={handleClose}
+                />
+              </Dialog>
+            )}
+          </fieldset>
+        </div>
+      </PanelFormFieldsContext.Provider>
     </RightPanelContent>
   );
 }

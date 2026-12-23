@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import { usePanelFormFields } from '../../app/panel-form-fields';
 import {
   actualAmountOf,
   centsToInput,
@@ -103,6 +104,7 @@ export function DebtEntryEditForm({
   const [title, setTitle] = useState(originalTitle);
   const [accountId, setAccountId] = useState(originalAccountIdValue);
   const [categoryId, setCategoryId] = useState(originalCategoryIdValue);
+  usePanelFormFields({ amount, date, note, title, accountId, categoryId });
   const updateEntry = useUpdateDebtEntry();
   const accounts = useAccounts();
   const accountsForSelection = selectableAccounts(accounts.data ?? []);

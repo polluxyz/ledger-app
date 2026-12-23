@@ -28,6 +28,7 @@ import { CategoryPicker } from '../transactions/CategoryPicker';
 import fieldLayoutStyles from '../transactions/TransactionFieldLayout.module.css';
 import { CounterpartyPicker, findCounterparty } from './CounterpartyPicker';
 import { useCounterparties, useCreateDebtEntry } from './use-debts';
+import { usePanelFormFields } from '../../app/panel-form-fields';
 import styles from './DebtEntryForm.module.css';
 
 interface DebtEntryFormProps {
@@ -85,6 +86,10 @@ export function DebtEntryForm({
   const recordDefaults = useRecordDefaults(ledger.id);
   const createEntry = useCreateDebtEntry();
   const accountsForSelection = selectableAccounts(accounts.data ?? []);
+  const { acceptSavedFields, applyDefaults } = usePanelFormFields(
+    { counterpartyName, amount, date, accountId, categoryId, title, note, settle },
+    'debt',
+  );
 
   useEffect(() => {
     if (
@@ -104,9 +109,11 @@ export function DebtEntryForm({
       defaults.accountId !== null &&
       accountsForSelection.some((item) => item.id === defaults.accountId)
     ) {
+      applyDefaults({ accountId: defaults.accountId });
       setAccountId(defaults.accountId);
     }
   }, [
+    applyDefaults,
     recordDefaults.data,
     recordDefaults.isFetchedAfterMount,
     accounts.data,
@@ -287,6 +294,7 @@ export function DebtEntryForm({
             setKind('LEND');
             setSettle(false);
           }
+          acceptSavedFields();
           onSaved?.();
         },
       },
@@ -295,136 +303,138 @@ export function DebtEntryForm({
 
   return (
     <form className={styles.form} onSubmit={handleSubmit} noValidate>
-      <FormError error={createEntry.error} />
+      <fieldset style={{ display: 'contents' }} disabled={createEntry.isPending}>
+        <FormError error={createEntry.error} />
 
-      <div onBlur={handleCounterpartyBlur}>
-        <CounterpartyPicker
-          value={counterpartyName}
-          onChange={handleCounterpartyChange}
-          onSelect={setSelectedCounterparty}
-        />
-      </div>
-
-      <div className={styles.types} role="group" aria-label="往來種類">
-        <span className={styles.thumbTrack} aria-hidden="true">
-          <span
-            className={styles.thumb}
-            style={{
-              width: `${100 / KIND_OPTIONS.length}%`,
-              transform: `translateX(${kindIndex * 100}%)`,
-            }}
+        <div onBlur={handleCounterpartyBlur}>
+          <CounterpartyPicker
+            value={counterpartyName}
+            onChange={handleCounterpartyChange}
+            onSelect={setSelectedCounterparty}
           />
-        </span>
-        {KIND_OPTIONS.map((option) => (
-          <button
-            key={option.value}
-            type="button"
-            className={styles.type}
-            aria-pressed={kind === option.value}
-            aria-label={option.label}
-            disabled={option.value === 'REPAYMENT' && !repaymentAvailable}
-            onClick={() => handleKindChange(option.value)}
-          >
-            {option.label}
-          </button>
-        ))}
-      </div>
+        </div>
 
-      {repaymentHint && (
-        <p className={styles.repaymentHint} role="status">
-          {repaymentHint}
-        </p>
-      )}
+        <div className={styles.types} role="group" aria-label="往來種類">
+          <span className={styles.thumbTrack} aria-hidden="true">
+            <span
+              className={styles.thumb}
+              style={{
+                width: `${100 / KIND_OPTIONS.length}%`,
+                transform: `translateX(${kindIndex * 100}%)`,
+              }}
+            />
+          </span>
+          {KIND_OPTIONS.map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              className={styles.type}
+              aria-pressed={kind === option.value}
+              aria-label={option.label}
+              disabled={option.value === 'REPAYMENT' && !repaymentAvailable}
+              onClick={() => handleKindChange(option.value)}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
 
-      <div className={styles.amount}>
-        <TextField
-          label="金額"
-          id={amountFieldId}
-          type="text"
-          inputMode="decimal"
-          value={amount}
-          required
-          onChange={(event) => setAmount(event.target.value)}
-        />
-      </div>
-
-      <div className={fieldLayoutStyles.row}>
-        <TextField
-          label="日期"
-          type="date"
-          value={date}
-          required
-          onChange={(event) => setDate(event.target.value)}
-        />
-        {categoryType !== null && (
-          <CategoryPicker
-            categories={categories.data ?? []}
-            value={categoryId}
-            allowClear
-            onChange={setCategoryId}
-          />
+        {repaymentHint && (
+          <p className={styles.repaymentHint} role="status">
+            {repaymentHint}
+          </p>
         )}
-      </div>
 
-      <Select
-        label={accountLabel}
-        value={accountId}
-        required
-        disabled={accounts.isLoading || accountsForSelection.length === 0}
-        onChange={(event) => {
-          accountTouched.current = true;
-          setAccountId(event.target.value);
-        }}
-      >
-        <option value="">請選擇</option>
-        {accountsForSelection.map((account) => (
-          <option key={account.id} value={account.id}>
-            {account.name}
-          </option>
-        ))}
-      </Select>
-
-      <TextField
-        label="名稱"
-        value={title}
-        maxLength={100}
-        onChange={(event) => setTitle(event.target.value)}
-      />
-
-      <TextField
-        label="備註"
-        value={note}
-        maxLength={500}
-        onChange={(event) => setNote(event.target.value)}
-      />
-
-      {canSettle && (
-        <label className={styles.toggle}>
-          <input
-            type="checkbox"
-            checked={settle}
-            onChange={(event) => setSettle(event.target.checked)}
+        <div className={styles.amount}>
+          <TextField
+            label="金額"
+            id={amountFieldId}
+            type="text"
+            inputMode="decimal"
+            value={amount}
+            required
+            onChange={(event) => setAmount(event.target.value)}
           />
-          以此結清
-        </label>
-      )}
+        </div>
 
-      {preview && (
-        <p className={styles.preview} role="status">
-          {preview}
-        </p>
-      )}
+        <div className={fieldLayoutStyles.row}>
+          <TextField
+            label="日期"
+            type="date"
+            value={date}
+            required
+            onChange={(event) => setDate(event.target.value)}
+          />
+          {categoryType !== null && (
+            <CategoryPicker
+              categories={categories.data ?? []}
+              value={categoryId}
+              allowClear
+              onChange={setCategoryId}
+            />
+          )}
+        </div>
 
-      <div className={styles.actions}>
-        <Button type="submit" variant={submitVariant} block={!onCancel} disabled={submitDisabled}>
-          {createEntry.isPending ? '新增中…' : '新增'}
-        </Button>
-        {onCancel && (
-          <Button type="button" variant="secondary" onClick={onCancel}>
-            取消
+        <Select
+          label={accountLabel}
+          value={accountId}
+          required
+          disabled={accounts.isLoading || accountsForSelection.length === 0}
+          onChange={(event) => {
+            accountTouched.current = true;
+            setAccountId(event.target.value);
+          }}
+        >
+          <option value="">請選擇</option>
+          {accountsForSelection.map((account) => (
+            <option key={account.id} value={account.id}>
+              {account.name}
+            </option>
+          ))}
+        </Select>
+
+        <TextField
+          label="名稱"
+          value={title}
+          maxLength={100}
+          onChange={(event) => setTitle(event.target.value)}
+        />
+
+        <TextField
+          label="備註"
+          value={note}
+          maxLength={500}
+          onChange={(event) => setNote(event.target.value)}
+        />
+
+        {canSettle && (
+          <label className={styles.toggle}>
+            <input
+              type="checkbox"
+              checked={settle}
+              onChange={(event) => setSettle(event.target.checked)}
+            />
+            以此結清
+          </label>
+        )}
+
+        {preview && (
+          <p className={styles.preview} role="status">
+            {preview}
+          </p>
+        )}
+
+        <div className={styles.actions}>
+          <Button type="submit" variant={submitVariant} block={!onCancel} disabled={submitDisabled}>
+            {createEntry.isPending ? '新增中…' : '新增'}
           </Button>
-        )}
-      </div>
+          {onCancel && (
+            <Button type="button" variant="secondary" onClick={onCancel}>
+              取消
+            </Button>
+          )}
+        </div>
+      </fieldset>
     </form>
   );
 }
