@@ -909,6 +909,18 @@ describe('T14j 真實回覆事件', () => {
   });
 });
 
+/** T14l 指定自己的模型，既有 T14j 與 T14k 仍採原預設。 */
+describe('T14l 模型核對', () => {
+  it('只接受呼叫端指定的模型與用量欄位', () => {
+    const model = 'claude-sonnet-5-6';
+    const response = stream({ ...init, model }, { ...success, modelUsage: { [model]: {} } });
+    expect(recognitionArguments(true, model)).toContain(model);
+    expect(recognitionArguments(true)).toContain(recognitionModel);
+    expect(parseRecognitionReply(response, true, 1, model).telemetry.modelUsage).toBe('confirmed');
+    expect(() => parseRecognitionReply(response, true, 1)).toThrow('MODEL_MISMATCH');
+  });
+});
+
 /** 用真正的合送服務核對人工核可、快照及主機回報。 */
 describe('T14j 人工核可與放行', () => {
   it('確認 37 頁後依 5 批放行。留下每批資源與評分統計', async () => {
