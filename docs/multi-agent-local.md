@@ -58,6 +58,7 @@ Verify that the removed instance is absent from the project-scoped list and that
 
 ## Dated notes
 
+- 2026-12-23, temporary: 「codex用完了 可以改sonnet 5.6」, with the selected option 「直接用 Sonnet 5.6，到 Codex 重置為止」. The owner decided this in the scout session, which relayed it to the workstreams. Codex stays first. Once its quota is exhausted, newly dispatched `default` work skips `fallback-1` and goes to `fallback-2`. The `backend` order, advisors and review rules are unchanged, and running workers are not redispatched. It ends at the Codex weekly reset (2026-12-27 06:52 Asia/Taipei) or an earlier recovery. Then `docs/multi-agent-roles.md` applies again.
 - 2026-12-21: Approved instruction 「把 Gemini 第 2 顧問設為 Gemini Helium xhigh」. This supersedes the 2026-12-20 `second advisor` setting only. The coordinator now requests a second opinion as needed under §2.1 instead of on every decision. The first advisor and worker fallbacks are unchanged.
 - 2026-10-19, confirmed 2026-12-04: 「Codex 用到報額度錯誤才換層」. Count Codex quota as exhausted only on an actual quota error. Unknown usage, high usage percentages, transient rate limits, timeouts and other errors do not permit a tier switch. The shared-quota dispatch limits in `docs/multi-agent-roles.md` are therefore `none` (decision 527).
 - 2026-10-24: Codex owns Web design and implementation. When Codex quota is exhausted, notify the developer and await the reset instead of falling back.
