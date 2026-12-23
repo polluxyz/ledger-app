@@ -1,10 +1,20 @@
 /** 透過正式登入與帳務路由驗證入帳、歷史、撤銷及隔離。 */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { lstatSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { request as httpRequest } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as wait } from 'node:timers/promises';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import { Logger } from '@nestjs/common';
 import { AppException } from '../src/common/exceptions/app.exception';
 import type { Prisma } from '../src/generated/prisma/client';
 import type { ImportPostingService, PostingApproval } from '../src/imports/import-posting.service';
 import type { ImportUndoService } from '../src/imports/import-undo.service';
+import { IMPORT_RELEASE_CONFIRMATION, manageImportPermit } from '../src/imports/import-boot-permit';
+import { initializeGenerationMarker } from '../src/imports/import-staging-disk';
 import { ImportAccountingFixture } from './import-accounting.fixture';
 
 type Login = Awaited<ReturnType<ImportAccountingFixture['login']>>;
@@ -13,6 +23,22 @@ type PostingPreview = {
   approval: PostingApproval;
   summary: Awaited<ReturnType<ImportPostingService['preview']>>['summary'];
 };
+
+async function snapshotDisk(root: string) {
+  const files = await readdir(root, { withFileTypes: true, recursive: true });
+  const entries = await Promise.all(
+    files.map(async (entry) => {
+      const path = join(entry.parentPath, entry.name);
+      const digest = entry.isFile()
+        ? createHash('sha256')
+            .update(await readFile(path))
+            .digest('hex')
+        : null;
+      return [path, digest] as const;
+    }),
+  );
+  return entries.sort(([path], [other]) => path.localeCompare(other));
+}
 
 jest.setTimeout(30_000);
 
@@ -80,6 +106,320 @@ describe('S5c1 正式匯入帳務 API', () => {
       .expect(201);
     return response.body as Awaited<ReturnType<ImportPostingService['confirm']>>;
   }
+
+  it.each([
+    'unset',
+    'enabled',
+    'root',
+    'generation',
+    'allow-list',
+    'unmounted',
+    'missing-marker',
+    'wrong-generation',
+    'lease-held',
+    'sqlite-error',
+    'no-permit',
+  ])('正式啟動關閉匯入時仍可記帳、查歷史及撤銷（%s）', async (scenario) => {
+    const batch = await fixture.prepare(uploader.userId, 1);
+    const { approval } = await preview(batch);
+    const posted = await post(batch, approval);
+    const sandbox = await mkdtemp(join(tmpdir(), 'ledger-t15a-api-'));
+    const root = join(sandbox, 'staging');
+    await mkdir(root);
+    const generation: string = randomUUID();
+    const env = {
+      IMPORT_ENABLED: 'true',
+      IMPORT_STAGING_ROOT: root,
+      IMPORT_STAGING_GENERATION: generation,
+      IMPORT_ALLOWED_USER_IDS: uploader.userId,
+    };
+    const permit = {
+      directory: join(sandbox, 'permit'),
+      owner: lstatSync(root).uid,
+      windowsTestMode: true,
+    };
+    const mount = () => ({ device: 'test', inode: '1' });
+    const options = { ...permit, uid: permit.owner, mount };
+    let lease: DatabaseSync | undefined;
+    try {
+      initializeGenerationMarker({ root, generation });
+      manageImportPermit([IMPORT_RELEASE_CONFIRMATION], { root, generation }, options);
+      await fixture.restartProduction(env, { permit, mount });
+      await read(`${ledgerPath}/import-batches`).expect(200);
+      await fixture.staging.onModuleDestroy();
+
+      if (scenario === 'enabled') env.IMPORT_ENABLED = 'yes';
+      if (scenario === 'root') env.IMPORT_STAGING_ROOT = 'relative';
+      if (scenario === 'generation') env.IMPORT_STAGING_GENERATION = '世代';
+      if (scenario === 'allow-list') env.IMPORT_ALLOWED_USER_IDS += ',unknown';
+      if (scenario === 'missing-marker') await rm(join(root, 'generation'));
+      if (scenario === 'wrong-generation') env.IMPORT_STAGING_GENERATION = 'other-generation';
+      if (scenario === 'lease-held') {
+        lease = new DatabaseSync(join(root, 'owner.sqlite'));
+        lease.exec('BEGIN EXCLUSIVE');
+      }
+      if (scenario === 'sqlite-error') await writeFile(join(root, 'staging.sqlite'), 'invalid');
+      if (scenario === 'no-permit') manageImportPermit(['--revoke'], undefined, options);
+      const before = await snapshotDisk(sandbox);
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      await fixture.restartProduction(scenario === 'unset' ? {} : env, {
+        permit,
+        mount: scenario === 'unmounted' ? undefined : mount,
+      });
+
+      await read(`${ledgerPath}/import-batches`)
+        .expect(403)
+        .expect(({ body }) => {
+          expect(body).toMatchObject({ errorCode: 'IMPORT_NOT_OPEN' });
+        });
+      const warning = ['unset', 'no-permit'].includes(scenario)
+        ? []
+        : [
+            ['enabled', 'root', 'generation', 'allow-list'].includes(scenario)
+              ? ['IMPORT_CONFIG_INVALID']
+              : ['IMPORT_STORAGE_UNAVAILABLE'],
+          ];
+      expect(warn.mock.calls).toEqual(warning);
+      // 正常維護可能暫時建立 SQLite 日誌。關閉後核對持久內容。
+      await fixture.staging.onModuleDestroy();
+      expect(await snapshotDisk(sandbox)).toEqual(before);
+      const imported = await fixture.prisma.transaction.findFirstOrThrow({
+        where: { ledgerId: fixture.ledgerId, creatorId: uploader.userId },
+      });
+      await write(`${ledgerPath}/transactions`)
+        .set('Idempotency-Key', randomUUID())
+        .send({
+          type: 'EXPENSE',
+          amount: 123,
+          date: '2026-12-18',
+          accountId: imported.accountId,
+          categoryId: imported.categoryId,
+        })
+        .expect(201);
+      await read(`${ledgerPath}/import-confirmations`)
+        .expect(200)
+        .expect(({ body }) => {
+          expect(body).toMatchObject({ items: [{ confirmationId: posted.confirmationId }] });
+        });
+      await read(`${batchPath(batch)}/confirmations/${posted.confirmationId}`).expect(200);
+      await read(`${ledgerPath}/transactions/${imported.id}/import-sources`).expect(200);
+      const undoPath = `${batchPath(batch)}/undo-previews`;
+      const selection = { confirmationId: posted.confirmationId, groupIds: approval.groupIds };
+      await read(`${ledgerPath}/import-confirmations`, editor)
+        .expect(200)
+        .expect(({ body }) => {
+          expect(body).toMatchObject({ items: [] });
+        });
+      await read(`${batchPath(batch)}/confirmations/${posted.confirmationId}`, editor).expect(404);
+      await write(undoPath, editor).send(selection).expect(404);
+      const undo = await write(undoPath).send(selection).expect(200);
+      const undoCommand = {
+        ...(undo.body as Awaited<ReturnType<ImportUndoService['preview']>>).approval,
+        confirmed: true,
+      };
+      await write(`${batchPath(batch)}/undos`, editor)
+        .set('Idempotency-Key', randomUUID())
+        .send(undoCommand)
+        .expect(404);
+      const result = await write(`${batchPath(batch)}/undos`)
+        .set('Idempotency-Key', randomUUID())
+        .send(undoCommand)
+        .expect(201);
+      const {
+        groups: [{ id }],
+      } = result.body as { groups: [{ id: string }] };
+      expect(typeof id).toBe('string');
+      await read(`${batchPath(batch)}/undos/${id}`).expect(200);
+    } finally {
+      lease?.close();
+      // Windows 仍由工作執行緒持有 SQLite 檔，先釋放暫存再移除測試磁碟。
+      await fixture.staging.onModuleDestroy();
+      await rm(sandbox, { recursive: true, force: true });
+    }
+  });
+
+  it('R9 正式設定提供者讀取未掛載目錄並停用匯入', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ledger-unmounted-import-'));
+    try {
+      const generation = randomUUID();
+      initializeGenerationMarker({ root, generation });
+      const before = await snapshotDisk(root);
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      await fixture.restartWithProductionConfig({
+        IMPORT_ENABLED: 'true',
+        IMPORT_STAGING_ROOT: root,
+        IMPORT_STAGING_GENERATION: generation,
+        IMPORT_ALLOWED_USER_IDS: uploader.userId,
+      });
+      expect(await fixture.staging.allows(uploader.userId)).toBe(false);
+      expect(warn.mock.calls).toEqual([['IMPORT_STORAGE_UNAVAILABLE']]);
+      expect(await snapshotDisk(root)).toEqual(before);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('列舉正式匯入端點，放行與撤銷即時生效且拒絕的上傳留下 0 個檔案', async () => {
+    const sandbox = await mkdtemp(join(tmpdir(), 'ledger-t15a-routes-'));
+    const root = join(sandbox, 'staging');
+    await mkdir(root);
+    const generation = randomUUID();
+    initializeGenerationMarker({ root, generation });
+    const permit = {
+      directory: join(sandbox, 'permit'),
+      owner: lstatSync(root).uid,
+      windowsTestMode: true,
+    };
+    const mount = () => ({ device: 'test', inode: '1' });
+    const options = { ...permit, mount, uid: permit.owner };
+    const env = {
+      IMPORT_ENABLED: 'true',
+      IMPORT_STAGING_ROOT: root,
+      IMPORT_STAGING_GENERATION: generation,
+      IMPORT_ALLOWED_USER_IDS: uploader.userId,
+    };
+    const base = `${ledgerPath}/import-batches`;
+    try {
+      await fixture.restartProduction(env, { permit, mount });
+      await read(base).expect(403);
+      manageImportPermit([IMPORT_RELEASE_CONFIRMATION], { root, generation }, options);
+      await read(base).expect(200);
+      await fixture.restartProduction(env, { permit, mount });
+      await read(base).expect(200);
+      const doc = SwaggerModule.createDocument(
+        fixture.application(),
+        new DocumentBuilder().build(),
+      );
+      const history = new Set([
+        'get import-confirmations',
+        'get import-sources',
+        'get confirmations/{confirmationId}',
+        'post undo-previews',
+        'post undos',
+        'get undos/{undoId}',
+      ]);
+      let checked = 0;
+      for (const [route, methods] of Object.entries(doc.paths)) {
+        if (!route.includes('/import-')) continue;
+        const path = route
+          .replace('{ledgerId}', fixture.ledgerId)
+          .replaceAll(/\{[^}]+\}/g, randomUUID());
+        for (const method of ['get', 'post', 'delete', 'patch', 'put'] as const) {
+          if (!methods?.[method]) continue;
+          const exemption = [...history].find(
+            (entry) =>
+              entry.startsWith(method + ' ') &&
+              route.endsWith('/' + entry.slice(method.length + 1)),
+          );
+          if (exemption) {
+            history.delete(exemption);
+            continue;
+          }
+          const denied = fixture.http()[method](path).auth(editor.token, { type: 'bearer' });
+          if (method === 'post') denied.type('application/json').send('{');
+          await denied
+            .expect(403)
+            .expect(({ body }) => expect(body).toMatchObject({ errorCode: 'IMPORT_NOT_OPEN' }));
+          checked++;
+        }
+      }
+      expect(history.size).toBe(0);
+      expect(checked).toBe(23);
+      await write(`${base}/${randomUUID()}/documents`, editor)
+        .field('sourceType', 'CSV')
+        .attach('file', Buffer.from('name,amount\nitem,100'), 'example.csv')
+        .expect(403);
+      expect(await readdir(join(root, 'work'))).toEqual([]);
+      expect(await readdir(join(root, 'files'))).toEqual([]);
+      manageImportPermit(['--revoke'], undefined, options);
+      await read(base).expect(403);
+      await read(`${ledgerPath}/import-confirmations`).expect(200);
+    } finally {
+      await fixture.staging.onModuleDestroy();
+      await rm(sandbox, { recursive: true, force: true });
+    }
+  });
+
+  it('R2upload HTTP 上傳中斷後，另一人仍可上傳', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ledger-t15a-upload-disconnect-'));
+    const staging = join(root, 'staging');
+    const work = join(staging, 'work');
+    await mkdir(staging);
+    const generation = randomUUID();
+    initializeGenerationMarker({ root: staging, generation });
+    const permit = {
+      directory: join(root, 'permit'),
+      owner: lstatSync(root).uid,
+      windowsTestMode: true,
+    };
+    const mount = () => ({ device: 'test', inode: '1' });
+    const disk = { root: staging, generation };
+    manageImportPermit([IMPORT_RELEASE_CONFIRMATION], disk, {
+      ...permit,
+      mount,
+      uid: permit.owner,
+    });
+    const base = `${ledgerPath}/import-batches`;
+    try {
+      await fixture.restartProduction(
+        {
+          IMPORT_ENABLED: 'true',
+          IMPORT_STAGING_ROOT: staging,
+          IMPORT_STAGING_GENERATION: generation,
+          IMPORT_ALLOWED_USER_IDS: [uploader.userId, editor.userId].join(','),
+        },
+        { permit, mount },
+      );
+      const first = (await write(base).set('Idempotency-Key', randomUUID()).send({}).expect(201))
+        .body as { id: string; version: number };
+      const second = (
+        await write(base, editor).set('Idempotency-Key', randomUUID()).send({}).expect(201)
+      ).body as { id: string; version: number };
+      const receive = jest.spyOn(fixture.staging, 'receive');
+      const boundary = `sample-${randomUUID()}`;
+      const endpoint = new URL(
+        `${base}/${first.id}/documents`,
+        await fixture.application().getUrl(),
+      );
+      const request = httpRequest(endpoint, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${uploader.token}`,
+          'Content-Type': `multipart/form-data; boundary=${boundary}`,
+          'Idempotency-Key': randomUUID(),
+          'Import-Batch-Version': String(first.version),
+        },
+      });
+      const closed = new Promise<void>((resolve) => request.once('close', resolve));
+      request.on('error', () => undefined);
+      try {
+        request.write(
+          `--${boundary}\r\nContent-Disposition: form-data; name="sourceType"\r\n\r\nCSV\r\n` +
+            `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="sample.csv"\r\n` +
+            'Content-Type: text/csv\r\n\r\nname,amount\nitem,100\n',
+        );
+        for (let attempt = 0; attempt < 200 && !(await readdir(work)).length; attempt++)
+          await wait(10);
+        expect(await readdir(work)).toHaveLength(1);
+      } finally {
+        request.destroy();
+        await closed;
+      }
+      await expect(receive.mock.results[0]?.value).rejects.toMatchObject({
+        errorCode: 'IMPORT_STORAGE_UNAVAILABLE',
+      });
+      expect(await readdir(work)).toEqual([]);
+      await write(`${base}/${second.id}/documents`, editor)
+        .set('Idempotency-Key', randomUUID())
+        .set('Import-Batch-Version', String(second.version))
+        .field('sourceType', 'CSV')
+        .attach('file', Buffer.from('name,amount\nitem,100\n'), 'example.csv')
+        .expect(201);
+    } finally {
+      await fixture.staging.onModuleDestroy();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 
   it('先預覽再確認，同鍵重送，歷史可分頁且草稿清除後仍能撤銷', async () => {
     const batch = await fixture.prepare(uploader.userId, 1);

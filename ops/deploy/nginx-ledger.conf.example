@@ -55,6 +55,20 @@ server {
         proxy_read_timeout 90s;
     }
 
+    # 匯入原檔與回應都直接轉送，包含歷史、來源及撤銷。
+    location ~* ^/api/ledgers/[^/]+/(import-batches|import-confirmations|transactions/[^/]+/import-sources)(/|$) {
+        client_max_body_size 17m;
+        proxy_request_buffering off;
+        proxy_buffering off;
+        proxy_max_temp_file_size 0;
+        proxy_pass http://127.0.0.1:<API 埠>;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 90s;
+    }
+
     # API 文件一律 404（SEC-5、決策 537 (b)）。
     # ^~ 讓這個 location 優先，涵蓋 /docs、/docs/、/docs-json、/docs-yaml。
     location ^~ /docs {

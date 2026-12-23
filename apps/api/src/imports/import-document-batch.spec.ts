@@ -1,4 +1,5 @@
 /** 用本機替身及實際暫存工作執行緒驗收合送。 */
+import { initializeGenerationMarker } from './import-staging-disk';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -80,7 +81,7 @@ describe('T14f 文件合送', () => {
       undefined,
       limit,
       clock,
-      (input) => staging.decodePreview(input),
+      (input, expiresAt) => staging.decodePreview(input, expiresAt),
       recognize,
     );
   }
@@ -93,6 +94,7 @@ describe('T14f 文件合送', () => {
       ledger: { findUnique: () => ({ archivedAt: null }) },
     } as unknown as PrismaService;
     recognize = jest.fn(recognized);
+    initializeGenerationMarker({ root, generation: 't14f' });
     staging = new ImportStagingService({ root, generation: 't14f', clock }, prisma);
     await staging.onModuleInit();
     start();

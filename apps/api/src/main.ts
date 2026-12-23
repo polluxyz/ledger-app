@@ -7,13 +7,14 @@ import { AppModule } from './app.module';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import type { Env } from './config/env.validation';
 import { corsOptions } from './config/cors-options';
+import { installImportBodyParsers } from './imports/import-body-parser';
 
 /**
  * 應用程式進入點（bootstrap）。在這裡把「全域」設定一次裝好：安全標頭、CORS、路由前綴、
  * 輸入驗證管線、統一錯誤 filter、Swagger 文件，最後開始監聽埠口。
  */
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create(AppModule.withImport(), { bodyParser: false });
   const config = app.get(ConfigService<Env, true>);
 
   // 只啟用 SEC-3 的 API 標頭。先於 CORS 設定，讓預檢回應也帶有標頭。
@@ -34,6 +35,7 @@ async function bootstrap() {
 
   // 所有路由都掛在 /api 之下；Swagger UI 另外放在 /docs（見下方）。
   app.setGlobalPrefix('api');
+  installImportBodyParsers(app);
 
   app.useGlobalPipes(
     new ValidationPipe({

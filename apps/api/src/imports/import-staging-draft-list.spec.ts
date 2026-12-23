@@ -1,4 +1,5 @@
 /** 以獨立的 SQLite 暫存驗證草稿分頁及實際查詢次數。 */
+import { initializeGenerationMarker } from './import-staging-disk';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -69,6 +70,7 @@ describe('匯入草稿分頁', () => {
   it('1,286 筆草稿只分頁查 13 次來源，並維持順序及範圍', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ledger-draft-list-'));
     const counter = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+    initializeGenerationMarker({ root, generation: 'test' });
     const entry = pathToFileURL(join(__dirname, 'import-staging-worker.mts')).href;
     const worker = new Worker(
       `const { parentPort, workerData } = require('node:worker_threads');

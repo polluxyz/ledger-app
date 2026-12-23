@@ -1,5 +1,6 @@
 /** 使用正式帳本路徑與登入憑證。核對、金額與操作資格由服務判定。 */
 import { ApiError, apiRequest } from '../../lib/api-client';
+import { ErrorCode } from '@ledger/shared';
 import { toUserMessage } from '../../lib/error-messages';
 import { createIdempotencyKey } from '../../lib/idempotency-key';
 import type {
@@ -60,19 +61,33 @@ function read<T>(path: string, signal: AbortSignal) {
   return apiRequest<T>(path, { signal, cache: 'no-store' });
 }
 
-/** 暫存與帳務均可讀時才顯示入口。一般啟動缺少端點時維持關閉。 */
-export async function probeImport(ledgerId: string, signal: AbortSignal): Promise<boolean> {
+export type ImportCapability =
+  'open' | 'not-open' | 'login-required' | 'ledger-unavailable' | 'unreachable';
+
+export function isImportNotOpen(error: unknown): boolean {
+  return error instanceof ApiError && error.errorCode === ErrorCode.IMPORT_NOT_OPEN;
+}
+
+/** 區分匯入停用、登入失效、帳本失權及無法連線。 */
+export async function probeImport(
+  ledgerId: string,
+  signal: AbortSignal,
+): Promise<ImportCapability> {
   const path = ledgerPath(ledgerId);
   try {
     const batches = await read<Page<StagingBatch>>(`${path}/import-batches${query(1, 1)}`, signal);
-    if (!Array.isArray(batches?.items)) return false;
+    if (!Array.isArray(batches?.items)) return 'unreachable';
     const history = await read<Page<ConfirmationRecord>>(
       `${path}/import-confirmations${query(1, 1)}`,
       signal,
     );
-    return Array.isArray(history?.items);
-  } catch {
-    return false;
+    return Array.isArray(history?.items) ? 'open' : 'unreachable';
+  } catch (error) {
+    if (isImportNotOpen(error)) return 'not-open';
+    if (error instanceof ApiError && error.statusCode === 401) return 'login-required';
+    if (error instanceof ApiError && [403, 404].includes(error.statusCode))
+      return 'ledger-unavailable';
+    return 'unreachable';
   }
 }
 

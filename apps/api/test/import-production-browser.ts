@@ -1,4 +1,5 @@
 /** 啟動正式 API 給瀏覽器使用。只在核可的專庫建立本次虛構資料。 */
+import { initializeGenerationMarker } from '../src/imports/import-staging-disk';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir } from 'node:fs/promises';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
@@ -167,6 +168,7 @@ async function run(): Promise<void> {
   const staging = join(root, 'staging');
   const generation = randomUUID();
   await mkdir(staging);
+  initializeGenerationMarker({ root: staging, generation });
   let app: INestApplication<Server> | undefined;
   let port = 0;
   let recognized = 0;

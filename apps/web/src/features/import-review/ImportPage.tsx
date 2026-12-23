@@ -15,7 +15,8 @@ import { useImportCapability } from './use-import-capability';
 
 export default function ImportPage() {
   const { ledger, isLoading } = useActiveLedger();
-  const { available, token, desktop } = useImportCapability(ledger ?? undefined);
+  const { available, status, token, desktop } = useImportCapability(ledger ?? undefined);
+  const importClosed = status === 'not-open';
   const queryClient = useQueryClient();
   const [params, setParams] = useSearchParams();
   const intakeId = importIntakeId(useLocation().state);
@@ -31,8 +32,11 @@ export default function ImportPage() {
     }
   }, [ledgerId, routeLedger, setParams]);
   const service = useMemo(
-    () => (token && ledgerId && available ? createProductionReviewService(ledgerId) : null),
-    [token, ledgerId, available],
+    () =>
+      token && ledgerId && (available || importClosed)
+        ? createProductionReviewService(ledgerId)
+        : null,
+    [token, ledgerId, available, importClosed],
   );
   const batchId = routeLedger === ledgerId ? params.get('batch') : null;
   if (!service || !ledger || !token) {
@@ -58,7 +62,8 @@ export default function ImportPage() {
         ledgerName: ledger.name,
         ledgerControl: <LedgerSwitcher />,
         service,
-        intakeId,
+        intakeId: importClosed ? undefined : intakeId,
+        importClosed,
         historyTarget: batchId
           ? { batchId, confirmationId: params.get('confirmation') ?? undefined }
           : undefined,

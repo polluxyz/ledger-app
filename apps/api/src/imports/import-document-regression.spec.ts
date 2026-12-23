@@ -1,4 +1,5 @@
 /** 以本機辨識替身與實際暫存、核對和選取服務重現合送缺陷。 */
+import { initializeGenerationMarker } from './import-staging-disk';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -96,6 +97,7 @@ describe('T14 合送與續行回歸', () => {
       ledgerMember: { findUnique: () => ({ role }) },
       ledger: { findUnique: () => ({ archivedAt: null }) },
     } as unknown as PrismaService;
+    initializeGenerationMarker({ root, generation: 't14-review' });
     staging = new ImportStagingService({ root, generation: 't14-review', clock }, prisma);
     await staging.onModuleInit();
     recognize = jest.fn(({ pages }) => pages.map(({ page }, index) => fragment(page, index + 1)));
@@ -106,7 +108,7 @@ describe('T14 合送與續行回歸', () => {
       recognizeSingle,
       64,
       clock,
-      (input) => staging.decodePreview(input),
+      (input, expiresAt) => staging.decodePreview(input, expiresAt),
       recognize,
     );
     review = createStagedReviewSession(staging, {

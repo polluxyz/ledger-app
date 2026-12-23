@@ -1,4 +1,5 @@
 /** 在隔離 SQLite 中驗證正式路由。只替換正式資料查詢與辨識。 */
+import { initializeGenerationMarker } from '../src/imports/import-staging-disk';
 import { randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -197,6 +198,7 @@ describe('正式匯入暫存及審核', () => {
 
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), 'import-intake-'));
+    initializeGenerationMarker({ root, generation });
     now = Date.now();
     membershipAt = now;
     role = 'EDITOR';
@@ -1141,26 +1143,37 @@ describe('正式匯入暫存及審核', () => {
   test('缺辨識能力時仍能本機讀表，影像外送停用', async () => {
     await app.close();
     await start(false);
-    const batch = await create();
-    const uploaded = await json<Upload>(
-      upload(batch, await readFile(fixture('preview-files', 'transparent.png')), 'IMAGE').expect(
-        201,
-      ),
-    );
-    const url = `${base}/${batch.id}/documents/${uploaded.documentId}`;
+    const table = await create();
+    await upload(table, csv, 'CSV').expect(201);
+    await untilDocument(table.id, 'REVIEW_READY');
+
     const client = request(app.getHttpServer());
-    const preview = await json<Page>(client.get(`${url}/pages?page=1`).set(auth).expect(200));
-    expect(preview.canConsent).toBe(false);
-    await client
-      .post(`${url}/consents`)
-      .set(auth)
-      .send({
-        purpose: 'PAGE_RECOGNITION',
-        consent: true,
-        revision: preview.revision,
-        reviewedPages: [1],
-      })
-      .expect(503);
+    for (const [file, type] of [
+      ['transparent.png', 'IMAGE'],
+      ['hidden-text.pdf', 'PDF'],
+    ] as const) {
+      const batch = await create();
+      const uploaded = await json<Upload>(
+        upload(batch, await readFile(fixture('preview-files', file)), type).expect(201),
+      );
+      await untilDocument(batch.id, 'PAUSED');
+      const url = `${base}/${batch.id}/documents/${uploaded.documentId}`;
+      const preview = await json<Page>(client.get(`${url}/pages?page=1`).set(auth).expect(200));
+      expect(preview.canConsent).toBe(false);
+      await client
+        .post(`${url}/consents`)
+        .set(auth)
+        .send({
+          purpose: 'PAGE_RECOGNITION',
+          consent: true,
+          revision: preview.revision,
+          reviewedPages: [1],
+        })
+        .expect(503)
+        .expect(({ body }) =>
+          expect(body).toMatchObject({ errorCode: 'IMPORT_PROVIDER_UNAVAILABLE' }),
+        );
+    }
     expect(recognize).toHaveBeenCalledTimes(0);
   });
 

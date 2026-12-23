@@ -491,6 +491,62 @@ describe('正式桌機匯入', () => {
     expect(serve).not.toHaveBeenCalled();
   });
 
+  it('匯入尚未開放時仍可從歷史開啟紀錄與預覽撤銷', async () => {
+    const user = userEvent.setup();
+    serve.mockImplementation((url, init) =>
+      Promise.resolve(
+        new URL(url).pathname.endsWith('/import-batches')
+          ? json({ statusCode: 403, errorCode: 'IMPORT_NOT_OPEN' }, 403)
+          : offlineResponse(url, init),
+      ),
+    );
+    mount();
+    expect(await screen.findByText('匯入尚未開放')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '上傳附件' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: '續辦匯入' })).not.toBeInTheDocument();
+    const history = await screen.findByRole('region', { name: '匯入歷史' });
+    await user.click(within(history).getByRole('button', { name: '查看紀錄' }));
+    await user.click(await screen.findByRole('button', { name: '預覽撤銷' }));
+    expect(requestCount('/undo-previews')).toBe(1);
+  });
+
+  it.each(['明細不存在', '歷史讀取失敗'])('匯入關閉且%s時仍可重試歷史', async (failure) => {
+    const user = userEvent.setup();
+    let failHistory = failure === '歷史讀取失敗';
+    serve.mockImplementation((url, init) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith('/import-batches'))
+        return Promise.resolve(json({ errorCode: 'IMPORT_NOT_OPEN' }, 403));
+      if (path.endsWith('/confirmations/missing'))
+        return Promise.resolve(json({ errorCode: 'NOT_FOUND' }, 404));
+      if (failHistory && path.endsWith('/import-confirmations')) {
+        failHistory = false;
+        return Promise.resolve(json({}, 503));
+      }
+      return Promise.resolve(offlineResponse(url, init));
+    });
+    mount(
+      failure === '明細不存在'
+        ? '/imports?ledger=ledger-a&batch=batch&confirmation=missing'
+        : '/imports',
+    );
+    await user.click(await screen.findByRole('button', { name: '查看匯入歷史' }));
+    expect(await screen.findByRole('region', { name: '匯入歷史' })).toBeInTheDocument();
+  });
+
+  it.each([401, 403])('匯入關閉且歷史回 %i 時隱藏重試按鈕', async (status) => {
+    serve.mockImplementation((url, init) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith('/import-batches'))
+        return Promise.resolve(json({ errorCode: 'IMPORT_NOT_OPEN' }, 403));
+      if (path.endsWith('/import-confirmations')) return Promise.resolve(json({}, status));
+      return Promise.resolve(offlineResponse(url, init));
+    });
+    mount();
+    await waitFor(() => expect(requestCount('/import-confirmations')).toBe(1));
+    expect(screen.queryByRole('button', { name: '查看匯入歷史' })).not.toBeInTheDocument();
+  });
+
   it('助手選檔後交給正式匯入，只在目標帳本保留這次附件', async () => {
     const user = userEvent.setup();
     const { element, rerender } = mount('/');
