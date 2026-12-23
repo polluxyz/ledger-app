@@ -4,6 +4,7 @@ import {
   MAX_AMOUNT_CENTS,
   parseMoneyInput,
   matchesInstitutionText,
+  type ManualTransactionType,
   type ParseTransactionResponse,
   type TransactionDraft,
 } from '@ledger/shared';
@@ -67,6 +68,7 @@ export function validateAiDrafts(
   catalog: AiCatalog,
   defaults: ReadonlyMap<string, string | null>,
   today: string,
+  requestedType?: ManualTransactionType,
 ): ParseTransactionResponse {
   if (!record(content) || !Array.isArray(content.drafts)) return { drafts: [] };
   const drafts: TransactionDraft[] = [];
@@ -76,6 +78,7 @@ export function validateAiDrafts(
       (item.type !== 'EXPENSE' && item.type !== 'INCOME' && item.type !== 'TRANSFER')
     )
       continue;
+    if (requestedType !== undefined && item.type !== requestedType) continue;
     const requestedLedger =
       typeof item.ledger === 'string' ? catalog.ledgers.get(item.ledger) : undefined;
     const ledgerId = requestedLedger?.id ?? catalog.currentLedgerId;
