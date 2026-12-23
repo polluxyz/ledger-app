@@ -2,6 +2,7 @@
 
 > 2026-12-14 開發者核可產品規格及 D1～D8。由 [transaction-import](../handoff/transaction-import.md) 主責。
 > 2026-12-14 開發者核可[實作計畫](../../tasks/phase-4d-transaction-import-plan.md)及[任務清單](../../tasks/phase-4d-transaction-import-todo.md)，同意開始。採備份 A、人工預覽。驗收數字為目標。§6 列出的個別操作另行核可。
+> 2026-12-23 桌機入口修訂草案：改由右側[助手面板](phase-4d-assistant-panel.md)進入。待開發者核可，實作合併前以本文件為準。取代範圍見該規格 §3。
 > 2026-12-15 開發者核可 [S2 離線試做](../../tasks/phase-4d-transaction-import-batches-design.md#本次核可的離線試做)。暫存與測試用介面均採 A。限虛構資料與隔離目錄。
 
 ## 已核可的產品決策

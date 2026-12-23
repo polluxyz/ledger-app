@@ -1,6 +1,7 @@
 # Spec：4a 補充：語音記帳（桌機 Chrome 先試）
 
 > 狀態：**已實作，待真實驗收**（#209、#212 已合併；T3 真實驗收與 T4 收尾尚未完成）。開發者已核可各版，詳見 §10。實作與驗收紀錄：`tasks/ai-voice-plan.md`。
+> 2026-12-23 桌機入口修訂草案：改由右側[助手面板](phase-4d-assistant-panel.md)進入。待開發者核可，實作合併前以本文件為準。取代範圍見該規格 §3。
 > 上游：[`phase-4a-ai-text.md`](phase-4a-ai-text.md)（AI 入口與草稿，決策 237～253、W208～W214、W246～W256）、[`phase-4a-ai-new-category.md`](phase-4a-ai-new-category.md)、[`phase-4a-ai-quota.md`](phase-4a-ai-quota.md)（額度，決策 292～299）、[`phase-4a-ai-vertex.md`](phase-4a-ai-vertex.md)（模型，決策 337～345）。
 > 依據：
 >
