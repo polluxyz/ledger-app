@@ -107,19 +107,54 @@ describe('正式匯入 HTTP 用戶端', () => {
     expect(keys[0]).not.toBe(keys[1]);
   });
 
-  it('F12 同意成功後快照衝突，只重讀進度', async () => {
-    serve.mockResolvedValueOnce(json({ consent: true }));
-    serve.mockResolvedValueOnce(json({ errorCode: 'IMPORT_SNAPSHOT_CHANGED' }, 409));
-    serve.mockResolvedValueOnce(json({ batch, version: 'updated', scope }));
+  it.each(['IMPORT_SNAPSHOT_CHANGED', 'IMPORT_VERSION_CONFLICT'])(
+    'F12 同意成功後讀取遇到 %s，只重讀進度',
+    async (errorCode) => {
+      serve.mockResolvedValueOnce(json({ consent: true }));
+      serve.mockResolvedValueOnce(json({ errorCode }, 409));
+      serve.mockResolvedValueOnce(json({ batch, version: 'updated', scope }));
+      const service = createProductionReviewService('ledger-a');
+      await expect(
+        service.apply(request, { kind: 'consent', documentId: 'document', revision: 'copy' }),
+      ).resolves.toMatchObject({ version: 'updated' });
+      expect(serve.mock.calls.map(([, init]) => init.method ?? 'GET')).toEqual([
+        'POST',
+        'GET',
+        'GET',
+      ]);
+    },
+  );
+
+  it('同意寫入本身遇到版本衝突時只送出 1 次', async () => {
+    const errorCode = 'IMPORT_VERSION_CONFLICT';
+    serve.mockResolvedValueOnce(json({ errorCode }, 409));
     const service = createProductionReviewService('ledger-a');
     await expect(
       service.apply(request, { kind: 'consent', documentId: 'document', revision: 'copy' }),
-    ).resolves.toMatchObject({ version: 'updated' });
-    expect(serve.mock.calls.map(([, init]) => init.method ?? 'GET')).toEqual([
-      'POST',
-      'GET',
-      'GET',
-    ]);
+    ).rejects.toMatchObject({ errorCode });
+    expect(serve.mock.calls.map(([, init]) => init.method ?? 'GET')).toEqual(['POST']);
+  });
+
+  it('取消等待中的版本衝突重讀', async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      serve.mockResolvedValueOnce(json({ errorCode: 'IMPORT_VERSION_CONFLICT' }, 409));
+      const reading = createProductionReviewService('ledger-a')
+        .review({
+          ...request,
+          signal: controller.signal,
+        })
+        .catch((reason: unknown) => reason);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(serve).toHaveBeenCalledTimes(1);
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(await reading).toMatchObject({ name: 'AbortError' });
+      expect(serve).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('由伺服器套用頁面選取，確認與續辦送回原核可及同鍵', async () => {

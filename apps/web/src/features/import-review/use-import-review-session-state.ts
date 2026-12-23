@@ -18,6 +18,7 @@ import {
   ImportProgressError,
   readAfterWrite,
   isImportNotOpen,
+  isReviewReadConflict,
   type ImportCapability,
 } from './production-review-service';
 import type {
@@ -86,6 +87,8 @@ type ProgressTarget = {
 };
 
 type ProgressRefresh = ProgressTarget & { source: 'page' | 'panel' | 'poll' };
+
+const MAX_POLL_FAILURES = 3;
 
 function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
@@ -349,11 +352,7 @@ export function useSessionState({
     (reason: unknown, target: ProgressTarget, source: ProgressRefresh['source']) => {
       if (expiredBatches.current.has(target.batchId)) return;
       if (loseAccess(reason)) return;
-      if (
-        source === 'panel' &&
-        reason instanceof ApiError &&
-        reason.errorCode !== 'IMPORT_SNAPSHOT_CHANGED'
-      )
+      if (source === 'panel' && reason instanceof ApiError && !isReviewReadConflict(reason))
         setRejections((count) => count + 1);
       if (
         reason instanceof ImportBatchUnavailable ||
@@ -1104,12 +1103,8 @@ export function useSessionState({
       .catch((reason: unknown) => {
         if (signal.aborted || loseAccess(reason)) return;
         pollFailures.current++;
-        if (
-          pollFailures.current >= 3 ||
-          isMissingBatch(reason) ||
-          (reason instanceof ApiError &&
-            ['IMPORT_SNAPSHOT_CHANGED', 'IMPORT_VERSION_CONFLICT'].includes(reason.errorCode ?? ''))
-        ) {
+        // 這一輪的重讀已用完，讓下一輪再讀取辨識進度。
+        if (pollFailures.current >= MAX_POLL_FAILURES || isMissingBatch(reason)) {
           failProgressRead(reason, { batchId, scope: view.scope }, 'poll');
         }
       })

@@ -1227,9 +1227,24 @@ describe('T17c 第三輪', () => {
     const dialog = screen.getByRole('dialog', { name: '檢查表格欄位' });
     await user.selectOptions(within(dialog).getByLabelText('日期欄'), '日期測試');
     await user.selectOptions(within(dialog).getByLabelText('金額欄'), '金額測試');
-    service.review.mockRejectedValueOnce(new ApiError(status, code, 'offline'));
+    for (let round = 0; round < 3; round++)
+      service.review.mockRejectedValueOnce(new ApiError(status, code, 'offline'));
+    const before = service.review.mock.calls.length;
+    for (const round of [1, 2]) {
+      await act(async () => vi.advanceTimersByTimeAsync(2500));
+      expect(service.review).toHaveBeenCalledTimes(before + round);
+      expect(screen.queryByRole('button', { name: '重新讀取' })).toBeNull();
+      expect(screen.queryByText('無法讀取最新匯入進度。')).toBeNull();
+    }
     await act(async () => vi.advanceTimersByTimeAsync(2500));
     expect(button('重新讀取')).toBeEnabled();
+    expect(screen.getByText('無法讀取最新匯入進度。')).toBeVisible();
+    await act(async () => vi.advanceTimersByTimeAsync(7500));
+    expect(service.review).toHaveBeenCalledTimes(before + 3);
+    await user.click(button('重新讀取'));
+    expect(service.review).toHaveBeenCalledTimes(before + 4);
+    expect(screen.queryByRole('button', { name: '重新讀取' })).toBeNull();
+    expect(screen.queryByText('無法讀取最新匯入進度。')).toBeNull();
     expect(within(dialog).getByLabelText('日期欄')).toHaveValue('日期測試');
     expect(within(dialog).getByLabelText('金額欄')).toHaveValue('金額測試');
     const submit = within(dialog).getByRole('button', { name: '套用欄位' });

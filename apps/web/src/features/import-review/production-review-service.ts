@@ -137,6 +137,15 @@ function isMissing(error: unknown) {
   return error instanceof ApiError && [404, 410].includes(error.statusCode);
 }
 
+/** 辨識可能在核對快照與文件進度的兩次讀取之間更新批次。 */
+export function isReviewReadConflict(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.statusCode === 409 &&
+    (error.errorCode === 'IMPORT_SNAPSHOT_CHANGED' || error.errorCode === 'IMPORT_VERSION_CONFLICT')
+  );
+}
+
 export async function readAfterWrite(reading: Promise<ReviewView>) {
   try {
     return await reading;
@@ -196,13 +205,8 @@ export function createProductionReviewService(ledgerId: string): ProductionRevie
         if (view.batch.id !== batchId) throw new Error('匯入批次不符，請重新讀取。');
         return withRejected(view);
       } catch (error) {
-        if (
-          retry >= 2 ||
-          !(error instanceof ApiError) ||
-          error.errorCode !== 'IMPORT_SNAPSHOT_CHANGED'
-        )
-          throw error;
-        // 辨識可能在讀取間發布新快照。只重讀，不重送造成這次讀取的寫入。
+        if (retry >= 2 || !isReviewReadConflict(error)) throw error;
+        // 只重讀，不重送造成這次讀取的寫入。
         signal.throwIfAborted();
         await new Promise<void>((resolve, reject) => {
           const timer = setTimeout(

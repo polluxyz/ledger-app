@@ -100,6 +100,7 @@ function reply(value: unknown, status = 200) {
 function harness(entry?: Entry) {
   const errors: { status: number; code: string }[] = [];
   const reads: { batchId: string; resume: string | null }[] = [];
+  const readSignals: (AbortSignal | null | undefined)[] = [];
   const writes: { batchId: string; name: string; key: string | null }[] = [];
   let consentCount = 0;
   let interrupted = false;
@@ -112,6 +113,7 @@ function harness(entry?: Entry) {
     const batchId = parts[parts.indexOf('import-batches') + 1]!;
     if (pathname.endsWith('/reviews')) {
       reads.push({ batchId, resume: searchParams.get('resume') });
+      readSignals.push(init.signal);
       const error = errors.shift();
       return Promise.resolve(
         error
@@ -146,8 +148,15 @@ function harness(entry?: Entry) {
     throw new Error('Unexpected test request: ' + pathname);
   });
   const service = createProductionReviewService('offline-ledger');
-  const { result } = renderHook(() =>
-    useSessionState({ identity: 'offline-test', createService: () => service, production: true }),
+  const { result, rerender, unmount } = renderHook(
+    ({ ledgerId }) =>
+      useSessionState({
+        identity: 'offline-test',
+        ledgerId,
+        createService: () => service,
+        production: true,
+      }),
+    { initialProps: { ledgerId: 'offline-ledger' } },
   );
   const session = () => result.current;
   const step = (operation: () => void = () => undefined, ms = 0) =>
@@ -160,10 +169,13 @@ function harness(entry?: Entry) {
   return {
     errors,
     reads,
+    readSignals,
     writes,
     session,
     step,
     initPage,
+    unmount,
+    switchLedger: () => rerender({ ledgerId: 'other-ledger' }),
     consentCount: () => consentCount,
     interrupt: (value: boolean) => {
       interrupted = value;
@@ -227,7 +239,7 @@ describe('T17c 讀取失敗交叉驗證', () => {
         expect(session().dialog).toMatchObject({ kind: 'columns', data: columns });
       }
       const before = reads.length;
-      const attempts = code === 'IMPORT_SNAPSHOT_CHANGED' || (poll && status === 503) ? 3 : 1;
+      const attempts = status === 409 ? (poll ? 9 : 3) : poll && status === 503 ? 3 : 1;
       errors.push(...Array.from({ length: attempts }, () => ({ status, code })));
       await step(
         () => {
@@ -258,7 +270,7 @@ describe('T17c 讀取失敗交叉驗證', () => {
               break;
           }
         },
-        poll ? (status === 503 ? 7500 : 3100) : 500,
+        poll ? (status === 409 || status === 503 ? 8000 : 2500) : 500,
       );
       expect(reads.slice(before)).toEqual(
         Array.from({ length: attempts }, () => ({ batchId: target, resume: page ? 'true' : null })),
@@ -313,6 +325,51 @@ describe('T17c 讀取失敗交叉驗證', () => {
       }
     },
   );
+
+  it('連續 2 輪暫時衝突仍繼續讀，恢復後重新計數', async () => {
+    const { errors, reads, session, step, changeDocumentVersion } = harness('輪詢');
+    await step(() => session().panel.resumePanel(target));
+    const conflict = { status: 409, code: 'IMPORT_VERSION_CONFLICT' };
+    errors.push(
+      ...Array.from({ length: 3 }, () => conflict),
+      ...Array.from({ length: 3 }, () => ({ status: 409, code: 'IMPORT_SNAPSHOT_CHANGED' })),
+    );
+    for (const count of [4, 7]) {
+      await step(undefined, count === 4 ? 3000 : 2500);
+      expect(reads).toHaveLength(count);
+      expect(session().panel.panelRefresh).toBeNull();
+      expect(session().error).toBe('');
+    }
+    changeDocumentVersion();
+    await step(undefined, 2000);
+    expect(reads).toHaveLength(8);
+    expect(session().view?.documents[0]?.contentVersion).toBe(2);
+    errors.push(...Array.from({ length: 3 }, () => conflict));
+    await step(undefined, 3000);
+    expect(reads).toHaveLength(11);
+    expect(session().panel.panelRefresh).toBeNull();
+    expect(session().error).toBe('');
+  });
+
+  it.each(['離頁', '換帳本', '換批次'])('%s會取消等待中的輪詢重讀', async (change) => {
+    const { errors, reads, readSignals, session, step, switchLedger, unmount } = harness('輪詢');
+    await step(() => session().panel.resumePanel(target));
+    errors.push({ status: 409, code: 'IMPORT_VERSION_CONFLICT' });
+    await step(undefined, 2500);
+    expect(session().panel.panelRefresh).toBeNull();
+    expect(reads).toHaveLength(2);
+    const signal = readSignals.at(-1);
+    expect(signal?.aborted).toBe(false);
+    await step(() => {
+      if (change === '離頁') unmount();
+      else if (change === '換帳本') switchLedger();
+      else session().panel.resumePanel(fallback);
+    });
+    expect(signal?.aborted).toBe(true);
+    await step(undefined, 8000);
+    expect(reads.filter(({ batchId }) => batchId === target)).toHaveLength(2);
+    if (change === '換批次') expect(reads.at(-1)?.batchId).toBe(fallback);
+  });
 
   it.each([true, false])('文件改版時作廢面板或完整核對的補件視窗（面板=%s）', async (panel) => {
     const { session, step, changeDocumentVersion } = harness('輪詢');
