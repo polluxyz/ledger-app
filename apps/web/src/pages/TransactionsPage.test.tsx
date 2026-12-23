@@ -1079,6 +1079,147 @@ describe('Transactions page', () => {
     }, WAIT);
   });
 
+  it.each([
+    { tab: '共享', method: 'POST', writePath: '/ledgers/ledger-2/settlements' },
+    { tab: '歷史', method: 'PATCH', writePath: '/ledgers/ledger-2/settlements/settlement-1' },
+  ])(
+    '修正 5｜借還的 $tab 切到第 2 筆結清後，第 1 筆成功不關閉新表單',
+    async ({ tab, method, writePath }) => {
+      const user = userEvent.setup();
+      const sharedLedger = {
+        ...ledger,
+        id: 'ledger-2',
+        name: '旅行帳本',
+        kind: 'SHARED',
+        role: 'EDITOR',
+      };
+      const me = { id: 'person-me', name: 'Alice', userId: 'user-1', status: 'MEMBER' };
+      const min = { id: 'person-min', name: '小明', userId: 'user-2', status: 'MEMBER' };
+      const hua = { id: 'person-hua', name: '小華', userId: 'user-3', status: 'MEMBER' };
+      const first = {
+        ...lunch,
+        id: 'settlement-tx-1',
+        type: 'TRANSFER',
+        title: null,
+        category: null,
+        account: null,
+        toAccount: { id: account.id, name: account.name },
+        settlement: { id: 'settlement-1', from: min, to: me },
+      };
+      const second = {
+        ...first,
+        id: 'settlement-tx-2',
+        amount: 21000,
+        settlement: { id: 'settlement-2', from: hua, to: me },
+      };
+      const suggestions = [
+        { fromPersonId: min.id, toPersonId: me.id, amount: 12000 },
+        { fromPersonId: hua.id, toPersonId: me.id, amount: 21000 },
+      ];
+      let resolveFirst!: (response: Response) => void;
+      const pending = new Promise<Response>((resolve) => {
+        resolveFirst = resolve;
+      });
+      const write = vi.fn(() => pending);
+      let firstSaved = false;
+      const base = fetchMock.getMockImplementation() as (
+        url: string,
+        init?: RequestInit,
+      ) => Promise<Response>;
+      const json = (body: unknown) => Promise.resolve(Response.json(body));
+      fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+        const { pathname } = new URL(url, 'http://localhost');
+        if (pathname.endsWith(writePath) && init?.method === method) return write();
+        if (pathname.endsWith('/users/me')) return json({ id: 'user-1', name: 'Alice' });
+        if (pathname.endsWith('/ledgers/ledger-2/people')) return json([me, min, hua]);
+        if (pathname.endsWith('/ledgers/ledger-2/settlement-summary')) {
+          return json({
+            people: [
+              { person: me, net: 33000 },
+              { person: min, net: -12000 },
+              { person: hua, net: -21000 },
+            ],
+            suggestions: firstSaved ? suggestions.slice(1) : suggestions,
+          });
+        }
+        if (pathname.endsWith('/ledgers/ledger-2/settlements')) {
+          return json({
+            items: [firstSaved ? { ...first, amount: 12500 } : first, second],
+            page: 1,
+            limit: 20,
+            total: 2,
+          });
+        }
+        if (pathname.endsWith('/ledger-groups'))
+          return json([{ ledger: sharedLedger, people: [], settlementCount: 2 }]);
+        if (url.includes('/ledgers?includeArchived=true')) return json([ledger, sharedLedger]);
+        return base(url, init);
+      });
+
+      async function editSettlementRow(amount: string) {
+        const row = (await screen.findByText(amount, undefined, WAIT)).closest('li');
+        if (!row) throw new Error('找不到結清歷史列');
+        await user.click(within(row).getByRole('button', { name: '更多操作' }));
+        await user.click(screen.getByRole('menuitem', { name: '修改' }));
+      }
+
+      try {
+        render(<App />);
+        await user.click(await page().findByRole('button', { name: '借還' }, WAIT));
+        await user.click(await page().findByRole('button', { name: tab }, WAIT));
+        if (tab === '共享') {
+          await user.click(await screen.findByRole('button', { name: '小明欠我 $120' }, WAIT));
+        } else {
+          await user.click(await screen.findByRole('button', { name: '旅行帳本' }, WAIT));
+          await editSettlementRow('$120');
+        }
+        const firstAmount = await page().findByLabelText('金額', undefined, WAIT);
+        expect(firstAmount).toHaveValue('120');
+        if (tab === '歷史') {
+          await user.clear(firstAmount);
+          await user.type(firstAmount, '125');
+        }
+        const submit = page().getByRole('button', { name: tab === '共享' ? '新增' : '儲存' });
+        await waitFor(() => expect(submit).toBeEnabled());
+        await user.click(submit);
+        await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+
+        if (tab === '共享') {
+          await user.click(screen.getByRole('button', { name: '小華欠我 $210' }));
+        } else {
+          await editSettlementRow('$210');
+        }
+        const secondAmount = page().getByLabelText('金額');
+        expect(firstAmount).not.toBeInTheDocument();
+        expect(secondAmount).toHaveValue('210');
+        await user.clear(secondAmount);
+        await user.type(secondAmount, '725');
+
+        firstSaved = true;
+        await act(async () => {
+          resolveFirst(Response.json({}));
+          await pending;
+        });
+        if (tab === '共享') {
+          await waitFor(() =>
+            expect(screen.queryByRole('button', { name: '小明欠我 $120' })).not.toBeInTheDocument(),
+          );
+          expect(screen.getByRole('button', { name: '小華欠我 $210' })).toHaveAttribute(
+            'aria-expanded',
+            'true',
+          );
+        } else {
+          await screen.findByText('$125', undefined, WAIT);
+        }
+        expect(page().getByLabelText('金額')).toBe(secondAmount);
+        expect(secondAmount).toHaveValue('725');
+      } finally {
+        resolveFirst(Response.json({}));
+      }
+    },
+    15000,
+  );
+
   it('keeps shared summary visible for viewers while hiding write buttons', async () => {
     const viewerLedger = { ...ledger, kind: 'SHARED', role: 'VIEWER' };
     const me = { id: 'person-me', name: 'Alice', userId: 'user-1', status: 'MEMBER' };

@@ -71,6 +71,10 @@ export function DebtEntryForm({
   const [kind, setKind] = useState<DebtEntryFormKind>('LEND');
   const [counterpartyName, setCounterpartyName] = useState(initialCounterpartyName);
   const [selectedCounterparty, setSelectedCounterparty] = useState<Counterparty | null>(null);
+  const [savedTypedCounterparty, setSavedTypedCounterparty] = useState<{
+    name: string;
+    id: string;
+  } | null>(null);
   const [amount, setAmount] = useState('');
   const [date, setDate] = useState(() => toDateInputValue());
   const [accountChoice, setAccountId] = useState<string | null>(null);
@@ -102,6 +106,10 @@ export function DebtEntryForm({
   const normalizedName = counterpartyName.trim();
   const counterparty = selectedCounterparty ?? findCounterparty(counterpartyName, counterparties);
   const counterpartyInput = counterparty ? { id: counterparty.id } : { name: normalizedName };
+  // 名稱送出成功後，等清單重取期間用回應的識別碼比較。實際送出仍用目前解析結果。
+  const counterpartyIdForComparison =
+    counterparty?.id ??
+    (savedTypedCounterparty?.name === normalizedName ? savedTypedCounterparty.id : null);
   const repaymentAvailable = Boolean(counterparty && counterparty.balance !== 0);
   const canSettle = kind === 'REPAYMENT';
   const categoryType = categoryTypeFor(kind, counterparty);
@@ -110,7 +118,9 @@ export function DebtEntryForm({
   const categoryId = category?.type === categoryType ? category.id : '';
   const { acceptSavedFields, isSaving, markEdited, runSaving, saving } = usePanelFormFields(
     {
-      counterparty: counterpartyInput,
+      counterparty: counterpartyIdForComparison
+        ? { id: counterpartyIdForComparison }
+        : counterpartyInput,
       amount,
       date,
       accountId,
@@ -264,24 +274,33 @@ export function DebtEntryForm({
       ...(canSettle && settle ? { settle: true } : {}),
     };
 
-    void runSaving(async () => {
-      const response = await createEntry.mutateAsync({ ...request, idempotencyKey });
-      setIdempotencyKey(createIdempotencyKey());
-      // 一個對象常會連續記多筆；保留對象與種類，只清掉每筆通常不同的內容。
-      setSelectedCounterparty((current) =>
-        current?.id === response.counterparty.id ? response.counterparty : current,
-      );
-      setAmount('');
-      setTitle('');
-      setCategory(null);
-      setNote('');
-      if (kind === 'REPAYMENT' && response.counterparty.balance === 0) {
-        setKind('LEND');
-        setSettle(false);
-      }
-      acceptSavedFields();
-      onSaved?.();
-    }).catch(() => {
+    void runSaving(() =>
+      createEntry.mutateAsync(
+        { ...request, idempotencyKey },
+        {
+          onSuccess: (response) => {
+            setIdempotencyKey(createIdempotencyKey());
+            setSavedTypedCounterparty(
+              counterparty ? null : { name: normalizedName, id: response.counterparty.id },
+            );
+            // 一個對象常會連續記多筆；保留對象與種類，只清掉每筆通常不同的內容。
+            setSelectedCounterparty((current) =>
+              current?.id === response.counterparty.id ? response.counterparty : current,
+            );
+            setAmount('');
+            setTitle('');
+            setCategory(null);
+            setNote('');
+            if (kind === 'REPAYMENT' && response.counterparty.balance === 0) {
+              setKind('LEND');
+              setSettle(false);
+            }
+            acceptSavedFields();
+            onSaved?.();
+          },
+        },
+      ),
+    ).catch(() => {
       // 表單會顯示請求錯誤。
     });
   }

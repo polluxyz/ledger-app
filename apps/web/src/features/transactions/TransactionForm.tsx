@@ -429,11 +429,14 @@ function MergedTransactionForm({
           deleteTransaction.reset();
         }}
         onConfirm={() => {
-          void runSaving(async () => {
-            await deleteTransaction.mutateAsync(transaction.id);
-            setDeleteOpen(false);
-            onSaved?.();
-          }).catch(() => {
+          void runSaving(() =>
+            deleteTransaction.mutateAsync(transaction.id, {
+              onSuccess: () => {
+                setDeleteOpen(false);
+                onSaved?.();
+              },
+            }),
+          ).catch(() => {
             // 刪除確認視窗會顯示請求錯誤。
           });
         }}
@@ -1851,11 +1854,14 @@ function TransactionFormContent({
               deleteTransaction.reset();
             }}
             onConfirm={() => {
-              void runSaving(async () => {
-                await deleteTransaction.mutateAsync(transaction.id);
-                setDeleteTransactionOpen(false);
-                onSaved?.();
-              }).catch(() => {
+              void runSaving(() =>
+                deleteTransaction.mutateAsync(transaction.id, {
+                  onSuccess: () => {
+                    setDeleteTransactionOpen(false);
+                    onSaved?.();
+                  },
+                }),
+              ).catch(() => {
                 // 刪除確認視窗會顯示請求錯誤。
               });
             }}

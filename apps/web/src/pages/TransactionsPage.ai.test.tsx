@@ -17,6 +17,7 @@ import { useRightPanel } from '../app/right-panel-context';
 import { AuthProvider } from '../features/auth/AuthProvider';
 import { categoriesKey } from '../features/categories/use-categories';
 import { RECORD_DEFAULTS_KEY } from '../features/accounts/use-record-defaults';
+import { COUNTERPARTIES_KEY } from '../features/debts/use-debts';
 import {
   TransactionWorkbench,
   type PanelTarget,
@@ -68,7 +69,7 @@ let transactionRequests: Array<{ path: string; body: Record<string, unknown> }> 
 let listedTransactions: unknown[] = [];
 let debtCounterparties: {
   id: string;
-  name: string;
+  name: string | null;
   displayName: string;
   balance: number;
   link: null;
@@ -795,6 +796,40 @@ describe('AI drafts on the transactions page', () => {
           await resolveResponse(pending, undefined);
         }
       });
+
+      it('修正 5｜仍在同一張表單時，成功後照常收起或清空', async () => {
+        const user = userEvent.setup();
+        const pending = deferredResponse();
+        const writes = vi.fn(() => pending.promise);
+        const base = requestApi.getMockImplementation()!;
+        requestApi.mockImplementation((path, options) =>
+          path.endsWith(testCase.endpoint) && options?.method === testCase.method
+            ? writes()
+            : base(path, options),
+        );
+        const response = {
+          id: 'saved-record',
+          counterparty: { id: 'counterparty-test', balance: 72500 },
+        };
+        try {
+          const { panel, submit } = await prepareForm(user, testCase);
+          await user.click(submit);
+          await waitFor(() => expect(writes).toHaveBeenCalledTimes(1));
+          if (testCase.dialog) {
+            expect(panel.closest('[inert]')).toBeNull();
+            await resolveResponse(pending, response);
+            await waitFor(() => expect(panel.closest('[inert]')).not.toBeNull());
+          } else {
+            const amount = within(panel).getByLabelText('金額');
+            expect(amount).toHaveValue('725');
+            await resolveResponse(pending, response);
+            await waitFor(() => expect(amount).toHaveValue(''));
+            expect(panel.closest('[inert]')).toBeNull();
+          }
+        } finally {
+          await resolveResponse(pending, response);
+        }
+      });
     });
 
     it('刪除確認連按兩次只送一筆，第一輪不能切換面板', async () => {
@@ -962,6 +997,115 @@ describe('AI drafts on the transactions page', () => {
         confirm.mockRestore();
       }
     });
+  });
+
+  it.each([
+    { name: '新對象', prompts: 0 },
+    { name: '另一個對象', prompts: 1 },
+  ])('修正 5｜新借出存好後延遲重取，重打 $name 時詢問 $prompts 次', async ({ name, prompts }) => {
+    const user = userEvent.setup();
+    const pending = deferredResponse();
+    const person = {
+      id: 'new-person',
+      name: '新對象',
+      displayName: '新對象',
+      balance: 12000,
+      link: null,
+    };
+    const list = { items: [person], total: 1, page: 1, limit: 100 };
+    let submitted = false;
+    debtWrite = () => {
+      submitted = true;
+      return Promise.resolve({ counterparty: person });
+    };
+    const refresh = vi.fn(() => pending.promise);
+    const base = requestApi.getMockImplementation()!;
+    requestApi.mockImplementation((path, options) =>
+      submitted && path === '/counterparties?limit=100' ? refresh() : base(path, options),
+    );
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    try {
+      const client = renderPanelTestBed({ kind: 'new' });
+      await user.click(screen.getByRole('button', { name: '開表單' }));
+      await user.click(newForm().getByRole('button', { name: '借還' }));
+      const counterparty = newForm().getByRole('combobox', { name: '對象' });
+      const amount = newForm().getByLabelText('金額');
+      await user.type(counterparty, person.name);
+      await user.type(amount, '120');
+      const submit = newForm().getByRole('button', { name: '新增' });
+      await waitFor(() => expect(submit).toBeEnabled());
+      await user.click(submit);
+      await waitFor(() => expect(amount).toHaveValue(''));
+      expect(refresh).toHaveBeenCalled();
+      const write = requestApi.mock.calls.find(
+        ([path, options]) => path === '/debt-entries' && options?.method === 'POST',
+      );
+      expect(parseBody(write?.[1]).counterparty).toEqual({ name: person.name });
+
+      await user.clear(counterparty);
+      await user.type(counterparty, name);
+      expect(client.getQueryData([...COUNTERPARTIES_KEY, 'list', { limit: 100 }])).toMatchObject({
+        items: [],
+      });
+      await resolveResponse(pending, list);
+      await waitFor(() =>
+        expect(client.getQueryData([...COUNTERPARTIES_KEY, 'list', { limit: 100 }])).toEqual(list),
+      );
+      if (!prompts)
+        await waitFor(() => expect(newForm().getByRole('button', { name: '還款' })).toBeEnabled());
+      await user.click(newFormClose());
+      expect(confirm).toHaveBeenCalledTimes(prompts);
+    } finally {
+      confirm.mockRestore();
+      await resolveResponse(pending, list);
+    }
+  });
+
+  it('修正 5｜改選顯示名稱相同的另一個對象仍詢問捨棄', async () => {
+    const user = userEvent.setup();
+    const first = {
+      id: 'first-person',
+      name: null,
+      displayName: '同名對象',
+      balance: 0,
+      link: null,
+    };
+    const second = { ...first, id: 'second-person', name: '同名對象' };
+    debtCounterparties = [first, second];
+    debtWrite = () => Promise.resolve({ counterparty: first });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    try {
+      render(<App />);
+      await openNew(user);
+      await user.click(newForm().getByRole('button', { name: '借還' }));
+      const counterparty = newForm().getByRole('combobox', { name: '對象' });
+      await user.click(counterparty);
+      await user.click((await newForm().findAllByRole('option', { name: '同名對象' }))[0]!);
+      const amount = newForm().getByLabelText('金額');
+      await user.type(amount, '120');
+      const submit = newForm().getByRole('button', { name: '新增' });
+      await waitFor(() => expect(submit).toBeEnabled());
+      await user.click(submit);
+      await waitFor(() => expect(amount).toHaveValue(''));
+      await user.click(counterparty);
+      await user.click((await newForm().findAllByRole('option', { name: '同名對象' }))[1]!);
+      expect(counterparty).toHaveValue('同名對象');
+      await user.click(newFormClose());
+      expect(confirm).toHaveBeenCalledTimes(1);
+      await user.type(amount, '121');
+      await user.click(submit);
+      await waitFor(() => {
+        const writes = requestApi.mock.calls.filter(
+          ([path, options]) => path === '/debt-entries' && options?.method === 'POST',
+        );
+        expect(writes.map(([, options]) => parseBody(options).counterparty)).toEqual([
+          { id: first.id },
+          { id: second.id },
+        ]);
+      });
+    } finally {
+      confirm.mockRestore();
+    }
   });
 
   it('修正 2 R1 窄版草稿儲存時鎖欄位與類型，失敗後保留值', async () => {

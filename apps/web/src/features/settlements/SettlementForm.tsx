@@ -163,12 +163,22 @@ export function SettlementForm({
 
     void runSaving(async () => {
       if (isEditing && settlement) {
-        await updateSettlement.mutateAsync({ settlementId: settlement.id, input });
+        await updateSettlement.mutateAsync(
+          { settlementId: settlement.id, input },
+          { onSuccess: onSaved },
+        );
       } else {
-        await createSettlement.mutateAsync({ ...input, idempotencyKey });
-        setIdempotencyKey(createIdempotencyKey());
+        await createSettlement.mutateAsync(
+          { ...input, idempotencyKey },
+          {
+            // 切換列會卸載表單。畫面回呼交由仍在使用這筆請求的表單執行。
+            onSuccess: () => {
+              setIdempotencyKey(createIdempotencyKey());
+              onSaved();
+            },
+          },
+        );
       }
-      onSaved();
     }).catch(() => {
       // 表單會顯示請求錯誤。
     });
@@ -178,11 +188,14 @@ export function SettlementForm({
     if (!settlement) {
       return;
     }
-    void runSaving(async () => {
-      await deleteSettlement.mutateAsync(settlement.id);
-      setConfirmDeleteOpen(false);
-      onDeleted();
-    }).catch(() => {
+    void runSaving(() =>
+      deleteSettlement.mutateAsync(settlement.id, {
+        onSuccess: () => {
+          setConfirmDeleteOpen(false);
+          onDeleted();
+        },
+      }),
+    ).catch(() => {
       // 刪除確認視窗會顯示請求錯誤。
     });
   }
