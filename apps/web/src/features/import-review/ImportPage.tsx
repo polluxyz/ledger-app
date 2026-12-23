@@ -10,12 +10,14 @@ import { LedgerSwitcher } from '../ledgers/LedgerSwitcher';
 import { useActiveLedger } from '../ledgers/use-active-ledger';
 import { discardImportIntake, importIntakeId, readImportIntake } from './import-intake';
 import { ImportReviewApp } from './ImportReviewApp';
+import { useImportReviewSession } from './import-review-context';
 import { createProductionReviewService } from './production-review-service';
 import { useImportCapability } from './use-import-capability';
 
 export default function ImportPage() {
   const { ledger, isLoading } = useActiveLedger();
   const { available, status, token, desktop } = useImportCapability(ledger ?? undefined);
+  const shared = useImportReviewSession();
   const importClosed = status === 'not-open';
   const queryClient = useQueryClient();
   const [params, setParams] = useSearchParams();
@@ -34,9 +36,9 @@ export default function ImportPage() {
   const service = useMemo(
     () =>
       token && ledgerId && (available || importClosed)
-        ? createProductionReviewService(ledgerId)
+        ? (shared?.accounting ?? createProductionReviewService(ledgerId))
         : null,
-    [token, ledgerId, available, importClosed],
+    [token, ledgerId, available, importClosed, shared?.accounting],
   );
   const batchId = routeLedger === ledgerId ? params.get('batch') : null;
   if (!service || !ledger || !token) {
