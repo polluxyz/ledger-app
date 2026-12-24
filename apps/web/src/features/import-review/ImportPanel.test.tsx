@@ -1609,7 +1609,9 @@ describe('正式桌機匯入', () => {
     await continueBatch(user);
     await user.click(await screen.findByRole('button', { name: '開始核對' }));
     await user.click(screen.getByRole('button', { name: '返回' }));
-    const oldReads = requestCount('/batch/reviews');
+    const resumed = (id: string) =>
+      reviewRequests(`/${id}/reviews`).filter(([url]) => new URL(url).searchParams.has('resume'));
+    expect(resumed(batch.id)).toHaveLength(1);
     await continueBatch(user, other.title);
     expect(screen.getByRole('button', { name: '開始核對' })).toBeDisabled();
     const req = serve.mock.calls.find(
@@ -1622,7 +1624,8 @@ describe('正式桌機匯入', () => {
     });
     await user.click(await screen.findByRole('button', { name: '開始核對' }));
     await screen.findByRole('heading', { name: other.title });
-    expect(requestCount('/batch/reviews')).toBeLessThanOrEqual(oldReads + 1);
+    expect(resumed(batch.id)).toHaveLength(1);
+    expect(resumed(other.id)).toHaveLength(1);
   });
 
   it('R5-1 完整核對收到補件 409 後先作廢舊的重試', async () => {
