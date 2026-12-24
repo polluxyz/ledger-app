@@ -614,6 +614,23 @@ describe('助手附件', () => {
     expect(button('記一筆')).toBeVisible();
   });
 
+  it('T17g 對話空白時停用新對話', async () => {
+    setup();
+    await open();
+    expect(button('新對話')).toBeDisabled();
+  });
+
+  it('T17g 匯入失權後關閉放棄詢問', async () => {
+    setup(false, true);
+    const user = await open();
+    attach();
+    await user.click(button('新對話'));
+    expect(screen.getByRole('dialog', { name: '放棄未完成的內容？' })).toBeVisible();
+    fireEvent.click(button('來源回覆失權'));
+    expect(screen.queryByRole('dialog', { name: '放棄未完成的內容？' })).toBeNull();
+    expect(screen.queryByText(file.name)).toBeNull();
+  });
+
   it('AP-06 檢查完成但辨識未開放時，顯示不可送出的原因', async () => {
     const { service } = setup();
     service.preview.mockResolvedValue({
@@ -639,7 +656,9 @@ describe('助手附件', () => {
     service.listPage.mockReturnValueOnce(late.promise);
     const user = await open();
     await waitFor(() => expect(service.listPage).toHaveBeenCalledTimes(1));
+    attach();
     await user.click(button('新對話'));
+    await user.click(button('放棄'));
     await waitFor(() => expect(service.listPage).toHaveBeenCalledTimes(2));
     await act(() => {
       late.resolve({ items: [batch], page: 1, limit: 20, total: 1 });

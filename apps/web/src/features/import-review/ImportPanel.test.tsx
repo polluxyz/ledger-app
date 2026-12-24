@@ -2618,11 +2618,57 @@ describe('正式桌機匯入', () => {
     error: null,
   };
 
-  function serveConversationImport(outcome: '成功' | '失敗' | '回應遺失' | '部分失敗') {
+  function serveConversationImport(
+    outcome: '成功' | '失敗' | '回應遺失' | '部分失敗',
+    scenario?: '略過' | '只有連結' | '另一分頁' | '拒收' | '兩批' | '保留草稿',
+  ) {
+    const next = { ...batch, id: 'second-batch', title: '第二批文件' };
+    const rejected = {
+      ...reviewDocument,
+      id: 'bad-file',
+      name: '拒收檔.pdf',
+      state: 'failed',
+      uploadRejected: true,
+    };
+    const nextPosting =
+      scenario === '略過' || scenario === '保留草稿'
+        ? {
+            approval: { ...postingApproval, groupIds: ['first'] },
+            summary: {
+              ...posting.summary,
+              counts: { ...posting.summary.counts, sourceRows: 1, drafts: 1, remainingDrafts: 1 },
+            },
+          }
+        : posting;
     serve.mockImplementation((url, init) => {
       const path = new URL(url).pathname;
-      if (path.endsWith('/reviews'))
-        return Promise.resolve(json({ ...view, documents: [reviewDocument] }));
+      if (scenario === '兩批' && path.endsWith('/import-batches'))
+        return Promise.resolve(json(page([batch, next], 1, 20, 2)));
+      if (scenario === '兩批' && path.endsWith(`/import-batches/${next.id}`))
+        return Promise.resolve(json({ id: next.id, version: 1, counts: { drafts: 2 } }));
+      if (path.endsWith('/reviews')) {
+        return Promise.resolve(
+          json({
+            ...view,
+            batch: path.includes(next.id) ? next : batch,
+            documents: scenario === '拒收' ? [reviewDocument, rejected] : [reviewDocument],
+            counts: scenario === '略過' ? { ...view.counts, ready: 1, skipped: 1 } : view.counts,
+          }),
+        );
+      }
+      if (scenario === '只有連結' && path.endsWith('/confirmation-previews')) {
+        return Promise.resolve(
+          json({
+            ...posting,
+            summary: {
+              ...posting.summary,
+              counts: { ...posting.summary.counts, plannedEntries: 0, linkOnly: 2 },
+              entries: [],
+            },
+          }),
+        );
+      }
+      if (path.endsWith('/confirmation-previews')) return Promise.resolve(json(nextPosting));
       if (path.endsWith('/ai/parse-transaction')) return Promise.resolve(json({ drafts: [] }));
       if (path.endsWith('/confirmations')) {
         if (outcome === '回應遺失') return Promise.reject(new TypeError('Failed to fetch'));
@@ -2630,13 +2676,25 @@ describe('正式桌機匯入', () => {
         return Promise.resolve(
           json(
             {
-              confirmationId: 'record',
+              confirmationId: scenario === '另一分頁' ? undefined : 'record',
               progressSynced: true,
               groups: [
-                { groupId: 'first', status: 'POSTED', transactionIds: ['txn'] },
-                outcome === '部分失敗'
-                  ? { groupId: 'second', status: 'FAILED', code: 'NOT_FOUND' }
-                  : { groupId: 'second', status: 'POSTED', transactionIds: ['txn2'] },
+                {
+                  groupId: 'first',
+                  status: 'POSTED',
+                  transactionIds: scenario === '另一分頁' ? [] : ['txn'],
+                },
+                ...(nextPosting.approval.groupIds.length === 1
+                  ? []
+                  : [
+                      outcome === '部分失敗'
+                        ? { groupId: 'second', status: 'FAILED', code: 'NOT_FOUND' }
+                        : {
+                            groupId: 'second',
+                            status: 'POSTED',
+                            transactionIds: scenario === '另一分頁' ? [] : ['txn2'],
+                          },
+                    ]),
               ],
             },
             201,
@@ -2653,6 +2711,146 @@ describe('正式桌機匯入', () => {
     await user.click(await screen.findByRole('button', { name: '確認入帳' }));
   }
 
+  async function leavePostingResult(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByRole('button', { name: '返回審核' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '返回' })).toBeEnabled());
+    await user.click(screen.getByRole('button', { name: '返回' }));
+  }
+
+  it.each(['略過', '只有連結', '另一分頁', '拒收', '保留草稿'] as const)(
+    'T17g 判斷匯入是否處理完：%s',
+    async (scenario) => {
+      serveConversationImport('成功', scenario);
+      mount();
+      const user = userEvent.setup();
+      await postConversationImport(user);
+      await leavePostingResult(user);
+      if (scenario === '保留草稿') {
+        expect(resultCard()).toBeNull();
+        return;
+      }
+      if (scenario === '拒收') {
+        expect(resultCard()).toBeNull();
+        await user.click(screen.getByRole('button', { name: '移除 拒收檔.pdf' }));
+      }
+      const result = await screen.findByRole('region', { name: '對話入帳結果' });
+      expect(result).toHaveTextContent('已處理完成');
+      expect(result).not.toHaveTextContent('已入帳');
+      await user.click(within(result).getByRole('button', { name: '查看紀錄' }));
+      if (scenario === '另一分頁') {
+        expect(await screen.findByRole('region', { name: '匯入紀錄' })).toBeVisible();
+        expect(screen.queryByRole('heading', { name: '單批紀錄' })).toBeNull();
+      } else expect(await screen.findByRole('heading', { name: '單批紀錄' })).toBeVisible();
+    },
+  );
+
+  it('T17g 兩批處理完後開啟匯入紀錄清單', async () => {
+    serveConversationImport('成功', '兩批');
+    mount();
+    const user = userEvent.setup();
+    await openChat(user);
+    await continueBatch(user, '第二批文件');
+    await user.click(await screen.findByRole('button', { name: '開始核對' }));
+    await user.click(await screen.findByRole('button', { name: '查看確認前摘要' }));
+    await user.click(await screen.findByRole('button', { name: '確認入帳' }));
+    await leavePostingResult(user);
+    await continueBatch(user);
+    await user.click(await screen.findByRole('button', { name: '開始核對' }));
+    await user.click(await screen.findByRole('button', { name: '查看確認前摘要' }));
+    await user.click(await screen.findByRole('button', { name: '確認入帳' }));
+    await leavePostingResult(user);
+    const result = await screen.findByRole('region', { name: '對話入帳結果' });
+    await user.click(within(result).getByRole('button', { name: '查看紀錄' }));
+    expect(await screen.findByRole('region', { name: '匯入紀錄' })).toBeVisible();
+    expect(screen.queryByRole('heading', { name: '單批紀錄' })).toBeNull();
+  });
+
+  it('T17g 完成後加入有效與無效附件，保留略過原因', async () => {
+    serveConversationImport('成功');
+    mount();
+    const user = userEvent.setup();
+    await postConversationImport(user);
+    await leavePostingResult(user);
+    await screen.findByRole('region', { name: '對話入帳結果' });
+    await waitFor(() => expect(screen.getByRole('button', { name: '加入附件' })).toBeEnabled());
+    fireEvent.drop(composer(), {
+      dataTransfer: {
+        files: [syntheticFile, new File(['fake'], '略過.txt', { type: 'text/plain' })],
+      },
+    });
+    expect(screen.getByText(syntheticFile.name)).toBeVisible();
+    expect(screen.getByText(/不支援此檔案格式。已略過 略過.txt/)).toBeVisible();
+    expect(resultCard()).toBeNull();
+  });
+
+  it('T17g 重新檢整期間停用新對話', async () => {
+    serveConversationText(1);
+    const parse = serve.getMockImplementation()!;
+    const held = holdResponse();
+    serve.mockImplementation((url, init) =>
+      new URL(url).pathname.endsWith('/ai/parse-transaction') &&
+      typeof init.body === 'string' &&
+      init.body.includes('requestedType')
+        ? held.promise
+        : parse(url, init),
+    );
+    mount();
+    const user = userEvent.setup();
+    await user.type(await openChat(user), '文字草稿測試');
+    await user.click(screen.getByRole('button', { name: '送出' }));
+    await user.click(await screen.findByRole('button', { name: '切換類型' }));
+    await user.click(screen.getByRole('radio', { name: /^收入/ }));
+    await user.click(screen.getByRole('button', { name: '重新檢整' }));
+    expect(await screen.findByRole('button', { name: '新對話' })).toBeDisabled();
+    await act(() => {
+      held.resolve(json({ drafts: [] }));
+      return held.promise;
+    });
+    await waitFor(() => expect(screen.getByRole('button', { name: '新對話' })).toBeEnabled());
+  });
+
+  it('T17g 文字加匯入使用匯入摘要，撤銷後保留對話', async () => {
+    serveConversationText(1);
+    const text = serve.getMockImplementation()!;
+    serveConversationImport('成功');
+    const imports = serve.getMockImplementation()!;
+    serve.mockImplementation((url, init) => {
+      const path = new URL(url).pathname;
+      return ['/users/me', '/ledgers', '/ai/parse-transaction', '/transactions'].some((suffix) =>
+        path.endsWith(suffix),
+      )
+        ? text(url, init)
+        : imports(url, init);
+    });
+    mount();
+    const user = userEvent.setup();
+    await user.type(await openChat(user), '文字草稿測試');
+    await user.click(screen.getByRole('button', { name: '送出' }));
+    const confirm = await screen.findByRole('button', { name: '確認入帳：文字草稿 1' });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    await user.click(confirm);
+    expect(await screen.findByRole('region', { name: '對話入帳結果' })).toHaveTextContent(
+      '已入帳 1 筆',
+    );
+    await continueBatch(user);
+    await user.click(await screen.findByRole('button', { name: '開始核對' }));
+    await user.click(await screen.findByRole('button', { name: '查看確認前摘要' }));
+    await user.click(await screen.findByRole('button', { name: '確認入帳' }));
+    await leavePostingResult(user);
+    const completed = await screen.findByRole('region', { name: '對話入帳結果' });
+    expect(completed).toHaveTextContent('已處理完成');
+    await user.click(within(completed).getByRole('button', { name: '查看紀錄' }));
+    await user.click(await screen.findByRole('button', { name: '預覽撤銷' }));
+    await user.click(await screen.findByRole('button', { name: '確認撤銷' }));
+    await user.click(await screen.findByRole('button', { name: '返回紀錄' }));
+    await screen.findByRole('button', { name: '預覽撤銷' });
+    await user.click(screen.getByRole('button', { name: '返回' }));
+    await nextConversationAction(user, '關閉再打開');
+    expect(resultCard()).toBeNull();
+    expect(screen.getByText('文字草稿測試')).toBeVisible();
+    expect(requestCount('/undos')).toBe(1);
+  });
+
   it.each(nextActions)('AP-19 匯入 1 批完成後，%s 清除對話', async (action) => {
     serveConversationImport('成功');
     mount();
@@ -2661,7 +2859,7 @@ describe('正式桌機匯入', () => {
     await user.click(await screen.findByRole('button', { name: '返回審核' }));
     await user.click(screen.getByRole('button', { name: '返回' }));
     const result = await screen.findByRole('region', { name: '對話入帳結果' });
-    expect(result).toHaveTextContent('已入帳 2 筆');
+    expect(result).toHaveTextContent('已處理完成');
     expect(within(result).getByRole('button', { name: '查看紀錄' })).toBeVisible();
     await nextConversationAction(user, action);
     expect(resultCard()).toBeNull();

@@ -68,20 +68,22 @@ export function useAssistantImport(ledger: LedgerSummary, active: boolean) {
       if (!status && !disabled) setAttempted(true);
       return;
     }
-    const accepted = added.filter(isSupportedImportFile);
-    setAttempted(false);
-    setProblem(
-      accepted.length === added.length
-        ? undefined
-        : {
-            session: session?.service,
-            message: '不支援此檔案格式。請選擇 PDF、圖片、CSV、Excel 或 JSON。',
-          },
-    );
+    const accepted: File[] = [];
+    const rejected: File[] = [];
+    for (const file of added) (isSupportedImportFile(file) ? accepted : rejected).push(file);
     if (accepted.length) {
       beforeAdd();
       workspace.setFiles((previous) => [...new Set([...previous, ...accepted])]);
     }
+    setAttempted(false);
+    setProblem(
+      rejected.length === 0
+        ? undefined
+        : {
+            session: session?.service,
+            message: `不支援此檔案格式。已略過 ${rejected.map(({ name }) => name).join('、')}。請選擇 PDF、圖片、CSV、Excel 或 JSON。`,
+          },
+    );
   }
 
   const resumeOpen = resumeLedger === ledger.id && canOperate;

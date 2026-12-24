@@ -84,7 +84,7 @@ function snapshot() {
   };
 }
 
-function SessionControls({ formKey = 'form-draft' }: { formKey?: string } = {}) {
+function SessionControls({ formKey = 'ai-draft-1' }: { formKey?: string } = {}) {
   const session = useAiSession();
   return (
     <>
@@ -366,7 +366,7 @@ describe('AI session', () => {
     await waitFor(() => expect(snapshot().drafts).toEqual(['ai-draft-1']));
 
     await user.click(screen.getByRole('button', { name: '表單開始送出' }));
-    expect(snapshot().writingKey).toBe('form-draft');
+    expect(snapshot().writingKey).toBe('ai-draft-1');
     await user.click(screen.getByRole('button', { name: '確認第一筆' }));
     expect(mocks.mutateAsync).not.toHaveBeenCalled();
 
@@ -377,6 +377,17 @@ describe('AI session', () => {
     await user.click(screen.getByRole('button', { name: '確認第一筆' }));
     await waitFor(() => expect(mocks.mutateAsync).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(snapshot().drafts).toEqual([]));
+  });
+
+  it('T17g 草稿清除後，舊表單無法取得送出鎖', async () => {
+    const user = userEvent.setup();
+    renderControls();
+    setParseDrafts(firstDraft);
+    await user.click(screen.getByRole('button', { name: '解析' }));
+    await waitFor(() => expect(snapshot().drafts).toEqual(['ai-draft-1']));
+    await user.click(screen.getByRole('button', { name: '清除對話' }));
+    await user.click(screen.getByRole('button', { name: '表單開始送出' }));
+    expect(snapshot().writingKey).toBeNull();
   });
 
   it.each([

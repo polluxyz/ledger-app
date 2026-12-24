@@ -38,6 +38,7 @@ import { AssistantPendingFiles } from './AssistantPendingFiles';
 import { AssistantTypePicker } from './AssistantTypePicker';
 import { VoiceGlyph } from './VoiceGlyph';
 import { useAiSession } from './ai-session';
+import { isDraftRetyping } from './ai-draft-item';
 import { useAssistantImport } from './use-assistant-import';
 import { useVoiceInput } from './use-voice-input';
 import styles from './AssistantPanel.module.css';
@@ -67,17 +68,14 @@ function completedConversation(
     batches.some(([, batch]) => !batch.settled || batch.uncertain)
   )
     return null;
-  const transactions = new Set(batches.flatMap(([, batch]) => batch.transactionIds));
-  const count =
-    session.history.filter(({ status }) => status === 'confirmed').length + transactions.size;
-  if (!count) return null;
-  const record = batches
-    .filter(([, batch]) => batch.transactionIds.length && batch.confirmationId)
-    .at(-1);
-  const confirmationId = record?.[1].confirmationId;
+  const count = session.history.filter(({ status }) => status === 'confirmed').length;
+  if (!count && !batches.some(([, batch]) => batch.posting)) return null;
+  if (!batches.length) return { kind: 'text' as const, count };
+  const onlyBatch = batches.length === 1 ? batches[0] : undefined;
+  const confirmationId = onlyBatch?.[1].posting?.confirmationId;
   return {
-    count,
-    record: record && confirmationId ? { batchId: record[0], confirmationId } : null,
+    kind: 'import' as const,
+    record: onlyBatch && confirmationId ? { batchId: onlyBatch[0], confirmationId } : null,
   };
 }
 
@@ -154,8 +152,6 @@ export function AiAssistant({
   const [lengthError, setLengthError] = useState<string | null>(null);
   const [typeAnnouncement, setTypeAnnouncement] = useState('');
   const [confirmResetLedger, setConfirmResetLedger] = useState<string | null>(null);
-  if (confirmResetLedger && (!active || confirmResetLedger !== ledger.id))
-    setConfirmResetLedger(null);
   const picking = session.drafts.find((item) => item.key === typeKey);
   const pickingLedger =
     picking &&
@@ -384,11 +380,26 @@ export function AiAssistant({
     !importSession?.busy &&
     !importSession?.accessLost;
   const completed = completedConversation(session, attachment);
-  const resetDisabled = saving || isParsing || Boolean(importSession?.busy);
+  const importBatches = attachment.workspace?.conversationBatches;
+  const hasUnfinishedContent =
+    session.drafts.length > 0 ||
+    hasAttachments ||
+    Boolean(importSession?.pendingFields.size) ||
+    [...(importBatches?.values() ?? [])].some((batch) => !batch.settled || batch.uncertain);
   const hasConversation =
     session.messages.length > 0 ||
     session.isParsing ||
-    Boolean(attachment.workspace?.view || attachment.workspace?.sentNames.length);
+    Boolean(
+      importBatches?.size || attachment.workspace?.view || attachment.workspace?.sentNames.length,
+    );
+  const resetDisabled =
+    (!hasConversation && !hasUnfinishedContent) ||
+    saving ||
+    isParsing ||
+    session.drafts.some(isDraftRetyping) ||
+    Boolean(importSession?.busy);
+  if (confirmResetLedger && (!active || confirmResetLedger !== ledger.id || !hasUnfinishedContent))
+    setConfirmResetLedger(null);
   const welcome = !hasConversation && !attachment.resumeOpen;
   const attachmentEvents = importIntakeEvents(
     active && attachment.desktop && !typeItem && !screen ? addFiles : undefined,
@@ -418,16 +429,7 @@ export function AiAssistant({
 
   function requestNewConversation() {
     if (resetDisabled || session.hasPendingWrite() || importSession?.active.current) return;
-    const unfinishedImport = [...(attachment.workspace?.conversationBatches.values() ?? [])].some(
-      (batch) => !batch.settled || batch.uncertain,
-    );
-    if (
-      session.drafts.length ||
-      hasAttachments ||
-      importSession?.pendingFields.size ||
-      unfinishedImport
-    )
-      setConfirmResetLedger(ledger.id);
+    if (hasUnfinishedContent) setConfirmResetLedger(ledger.id);
     else {
       clearConversation();
       input.current?.focus();
@@ -775,14 +777,17 @@ export function AiAssistant({
                 )}
                 {completed && (
                   <section className={styles.card} aria-label="對話入帳結果">
-                    <p>已入帳 {completed.count} 筆</p>
-                    {completed.record ? (
+                    <p>
+                      {completed.kind === 'text' ? `已入帳 ${completed.count} 筆` : '已處理完成'}
+                    </p>
+                    {completed.kind === 'import' ? (
                       <Button
                         type="button"
                         variant="secondary"
                         onClick={() => {
                           const record = completed.record;
                           if (record) showRecord(record.batchId, record.confirmationId);
+                          else showHistory();
                         }}
                       >
                         查看紀錄

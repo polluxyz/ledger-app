@@ -144,6 +144,8 @@ export function TransactionWorkbench({
   }
   const activeTarget: PanelTarget =
     target ?? (editing ? { kind: 'transaction', transaction: editing } : { kind: 'new' });
+  const draftKey = activeTarget.kind === 'draft' ? activeTarget.item.key : null;
+  const missingDraft = Boolean(draftKey && ai && !ai.drafts.some(({ key }) => key === draftKey));
   const queryClient = useQueryClient();
   const transactionId = activeTarget.kind === 'transaction' ? activeTarget.transaction.id : null;
   const requestedEditorKey =
@@ -221,9 +223,9 @@ export function TransactionWorkbench({
     }
   }, [focusRequest, amountFieldId]);
 
-  useEffect(() => {
-    if (!isOpen && activeTarget.kind === 'draft') handleClose();
-  }, [activeTarget.kind, handleClose, isOpen]);
+  useLayoutEffect(() => {
+    if (draftKey && (!isOpen || missingDraft)) handleClose();
+  }, [draftKey, handleClose, isOpen, missingDraft]);
 
   return (
     <RightPanelContent fullHeight={Boolean(draftReview)}>
@@ -238,7 +240,7 @@ export function TransactionWorkbench({
           }}
         >
           <fieldset className={styles.controls} disabled={paused || saving}>
-            {activeTarget.kind === 'draft' && draftReview && draftLedger && (
+            {activeTarget.kind === 'draft' && !missingDraft && draftReview && draftLedger && (
               <AssistantDraftEditor
                 key={activeTarget.item.key}
                 item={activeTarget.item}
@@ -251,7 +253,10 @@ export function TransactionWorkbench({
             )}
             {(activeTarget.kind === 'new' ||
               activeTarget.kind === 'copy' ||
-              (activeTarget.kind === 'draft' && !draftReview && draftLedger !== undefined)) && (
+              (activeTarget.kind === 'draft' &&
+                !missingDraft &&
+                !draftReview &&
+                draftLedger !== undefined)) && (
               <div className={styles.add}>
                 {/*
             收起鈕疊在表單標題那一列的右邊，而不是放進 `<legend>` 裡：legend 的文字
@@ -301,7 +306,7 @@ export function TransactionWorkbench({
                 />
               </div>
             )}
-            {activeTarget.kind === 'draft' && !draftLedger && (
+            {activeTarget.kind === 'draft' && !missingDraft && !draftLedger && (
               <p role={ledgers.isLoading ? undefined : 'alert'}>
                 {ledgers.isLoading ? '載入中…' : '找不到草稿的帳本，請重新解析。'}
               </p>

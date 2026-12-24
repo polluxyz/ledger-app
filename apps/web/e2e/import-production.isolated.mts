@@ -306,7 +306,7 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
     while (await page.getByRole('button', { name: '返回', exact: true }).isVisible())
       await page.getByRole('button', { name: '返回', exact: true }).click();
     const completed = page.getByRole('region', { name: '對話入帳結果' });
-    await expect(completed).toContainText('已入帳 2 筆');
+    await expect(completed).toContainText('已處理完成');
     const completedRecord = observe(page, `/confirmations/${second.confirmationId}`, 'GET');
     await completed.getByRole('button', { name: '查看紀錄' }).click();
     expect((await completedRecord).status()).toBe(200);

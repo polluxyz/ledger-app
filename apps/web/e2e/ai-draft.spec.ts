@@ -26,6 +26,44 @@ const TWO_MEALS_TEXT = '早餐 60 現金、午餐 120 刷卡';
  * 前置帳本、分類和帳戶經 API helper 建立；被測的送出、確認和表單操作都從畫面完成。
  */
 test.describe('AI 文字記帳草稿', () => {
+  for (const narrow of [true, false]) {
+    test(`T17g 放棄對話會關閉舊草稿表單（窄版=${narrow}）`, async ({
+      signedInPage: page,
+      userA,
+      request,
+    }) => {
+      const { personal } = await createAiDraftCatalog(request, userA.token);
+      await submitAiText(page, TWO_MEALS_TEXT);
+      await expect(page.getByRole('button', { name: '修改草稿：早餐' })).toBeVisible();
+      if (narrow) await page.setViewportSize({ width: 820, height: 900 });
+      await page
+        .getByRole('button', { name: narrow ? '編輯草稿：早餐' : '修改草稿：早餐' })
+        .click();
+      const oldForm = narrow
+        ? newTransactionForm(page)
+        : page.getByRole('region', { name: '修改支出草稿' });
+      await expect(oldForm).toBeVisible();
+      if (narrow) await page.setViewportSize({ width: 1440, height: 900 });
+      await page.getByRole('button', { name: /^AI 記帳/ }).click();
+      const assistant = page.getByRole('region', { name: 'AI 記帳助手' });
+      await expect(assistant.getByRole('button', { name: '回到編輯' })).toBeVisible();
+      let posts = 0;
+      page.on('request', (sent) => {
+        if (sent.method() === 'POST' && new URL(sent.url()).pathname.endsWith('/transactions'))
+          posts++;
+      });
+      await assistant.getByRole('button', { name: '新對話' }).click();
+      await page.getByRole('button', { name: '放棄', exact: true }).click();
+      await expect(assistant.getByRole('button', { name: '回到編輯' })).toHaveCount(0);
+      await expect(assistant.getByRole('button', { name: '修改草稿：早餐' })).toHaveCount(0);
+      await expect(oldForm).toHaveCount(0);
+      expect(posts).toBe(0);
+      expect((await listLedgerTransactions(request, userA.token, personal.id)).items).toHaveLength(
+        0,
+      );
+    });
+  }
+
   test('AP-03：回到編輯保留欄位，替換未存表單前先詢問', async ({
     signedInPage: page,
     userA,
@@ -48,6 +86,8 @@ test.describe('AI 文字記帳草稿', () => {
     });
     await assistant.getByRole('button', { name: '修改草稿：早餐' }).click();
     await discard;
+    await assistant.getByRole('button', { name: '新對話' }).click();
+    await page.getByRole('button', { name: '放棄', exact: true }).click();
     await assistant.getByRole('button', { name: '回到編輯' }).click();
     await expect(form.getByLabel('金額')).toHaveValue('725');
     await expect(form.getByLabel('備註')).toHaveValue('等核對後再儲存');

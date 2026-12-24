@@ -719,7 +719,13 @@ export function AiSessionProvider({
   const markDraftSaving = useCallback(
     (key: string, saving: boolean): boolean => {
       if (saving) {
-        if (stateRef.current.isConfirmingAll || pendingRetypes.has(key)) return false;
+        const current = stateRef.current;
+        if (
+          current.isConfirmingAll ||
+          pendingRetypes.has(key) ||
+          !current.drafts.some((item) => item.key === key)
+        )
+          return false;
         return acquireWriteLock(key, 'form') !== null;
       }
       const lock = writeLockRef.current;
