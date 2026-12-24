@@ -138,7 +138,7 @@ describe('AI entry', () => {
         );
         await user.click(screen.getByRole('button', { name: 'AI 記帳' }));
         await user.click(screen.getByRole('button', { name: '匯入紀錄' }));
-        expect(await screen.findByRole('region', { name: '匯入歷史' })).toBeVisible();
+        expect(await screen.findByRole('region', { name: '匯入紀錄' })).toBeVisible();
         expect(service.history).toHaveBeenCalledWith(1, expect.any(AbortSignal));
         await user.click(screen.getByRole('button', { name: '返回' }));
         await waitFor(() => expect(screen.getByRole('button', { name: '加入附件' })).toBeEnabled());

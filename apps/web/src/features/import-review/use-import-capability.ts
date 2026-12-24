@@ -62,6 +62,7 @@ export function useImportCapability(ledger: LedgerSummary | undefined, rejected 
     desktop,
     token,
     status,
+    observed: context && result?.context === context ? result.status : undefined,
     available: status === undefined ? undefined : status === 'open',
     failed: status === 'unreachable',
     retry,

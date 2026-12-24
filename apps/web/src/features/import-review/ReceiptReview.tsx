@@ -1,8 +1,16 @@
 /** 收據核對只呈現服務提供的來源、金額及判定。 */
-import { useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { Dialog } from '../../components/Dialog';
+import { useImportReviewSession } from './import-review-context';
 import { showAmount } from './review-amount';
-import type { ReceiptMode, ReceiptSource, ReviewAction, ReviewReceipt } from './review-service';
+import type {
+  ReceiptMode,
+  ReceiptSource,
+  ReviewAction,
+  ReviewDocument,
+  ReviewReceipt,
+} from './review-service';
+import { useReviewFormFields } from './use-review-form-fields';
 import styles from './ImportReview.module.css';
 
 const modes: { mode: ReceiptMode; label: string }[] = [
@@ -14,6 +22,7 @@ const modes: { mode: ReceiptMode; label: string }[] = [
 export function ReceiptReview({
   receipt,
   version,
+  document,
   draftId,
   documentName,
   booked,
@@ -24,6 +33,7 @@ export function ReceiptReview({
 }: {
   receipt: ReviewReceipt;
   version: string;
+  document?: ReviewDocument;
   draftId: string | undefined;
   documentName: string | undefined;
   booked: boolean;
@@ -35,8 +45,12 @@ export function ReceiptReview({
   const { paid, items, adjustments, categories } = receipt;
   const editableId = receipt.canEdit && !booked && !skipOnly ? draftId : undefined;
   const categoriesById = new Map(categories.map(({ id, name }) => [id, name]));
-  const [pending, setPending] = useState<{ version: string; items: Record<string, string> }>();
-  const choices = pending?.version === version ? pending.items : {};
+  const [choices, setChoices] = useReviewFormFields<Record<string, string>>(
+    'assignments',
+    draftId ?? version,
+    document,
+    () => ({}),
+  );
   const assigned = adjustments.flatMap(({ id, itemId, kind }) => {
     const chosen = itemId ?? choices[id];
     return items.some((item) => item.id === chosen) && chosen ? [{ id, itemId: chosen, kind }] : [];
@@ -161,10 +175,7 @@ export function ReceiptReview({
                     value={choices[adjustment.id] ?? ''}
                     disabled={busy}
                     onChange={(event) =>
-                      setPending({
-                        version,
-                        items: { ...choices, [adjustment.id]: event.target.value },
-                      })
+                      setChoices({ ...choices, [adjustment.id]: event.target.value })
                     }
                   >
                     <option value="">待核對</option>
@@ -226,8 +237,15 @@ export function ReceiptCorrectionDialog({
   onClose: () => void;
   onApply: (action: ReviewAction) => void;
 }) {
-  const [amount, setAmount] = useState('');
-  const [reason, setReason] = useState('');
+  const view = useImportReviewSession()?.view;
+  const documentId = view?.rows.find(({ draftId: id }) => id === draftId)?.documentId;
+  const document = view?.documents.find(({ id }) => id === documentId);
+  const [{ amount, reason }, setCorrection] = useReviewFormFields(
+    'correction',
+    JSON.stringify([draftId, item.id]),
+    document,
+    () => ({ amount: '', reason: '' }),
+  );
   const canSubmit = !busy && /^-?\d+(?:\.\d+)?$/.test(amount.trim()) && Boolean(reason.trim());
 
   return (
@@ -255,12 +273,16 @@ export function ReceiptCorrectionDialog({
               inputMode="decimal"
               required
               value={amount}
-              onChange={(event) => setAmount(event.target.value)}
+              onChange={(event) => setCorrection({ amount: event.target.value, reason })}
             />
           </label>
           <label>
             更正理由
-            <input required value={reason} onChange={(event) => setReason(event.target.value)} />
+            <input
+              required
+              value={reason}
+              onChange={(event) => setCorrection({ amount, reason: event.target.value })}
+            />
           </label>
         </fieldset>
         {error}

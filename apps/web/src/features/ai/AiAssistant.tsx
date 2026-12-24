@@ -117,9 +117,16 @@ export function AiAssistant({
   const canExpand = screen && screen.kind !== 'transaction';
   const expanded = Boolean(canExpand && expandedFor === navigation);
   const restore = useRef<{ trigger: HTMLElement | null; scroll: number } | null>(null);
-  const inspected = screen?.kind === 'review' ? importSession?.inspectedId : null;
+  const scrollAnchor = useRef<{ row?: string; offset: number; scroll: number } | null>(null);
+  const inspected =
+    screen?.kind === 'review'
+      ? importSession?.view?.rows.find(({ id }) => id === importSession.inspectedId)?.id
+      : null;
   const draftScroll = useRef(0);
   const draftTrigger = useRef<HTMLElement | null>(null);
+  const draftIndex = useRef(0);
+  const previousInspection = useRef<typeof inspected>(null);
+  const previousScreen = useRef<ImportScreen | undefined>(undefined);
   const hasAttachments = attachment.files.length > 0;
   const requestVoiceFocus = useCallback(() => {
     voiceFocusPending.current = true;
@@ -152,14 +159,28 @@ export function AiAssistant({
       if (card) return;
     }
     if (input.current && !input.current.disabled) input.current.focus();
-    else closeButton.current?.focus();
+    else root.current?.querySelector<HTMLButtonElement>('header button:not(:disabled)')?.focus();
   }, [active, typeItem, screen]);
 
   useLayoutEffect(() => {
-    if (!active) return;
+    if (!active) {
+      previousScreen.current = undefined;
+      previousInspection.current = null;
+      return;
+    }
+    const prior = previousInspection.current;
     const previous = restore.current;
+    if (
+      importSession?.busy ||
+      (!previous && prior === inspected && previousScreen.current === screen)
+    )
+      return;
+    previousScreen.current = screen;
+    previousInspection.current = inspected;
     restore.current = null;
-    if (importContent.current) importContent.current.scrollTop = previous?.scroll ?? 0;
+    const list = importContent.current;
+    const rowDisappeared = screen?.kind === 'review' && prior && !inspected && !previous;
+    if (list) list.scrollTop = previous?.scroll ?? (rowDisappeared ? draftScroll.current : 0);
     const original = previous?.trigger;
     const returnId = original?.dataset.assistantReturn;
     const trigger = original?.isConnected
@@ -169,9 +190,30 @@ export function AiAssistant({
           importContent.current?.querySelectorAll<HTMLButtonElement>('[data-assistant-return]') ??
             [],
         ).find((button) => button.dataset.assistantReturn === returnId);
-    if (trigger) trigger.focus({ preventScroll: true });
-    else if (screen) importHeading.current?.focus({ preventScroll: true });
-  }, [active, screen, inspected]);
+    if (trigger && !trigger.matches(':disabled')) trigger.focus({ preventScroll: true });
+    else if (rowDisappeared) {
+      const rows = list?.querySelectorAll<HTMLButtonElement>('[data-review-row] button');
+      const nearest = rows?.[Math.min(draftIndex.current, rows.length - 1)];
+      if (nearest) nearest.focus();
+      else importHeading.current?.focus({ preventScroll: true });
+    } else if (screen) importHeading.current?.focus({ preventScroll: true });
+  }, [active, screen, inspected, importSession?.busy]);
+
+  useLayoutEffect(() => {
+    const anchor = scrollAnchor.current;
+    const content = importContent.current;
+    scrollAnchor.current = null;
+    if (!content || !anchor) return;
+    const row = Array.from(content.querySelectorAll<HTMLElement>('[data-review-row]')).find(
+      (element) => element.dataset.reviewRow === anchor.row,
+    );
+    content.scrollTop = row
+      ? content.scrollTop +
+        row.getBoundingClientRect().top -
+        content.getBoundingClientRect().top -
+        anchor.offset
+      : anchor.scroll;
+  }, [expanded]);
 
   useLayoutEffect(() => {
     const field = input.current;
@@ -220,7 +262,7 @@ export function AiAssistant({
     )
       return false;
     const { batchId, confirmationId } = sourceRequest;
-    importSession.openRecord(batchId, confirmationId, true);
+    importSession.openRecord(batchId, confirmationId);
     setTypeKey(null);
     setNavigation({
       service: importService,
@@ -247,7 +289,10 @@ export function AiAssistant({
     Boolean(importSession?.busy || importSession?.dialog);
   const canAttach = attachment.canOperate && !attachDisabled;
   const canReadHistory =
-    attachment.desktop && Boolean(importSession?.accounting) && !importSession?.busy;
+    attachment.desktop &&
+    Boolean(importSession?.accounting) &&
+    !importSession?.busy &&
+    !importSession?.accessLost;
   const hasConversation =
     session.messages.length > 0 ||
     session.isParsing ||
@@ -315,16 +360,35 @@ export function AiAssistant({
     });
   }
 
+  function toggleExpanded() {
+    const content = importContent.current;
+    if (content) {
+      const { top, bottom } = content.getBoundingClientRect();
+      const row = Array.from(content.querySelectorAll<HTMLElement>('[data-review-row]')).find(
+        (element) => {
+          const rect = element.getBoundingClientRect();
+          return rect.bottom > top && rect.top < bottom;
+        },
+      );
+      scrollAnchor.current = {
+        row: row?.dataset.reviewRow,
+        offset: (row?.getBoundingClientRect().top ?? top) - top,
+        scroll: content.scrollTop,
+      };
+    }
+    setExpandedFor(expanded ? undefined : navigation);
+  }
+
   function showHistory() {
     if (!importSession?.accounting || importSession.active.current || !panel.canSwitchForm())
       return;
-    importSession.loadHistory(1, true);
+    importSession.loadHistory(1);
     showImport({ kind: 'history' });
   }
 
   function showRecord(batchId: string, confirmationId: string) {
     if (!importSession || importSession.active.current) return;
-    importSession.openRecord(batchId, confirmationId, true);
+    importSession.openRecord(batchId, confirmationId);
     if (screen?.kind !== 'record') showImport({ kind: 'record', batchId, confirmationId });
   }
 
@@ -342,8 +406,16 @@ export function AiAssistant({
     if (current.screen.kind !== 'transaction') importSession?.setDialog(null);
     setNavigation(owner && { ...owner, screens: earlier });
     const previous = earlier.at(-1)?.screen;
-    if (previous?.kind === 'record' && importSession?.record?.data.id !== previous.confirmationId)
-      importSession?.openRecord(previous.batchId, previous.confirmationId, true);
+    if (!importSession) return;
+    if (
+      previous?.kind === 'record' &&
+      (importSession.staleRecord || importSession.record?.data.id !== previous.confirmationId)
+    )
+      importSession.openRecord(previous.batchId, previous.confirmationId);
+    if (previous?.kind === 'review' && importSession.staleReview && importSession.view)
+      importSession.changeScope(importSession.view.scope, true);
+    if (previous?.kind === 'history' && importSession.staleHistory)
+      importSession.loadHistory(importSession.history?.page ?? 1);
     if (!earlier.length && owner?.fromForm) panel.resumeForm();
   }
 
@@ -411,7 +483,16 @@ export function AiAssistant({
           onDrop={attachmentEvents.onDrop}
           onDragOver={attachmentEvents.onDragOver}
           onPaste={(event) => {
-            if (event.target === input.current) attachmentEvents.onPaste(event);
+            const target = event.target;
+            if (
+              target instanceof HTMLElement &&
+              event.currentTarget.contains(target) &&
+              (target === input.current ||
+                !target.closest(
+                  'input,textarea,select,[contenteditable="true"],dialog,[role="dialog"]',
+                ))
+            )
+              attachmentEvents.onPaste(event);
           }}
           onKeyDownCapture={(event) => {
             if (event.key !== 'Escape' || event.defaultPrevented || !voice.isActive) return;
@@ -689,7 +770,7 @@ export function AiAssistant({
                 </form>
                 {(attachment.message || importSession?.error) && attachment.desktop && (
                   <p className={styles.notice} role="status" aria-live="polite">
-                    {attachment.message || importSession?.error}
+                    {importSession?.error || attachment.message}
                   </p>
                 )}
                 {attachment.retry && attachment.desktop && (
@@ -726,7 +807,7 @@ export function AiAssistant({
                           type="button"
                           variant="secondary"
                           aria-expanded={expanded}
-                          onClick={() => setExpandedFor(expanded ? undefined : navigation)}
+                          onClick={toggleExpanded}
                         >
                           {expanded ? '收合' : '展開'}
                         </Button>
@@ -766,17 +847,24 @@ export function AiAssistant({
                         <ReviewSession
                           panelScreen={screen.kind}
                           expanded={expanded}
-                          production={{
-                            ledgerId: ledger.id,
-                            ledgerName: ledger.name,
-                            service: importSession.accounting,
-                          }}
+                          ledgerName={ledger.name}
                           onInspect={() => {
                             draftScroll.current = importContent.current?.scrollTop ?? 0;
                             const trigger = document.activeElement;
                             draftTrigger.current = trigger instanceof HTMLElement ? trigger : null;
+                            const buttons = Array.from(
+                              importContent.current?.querySelectorAll('[data-review-row] button') ??
+                                [],
+                            );
+                            draftIndex.current = trigger
+                              ? Math.max(0, buttons.indexOf(trigger))
+                              : 0;
                           }}
                           onRecord={showRecord}
+                          onResumeSkipped={(batchId) => {
+                            importSession.panel.resumePanel(batchId, true);
+                            showImport({ kind: 'review' });
+                          }}
                           onDocument={(doc) => {
                             setNavigation(undefined);
                             if (doc.state === 'columns')

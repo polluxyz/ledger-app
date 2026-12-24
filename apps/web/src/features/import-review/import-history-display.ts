@@ -1,4 +1,4 @@
-/** 顯示匯入歷史的文件類型與來源位置。 */
+/** 顯示匯入紀錄的文件類型與來源位置。 */
 import type { SourceRow } from './import-accounting';
 
 export const sourceTypes: Readonly<Record<string, string>> = {

@@ -1739,7 +1739,7 @@ describe('AI drafts on the transactions page', () => {
       const assistant = screen.getByRole('region', { name: 'AI 記帳助手' });
       if (route === 'imports') {
         await user.click(within(assistant).getByRole('button', { name: '匯入紀錄' }));
-        expect(await within(assistant).findByRole('region', { name: '匯入歷史' })).toBeVisible();
+        expect(await within(assistant).findByRole('region', { name: '匯入紀錄' })).toBeVisible();
         expect(amount).not.toBeVisible();
         expect(window.location.pathname).toBe('/transactions');
       } else {

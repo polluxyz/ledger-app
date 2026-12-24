@@ -5,6 +5,7 @@ import { Dialog } from '../../components/Dialog';
 import { importIntakeEvents } from './import-intake';
 import { useImportReviewSession } from './import-review-context';
 import { showAmount } from './review-amount';
+import { useReviewFormFields } from './use-review-form-fields';
 import {
   COLUMN_LABELS,
   type ColumnFields,
@@ -448,10 +449,18 @@ export function ColumnsDialog({
   onWorksheet: (worksheet: { sheet: string; headerRow: number }) => void;
   onApply: (action: ReviewAction) => void;
 }) {
-  const [fields, setFields] = useState(data.fields);
+  const [overrides, setOverrides] = useReviewFormFields<Partial<ColumnFields>>(
+    'columns',
+    JSON.stringify([data.sheet, data.headerRow, data.columns]),
+    doc,
+    () => ({}),
+  );
+  const fields = { ...data.fields, ...overrides };
   const [accepted, setAccepted] = useState(false);
-  const [sheet, setSheet] = useState(data.sheet ?? '');
-  const [headerRow, setHeaderRow] = useState(data.headerRow ?? 1);
+  const [{ sheet, headerRow }, setWorksheet] = useReviewFormFields('worksheet', '', doc, () => ({
+    sheet: data.sheet ?? '',
+    headerRow: data.headerRow ?? 1,
+  }));
   const disclosure = data.disclosure;
   const canSuggest = production
     ? data.canSuggest === true && Boolean(disclosure)
@@ -486,7 +495,7 @@ export function ColumnsDialog({
               <select
                 value={sheet}
                 disabled={busy}
-                onChange={(event) => setSheet(event.target.value)}
+                onChange={(event) => setWorksheet({ sheet: event.target.value, headerRow })}
               >
                 <option value="">請選擇</option>
                 {data.sheets.map((name) => (
@@ -500,9 +509,9 @@ export function ColumnsDialog({
                 type="number"
                 min={1}
                 max={2000}
-                value={headerRow}
+                value={Number.isNaN(headerRow) ? '' : headerRow}
                 disabled={busy}
-                onChange={(event) => setHeaderRow(event.target.valueAsNumber)}
+                onChange={(event) => setWorksheet({ sheet, headerRow: event.target.valueAsNumber })}
               />
             </label>
             <button
@@ -582,7 +591,7 @@ export function ColumnsDialog({
               <select
                 value={fields[key] ?? ''}
                 disabled={busy}
-                onChange={(event) => setFields({ ...fields, [key]: event.target.value })}
+                onChange={(event) => setOverrides({ ...overrides, [key]: event.target.value })}
               >
                 <option value="">未指定</option>
                 {data.columns.map((column) => (

@@ -104,7 +104,7 @@ export function ReviewWorkspace(props: WorkspaceProps) {
               row={row}
               panel={props.panel}
               version={view.version}
-              documentName={view.documents.find((doc) => doc.id === row.documentId)?.name}
+              document={view.documents.find((doc) => doc.id === row.documentId)}
               busy={busy}
               onClose={props.panel ? undefined : () => onInspect(null)}
               onEdit={props.onEdit}
@@ -217,7 +217,7 @@ function DraftList({
               disabled={busy || view.bulkCount === 0}
               onClick={() => onAction({ kind: 'selectScope' })}
             >
-              選取目前篩選的 {view.bulkCount} 筆可確認草稿
+              選取目前篩選的 {view.bulkCount} 筆可入帳草稿
             </button>
             {view.selection.selected > 0 && (
               <button
@@ -261,19 +261,26 @@ function DraftList({
           {view.rows.map((row) => (
             <tr
               key={row.id}
+              data-review-row={row.id}
               data-inspected={inspected?.id === row.id}
               data-selected={row.selected ? '' : undefined}
             >
               <td hidden={compact}>
-                <input
-                  type="checkbox"
-                  aria-label={`選取 ${row.title || row.positions[0]}`}
-                  checked={row.selected}
-                  disabled={busy || row.selection === 'none'}
-                  onChange={(event) =>
-                    onAction({ kind: 'select', id: row.id, selected: event.target.checked })
-                  }
-                />
+                {!(row.receipt && row.status === 'duplicate') && (
+                  <input
+                    type="checkbox"
+                    aria-label={`選取 ${row.title || row.positions[0]}${row.canSelectGroup ? ' 所屬整組' : ''}`}
+                    checked={row.selected}
+                    disabled={busy || row.selection === 'none'}
+                    onChange={(event) =>
+                      onAction({
+                        kind: row.canSelectGroup ? 'selectGroup' : 'select',
+                        id: row.id,
+                        selected: event.target.checked,
+                      })
+                    }
+                  />
+                )}
               </td>
               <td>
                 <button
@@ -281,6 +288,7 @@ function DraftList({
                   className={styles.rowTitle}
                   aria-label={`核對 ${row.title || row.positions[0]}`}
                   aria-pressed={inspected?.id === row.id}
+                  disabled={busy}
                   onClick={() => onInspect(row.id)}
                 >
                   {row.title || <span className={styles.muted}>{row.positions[0]}</span>}
@@ -306,11 +314,9 @@ function DraftList({
               </td>
               <td>
                 <span className={styles.status} data-status={row.status}>
-                  {compact && row.status === 'ready'
-                    ? '可入帳'
-                    : compact && row.status === 'missing'
-                      ? (row.reasons[0] ?? REVIEW_FILTERS[row.status])
-                      : REVIEW_FILTERS[row.status]}
+                  {compact && row.status === 'missing'
+                    ? (row.reasons[0] ?? REVIEW_FILTERS[row.status])
+                    : REVIEW_FILTERS[row.status]}
                 </span>
                 {!compact && row.reasons.length > 0 && (
                   <small>{row.reasons.length} 項核對事項</small>
@@ -438,7 +444,7 @@ function DraftInspection({
   row,
   panel,
   version,
-  documentName,
+  document,
   busy,
   onClose,
   onEdit,
@@ -448,7 +454,7 @@ function DraftInspection({
   row: ReviewDraft;
   panel?: boolean;
   version: string;
-  documentName: string | undefined;
+  document: ReviewDocument | undefined;
   busy: boolean;
   onClose?: () => void;
   onEdit: (row: ReviewDraft) => void;
@@ -514,7 +520,8 @@ function DraftInspection({
             receipt={row.receipt}
             version={version}
             draftId={row.draftId}
-            documentName={documentName}
+            document={document}
+            documentName={document?.name}
             booked={row.status === 'booked'}
             busy={busy}
             skipOnly={Boolean(duplicateReceipt)}
@@ -530,7 +537,7 @@ function DraftInspection({
           </ul>
         )}
         <div className={styles.actions}>
-          {panel && !duplicateReceipt && row.selection !== 'none' && (
+          {panel && !duplicateReceipt && row.selection !== 'none' && !row.canSelectGroup && (
             <label>
               <input
                 type="checkbox"

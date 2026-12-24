@@ -92,7 +92,7 @@ describe('隔離匯入審核', () => {
     await user.click(screen.getByRole('button', { name: '套用至 30 筆' }));
     const filters = screen.getByRole('group', { name: '依狀態篩選' });
     for (const name of [
-      '可確認 30',
+      '可入帳 30',
       '待補資料 1',
       '疑似重複 1',
       '待配對 2',
@@ -103,8 +103,8 @@ describe('隔離匯入審核', () => {
       await user.click(within(filters).getByRole('button', { name }));
       expect(within(filters).getByRole('button', { name })).toHaveAttribute('aria-pressed', 'true');
     }
-    await user.click(within(filters).getByRole('button', { name: '可確認 30' }));
-    await user.click(screen.getByRole('button', { name: '選取目前篩選的 30 筆可確認草稿' }));
+    await user.click(within(filters).getByRole('button', { name: '可入帳 30' }));
+    await user.click(screen.getByRole('button', { name: '選取目前篩選的 30 筆可入帳草稿' }));
     expect(await within(selection).findByText('已選 30 筆 · 留待續辦 6 筆')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '下一頁' }));
     await user.click(screen.getByRole('button', { name: '下一頁' }));
@@ -112,7 +112,7 @@ describe('隔離匯入審核', () => {
     expect(screen.getAllByRole('checkbox', { name: /^選取 /, checked: true })).toHaveLength(6);
     await user.click(screen.getByRole('button', { name: '查看確認前摘要' }));
     const summary = await screen.findByRole('dialog', { name: '確認前摘要' });
-    expect(within(summary).getByText('可確認 · 全部文件')).toBeInTheDocument();
+    expect(within(summary).getByText('可入帳 · 全部文件')).toBeInTheDocument();
     expect(within(summary).getByRole('row', { name: /TWD/ })).toHaveTextContent('14,081');
     expect(within(summary).getByRole('row', { name: /USD/ })).toHaveTextContent('104.90');
     expect(within(summary).queryByRole('button', { name: /確認入帳/ })).toBeNull();
@@ -156,7 +156,7 @@ describe('隔離匯入審核', () => {
     await user.click(screen.getByRole('button', { name: '略過這筆' }));
     expect(await screen.findByRole('button', { name: '復原略過' })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '復原略過' }));
-    await user.click(await screen.findByRole('button', { name: '選取目前篩選的 30 筆可確認草稿' }));
+    await user.click(await screen.findByRole('button', { name: '選取目前篩選的 30 筆可入帳草稿' }));
     await user.click(screen.getByRole('button', { name: '離開審核' }));
     await user.click(await screen.findByRole('button', { name: '續辦 11 月信用卡帳單' }));
     expect(await screen.findByRole('button', { name: '核對 改名後旅店' })).toBeInTheDocument();
@@ -210,7 +210,7 @@ describe('隔離匯入審核', () => {
     await user.click(screen.getByRole('checkbox', { name: '同意送出這份遮蔽副本' }));
     await user.click(screen.getByRole('button', { name: '同意模擬外傳' }));
 
-    const bulk = await screen.findByRole('button', { name: '選取目前篩選的 0 筆可確認草稿' });
+    const bulk = await screen.findByRole('button', { name: '選取目前篩選的 0 筆可入帳草稿' });
     expect(bulk).toBeDisabled();
     const row = screen.getByRole('checkbox', { name: '選取 午後商行' });
     expect(row).toBeDisabled();

@@ -263,7 +263,8 @@ function AttachmentCard({
       ? suggestion?.canSuggest && suggestion.columns.length
       : latest?.allChecked && latest.canConsent && submitted !== latest.revision),
   );
-  const revealing = panel.disclosureDoc === doc.id && canDisclose;
+  const dialogOpen = session.dialog !== null;
+  const revealing = panel.disclosureDoc === doc.id && canDisclose && !dialogOpen;
   const status = awaitingProgress
     ? '已送出'
     : paused
@@ -320,7 +321,7 @@ function AttachmentCard({
                 type="button"
                 variant={table || canDisclose ? 'secondary' : 'primary'}
                 block={!table && !canDisclose}
-                disabled={disabled || !canDisclose}
+                disabled={disabled || dialogOpen || !canDisclose}
                 aria-expanded={revealing}
                 onClick={() => panel.setDisclosureDoc(revealing ? null : doc.id)}
               >

@@ -35,7 +35,7 @@ const undoReasons: Record<string, string> = {
 };
 const postingFailures: Record<string, string> = {
   IMPORT_MATCH_CONFLICT: '配對已變更，請重新核對。',
-  IMPORT_SOURCE_ALREADY_POSTED: '已有入帳紀錄，請回查匯入歷史。',
+  IMPORT_SOURCE_ALREADY_POSTED: '已有入帳紀錄，請回查匯入紀錄。',
 };
 const transactionLabels = { INCOME: '收入', EXPENSE: '支出', TRANSFER: '轉帳' };
 
@@ -56,19 +56,17 @@ function displayMinor(currency: string, minor: string, decimalPlaces?: number) {
 
 export function HistoryList({
   data,
-  batchId,
   onPage,
   onRecord,
 }: {
   data: Page<ConfirmationRecord>;
-  batchId?: string;
   onPage: (page: number) => void;
   onRecord: (record: ConfirmationRecord) => void;
 }) {
-  const items = batchId ? data.items.filter((item) => item.batchId === batchId) : data.items;
+  const { items } = data;
   return (
-    <section className={styles.homeCard} aria-label="匯入歷史">
-      <h2>匯入歷史</h2>
+    <section className={styles.homeCard} aria-label="匯入紀錄">
+      <h2>匯入紀錄</h2>
       {items.length === 0 && <p>本頁沒有符合的匯入紀錄。</p>}
       {items.map((record) => (
         <div key={record.confirmationId} className={styles.resume}>
@@ -138,7 +136,16 @@ export function HistoryDetail({
                       ({ transactionId }) => transactionId === id,
                     );
                     return transaction && !transaction.deleted ? (
-                      <TransactionEntry key={id} id={id} onTransaction={onTransaction} />
+                      <TransactionEntry
+                        key={id}
+                        id={id}
+                        sourcePosition={JSON.stringify([
+                          group.groupId,
+                          source.documentId,
+                          source.ordinal,
+                        ])}
+                        onTransaction={onTransaction}
+                      />
                     ) : (
                       <span key={id}>交易已無法查看</span>
                     );
@@ -155,16 +162,18 @@ export function HistoryDetail({
 
 function TransactionEntry({
   id,
+  sourcePosition,
   onTransaction,
 }: {
   id: string;
+  sourcePosition?: string;
   onTransaction?: (id: string) => void;
 }) {
   const label = `查看交易 ${id.slice(0, 8)}`;
   return (
     <button
       type="button"
-      data-assistant-return={`transaction:${id}`}
+      data-assistant-return={JSON.stringify(['transaction', id, sourcePosition])}
       disabled={!onTransaction}
       onClick={() => onTransaction?.(id)}
     >

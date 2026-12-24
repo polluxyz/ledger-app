@@ -37,6 +37,8 @@ export function useAssistantImport(ledger: LedgerSummary, active: boolean) {
     ledger.id,
     view?.batch.id,
     view?.batchTotals.drafts,
+    view?.counts.skipped,
+    view?.counts.booked,
     view?.counts.match,
     view?.documents.every(({ state }) => state === 'ready'),
   ]);

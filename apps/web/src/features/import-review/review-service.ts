@@ -13,7 +13,7 @@ import type {
 
 export const REVIEW_FILTERS = {
   all: '全部',
-  ready: '可確認',
+  ready: '可入帳',
   missing: '待補資料',
   duplicate: '疑似重複',
   match: '待配對',

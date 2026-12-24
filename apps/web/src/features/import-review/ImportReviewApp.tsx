@@ -2,7 +2,6 @@
 import { useLayoutEffect, useRef } from 'react';
 import { ArrowLeft, BookOpen, Clock3, Paperclip } from 'lucide-react';
 import { Dialog } from '../../components/Dialog';
-import { Pagination } from '../../components/Pagination';
 import { createIdempotencyKey } from '../../lib/idempotency-key';
 import {
   HistoryDetail,
@@ -12,48 +11,32 @@ import {
   UndoResultDialog,
 } from './AccountingViews';
 import { ColumnsDialog, FilePreviewDialog, UploadDialog } from './DocumentDialogs';
-import { importIntakeEvents } from './import-intake';
 import { ReceiptCorrectionDialog } from './ReceiptReview';
 import { ConfirmationDialog, DraftEditDialog, MatchingDialog } from './ReviewDialogs';
 import { ReviewWorkspace } from './ReviewWorkspace';
 import type { CreateReviewService, ReviewDocument } from './review-service';
 import { ImportReviewProvider } from './ImportReviewProvider';
 import { useImportReviewSession } from './import-review-context';
-import type { ProductionSession } from './use-import-review-session-state';
 import styles from './ImportReview.module.css';
 
 interface ImportReviewAppProps {
   identity: string | null;
   createService?: CreateReviewService;
-  production?: ProductionSession;
-  showHistory?: boolean;
 }
 
-export function ImportReviewApp({
-  identity,
-  createService,
-  production,
-  showHistory,
-}: ImportReviewAppProps) {
-  const shared = useImportReviewSession();
+export function ImportReviewApp({ identity, createService }: ImportReviewAppProps) {
   return (
     <div className={styles.app}>
       <p className={styles.desktopOnly}>請使用桌機開啟匯入審核。</p>
       <div className={styles.desktop}>
-        {identity && (createService || production) ? (
-          shared && production ? (
-            <ReviewSession production={production} showHistory={showHistory} />
-          ) : (
-            <ImportReviewProvider
-              key={JSON.stringify([identity, production?.ledgerId])}
-              identity={identity}
-              createService={() => production?.service ?? createService!(identity)}
-              production={Boolean(production)}
-              onMoneyWrite={production?.onMoneyWrite}
-            >
-              <ReviewSession production={production} showHistory={showHistory} />
-            </ImportReviewProvider>
-          )
+        {identity && createService ? (
+          <ImportReviewProvider
+            key={identity}
+            identity={identity}
+            createService={() => createService(identity)}
+          >
+            <ReviewSession />
+          </ImportReviewProvider>
         ) : (
           <p className={styles.content}>請選擇測試身分。</p>
         )}
@@ -63,8 +46,7 @@ export function ImportReviewApp({
 }
 
 export function ReviewSession({
-  production,
-  showHistory,
+  ledgerName,
   panelScreen,
   expanded,
   onRecord,
@@ -72,9 +54,9 @@ export function ReviewSession({
   onInspect,
   onDocument,
   onRetryRecord,
+  onResumeSkipped,
 }: {
-  production?: ProductionSession;
-  showHistory?: boolean;
+  ledgerName?: string;
   panelScreen?: 'review' | 'history' | 'record';
   expanded?: boolean;
   onRecord?: (batchId: string, confirmationId: string) => void;
@@ -82,15 +64,14 @@ export function ReviewSession({
   onInspect?: () => void;
   onDocument?: (doc: ReviewDocument) => void;
   onRetryRecord?: () => void;
+  onResumeSkipped?: (batchId: string) => void;
 }) {
   const {
     service,
     accounting,
     batches,
-    batchPage,
     view,
     history,
-    historyBatch,
     record,
     dialog,
     setDialog,
@@ -101,21 +82,21 @@ export function ReviewSession({
     accessLost,
     importClosed,
     needsRefresh,
-    pageRefresh,
-    retryPageProgress,
-    resumePage,
-    setNeedsRefresh,
+    staleReview,
+    staleRecord,
+    staleHistory,
+    resumeDemo,
     active,
-    initializePage,
+    initializeDemo,
     run,
     runHistory,
     enter,
     openBatch,
     leave,
-    loadBatches,
     loadHistory,
     openRecord,
     post,
+    markUndone,
     summarize,
     onMoneyWrite,
     closeDialog,
@@ -130,37 +111,15 @@ export function ReviewSession({
     panel: sessionPanel,
   } = useImportReviewSession()!;
   const workspace = useRef<HTMLDivElement>(null);
-  const targetBatchId = production?.historyTarget?.batchId;
-  const targetConfirmationId = production?.historyTarget?.confirmationId;
-  const closed = Boolean(production?.importClosed || importClosed);
-  const reviewTarget = production?.reviewTarget;
   const inPanel = panelScreen !== undefined;
   const activeView = !inPanel || panelScreen === 'review' ? view : null;
   const activeRecord = !inPanel || panelScreen === 'record' ? record : null;
+  const scopeStale =
+    (activeView && staleReview) ||
+    (activeRecord && staleRecord) ||
+    (panelScreen === 'history' && staleHistory);
   const showRecord = onRecord ?? openRecord;
-  useLayoutEffect(
-    () =>
-      inPanel
-        ? undefined
-        : initializePage(
-            targetBatchId,
-            targetConfirmationId,
-
-            closed,
-            reviewTarget,
-            showHistory,
-          ),
-    [
-      initializePage,
-      targetBatchId,
-      targetConfirmationId,
-
-      closed,
-      reviewTarget,
-      showHistory,
-      inPanel,
-    ],
-  );
+  useLayoutEffect(() => (inPanel ? undefined : initializeDemo()), [inPanel, initializeDemo]);
   useLayoutEffect(() => {
     const container = workspace.current;
     function cancel(event: Event) {
@@ -176,7 +135,7 @@ export function ReviewSession({
   ) : null;
   const dialogProps = { busy, error: errorNotice, onClose: () => closeDialog(inPanel) };
   const seedExample = service.seedExample?.bind(service);
-  const Heading = production ? 'h2' : 'h1';
+  const Heading = inPanel ? 'h2' : 'h1';
   return (
     <div
       ref={workspace}
@@ -194,7 +153,7 @@ export function ReviewSession({
             )}
             <strong>交易匯入</strong>
           </div>
-          {production?.ledgerControl ?? <small>桌機離線測試 · 虛構資料</small>}
+          <small>桌機離線測試 · 虛構資料</small>
         </header>
       )}
       <section aria-label="匯入工作區" aria-busy={busy}>
@@ -203,7 +162,11 @@ export function ReviewSession({
         {accounting &&
           !accessLost &&
           !dialog &&
-          (pageRefresh || needsRefresh || activeView || (inPanel && error)) && (
+          (needsRefresh ||
+            sessionPanel.panelRefresh ||
+            scopeStale ||
+            activeView ||
+            (inPanel && error)) && (
             <div className={styles.content}>
               <button
                 type="button"
@@ -211,28 +174,25 @@ export function ReviewSession({
                 onClick={() => {
                   if (inPanel && panelScreen === 'review' && sessionPanel.panelRefresh)
                     sessionPanel.retryProgress();
-                  else if (pageRefresh) retryPageProgress();
                   else if (activeRecord) showRecord(activeRecord.batchId, activeRecord.data.id);
                   else if (panelScreen === 'record') onRetryRecord?.();
-                  else if (activeView) changeScope(activeView.scope);
-                  else if (inPanel || history) loadHistory(history?.page ?? 1, inPanel);
-                  else {
-                    setNeedsRefresh(false);
-                    loadBatches(1);
-                  }
+                  else if (activeView) changeScope(activeView.scope, inPanel);
+                  else if (panelScreen === 'history') loadHistory(history?.page ?? 1);
                 }}
               >
                 重新讀取進度
               </button>
             </div>
           )}
-        {accessLost ? null : activeView ? (
+        {accessLost ? null : scopeStale ? (
+          busy && <p role="status">讀取中。</p>
+        ) : activeView ? (
           <ReviewWorkspace
             view={activeView}
-            ledgerName={production?.ledgerName}
+            ledgerName={ledgerName}
             busy={unavailable}
             inspected={activeView.rows.find((row) => row.id === inspectedId)}
-            onScope={changeScope}
+            onScope={(scope) => changeScope(scope, inPanel)}
             onAction={(action) => apply(action, inPanel)}
             onInspect={(id) => {
               onInspect?.();
@@ -245,17 +205,22 @@ export function ReviewSession({
             }}
             onExclusion={(doc) => setDialog({ kind: 'exclusion', doc })}
             onRetry={
-              accounting
-                ? (doc) => run((signal) => accounting.retry(request(signal), doc), enter)
-                : undefined
+              inPanel
+                ? sessionPanel.retryPanel
+                : accounting
+                  ? (doc) => run((signal) => accounting.retry(request(signal), doc), enter)
+                  : undefined
             }
             onReplace={
-              accounting ? (document) => setDialog({ kind: 'upload', document }) : undefined
+              accounting
+                ? (document) => setDialog({ kind: 'upload', document, panel: inPanel })
+                : undefined
             }
             onMatching={() =>
               run(
                 (signal) => service.matching(request(signal)),
                 (data) => setDialog({ kind: 'matching', data }),
+                inPanel,
               )
             }
             onEdit={(row) => setDialog({ kind: 'edit', row })}
@@ -266,13 +231,8 @@ export function ReviewSession({
             expanded={expanded}
             onSummary={summarize}
           />
-        ) : production && accounting && activeRecord ? (
+        ) : accounting && activeRecord ? (
           <div className={styles.home}>
-            {!inPanel && (
-              <button type="button" disabled={busy} onClick={() => loadHistory(history?.page ?? 1)}>
-                查看匯入歷史
-              </button>
-            )}
             <HistoryDetail
               record={activeRecord.data}
 
@@ -300,47 +260,42 @@ export function ReviewSession({
           </div>
         ) : history && (!inPanel || panelScreen === 'history') ? (
           <div className={styles.home}>
+            {onResumeSkipped && sessionPanel.skippedBatches.length > 0 && (
+              <section className={styles.homeCard} aria-label="已略過批次">
+                <h3>已略過批次</h3>
+                {sessionPanel.skippedBatches.map((batch) => (
+                  <button
+                    type="button"
+                    key={batch.id}
+                    disabled={busy || importClosed}
+                    onClick={() => onResumeSkipped(batch.id)}
+                  >
+                    核對已略過批次 {batch.title}
+                  </button>
+                ))}
+              </section>
+            )}
             <fieldset disabled={unavailable} className={styles.history}>
               <HistoryList
                 data={history}
-                batchId={historyBatch}
-                onPage={(page) => loadHistory(page, inPanel)}
+                onPage={loadHistory}
                 onRecord={({ batchId, confirmationId }) => showRecord(batchId, confirmationId)}
               />
             </fieldset>
           </div>
         ) : inPanel ? (
           busy && <p role="status">讀取中。</p>
-        ) : importClosed ? (
-          accounting &&
-          error && (
-            <div className={styles.home}>
-              <button type="button" disabled={busy} onClick={() => loadHistory(1)}>
-                查看匯入歷史
-              </button>
-            </div>
-          )
         ) : (
           <div className={styles.home}>
             <div className={styles.spread}>
               <Heading className={styles.title}>匯入助手</Heading>
               <span className={styles.ledger}>
-                <BookOpen aria-hidden="true" size={17} /> {production?.ledgerName ?? '日常帳本'}
+                <BookOpen aria-hidden="true" size={17} /> {ledgerName ?? '日常帳本'}
               </span>
             </div>
-            <section
-              className={styles.homeCard}
-              aria-label="匯入附件"
-              {...importIntakeEvents(
-                accounting && canOpenUpload && !dialog ? openUpload : undefined,
-              )}
-            >
+            <section className={styles.homeCard} aria-label="匯入附件">
               <h2>上傳交易文件</h2>
-              <p>
-                {accounting
-                  ? '可拖入文件，或在此貼上圖片。'
-                  : '同一批可加入帳單、圖片和記帳匯出檔。'}
-              </p>
+              <p>選擇來源文件以建立匯入批次。</p>
               <div className={styles.actions}>
                 <button
                   type="button"
@@ -355,11 +310,6 @@ export function ReviewSession({
                     開啟 36 筆示範
                   </button>
                 )}
-                {accounting && (
-                  <button type="button" disabled={unavailable} onClick={() => loadHistory(1)}>
-                    查看匯入歷史
-                  </button>
-                )}
               </div>
             </section>
             <section className={styles.homeCard} aria-label="續辦匯入">
@@ -367,11 +317,6 @@ export function ReviewSession({
                 <Clock3 size={18} aria-hidden="true" /> 續辦匯入
               </h2>
               {batches === null && busy && !dialog && <p role="status">讀取批次中。</p>}
-              {accounting && batches === null && !busy && (
-                <button type="button" onClick={() => loadBatches(1)}>
-                  重讀批次
-                </button>
-              )}
               {batches?.length === 0 && <p>目前沒有可續辦的批次。</p>}
               {batches?.map((batch) => (
                 <div className={styles.resume} key={batch.id}>
@@ -382,21 +327,11 @@ export function ReviewSession({
                       {batch.expiryNotice && ` · ${batch.expiryNotice}`}
                     </small>
                   </div>
-                  <button type="button" disabled={unavailable} onClick={() => resumePage(batch.id)}>
+                  <button type="button" disabled={unavailable} onClick={() => resumeDemo(batch.id)}>
                     續辦 {batch.title}
                   </button>
                 </div>
               ))}
-              {batchPage && (
-                <fieldset className={styles.history} disabled={unavailable}>
-                  <Pagination
-                    page={batchPage.page}
-                    limit={batchPage.limit}
-                    total={batchPage.total}
-                    onChange={loadBatches}
-                  />
-                </fieldset>
-              )}
             </section>
           </div>
         )}
@@ -405,7 +340,7 @@ export function ReviewSession({
         <UploadDialog
           {...dialogProps}
           busy={busy || (!dialog.document && !canOpenUpload)}
-          ledgerName={production?.ledgerName}
+          ledgerName={ledgerName}
           replacementName={dialog.document?.name}
 
           initialFiles={dialog.files}
@@ -414,7 +349,8 @@ export function ReviewSession({
             if (accessLost || (document ? unavailable || importClosed : !canOpenUpload)) return;
             if (document && accounting && files[0]) {
               const file = files[0];
-              run((signal) => accounting.replace(request(signal), document, file), enter);
+              if (inPanel) sessionPanel.replacePanel(document, file);
+              else run((signal) => accounting.replace(request(signal), document, file), enter);
             } else {
               openBatch((signal, onBatch) => service.upload(files, signal, onBatch));
             }
@@ -426,7 +362,7 @@ export function ReviewSession({
           {...dialogProps}
           doc={dialog.doc}
           data={dialog.data}
-          production={Boolean(production)}
+          production={Boolean(accounting)}
           onPage={(page, change) => preview(dialog.doc, page, change)}
           onApply={apply}
         />
@@ -437,7 +373,7 @@ export function ReviewSession({
           {...dialogProps}
           doc={dialog.doc}
           data={dialog.data}
-          production={Boolean(production)}
+          production={Boolean(accounting)}
           onSuggest={(revision) => columns(dialog.doc, revision)}
           onWorksheet={(worksheet) => columns(dialog.doc, undefined, worksheet)}
           onApply={apply}
@@ -478,7 +414,7 @@ export function ReviewSession({
           }
         />
       )}
-      {dialog?.kind === 'posted' && production && view && (
+      {dialog?.kind === 'posted' && accounting && view && (
         <PostingResultDialog
           {...dialogProps}
           result={dialog.result}
@@ -499,8 +435,8 @@ export function ReviewSession({
             runHistory(
               (signal) => accounting.undo(record.batchId, dialog.data.approval, dialog.key, signal),
               (result) => {
-                (onMoneyWrite ?? production?.onMoneyWrite)?.();
-                setNeedsRefresh(true);
+                onMoneyWrite?.();
+                markUndone(record.batchId);
                 setDialog({ kind: 'undone', result });
               },
             )

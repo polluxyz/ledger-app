@@ -12,8 +12,6 @@ const entries = [
   { entry: '手動重讀', displayed: ['無', '同批', '另批'] },
   { entry: '輪詢', displayed: ['同批'] },
   { entry: '寫入後讀取', displayed: ['同批'] },
-  { entry: '清單續辦', displayed: ['無'] },
-  { entry: '網址載入', displayed: ['無'] },
 ] as const;
 
 const failures = [
@@ -164,8 +162,6 @@ function harness(entry?: Entry) {
       operation();
       await vi.advanceTimersByTimeAsync(ms);
     });
-  const initPage = (batchId?: string) =>
-    session().initializePage(undefined, undefined, false, batchId);
   return {
     errors,
     reads,
@@ -173,7 +169,6 @@ function harness(entry?: Entry) {
     writes,
     session,
     step,
-    initPage,
     unmount,
     switchLedger: () => rerender({ ledgerId: 'other-ledger' }),
     consentCount: () => consentCount,
@@ -197,13 +192,12 @@ describe('T17c 讀取失敗交叉驗證', () => {
   it.each(scenarios)(
     '$entry／$display／$status $code',
     async ({ entry, display, status, code }) => {
-      const { errors, reads, writes, session, step, initPage, consentCount, interrupt } =
-        harness(entry);
+      const { errors, reads, writes, session, step, consentCount, interrupt } = harness(entry);
       const upload = entry === '上傳後讀取';
       const poll = entry === '輪詢';
       const written = entry === '寫入後讀取';
       const manual = entry === '手動重讀';
-      const page = entry === '清單續辦' || entry === '網址載入';
+      const resumes = manual || entry === '面板續辦';
       const expired = status === 404 || status === 410;
       const current = display === '同批' ? target : display === '另批' ? other : undefined;
 
@@ -223,10 +217,6 @@ describe('T17c 讀取失敗交叉驗證', () => {
           await step(() => session().panel.setFiles([documentFile()]));
       } else {
         await step(() => session().panel.setFiles([draft]));
-      }
-      if (entry === '清單續辦') {
-        await step(() => initPage());
-        expect(session().batches?.some(({ id }) => id === target)).toBe(true);
       }
       if (manual) {
         errors.push({ status: 503, code: 'INTERNAL_ERROR' });
@@ -262,18 +252,15 @@ describe('T17c 讀取失敗交叉驗證', () => {
                 document,
               );
               break;
-            case '清單續辦':
-              session().resumePage(target);
-              break;
-            case '網址載入':
-              initPage(target);
-              break;
           }
         },
         poll ? (status === 409 || status === 503 ? 8000 : 2500) : 500,
       );
       expect(reads.slice(before)).toEqual(
-        Array.from({ length: attempts }, () => ({ batchId: target, resume: page ? 'true' : null })),
+        Array.from({ length: attempts }, () => ({
+          batchId: target,
+          resume: resumes ? 'true' : null,
+        })),
       );
       expect(errors).toHaveLength(0);
       expect(session().busy).toBe(false);
@@ -284,19 +271,10 @@ describe('T17c 讀取失敗交叉驗證', () => {
         expect(session().dialog).toMatchObject({ kind: 'columns', data: columns });
 
       if (expired) {
-        expect(session().panel.panelRefresh ?? session().pageRefresh).toBeNull();
+        expect(session().panel.panelRefresh).toBeNull();
         expect(session().panel.panelBlocked).toBe(false);
         expect(session().unavailable).toBe(false);
-        if (page) {
-          if (!session().batches) await step(() => session().loadBatches(1));
-          expect(session().batches?.some(({ id }) => id === fallback)).toBe(true);
-          await step(() => session().resumePage(fallback));
-        } else {
-          await step(() => session().panel.resumePanel(fallback));
-        }
-      } else if (page) {
-        expect(session().pageRefresh).toMatchObject({ batchId: target, resume: true });
-        await step(() => session().retryPageProgress());
+        await step(() => session().panel.resumePanel(fallback));
       } else {
         expect(session().panel.panelRefresh).toMatchObject({
           batchId: target,
@@ -308,7 +286,7 @@ describe('T17c 讀取失敗交叉驗證', () => {
         await step(() => session().panel.retryProgress());
       }
       expect(reads.slice(before + attempts)).toEqual([
-        { batchId: expired ? fallback : target, resume: page ? 'true' : null },
+        { batchId: expired ? fallback : target, resume: expired || resumes ? 'true' : null },
       ]);
       expect(session().view?.batch.id).toBe(expired ? fallback : target);
       expect(session().panel.files).toEqual(upload ? [] : [draft]);
