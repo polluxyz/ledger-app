@@ -144,19 +144,17 @@ test.describe('AI 文字記帳草稿', () => {
     expect(records.items.filter((record) => record.title === '早餐')).toHaveLength(0);
   });
 
-  test('右側欄展開第 1 幀輸入首字時游標停在字後', async ({ signedInPage: page }) => {
+  test('助手滑入第 1 幀輸入首字時游標停在字後', async ({ signedInPage: page }) => {
     await openTransactions(page);
     const column = page.locator('[data-registered]');
     await column.evaluate((panel) => {
       const observer = new MutationObserver(() => {
         if (!panel.hasAttribute('data-open')) return;
         const animation = panel
-          .getAnimations()
-          .find(
-            (entry): entry is CSSTransition =>
-              entry instanceof CSSTransition && entry.transitionProperty === 'width',
-          );
-        if (!animation) throw new Error('沒有右側欄寬度動畫');
+          .querySelector('[aria-label="AI 記帳助手"]')
+          ?.getAnimations()
+          .find((entry) => entry.effect?.getTiming().duration === 240);
+        if (!animation) throw new Error('沒有助手滑入動畫');
         // 停在真正的展開首幀，讓輸入事件不受測試機速度影響。
         animation.pause();
         animation.currentTime = 0;
@@ -167,18 +165,18 @@ test.describe('AI 文字記帳草稿', () => {
     await page.getByRole('button', { name: /^AI 記帳/ }).press('Enter');
     const text = page.getByRole('textbox', { name: '用一句話記帳' });
     await expect(text).toBeFocused();
-    const firstFrame = await column.evaluate((panel) => ({
-      width: panel.getBoundingClientRect().width,
-      time: panel
-        .getAnimations()
-        .find((entry) => entry instanceof CSSTransition && entry.transitionProperty === 'width')
-        ?.currentTime,
-    }));
+    const firstFrame = await page
+      .getByRole('region', { name: 'AI 記帳助手' })
+      .evaluate((panel) => ({
+        width: panel.getBoundingClientRect().width,
+        time: panel.getAnimations().find((entry) => entry.effect?.getTiming().duration === 240)
+          ?.currentTime,
+      }));
     expect(firstFrame.time).toBe(0);
     await text.pressSequentially('早');
     await expect(text).toHaveValue('早');
     const caret = await text.evaluate((field: HTMLTextAreaElement) => field.selectionStart);
-    expect(caret, `展開首幀寬度 ${firstFrame.width}px`).toBe(1);
+    expect(caret, `滑入首幀寬度 ${firstFrame.width}px`).toBe(1);
     expect(firstFrame.width).toBeGreaterThanOrEqual(1);
     await text.pressSequentially('餐');
     await expect(text).toHaveValue('早餐');

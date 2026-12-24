@@ -300,7 +300,7 @@ export function AiEntry({
           else expand();
         }}
       >
-        <Icon name="sparkle" size={24} />
+        <Icon name="assistant" size={24} />
         {!isWritable && (
           <span id={tooltipId} className={styles.tooltip} role="tooltip">
             只能檢視

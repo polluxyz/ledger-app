@@ -8,7 +8,10 @@ import { apiRequest } from '../../lib/api-client';
 import { useAccounts } from '../accounts/use-accounts';
 import { categoriesKey } from '../categories/use-categories';
 import { useLedgers } from '../ledgers/use-ledgers';
-import { ArrowLeftRight, Sparkles } from 'lucide-react';
+import { ArrowLeftRight } from 'lucide-react';
+import { Icon } from '../../components/Icon';
+import { AssistantCheck } from './AssistantCheck';
+import { useAssistantEntrance } from './assistant-motion';
 import {
   canConfirmDraft,
   draftFromEditFields,
@@ -34,10 +37,29 @@ interface AiDraftListProps {
   onSelect: (item: AiDraftItem) => void;
   onConfirmAll: () => void;
   onUpdateDraftAccount: (key: string, field: AccountField, accountId: string) => void;
-  conversation?: { messages: AiMessage[]; pendingText?: string };
+  conversation?: { messages: AiMessage[]; pendingMessage?: AiMessage };
   onSwitch?: (item: AiDraftItem) => void;
   onCancelRetype?: (key: string) => void;
   onFillRetype?: (key: string) => void;
+}
+
+function MessageBubble({ message }: { message: AiMessage }) {
+  const reveal = useAssistantEntrance<HTMLParagraphElement>('message', `message:${message.id}`);
+  return (
+    <p ref={reveal} className={chat.mine}>
+      {message.text}
+    </p>
+  );
+}
+
+function DraftCard({ item, children }: { item: AiDraftItem; children: ReactNode }) {
+  const reveal = useAssistantEntrance<HTMLDivElement>('draft', `draft:${item.key}`);
+  return (
+    <div ref={reveal} className={chat.assist}>
+      <Icon name="assistant" className={chat.bot} size={21} />
+      {children}
+    </div>
+  );
 }
 
 /** 顯示草稿與重新檢整後保留的表單內容。確認條件仍依草稿狀態判斷。 */
@@ -94,6 +116,7 @@ export function AiDraftList({
   const completeItems = items.filter(
     (item) => canConfirmDraft(item) && item.key !== editingKey && !blockedReasons.has(item.key),
   );
+  const hasUnconfirmed = items.some(({ status }) => !status);
 
   const selectedItem = items.find((item) => item.key === selection?.key);
   const candidateAccounts = (draft: TransactionDraft, field: AccountField) => {
@@ -197,10 +220,14 @@ export function AiDraftList({
         );
       return (
         <Fragment key={key}>
-          <div className={chat.assist}>
-            <Sparkles className={chat.bot} size={21} aria-hidden="true" />
+          <DraftCard item={item}>
             <section className={chat.messageBody} aria-label={heading} tabIndex={-1} id={key}>
-              <strong>{heading}</strong>
+              <div className={chat.row}>
+                {item.status === 'confirmed' && (
+                  <AssistantCheck id={`confirmed:${key}`} animate={hasUnconfirmed} />
+                )}
+                <strong>{heading}</strong>
+              </div>
               <div className={chat.card} data-inactive={inactive || undefined}>
                 <div className={chat.spread}>
                   <div className={chat.row}>
@@ -303,7 +330,7 @@ export function AiDraftList({
                 )}
               </div>
             </section>
-          </div>
+          </DraftCard>
           {item.replacementType && (
             <p className={chat.mine}>改為{TRANSACTION_TYPE_LABELS[item.replacementType]}</p>
           )}
@@ -422,15 +449,20 @@ export function AiDraftList({
     <>
       {conversation ? (
         <>
-          {conversation.messages.map((message) => (
+          {[
+            ...conversation.messages,
+            ...(conversation.pendingMessage?.text &&
+            !conversation.messages.some(({ id }) => id === conversation.pendingMessage?.id)
+              ? [conversation.pendingMessage]
+              : []),
+          ].map((message) => (
             <div className={chat.turn} key={message.id}>
-              <p className={chat.mine}>{message.text}</p>
+              <MessageBubble message={message} />
               {items.filter((item) => item.messageId === message.id).map(renderItem)}
             </div>
           ))}
           {items.filter((item) => item.messageId === undefined).map(renderItem)}
           {confirmAll && <div className={chat.bulk}>{confirmAll}</div>}
-          {conversation.pendingText && <p className={chat.mine}>{conversation.pendingText}</p>}
         </>
       ) : (
         <section className={styles.section} aria-labelledby="ai-draft-list-title">

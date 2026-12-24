@@ -104,3 +104,9 @@
     transform: none;
   }
 }
+
+/* 只有助手的可見圖層在移動。表單仍沿用外欄的 320 毫秒過渡。 */
+.column[data-assistant-motion],
+.column[data-assistant-motion] .inner {
+  transition: none;
+}

@@ -1,0 +1,94 @@
+/* 共用入口狀態。位移和透明度動畫由 assistant-motion.ts 在首次出現時套用。 */
+.launcher {
+  position: relative;
+}
+
+.glyph {
+  display: inline-flex;
+  position: relative;
+}
+
+.launcher:not([aria-disabled='true']):hover {
+  background: var(--color-fill);
+}
+
+.launcher:not([aria-disabled='true']):not([aria-expanded='true']):hover .glyph {
+  transform: translateY(-1px);
+}
+
+.launcher:not([aria-disabled='true']):not([aria-expanded='true']):active .glyph {
+  transform: scale(0.91);
+}
+
+.dot {
+  position: absolute;
+  inset-block-end: 3px;
+  inset-inline-start: calc(50% - 2.5px);
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  pointer-events: none;
+}
+
+.shade {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--color-primary-soft);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.snapshot {
+  position: fixed;
+  z-index: 21;
+  overflow: hidden;
+  pointer-events: none;
+  background: var(--color-surface);
+  scrollbar-width: none;
+}
+
+.waiting {
+  animation: wait var(--motion-assistant-wait) var(--motion-ease) infinite;
+}
+
+:global(:root[data-motion='off']) .waiting {
+  animation: none;
+}
+
+.snapshot .waiting {
+  animation: none;
+}
+
+@keyframes wait {
+  0%,
+  100% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.56;
+  }
+}
+
+.meter {
+  height: 3px;
+  border-radius: var(--radius);
+  background: var(--color-border);
+  overflow: hidden;
+}
+
+.meter > span {
+  display: block;
+  height: 100%;
+  background: var(--color-accent);
+  transform-origin: left;
+  transition: transform var(--motion-assistant-progress) var(--motion-ease);
+}
+
+.check {
+  flex: none;
+  color: var(--color-accent);
+  stroke-dasharray: 1;
+}

@@ -1,4 +1,4 @@
-import { useContext, useEffect, type ReactNode } from 'react';
+import { useContext, useEffect, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { DialogPauseContext } from '../components/dialog-pause-context';
 import { useRightPanel } from './right-panel-context';
@@ -17,6 +17,8 @@ import styles from './RightPanel.module.css';
 export function RightPanel() {
   const { isRegistered, isOpen, isAssistantOpen, setSlot } = useRightPanel();
   const visible = isOpen || isAssistantOpen;
+  const [assistantWasVisible, setAssistantWasVisible] = useState(false);
+  if (visible && assistantWasVisible !== isAssistantOpen) setAssistantWasVisible(isAssistantOpen);
 
   return (
     <div
@@ -24,6 +26,7 @@ export function RightPanel() {
       data-registered={isRegistered ? '' : undefined}
       data-open={visible ? '' : undefined}
       data-assistant={isAssistantOpen ? '' : undefined}
+      data-assistant-motion={assistantWasVisible ? '' : undefined}
     >
       <div ref={setSlot} className={styles.inner} inert={!visible} />
     </div>

@@ -18,7 +18,6 @@ import {
   History,
   Paperclip,
   PenLine,
-  Sparkles,
   SquarePen,
   X,
 } from 'lucide-react';
@@ -27,6 +26,8 @@ import { useRightPanel, type AssistantImportRecord } from '../../app/right-panel
 import { usePageToolbarSlot } from '../../app/PageToolbarSlotContext';
 import { Button } from '../../components/Button';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
+import { Icon } from '../../components/Icon';
+import { useAuth } from '../auth/use-auth';
 import { importIntakeEvents } from '../import-review/import-intake';
 import { ReviewSession } from '../import-review/ImportReviewApp';
 import { TransactionDetail } from '../import-review/ImportedTransactionDetail';
@@ -41,7 +42,21 @@ import { useAiSession } from './ai-session';
 import { isDraftRetyping } from './ai-draft-item';
 import { useAssistantImport } from './use-assistant-import';
 import { useVoiceInput } from './use-voice-input';
+import {
+  AssistantMotionContext,
+  assistantSnapshot,
+  useAssistantLauncher,
+  useAssistantMotion,
+  useAssistantEntrance,
+} from './assistant-motion';
+import { AssistantCheck } from './AssistantCheck';
+import motionStyles from './AssistantMotion.module.css';
 import styles from './AssistantPanel.module.css';
+
+function CompletionAction({ id, children }: { id: string; children: React.ReactNode }) {
+  const reveal = useAssistantEntrance<HTMLDivElement>('result-link', id);
+  return <div ref={reveal}>{children}</div>;
+}
 
 type ImportScreen =
   | { kind: 'review' }
@@ -110,7 +125,7 @@ function restoreReviewScroll(container: HTMLElement, anchor: ReviewScrollAnchor)
     : anchor.scroll;
 }
 
-/** 桌機星星與對話共用一個助手，切換至表單時由右側欄保留兩層內容。 */
+/** 桌機入口與對話共用一個助手，切換至表單時由右側欄保留兩層內容。 */
 export function AiAssistant({
   ledger,
   activeDraftKey,
@@ -121,6 +136,7 @@ export function AiAssistant({
   onSelect: (key: string) => void;
 }) {
   const panel = useRightPanel();
+  const { token } = useAuth();
   const { isAssistantOpen, closeAssistant } = panel;
   const session = useAiSession();
   const saving = session.isConfirmingAll || session.busyKeys.size > 0;
@@ -136,13 +152,16 @@ export function AiAssistant({
           isLedgerWritable(ledgers.data?.find((entry) => entry.id === draft.ledgerId)),
       ));
   const active = isAssistantOpen && canOpen;
+  const motion = useAssistantMotion(session.assistantMotionHistory);
   const id = useId();
   const root = useRef<HTMLDivElement>(null);
   const chat = useRef<HTMLDivElement>(null);
+  const welcomeHeading = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const filePicker = useRef<HTMLInputElement>(null);
   const microphone = useRef<HTMLButtonElement>(null);
   const star = useRef<HTMLButtonElement>(null);
+  const launcherHandlers = useAssistantLauncher(motion, active, star);
   const closeButton = useRef<HTMLButtonElement>(null);
   const atBottom = useRef(true);
   const returnTo = useRef<{ id: string; trigger?: HTMLElement } | null>(null);
@@ -411,15 +430,58 @@ export function AiAssistant({
     if (target && !target.disabled) target.focus();
   }, [resetAutoClosed]);
   const welcome = !hasConversation && !attachment.resumeOpen;
-  const attachmentEvents = importIntakeEvents(
-    active && attachment.desktop && !typeItem && !screen ? addFiles : undefined,
-    false,
-  );
   const resumeCount = attachment.canOperate ? (attachment.workspace?.resumable.length ?? 0) : 0;
   const status = { idle: '', preparing: '準備中…', listening: '聆聽中…', recognizing: '辨識中…' }[
     voice.status
   ];
   const count = session.drafts.length;
+  const { conversationNumber } = session;
+  const resetPicture = useRef<ReturnType<typeof assistantSnapshot>>(undefined);
+  const stopClosing = useRef<(() => void) | undefined>(undefined);
+  const motionCanImport = !importSession?.accessLost && !importSession?.importClosed;
+
+  useLayoutEffect(
+    () => () => {
+      resetPicture.current?.node.remove();
+      resetPicture.current = undefined;
+      motion.stopAll();
+    },
+    [ledger.id, ledger.role, writable, token, motionCanImport, attachment.desktop, motion],
+  );
+
+  useLayoutEffect(() => {
+    const element = root.current;
+    if (!active || !element) return;
+    stopClosing.current?.();
+    const stop = motion.once(element, 'open', 'panel-open');
+    if (!stop) return;
+    const dialogue = element.querySelector('[data-assistant-part="chat"]:not([hidden])');
+    const composer = element.querySelector('[data-assistant-part="input"]:not([hidden])');
+    const stopChat = dialogue ? motion.once(dialogue, 'chat', 'panel-chat') : undefined;
+    const stopInput = composer ? motion.once(composer, 'input', 'panel-input') : undefined;
+    return () => {
+      stop();
+      stopChat?.();
+      stopInput?.();
+    };
+  }, [active, motion, panel.slot]);
+
+  useLayoutEffect(() => {
+    const picture = resetPicture.current;
+    const greeting = welcomeHeading.current;
+    if (!picture || !active || !welcome || !greeting || screen || typeItem) return;
+    picture.mount();
+    const stopOld = motion.play(picture.node, 'reset-out', () => {
+      picture.node.remove();
+      if (resetPicture.current === picture) resetPicture.current = undefined;
+    });
+    const stopGreeting = motion.play(greeting, 'reset-in');
+    return () => {
+      stopOld?.();
+      stopGreeting?.();
+      picture.node.remove();
+    };
+  }, [active, welcome, screen, typeItem, conversationNumber, motion]);
 
   function clearConversation() {
     voice.cancel();
@@ -437,19 +499,32 @@ export function AiAssistant({
     atBottom.current = true;
   }
 
+  function resetToWelcome() {
+    resetPicture.current?.node.remove();
+    resetPicture.current = assistantSnapshot(chat.current);
+    clearConversation();
+  }
+
   function requestNewConversation() {
     if (resetDisabled || session.hasPendingWrite() || importSession?.active.current) return;
     if (hasUnfinishedContent) setConfirmReset({ ledgerId: ledger.id, open: true });
     else {
-      clearConversation();
+      resetToWelcome();
       input.current?.focus();
     }
   }
 
   function addFiles(files: File[]) {
     attachment.add(files, attachDisabled, () => {
-      if (completed) clearConversation();
+      if (completed) resetToWelcome();
     });
+  }
+
+  function attachmentEvents() {
+    return importIntakeEvents(
+      active && attachment.desktop && !typeItem && !screen ? addFiles : undefined,
+      false,
+    );
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -478,6 +553,25 @@ export function AiAssistant({
 
   function close() {
     if (!panel.canSwitchForm() || importSession?.active.current) return;
+    resetPicture.current?.node.remove();
+    if (!panel.isOpen) {
+      const picture = assistantSnapshot(root.current);
+      if (picture) {
+        picture.mount();
+        const stopParts: (() => void)[] = [];
+        stopClosing.current = motion.once(picture.node, 'close', 'panel-close', true, () => {
+          for (const stop of stopParts) stop?.();
+          picture.node.remove();
+          stopClosing.current = undefined;
+        });
+        if (stopClosing.current) {
+          for (const part of picture.node.querySelectorAll('[data-assistant-part]')) {
+            const stop = motion.play(part, 'close-content');
+            if (stop) stopParts.push(stop);
+          }
+        }
+      }
+    }
     if (completed) clearConversation();
     else {
       voice.cancel();
@@ -590,12 +684,14 @@ export function AiAssistant({
   }
 
   return (
-    <>
+    <AssistantMotionContext.Provider
+      value={{ registry: motion, visible: active && !screen && !typeItem }}
+    >
       {element &&
         createPortal(
           <button
             ref={star}
-            className={styles.launcher}
+            className={`${styles.launcher} ${motionStyles.launcher}`}
             type="button"
             aria-label={accessLabel()}
             aria-expanded={active}
@@ -603,14 +699,27 @@ export function AiAssistant({
             aria-describedby={!canOpen ? `${id}-tooltip` : undefined}
             aria-disabled={!canOpen || saving || undefined}
             data-error={Boolean(error)}
+            {...launcherHandlers}
             onClick={() => {
               if (!canOpen) return;
               if (active) close();
               else panel.openAssistant();
             }}
           >
-            <Sparkles size={21} />
-            {!active && count > 0 && <span aria-hidden="true">{count}</span>}
+            <span data-assistant-shade className={motionStyles.shade} aria-hidden="true" />
+            <span data-assistant-glyph className={motionStyles.glyph}>
+              <Icon name="assistant" size={21} />
+            </span>
+            {active && <span data-assistant-dot className={motionStyles.dot} aria-hidden="true" />}
+            {!active && (error || count > 0) && (
+              <span
+                className={styles.launcherBadge}
+                data-error={error ? '' : undefined}
+                aria-hidden="true"
+              >
+                {error ? '!' : count}
+              </span>
+            )}
             {!canOpen && (
               <span id={`${id}-tooltip`} role="tooltip" className={styles.tooltip}>
                 只能檢視
@@ -623,7 +732,7 @@ export function AiAssistant({
         {error ??
           (status ||
             (isParsing
-              ? '處理中…'
+              ? '整理文字中…'
               : typeAnnouncement || (count > 0 ? `有 ${count} 筆草稿待核對` : '')))}
       </span>
       <RightPanelContent layer="assistant" expanded={expanded}>
@@ -633,8 +742,8 @@ export function AiAssistant({
           id={id}
           role="region"
           aria-label="AI 記帳助手"
-          onDrop={attachmentEvents.onDrop}
-          onDragOver={attachmentEvents.onDragOver}
+          onDrop={(event) => attachmentEvents().onDrop?.(event)}
+          onDragOver={(event) => attachmentEvents().onDragOver?.(event)}
           onPaste={(event) => {
             const target = event.target;
             if (
@@ -645,7 +754,7 @@ export function AiAssistant({
                   'input,textarea,select,[contenteditable="true"],dialog,[role="dialog"]',
                 ))
             )
-              attachmentEvents.onPaste(event);
+              attachmentEvents().onPaste(event);
           }}
           onKeyDownCapture={(event) => {
             if (event.key !== 'Escape' || event.defaultPrevented || !voice.isActive) return;
@@ -683,7 +792,7 @@ export function AiAssistant({
             <>
               <header className={styles.header} hidden={Boolean(screen)}>
                 <div className={styles.row}>
-                  <Sparkles size={24} className={styles.bot} />
+                  <Icon name="assistant" size={24} className={styles.bot} />
                   <h2>AI 記帳助手</h2>
                 </div>
                 <div className={styles.row}>
@@ -749,6 +858,7 @@ export function AiAssistant({
                 ref={chat}
                 hidden={Boolean(screen)}
                 className={styles.chat}
+                data-assistant-part="chat"
                 aria-label="記帳對話"
                 onScroll={(event) => {
                   const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
@@ -756,8 +866,8 @@ export function AiAssistant({
                 }}
               >
                 {welcome && (
-                  <div className={styles.welcome}>
-                    <Sparkles size={38} className={styles.bot} aria-hidden="true" />
+                  <div className={styles.welcome} ref={welcomeHeading}>
+                    <Icon name="assistant" size={38} className={styles.bot} />
                     <h3>你好，今天想記下什麼？</h3>
                   </div>
                 )}
@@ -785,30 +895,50 @@ export function AiAssistant({
                     onReview={showReview}
                   />
                 )}
+                {active && isParsing && (
+                  <div className={styles.assist} aria-hidden="true">
+                    <Icon
+                      name="assistant"
+                      size={21}
+                      className={`${styles.bot} ${motionStyles.waiting}`}
+                    />
+                    <div className={styles.messageBody}>
+                      <div className={styles.card}>整理文字中…</div>
+                    </div>
+                  </div>
+                )}
                 {completed && (
-                  <section className={styles.card} aria-label="對話入帳結果">
-                    <p>
-                      {completed.kind === 'text' ? `已入帳 ${completed.count} 筆` : '已處理完成'}
-                    </p>
-                    {completed.kind === 'import' ? (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        onClick={() => {
-                          const record = completed.record;
-                          if (record) showRecord(record.batchId, record.confirmationId);
-                          else showHistory();
-                        }}
-                      >
-                        查看紀錄
-                      </Button>
-                    ) : (
-                      <Link to="/transactions">查看紀錄</Link>
-                    )}
+                  <section
+                    className={`${styles.card} ${styles.completion}`}
+                    aria-label="對話入帳結果"
+                  >
+                    <AssistantCheck id={`result-check:${conversationNumber}`} full />
+                    <div>
+                      <p>
+                        {completed.kind === 'text' ? `已入帳 ${completed.count} 筆` : '已處理完成'}
+                      </p>
+                      <CompletionAction id={`result-action:${conversationNumber}`}>
+                        {completed.kind === 'import' ? (
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            onClick={() => {
+                              const record = completed.record;
+                              if (record) showRecord(record.batchId, record.confirmationId);
+                              else showHistory();
+                            }}
+                          >
+                            查看紀錄
+                          </Button>
+                        ) : (
+                          <Link to="/transactions">查看紀錄</Link>
+                        )}
+                      </CompletionAction>
+                    </div>
                   </section>
                 )}
               </div>
-              <div className={styles.bottom} hidden={Boolean(screen)}>
+              <div className={styles.bottom} hidden={Boolean(screen)} data-assistant-part="input">
                 {welcome && (
                   <div className={styles.quickActions}>
                     <Button
@@ -1017,7 +1147,11 @@ export function AiAssistant({
                       </button>
                     </div>
                   </header>
-                  <div ref={importContent} className={styles.importContent}>
+                  <div
+                    ref={importContent}
+                    className={styles.importContent}
+                    data-assistant-part="chat"
+                  >
                     {screen.kind === 'transaction' ? (
                       <TransactionDetail
                         key={screen.id}
@@ -1084,12 +1218,12 @@ export function AiAssistant({
             onConfirm={() => {
               if (resetDisabled || session.hasPendingWrite() || importSession?.active.current)
                 return;
-              clearConversation();
+              resetToWelcome();
             }}
             onCancel={() => setConfirmReset(null)}
           />
         </div>
       </RightPanelContent>
-    </>
+    </AssistantMotionContext.Provider>
   );
 }

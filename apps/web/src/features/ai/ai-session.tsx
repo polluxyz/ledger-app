@@ -38,6 +38,7 @@ import {
 } from './ai-draft-item';
 import { useAiParse } from './use-ai-parse';
 import { rebuildDraft } from './rebuild-draft';
+import { createAssistantMotionHistory } from './assistant-motion';
 
 interface ParsedMessage extends AiMessage {
   ledgerId: string;
@@ -49,6 +50,8 @@ interface AiSessionState {
   text: string;
   error: string | null;
   isParsing: boolean;
+  pendingMessageId: number | null;
+  conversationNumber: number;
   drafts: AiDraftItem[];
   history: AiDraftItem[];
   messages: ParsedMessage[];
@@ -80,6 +83,7 @@ interface ConfirmAllRun {
 }
 
 interface AiSessionValue extends AiSessionState {
+  assistantMotionHistory: ReturnType<typeof createAssistantMotionHistory>;
   setText: (text: string) => void;
   clearInput: () => void;
   resetConversation: () => void;
@@ -105,6 +109,8 @@ const EMPTY_STATE: AiSessionState = {
   text: '',
   error: null,
   isParsing: false,
+  pendingMessageId: null,
+  conversationNumber: 0,
   drafts: [],
   history: [],
   messages: [],
@@ -135,6 +141,7 @@ export function AiSessionProvider({
   const { parse: requestParse } = useAiParse();
   const createTransaction = useCreateTransactionForLedger();
   const [state, setState] = useState<AiSessionState>(EMPTY_STATE);
+  const [assistantMotionHistory] = useState(createAssistantMotionHistory);
   const stateRef = useRef(state);
   const textVersionRef = useRef(0);
   const identityRef = useRef<SessionIdentity>({
@@ -179,6 +186,7 @@ export function AiSessionProvider({
       const pendingWrite = writeLockRef.current;
       updateState((current) => ({
         ...EMPTY_STATE,
+        conversationNumber: current.conversationNumber + 1,
         text: preserveText ? current.text : '',
         writingKey: pendingWrite?.key ?? null,
         busyKeys: pendingWrite ? new Set([pendingWrite.key]) : new Set<string>(),
@@ -222,7 +230,13 @@ export function AiSessionProvider({
     parseAbortRef.current?.abort();
     parseAbortRef.current = null;
     textVersionRef.current += 1;
-    updateState((current) => ({ ...current, text: '', error: null, isParsing: false }));
+    updateState((current) => ({
+      ...current,
+      text: '',
+      error: null,
+      isParsing: false,
+      pendingMessageId: null,
+    }));
   }, [ledgerId, ledgerAccess, updateState]);
 
   const updateText = useCallback(
@@ -271,7 +285,13 @@ export function AiSessionProvider({
       const snapshot = { ...identity };
       const source = { text: sentence, ledgerId, today: toDateInputValue() };
       if (stateRef.current.text !== sentence) textVersionRef.current += 1;
-      updateState((current) => ({ ...current, text: sentence, error: null, isParsing: true }));
+      updateState((current) => ({
+        ...current,
+        text: sentence,
+        error: null,
+        isParsing: true,
+        pendingMessageId: requestId,
+      }));
 
       try {
         const response = await requestParse(source, request.signal);
@@ -324,7 +344,7 @@ export function AiSessionProvider({
         if (parseRequestIdRef.current === requestId) {
           parseAbortRef.current = null;
           parseLockRef.current = false;
-          updateState((current) => ({ ...current, isParsing: false }));
+          updateState((current) => ({ ...current, isParsing: false, pendingMessageId: null }));
         }
       }
     },
@@ -776,6 +796,7 @@ export function AiSessionProvider({
   const value = useMemo<AiSessionValue>(
     () => ({
       ...state,
+      assistantMotionHistory,
       setText,
       clearInput,
       resetConversation,
@@ -798,6 +819,7 @@ export function AiSessionProvider({
     }),
     [
       state,
+      assistantMotionHistory,
       setText,
       clearInput,
       resetConversation,

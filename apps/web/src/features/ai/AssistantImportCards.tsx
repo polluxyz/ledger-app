@@ -1,11 +1,14 @@
 /** 匯入卡與同意留在對話。逐頁遮蔽與欄位對應沿用完整視窗。 */
 import { useLayoutEffect, useRef, type MouseEvent } from 'react';
-import { FileText, Sparkles } from 'lucide-react';
+import { FileText } from 'lucide-react';
 import { Button } from '../../components/Button';
+import { Icon } from '../../components/Icon';
 import { ColumnsDialog, FilePreviewDialog, UploadDialog } from '../import-review/DocumentDialogs';
 import { checkedPagesLabel } from '../import-review/checked-pages';
 import type { useImportReviewSession } from '../import-review/import-review-context';
 import type { DocumentPreview, ReviewDocument } from '../import-review/review-service';
+import { useAssistantEntrance } from './assistant-motion';
+import motion from './AssistantMotion.module.css';
 import styles from './AssistantPanel.module.css';
 
 type Session = NonNullable<ReturnType<typeof useImportReviewSession>>;
@@ -47,6 +50,7 @@ export function AssistantImportCards({
 }) {
   const { busy, panel, dialog } = session;
   const { view, sentNames, resumable } = panel;
+  const sentEntrance = useAssistantEntrance<HTMLParagraphElement>('file', `sent:${panel.batchId}`);
   const attachedDialog = dialog && 'panel' in dialog && dialog.panel ? dialog : null;
   const trigger = useRef<{ button: HTMLElement; card: HTMLElement | null } | null>(null);
   const summary = useRef<HTMLElement>(null);
@@ -132,10 +136,14 @@ export function AssistantImportCards({
           </Button>
         </div>
       )}
-      {sentNames.length > 0 && <p className={styles.mine}>{sentNames.join('、')}</p>}
+      {sentNames.length > 0 && (
+        <p className={styles.mine} ref={sentEntrance}>
+          {sentNames.join('、')}
+        </p>
+      )}
       {view && (
         <div className={styles.assist}>
-          <Sparkles size={20} className={styles.bot} aria-hidden="true" />
+          <Icon name="assistant" size={20} className={styles.bot} />
           <div className={styles.messageBody}>
             {canReview && (
               <article ref={summary} className={styles.card} tabIndex={-1}>
@@ -258,6 +266,7 @@ function AttachmentCard({
   open: OpenDialog;
 }) {
   const { panel } = session;
+  const entrance = useAssistantEntrance<HTMLElement>('file', `document:${panel.batchId}:${doc.id}`);
   const progress = panel.checks(doc.id);
   const latest = progress?.latest;
   const table = doc.state === 'columns';
@@ -291,18 +300,35 @@ function AttachmentCard({
           ? '待送出'
           : '目前未開放辨識'
         : attachmentStatus[doc.state];
+  const reading = doc.state === 'reading' && !doc.error && !panel.panelRefresh;
+  const pagesDone = doc.pagesDone ?? 0;
   return (
-    <article className={styles.card} tabIndex={-1}>
+    <article ref={entrance} className={styles.card} tabIndex={-1}>
       <div className={styles.row}>
-        <FileText size={18} aria-hidden="true" />
+        {reading ? (
+          <Icon name="assistant" size={20} className={`${styles.bot} ${motion.waiting}`} />
+        ) : (
+          <FileText size={18} aria-hidden="true" />
+        )}
         <strong>{doc.name}</strong>
       </div>
       <p role="status">
         {status}
         {doc.pageCount > 0 &&
           (doc.state === 'queued' || doc.state === 'reading' || paused) &&
-          ' · ' + (doc.pagesDone ?? 0) + '／' + doc.pageCount + ' 頁'}
+          ' · ' + pagesDone + '／' + doc.pageCount + ' 頁'}
       </p>
+      {reading && doc.pageCount > 0 && (
+        <div
+          className={motion.meter}
+          role="progressbar"
+          aria-label={`辨識進度：${doc.name}`}
+          aria-valuemax={doc.pageCount}
+          aria-valuenow={pagesDone}
+        >
+          <span style={{ transform: `scaleX(${pagesDone / doc.pageCount})` }} />
+        </div>
+      )}
       {reason && <p className={styles.notice}>{reason}</p>}
       {!fileRequired && preview && <small>{checkedPagesLabel(progress)}</small>}
       <div className={styles.importActions}>

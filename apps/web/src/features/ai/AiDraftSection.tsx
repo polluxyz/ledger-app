@@ -99,7 +99,10 @@ export function AiDraftSection({
         onSwitch
           ? {
               messages: session.messages,
-              pendingText: session.isParsing ? session.text : undefined,
+              pendingMessage:
+                session.pendingMessageId === null
+                  ? undefined
+                  : { id: session.pendingMessageId, text: session.text },
             }
           : undefined
       }

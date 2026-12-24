@@ -1,9 +1,15 @@
 /** 待送附件的縮圖、檔名和本機預覽。移除檔案時會卸載對應的預覽。 */
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { FileText, X } from 'lucide-react';
 import { Dialog } from '../../components/Dialog';
 import { attachmentKind, isPdf, readImage, readTextPreview } from './assistant-file-preview';
 import styles from './AssistantPanel.module.css';
+import { useAssistantEntrance } from './assistant-motion';
+
+function PendingFileCard({ file, children }: { file: File; children: ReactNode }) {
+  const reveal = useAssistantEntrance<HTMLLIElement>('file', file);
+  return <li ref={reveal}>{children}</li>;
+}
 
 const labels = { image: '圖片', pdf: 'PDF', csv: 'CSV', json: 'JSON', excel: 'Excel' };
 type Images = ReadonlyMap<File, string | null>;
@@ -93,7 +99,7 @@ export function AssistantPendingFiles({
             </>
           );
           return (
-            <li key={`${file.name}:${file.lastModified}:${index}`}>
+            <PendingFileCard file={file} key={`${file.name}:${file.lastModified}:${index}`}>
               {kind === 'excel' ? (
                 <span className={styles.pendingFile}>{label}</span>
               ) : (
@@ -119,7 +125,7 @@ export function AssistantPendingFiles({
               >
                 <X size={16} aria-hidden="true" />
               </button>
-            </li>
+            </PendingFileCard>
           );
         })}
       </ul>

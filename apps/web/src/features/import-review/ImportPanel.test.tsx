@@ -370,12 +370,15 @@ function Fixture({
   active,
   token,
   children,
+  unmountInNarrow,
 }: {
   active: LedgerSummary;
   token: string | null;
   children?: ReactNode;
+  unmountInNarrow: boolean;
 }) {
   const client = useQueryClient();
+  const desktop = useImportDesktop();
   return (
     <ImportReviewProvider
       identity={token ?? ''}
@@ -393,7 +396,9 @@ function Fixture({
           <RightPanel />
           {token && (
             <AiSessionProvider>
-              <AiAssistant ledger={active} activeDraftKey={null} onSelect={() => {}} />
+              {(!unmountInNarrow || desktop) && (
+                <AiAssistant ledger={active} activeDraftKey={null} onSelect={() => {}} />
+              )}
             </AiSessionProvider>
           )}
         </PageToolbarSlotProvider>
@@ -402,7 +407,7 @@ function Fixture({
   );
 }
 
-function mount(children?: ReactNode) {
+function mount(children?: ReactNode, unmountInNarrow = false) {
   const client = new QueryClient();
   const switchLedger = vi.fn();
   function element(active = ledger, token: string | null = 'session-a') {
@@ -427,7 +432,7 @@ function mount(children?: ReactNode) {
                 error: null,
               }}
             >
-              <Fixture active={active} token={token}>
+              <Fixture active={active} token={token} unmountInNarrow={unmountInNarrow}>
                 {children}
               </Fixture>
             </ActiveLedgerContext.Provider>
@@ -579,6 +584,7 @@ describe('正式桌機匯入', () => {
       resize(false);
       resize(true);
       expect(await screen.findByText('辨識中 · 0／2 頁')).toBeVisible();
+      expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '0');
       let reads = requestCount('/batch/reviews');
       pagesDone = 1;
       await act(async () => vi.advanceTimersByTimeAsync(2500));
@@ -587,6 +593,7 @@ describe('正式桌機匯入', () => {
         false,
       );
       expect(screen.getByText('辨識中 · 1／2 頁')).toBeVisible();
+      expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '1');
       reads = requestCount('/batch/reviews');
       await continueBatch(user);
       expect(requestCount('/batch/reviews')).toBe(reads + 1);
@@ -2541,6 +2548,150 @@ describe('正式桌機匯入', () => {
       return Promise.resolve(offlineResponse(url, init));
     });
   }
+
+  /** 模擬瀏覽器仍在播放，操作與狀態必須能在動畫結束前完成。 */
+  describe('AP-21 助手動畫', () => {
+    const cancel = vi.fn();
+    const animate = vi.fn<(frames: Keyframe[], timing: KeyframeAnimationOptions) => Animation>();
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, 'animate');
+
+    beforeEach(() => {
+      animate.mockReset();
+      cancel.mockClear();
+      animate.mockImplementation(
+        () => ({ cancel, finished: new Promise(() => {}) }) as unknown as Animation,
+      );
+      Object.defineProperty(Element.prototype, 'animate', { configurable: true, value: animate });
+    });
+
+    afterEach(() => {
+      document.documentElement.removeAttribute('data-motion');
+      if (original) Object.defineProperty(Element.prototype, 'animate', original);
+      else Reflect.deleteProperty(Element.prototype, 'animate');
+    });
+
+    async function sendText(user: ReturnType<typeof userEvent.setup>) {
+      await user.type(composer(), '測試用午餐');
+      await user.click(screen.getByRole('button', { name: '送出' }));
+      return screen.findByRole('button', { name: '確認入帳：文字草稿 1' });
+    }
+
+    const plays = (property: keyof Keyframe, value: string | number) =>
+      animate.mock.calls.filter(([frames]) => frames[0]?.[property] === value).length;
+
+    it('M4、M6、M7 首次播放，重開與跨斷點不重播', async () => {
+      const resize = controlDesktop();
+      serveConversationText(1);
+      mount(undefined, true);
+      const user = userEvent.setup();
+      const field = await openChat(user);
+      expect(field).toHaveFocus();
+      expect(plays('transform', 'translateX(22px)')).toBe(1);
+      await sendText(user);
+      expect(plays('transform', 'translateX(4px)')).toBe(1);
+      expect(plays('transform', 'translateY(6px)')).toBe(1);
+      await nextConversationAction(user, '關閉再打開');
+      resize(false);
+      expect(screen.queryByRole('region', { name: 'AI 記帳助手' })).toBeNull();
+      resize(true);
+      expect(await screen.findByRole('button', { name: '確認入帳：文字草稿 1' })).toBeEnabled();
+      expect(plays('transform', 'translateX(22px)')).toBe(1);
+      expect(plays('transform', 'translateX(4px)')).toBe(1);
+      expect(plays('transform', 'translateY(6px)')).toBe(1);
+    });
+
+    it('M11、M12 畫勾時可繼續入帳及查看紀錄', async () => {
+      serveConversationText(2);
+      mount();
+      const user = userEvent.setup();
+      await openChat(user);
+      await user.click(await sendText(user));
+      await screen.findByRole('region', { name: '已確認入帳' });
+      expect(plays('strokeDashoffset', 1)).toBe(1);
+      await user.click(screen.getByRole('button', { name: '確認入帳：文字草稿 2' }));
+      expect(await screen.findByRole('link', { name: '查看紀錄' })).toHaveAttribute(
+        'href',
+        '/transactions',
+      );
+      expect(plays('transform', 'translateY(3px)')).toBe(1);
+    });
+
+    it('M8 同一附件返回面板時不重播，移除仍可立即操作', async () => {
+      mount();
+      const user = userEvent.setup();
+      await openChat(user);
+      await nextConversationAction(user, '加入檔案');
+      expect(plays('transform', 'translateY(4px)')).toBe(1);
+      await nextConversationAction(user, '關閉再打開');
+      expect(plays('transform', 'translateY(4px)')).toBe(1);
+      await user.click(screen.getByRole('button', { name: `移除 ${syntheticFile.name}` }));
+      expect(composer()).toBeEnabled();
+    });
+
+    it('M5 關閉時立即交還焦點，重開會中斷退場', async () => {
+      mount();
+      const user = userEvent.setup();
+      await openChat(user);
+      const entry = screen.getByRole('button', { name: 'AI 記帳' });
+      await user.click(screen.getByRole('button', { name: '關閉助手' }));
+      expect(entry).toHaveFocus();
+      expect(screen.queryByRole('region', { name: 'AI 記帳助手' })).toBeNull();
+      expect(
+        screen
+          .getAllByText('你好，今天想記下什麼？')
+          .some((node) => node.closest('[aria-hidden="true"][inert]')),
+      ).toBe(true);
+      await user.click(entry);
+      expect(composer()).toHaveFocus();
+      expect(screen.getAllByText('你好，今天想記下什麼？')).toHaveLength(1);
+    });
+
+    it('M13 當下清除草稿，淡出的內容不能取得焦點或送出', async () => {
+      serveConversationText(1);
+      mount();
+      const user = userEvent.setup();
+      await openChat(user);
+      await sendText(user);
+      await user.click(screen.getByRole('button', { name: '新對話' }));
+      await user.click(screen.getByRole('button', { name: '放棄' }));
+      const old = screen.getByText('測試用午餐').closest('[inert]');
+      expect(old).toHaveAttribute('aria-hidden', 'true');
+      expect(old?.querySelector('button:not(:disabled), a[href], [tabindex]')).toBeNull();
+      expect(screen.queryByRole('button', { name: /確認入帳/ })).toBeNull();
+      expect(screen.getByRole('heading', { name: '你好，今天想記下什麼？' })).toBeVisible();
+      expect(composer()).toBeEnabled();
+      expect(requestCount('/transactions')).toBe(0);
+    });
+
+    it.each(['換帳本', '失權', '登出'])('M13 淡出途中%s，立即移除舊畫面', async (action) => {
+      serveConversationText(1);
+      const page = mount();
+      const user = userEvent.setup();
+      await openChat(user);
+      await user.click(await sendText(user));
+      await screen.findByRole('link', { name: '查看紀錄' });
+      await user.click(screen.getByRole('button', { name: '新對話' }));
+      expect(screen.getByText('測試用午餐')).toBeInTheDocument();
+      if (action === '換帳本') page.rerender(page.element(second));
+      else if (action === '失權') page.rerender(page.element({ ...ledger, role: 'VIEWER' }));
+      else page.rerender(page.element(ledger, null));
+      expect(screen.queryByText('測試用午餐')).toBeNull();
+    });
+
+    it('設定關閉後停止正在播放的動畫，新增內容直接可用', async () => {
+      serveConversationText(1);
+      mount();
+      const user = userEvent.setup();
+      await openChat(user);
+      expect(animate).toHaveBeenCalled();
+      cancel.mockClear();
+      document.documentElement.setAttribute('data-motion', 'off');
+      await waitFor(() => expect(cancel).toHaveBeenCalled());
+      animate.mockClear();
+      expect(await sendText(user)).toBeEnabled();
+      expect(animate).not.toHaveBeenCalled();
+    });
+  });
 
   it.each([1, 3].flatMap((total) => nextActions.map((action) => [total, action] as const)))(
     'AP-19 文字 %i 筆完成後，%s 清除對話',
