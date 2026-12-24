@@ -44,6 +44,9 @@ test('建置產物的頁面帶 CSP 的 meta 標籤', async ({ page }) => {
   // 合法建置判成失敗。
   const content = (await meta.getAttribute('content')) ?? '';
   expect(content).toContain("script-src 'self'");
+  expect(content.split('; ').filter((directive) => directive.startsWith('frame-src '))).toEqual([
+    'frame-src blob:',
+  ]);
   expect(content).toContain('connect-src');
   expect(content).not.toContain('unsafe-inline');
 });

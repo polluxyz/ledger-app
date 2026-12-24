@@ -115,6 +115,7 @@ function setup(realUpload = false) {
     preview: vi.fn<ImportReviewService['preview']>().mockResolvedValue(preview),
     columns: vi.fn(),
     apply: vi.fn<ImportReviewService['apply']>().mockResolvedValue(view),
+    history: vi.fn().mockResolvedValue({ items: [], page: 1, limit: 20, total: 0 }),
   };
   const queryClient = new QueryClient();
   function App({
@@ -189,6 +190,97 @@ function attach() {
 /** 同一面板內完成各步驟，並控制回應抵達的順序。 */
 describe('助手附件', () => {
   afterEach(() => vi.restoreAllMocks());
+
+  it('AP-18 開場按鈕聚焦、選檔與查紀錄，送出附件後離開開場', async () => {
+    const { service, probe } = setup();
+    const user = await open();
+    const welcome = screen.getByRole('heading', { name: '你好，今天想記下什麼？' });
+    expect(welcome).toBeVisible();
+    await user.click(button('記一筆'));
+    expect(textbox()).toHaveFocus();
+    const picker = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const choose = vi.spyOn(picker, 'click');
+    await user.click(button('上傳收據或帳單'));
+    expect(choose).toHaveBeenCalledTimes(1);
+    await user.click(button('查看匯入紀錄'));
+    expect(await screen.findByRole('region', { name: '匯入歷史' })).toBeVisible();
+    expect(service.history).toHaveBeenCalledTimes(1);
+    await user.click(button('返回'));
+    expect(button('查看匯入紀錄')).toHaveFocus();
+    await user.click(button('關閉助手'));
+    probe.mockResolvedValueOnce('not-open');
+    await user.click(button('AI 記帳'));
+    await waitFor(() => expect(button('上傳收據或帳單')).toBeDisabled());
+    await user.click(button('關閉助手'));
+    await user.click(button('AI 記帳'));
+    await waitFor(() => expect(button('上傳收據或帳單')).toBeEnabled());
+    attach();
+    await user.click(button('送出'));
+    await screen.findByRole('button', { name: '檢查頁面' });
+    expect(screen.queryByRole('button', { name: '記一筆' })).toBeNull();
+    expect(welcome).not.toBeInTheDocument();
+  });
+
+  it('AP-16 附件卡預覽圖片、PDF、CSV 和 JSON，Excel 只顯示大小', async () => {
+    const { service } = setup();
+    const user = await open();
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:fictional-preview');
+    const releaseUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const script = '<script>alert(1)</script>';
+    const image = new File([new Uint8Array([137, 80, 78, 71])], '縮圖.png', { type: 'image/png' });
+    const pdf = new File(['%PDF-1.7'], '帳單.pdf', { type: 'application/pdf' });
+    const csv = new File([`標題,金額\n"${script}",120\n${'繼續,10\n'.repeat(32)}`], '截段.csv');
+    const json = new File([JSON.stringify({ note: script })], '資料.json');
+    const excel = new File(['1234'], '說明.xlsx');
+    const broken = new File(['broken'], '壞檔.pdf');
+    fireEvent.drop(textbox(), { dataTransfer: { files: [image, pdf, csv, json, excel, broken] } });
+    expect(screen.queryByRole('button', { name: '預覽 說明.xlsx' })).toBeNull();
+    expect(screen.getByText('Excel · 4 位元組')).toBeVisible();
+    await user.click(button('預覽 縮圖.png'));
+    const displayedImage = await screen.findByRole('img', { name: image.name });
+    expect(displayedImage.getAttribute('src')).toMatch(/^data:image\/png;base64,/);
+    await user.keyboard('{Escape}');
+    expect(button('預覽 縮圖.png')).toHaveFocus();
+    await user.click(button('預覽 帳單.pdf'));
+    const iframe = await screen.findByTitle('PDF 預覽 · 帳單.pdf');
+    expect(iframe).toHaveAttribute('src', 'blob:fictional-preview');
+    expect(createUrl).toHaveBeenCalledTimes(1);
+    await user.click(button('關閉'));
+    expect(releaseUrl).toHaveBeenCalledExactlyOnceWith('blob:fictional-preview');
+    await user.click(button('預覽 截段.csv'));
+    const table = await screen.findByRole('table', { name: 'CSV 預覽' });
+    expect(within(table).getAllByRole('row')).toHaveLength(8);
+    expect(within(table).getByText(script)).toBeVisible();
+    expect(table.querySelector('script')).toBeNull();
+    await user.keyboard('{Escape}');
+    await user.click(button('預覽 資料.json'));
+    const jsonDialog = screen.getByRole('dialog', { name: '資料.json' });
+    expect(await within(jsonDialog).findByText(JSON.stringify({ note: script }))).toBeVisible();
+    expect(jsonDialog.querySelector('script')).toBeNull();
+    await user.keyboard('{Escape}');
+    await user.click(button('預覽 壞檔.pdf'));
+    expect(await screen.findByText('無法預覽')).toBeVisible();
+    await user.keyboard('{Escape}');
+    await user.click(button('移除 壞檔.pdf'));
+    expect(screen.queryByText('壞檔.pdf')).toBeNull();
+    expect(service.upload).not.toHaveBeenCalled();
+    expect(service.preview).not.toHaveBeenCalled();
+    expect(service.apply).not.toHaveBeenCalled();
+  });
+
+  it.each(['換帳本', '登出'])('AP-16 %s 釋放預覽連結和附件', async (action) => {
+    const { change } = setup();
+    const user = await open();
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:fictional-preview');
+    const releaseUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const pdf = new File(['%PDF-1.7'], '帳單.pdf');
+    fireEvent.drop(textbox(), { dataTransfer: { files: [pdf] } });
+    await user.click(button('預覽 帳單.pdf'));
+    await screen.findByTitle('PDF 預覽 · 帳單.pdf');
+    change(action === '換帳本' ? { current: { ...ledger, id: 'second' } } : { token: null });
+    expect(releaseUrl).toHaveBeenCalledExactlyOnceWith('blob:fictional-preview');
+    expect(screen.queryByText(pdf.name)).toBeNull();
+  });
 
   it.each([1, 2, 40])('AP-07 %i 筆在面板核對，展開沿用選取和清單', async (total) => {
     const { service } = setup();

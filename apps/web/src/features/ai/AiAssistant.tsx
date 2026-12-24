@@ -9,7 +9,17 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { AI_TEXT_MAX_LENGTH, type LedgerSummary } from '@ledger/shared';
-import { ArrowUp, BookOpen, ChevronLeft, Clock3, Sparkles, X } from 'lucide-react';
+import {
+  ArrowUp,
+  BookOpen,
+  ChevronLeft,
+  Clock3,
+  History,
+  Paperclip,
+  PenLine,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import { RightPanelContent } from '../../app/RightPanel';
 import { useRightPanel, type AssistantImportRecord } from '../../app/right-panel-context';
 import { usePageToolbarSlot } from '../../app/PageToolbarSlotContext';
@@ -21,6 +31,7 @@ import { isLedgerWritable, useLedgers } from '../ledgers/use-ledgers';
 import { AiDraftSection } from './AiDraftSection';
 import { AssistantAttachment } from './AssistantAttachment';
 import { AssistantImportCards } from './AssistantImportCards';
+import { AssistantPendingFiles } from './AssistantPendingFiles';
 import { AssistantTypePicker } from './AssistantTypePicker';
 import { VoiceGlyph } from './VoiceGlyph';
 import { useAiSession } from './ai-session';
@@ -63,6 +74,7 @@ export function AiAssistant({
   const root = useRef<HTMLDivElement>(null);
   const chat = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
+  const filePicker = useRef<HTMLInputElement>(null);
   const microphone = useRef<HTMLButtonElement>(null);
   const star = useRef<HTMLButtonElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
@@ -224,6 +236,14 @@ export function AiAssistant({
     saving ||
     isParsing ||
     Boolean(importSession?.busy || importSession?.dialog);
+  const canAttach = attachment.canOperate && !attachDisabled;
+  const canReadHistory =
+    attachment.desktop && Boolean(importSession?.accounting) && !importSession?.busy;
+  const hasConversation =
+    session.messages.length > 0 ||
+    session.isParsing ||
+    Boolean(attachment.workspace?.view || attachment.workspace?.sentNames.length);
+  const welcome = !hasConversation && !attachment.resumeOpen;
   const attachmentEvents = importIntakeEvents(
     active && attachment.desktop && !typeItem && !screen
       ? (files) => attachment.add(files, attachDisabled)
@@ -428,9 +448,7 @@ export function AiAssistant({
                     type="button"
                     className={styles.history}
                     onClick={showHistory}
-                    disabled={
-                      !attachment.desktop || !importSession?.accounting || importSession.busy
-                    }
+                    disabled={!canReadHistory}
                   >
                     匯入紀錄
                   </button>
@@ -484,6 +502,12 @@ export function AiAssistant({
                   atBottom.current = scrollHeight - scrollTop - clientHeight < 48;
                 }}
               >
+                {welcome && (
+                  <div className={styles.welcome}>
+                    <Sparkles size={38} className={styles.bot} aria-hidden="true" />
+                    <h3>你好，今天想記下什麼？</h3>
+                  </div>
+                )}
                 <AiDraftSection
                   currentLedgerId={ledger.id}
                   activeDraftKey={activeDraftKey}
@@ -513,6 +537,34 @@ export function AiAssistant({
                 )}
               </div>
               <div className={styles.bottom} hidden={Boolean(screen)}>
+                {welcome && (
+                  <div className={styles.quickActions}>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={inputDisabled}
+                      onClick={() => input.current?.focus()}
+                    >
+                      <PenLine size={16} aria-hidden="true" /> 記一筆
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={!canAttach}
+                      onClick={() => filePicker.current?.click()}
+                    >
+                      <Paperclip size={16} aria-hidden="true" /> 上傳收據或帳單
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={!canReadHistory}
+                      onClick={showHistory}
+                    >
+                      <History size={16} aria-hidden="true" /> 查看匯入紀錄
+                    </Button>
+                  </div>
+                )}
                 <form
                   className={styles.composer}
                   aria-busy={
@@ -522,26 +574,16 @@ export function AiAssistant({
                 >
                   {hasAttachments && (
                     <>
-                      <ul className={styles.pendingFiles}>
-                        {attachment.files.map((file, index) => (
-                          <li key={index}>
-                            <span>{file.name}</span>
-                            <button
-                              type="button"
-                              className={styles.square}
-                              aria-label={`移除 ${file.name}`}
-                              disabled={importSession?.busy}
-                              onClick={() =>
-                                attachment.workspace?.setFiles((files) =>
-                                  files.filter((_, position) => position !== index),
-                                )
-                              }
-                            >
-                              <X size={16} />
-                            </button>
-                          </li>
-                        ))}
-                      </ul>
+                      <AssistantPendingFiles
+                        key={ledger.id}
+                        files={attachment.files}
+                        busy={Boolean(importSession?.busy)}
+                        onRemove={(index) =>
+                          attachment.workspace?.setFiles((files) =>
+                            files.filter((_, position) => position !== index),
+                          )
+                        }
+                      />
                       <p className={styles.notice}>
                         磁碟損壞可能使未確認進度遺失。請保留原始文件。
                       </p>
@@ -577,8 +619,9 @@ export function AiAssistant({
                     {active && attachment.desktop ? (
                       <AssistantAttachment
                         key={ledger.id}
-                        enabled={attachment.canOperate && !attachDisabled}
+                        enabled={canAttach}
                         label={attachment.label}
+                        input={filePicker}
                         onFiles={(files) => attachment.add(files, attachDisabled)}
                       />
                     ) : (

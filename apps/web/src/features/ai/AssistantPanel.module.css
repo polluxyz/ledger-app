@@ -50,7 +50,15 @@
 
 .history {
   white-space: nowrap;
-  font-size: var(--text-sm);
+  font: inherit;
+  background: transparent;
+  border: 0;
+  padding: var(--space-xs);
+  border-radius: var(--radius);
+}
+
+.history:not(:disabled):hover {
+  background: var(--color-fill);
 }
 
 .square,
@@ -175,10 +183,130 @@
 
 .pendingFiles li {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: var(--space-xs);
+  margin-block-end: var(--space-xs);
+  padding: var(--space-xs);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+}
+
+.pendingFile {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
+button.pendingFile:not(:disabled):hover {
+  background: var(--color-fill);
+  cursor: pointer;
+}
+
+.pendingFile svg {
+  flex: none;
+  color: var(--color-accent);
+}
+
+.pendingName {
+  display: grid;
+  min-width: 0;
+}
+
+.pendingName strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pendingName small {
+  color: var(--color-text-muted);
+}
+
+.thumbnail {
+  width: 2.75rem;
+  height: 2.75rem;
+  flex: none;
+  border-radius: var(--radius);
+  object-fit: cover;
+}
+
+.filePreview {
+  width: min(48rem, calc(100vw - 2 * var(--space-lg)));
   overflow-wrap: anywhere;
+}
+
+.previewImage,
+.pdfPreview {
+  display: block;
+  width: 100%;
+  border: 0;
+}
+
+.previewImage {
+  max-height: 68dvh;
+  object-fit: contain;
+}
+
+.pdfPreview {
+  height: 68dvh;
+}
+
+.textPreview,
+.csvPreview {
+  max-height: 68dvh;
+  overflow: auto;
+  margin: 0;
+  padding: var(--space-sm);
+}
+
+.textPreview {
+  white-space: pre-wrap;
+}
+
+.csvPreview table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.csvPreview :is(th, td) {
+  padding: var(--space-sm);
+  border-bottom: 1px solid var(--color-border);
+  text-align: start;
+  white-space: pre-wrap;
+}
+
+.welcome {
+  flex: 1 0 auto;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: var(--space-sm);
+  text-align: center;
+}
+
+.welcome h3 {
+  margin: 0;
+  font-size: var(--text-lg);
+}
+
+.quickActions {
+  display: grid;
+  gap: var(--space-xs);
+  margin-block-end: var(--space-md);
+}
+
+.quickActions button {
+  justify-content: start;
 }
 
 .composer:has(.pendingFiles) textarea {
