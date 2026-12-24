@@ -1,5 +1,6 @@
-import { useEffect, type ReactNode } from 'react';
+import { useContext, useEffect, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { DialogPauseContext } from '../components/dialog-pause-context';
 import { useRightPanel } from './right-panel-context';
 import styles from './RightPanel.module.css';
 
@@ -50,13 +51,15 @@ export function RightPanelContent({
   expanded?: boolean;
   children: ReactNode;
 }) {
-  const { slot, register, isAssistantOpen } = useRightPanel();
+  const { slot, register, isOpen, isAssistantOpen } = useRightPanel();
+  const paused = useContext(DialogPauseContext);
 
   useEffect(() => register(layer), [layer, register]);
 
   if (!slot) return null;
 
   const hidden = layer === 'assistant' ? !isAssistantOpen : isAssistantOpen;
+  const layerPaused = paused || hidden || (layer === 'form' && !isOpen);
   return createPortal(
     <div
       className={layer === 'assistant' || fullHeight ? styles.fullHeight : undefined}
@@ -64,7 +67,7 @@ export function RightPanelContent({
       hidden={hidden}
       inert={hidden}
     >
-      {children}
+      <DialogPauseContext.Provider value={layerPaused}>{children}</DialogPauseContext.Provider>
     </div>,
     slot,
   );

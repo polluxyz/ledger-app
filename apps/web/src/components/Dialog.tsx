@@ -1,12 +1,4 @@
-import {
-  useContext,
-  useEffectEvent,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type KeyboardEvent,
-  type ReactNode,
-} from 'react';
+import { useContext, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from 'react';
 import { Icon } from './Icon';
 import { DialogPauseContext } from './dialog-pause-context';
 import styles from './Dialog.module.css';
@@ -89,24 +81,13 @@ function Header({ title, onClose }: { title: string; onClose: () => void }) {
 function ModalFrame({ title, onClose, className, children }: FrameProps) {
   const paused = useContext(DialogPauseContext);
   const dialogRef = useRef<HTMLDialogElement>(null);
-  const notified = useRef(false);
-  const [interrupted, setInterrupted] = useState(false);
-  const closeForPause = useEffectEvent(onClose);
 
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
-    if (!paused) {
-      notified.current = false;
-      if (!dialog.open) dialog.showModal();
-      return;
-    }
-    // 隱藏的原生 modal 仍鎖住背景。先釋放，再通知呼叫端。
-    if (dialog.open) dialog.close();
-    if (notified.current) return;
-    notified.current = true;
-    setInterrupted(true);
-    closeForPause();
+    // 只收起原生視窗。原表單和進行中的請求留在原處。
+    if (paused && dialog.open) dialog.close();
+    if (!paused && !dialog.open) dialog.showModal();
   }, [paused]);
 
   return (
@@ -114,19 +95,13 @@ function ModalFrame({ title, onClose, className, children }: FrameProps) {
       className={className ? `${styles.dialog} ${className}` : styles.dialog}
       ref={dialogRef}
       aria-label={title}
-      // 暫停引發的 close 事件也可能在重新開啟後才送達。
+      // 略過子視窗的事件，以及暫停後延遲送達的事件。
       onClose={(event) => {
-        if (paused === null || (!paused && !event.currentTarget.open)) onClose();
+        if (event.target === event.currentTarget && !paused && !event.currentTarget.open) onClose();
       }}
     >
       <Header title={title} onClose={onClose} />
-      {paused === null ? (
-        children
-      ) : (
-        <fieldset className={styles.modalBody} disabled={interrupted}>
-          {children}
-        </fieldset>
-      )}
+      {children}
     </dialog>
   );
 }

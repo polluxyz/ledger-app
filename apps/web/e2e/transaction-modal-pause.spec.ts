@@ -1,7 +1,7 @@
 /** 瀏覽器返回時觸發帳本清單失敗，實測原生視窗有沒有攔住重試。 */
 import { createCategory, createTransaction, listAccounts, personalLedger } from './api';
 import { expect, test } from './fixtures';
-import type { Page } from '@playwright/test';
+import type { APIRequestContext, Page } from '@playwright/test';
 
 async function failLedgerReadOnBack(page: Page) {
   let finishRead!: () => void;
@@ -44,27 +44,42 @@ async function retryLedgerRead(page: Page, ledgerId: string) {
   await expect(page).toHaveURL(new RegExp(`ledger=${ledgerId}`));
 }
 
+async function openDeleteConfirmation(page: Page, request: APIRequestContext, token: string) {
+  const ledger = await personalLedger(request, token);
+  const category = await createCategory(request, token, ledger.id, {
+    name: '虛構分類',
+    type: 'EXPENSE',
+  });
+  const account = (await listAccounts(request, token)).find((item) => !item.isTemporary);
+  if (!account) throw new Error('測試需要預設帳戶');
+  const entry = await createTransaction(request, token, ledger.id, {
+    type: 'EXPENSE',
+    amount: 1234,
+    date: new Date().toISOString().slice(0, 10),
+    title: '虛構交易',
+    categoryId: category.id,
+    accountId: account.id,
+  });
+  await page.goto('/transactions');
+  await page.getByText('虛構交易', { exact: true }).click();
+  const editor = page.getByRole('dialog', { name: '編輯交易' });
+  await editor.getByRole('button', { name: '刪除', exact: true }).click();
+  const confirmation = page.getByRole('dialog', { name: '刪除交易' });
+  await expect(confirmation).toBeVisible();
+  return { ledger, entry, confirmation };
+}
+
 for (const saving of [false, true]) {
   test(`交易刪除確認在等待帳本時釋放重試按鈕${saving ? '（刪除進行中）' : ''}`, async ({
     signedInPage: page,
     userA,
     request,
   }) => {
-    const ledger = await personalLedger(request, userA.token);
-    const category = await createCategory(request, userA.token, ledger.id, {
-      name: '虛構分類',
-      type: 'EXPENSE',
-    });
-    const account = (await listAccounts(request, userA.token)).find((item) => !item.isTemporary);
-    if (!account) throw new Error('測試需要預設帳戶');
-    const entry = await createTransaction(request, userA.token, ledger.id, {
-      type: 'EXPENSE',
-      amount: 1234,
-      date: new Date().toISOString().slice(0, 10),
-      title: '虛構交易',
-      categoryId: category.id,
-      accountId: account.id,
-    });
+    const { ledger, entry, confirmation } = await openDeleteConfirmation(
+      page,
+      request,
+      userA.token,
+    );
     let deletes = 0;
     let finishDelete!: () => void;
     const pendingDelete = new Promise<void>((resolve) => {
@@ -83,12 +98,7 @@ for (const saving of [false, true]) {
         }
       },
     );
-    await page.goto('/transactions');
-    await page.getByText('虛構交易', { exact: true }).click();
-    const editor = page.getByRole('dialog', { name: '編輯交易' });
-    await editor.getByRole('button', { name: '刪除', exact: true }).click();
-    const confirmation = page.getByRole('dialog', { name: '刪除交易' });
-    await expect(confirmation).toBeVisible();
+    const retained = page.locator('dialog[aria-label="刪除交易"]');
     if (saving) {
       const wrote = page.waitForRequest((req) => req.method() === 'DELETE');
       await confirmation.getByRole('button', { name: '刪除', exact: true }).click();
@@ -97,14 +107,36 @@ for (const saving of [false, true]) {
 
     await failLedgerReadOnBack(page);
     await retryLedgerRead(page, ledger.id);
+    await expect(retained).toBeAttached();
+    await expect(page.locator('dialog:modal')).toHaveCount(0);
     if (saving) {
       finishDelete();
-      await expect(confirmation.getByRole('alert')).toBeVisible();
-      await expect(confirmation.getByRole('button', { name: '刪除', exact: true })).toBeDisabled();
-    } else {
+      await expect(retained.getByRole('alert', { includeHidden: true })).toBeAttached();
       await expect(page.locator('dialog:modal')).toHaveCount(0);
     }
     expect(deletes).toBe(saving ? 1 : 0);
+  });
+}
+
+for (const width of [1280, 820]) {
+  test(`${width}px 下收起右側欄也釋放交易刪除確認`, async ({
+    signedInPage: page,
+    userA,
+    request,
+  }) => {
+    await page.setViewportSize({ width, height: 720 });
+    await openDeleteConfirmation(page, request, userA.token);
+    await expect(page.locator('dialog:modal')).toHaveCount(1);
+    await page.evaluate(() => {
+      const { idx, key, usr } = history.state as { idx: number; key?: string; usr?: unknown };
+      history.replaceState({ idx, key: 'previous-page', usr }, '', '/transactions');
+      history.pushState({ idx: idx + 1, key, usr }, '', '/transactions');
+    });
+    await page.goBack();
+    await expect(page.locator('[data-registered]')).not.toHaveAttribute('data-open');
+    await expect(page.locator('dialog:modal')).toHaveCount(0);
+    await page.getByRole('button', { name: '新增交易' }).click();
+    await expect(page.getByRole('group', { name: '新增一筆交易' })).toBeVisible();
   });
 }
 
