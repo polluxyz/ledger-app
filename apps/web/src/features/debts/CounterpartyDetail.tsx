@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { LedgerSummary } from '@ledger/shared';
 import { Button } from '../../components/Button';
 import { Dialog } from '../../components/Dialog';
@@ -41,45 +41,64 @@ export function CounterpartyDetail({
   const entries = useCounterpartyEntryPages(counterpartyId, 'outstanding');
   const ledgers = useLedgers(true);
   const forgive = useForgiveCounterparty();
+  const { reset: resetForgive } = forgive;
   const writableLedgerIds = useMemo(
     () => new Set((ledgers.data ?? []).filter(isLedgerWritable).map((item) => item.id)),
     [ledgers.data],
   );
 
-  const [forgiveOpen, setForgiveOpen] = useState(false);
-  const [idempotencyKey, setIdempotencyKey] = useState(createIdempotencyKey);
+  const [forgiveKey, setForgiveKey] = useState<string | null>(null);
   const [entryFormOpen, setEntryFormOpen] = useState(false);
+  const forgiveSubmitting = useRef(false);
+  const person = counterparty.data;
+  const canWrite = mode === 'personal' && isLedgerWritable(ledger);
+  const canForgive = canWrite && person !== undefined && person.balance > 0;
+  const balanceUnavailable = counterparty.fetchStatus !== 'idle' || counterparty.isError;
+  const forgiveInvalid = forgiveKey !== null && !canForgive && !forgive.isPending;
+
+  useEffect(() => {
+    if (forgiveInvalid) {
+      // 免除資格失效就結束這次操作，下次手動開窗會拿到新鍵。
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setForgiveKey(null);
+      resetForgive();
+    }
+  }, [forgiveInvalid, resetForgive]);
 
   function closeForgive() {
-    setForgiveOpen(false);
-    forgive.reset();
+    setForgiveKey(null);
+    resetForgive();
   }
 
-  function confirmForgive() {
-    forgive.mutate(
-      { counterpartyId, ledgerId: ledger.id, idempotencyKey },
-      { onSuccess: closeForgive },
-    );
+  async function confirmForgive() {
+    if (!forgiveKey || !canForgive || balanceUnavailable || forgiveSubmitting.current) {
+      return;
+    }
+    forgiveSubmitting.current = true;
+    try {
+      await forgive.mutateAsync({
+        counterpartyId,
+        ledgerId: ledger.id,
+        idempotencyKey: forgiveKey,
+      });
+      closeForgive();
+    } catch {
+      // 保留這次的鍵，讓重試延續同一次免除操作。
+    } finally {
+      forgiveSubmitting.current = false;
+    }
   }
 
   if (counterparty.isLoading) {
     return <p className={styles.status}>載入中…</p>;
   }
-  if (counterparty.error) {
-    return <FormError error={counterparty.error} />;
-  }
-  if (!counterparty.data) {
-    return null;
+  if (!person) {
+    return counterparty.error ? <FormError error={counterparty.error} /> : null;
   }
 
-  const person = counterparty.data;
   const { ledgerParts } = person;
   const entryFormId = `counterparty-entry-form-${counterpartyId}`;
   const outstandingEntries = entries.data?.pages.flatMap((page) => page.items) ?? [];
-  const canWrite =
-    mode === 'personal' &&
-    (ledger.role === 'OWNER' || ledger.role === 'EDITOR') &&
-    ledger.archivedAt === null;
   const computedLabels = getAvatarLabels([
     '我',
     person.displayName,
@@ -92,26 +111,30 @@ export function CounterpartyDetail({
 
   return (
     <div className={styles.detail}>
+      {counterparty.error && <FormError error={counterparty.error} />}
       <section className={styles.entries}>
-        {entries.isLoading ? (
+        {counterparty.isError ? null : entries.isLoading ? (
           <p className={styles.status}>載入中…</p>
         ) : entries.error ? (
           <FormError error={entries.error} />
         ) : outstandingEntries.length === 0 ? (
           <p className={styles.empty}>目前沒有未還清紀錄。</p>
-        ) : (
-          <DebtEntriesList
-            entries={outstandingEntries}
-            balance={person.balance}
-            editable={mode === 'personal'}
-            fallbackEditable={canWrite}
-            writableLedgerIds={writableLedgerIds}
-            displayName={person.displayName}
-            avatarLabels={avatarLabels}
-            onEditSplit={onEditSplit}
-          />
-        )}
-        {entries.hasNextPage && (
+        ) : null}
+        <DebtEntriesList
+          entries={outstandingEntries}
+          balance={person.balance}
+          undoDataUnavailable={
+            balanceUnavailable || entries.fetchStatus !== 'idle' || entries.isError
+          }
+          hideRows={counterparty.isError || entries.isError}
+          editable={mode === 'personal'}
+          fallbackEditable={canWrite}
+          writableLedgerIds={writableLedgerIds}
+          displayName={person.displayName}
+          avatarLabels={avatarLabels}
+          onEditSplit={onEditSplit}
+        />
+        {!counterparty.isError && entries.hasNextPage && (
           <div className={styles.loadMore}>
             <Button
               type="button"
@@ -125,7 +148,7 @@ export function CounterpartyDetail({
         )}
       </section>
 
-      {mode === 'overview' && ledgerParts.length > 0 && (
+      {!counterparty.isError && mode === 'overview' && ledgerParts.length > 0 && (
         <section className={styles.sharedLedgers}>
           <LedgerSourceList
             sources={ledgerParts}
@@ -137,7 +160,7 @@ export function CounterpartyDetail({
       )}
 
       {/* 操作放在最下面靠右：先看完紀錄再決定要不要記一筆（開發者 2026-10-09）。 */}
-      {canWrite && (
+      {canWrite && !counterparty.isError && (
         <div className={styles.actions}>
           <Button
             type="button"
@@ -148,13 +171,14 @@ export function CounterpartyDetail({
           >
             記一筆
           </Button>
-          {person.balance > 0 && (
+          {canForgive && (
             <Button
               type="button"
               variant="secondary"
               onClick={() => {
-                setIdempotencyKey(createIdempotencyKey());
-                setForgiveOpen(true);
+                if (!forgiveSubmitting.current) {
+                  setForgiveKey(createIdempotencyKey());
+                }
               }}
             >
               免除剩餘
@@ -163,7 +187,7 @@ export function CounterpartyDetail({
         </div>
       )}
 
-      {canWrite && (
+      {canWrite && !counterparty.isError && (
         <AnimatedDisclosure
           id={entryFormId}
           open={entryFormOpen}
@@ -179,7 +203,7 @@ export function CounterpartyDetail({
         </AnimatedDisclosure>
       )}
 
-      <Dialog open={forgiveOpen && canWrite} title="免除剩餘" onClose={closeForgive}>
+      <Dialog open={forgiveKey !== null && !forgiveInvalid} title="免除剩餘" onClose={closeForgive}>
         <div className={styles.entries}>
           <FormError error={forgive.error} />
           <div className={styles.actions}>
@@ -191,7 +215,11 @@ export function CounterpartyDetail({
             >
               取消
             </Button>
-            <Button type="button" disabled={forgive.isPending} onClick={confirmForgive}>
+            <Button
+              type="button"
+              disabled={forgive.isPending || balanceUnavailable || !canForgive}
+              onClick={() => void confirmForgive()}
+            >
               {forgive.isPending ? '處理中…' : '免除'}
             </Button>
           </div>

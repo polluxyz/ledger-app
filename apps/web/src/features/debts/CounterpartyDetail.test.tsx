@@ -1,10 +1,12 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Counterparty, LedgerSummary } from '@ledger/shared';
 import { MemoryRouter } from 'react-router-dom';
+import { LEDGERS_KEY } from '../ledgers/use-ledgers';
 import { CounterpartyDetail } from './CounterpartyDetail';
+import { COUNTERPARTIES_KEY } from './use-debts';
 
 /**
  * CounterpartyDetail 驗兩種分頁的唯讀內容、未還清分組、歷史與個人操作。
@@ -12,6 +14,14 @@ import { CounterpartyDetail } from './CounterpartyDetail';
 describe('CounterpartyDetail', () => {
   const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>();
   let queryClient: QueryClient;
+
+  function holdResponse() {
+    let resolve!: (response: Response) => void;
+    const promise = new Promise<Response>((resolvePromise) => {
+      resolve = resolvePromise;
+    });
+    return { promise, resolve };
+  }
 
   const baseEntry = {
     id: 'entry-1',
@@ -181,6 +191,175 @@ describe('CounterpartyDetail', () => {
     );
     return { onEditSplit, ...result };
   }
+
+  async function openPersonalUndo(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByRole('button', { name: '更多操作' }));
+    await user.click(screen.getByRole('menuitem', { name: '撤銷' }));
+    return screen.getByRole('dialog', { name: '撤銷這筆？' });
+  }
+
+  it('個人分頁先收到新餘額時，等明細更新後才開放撤銷', async () => {
+    renderDetail(20_000);
+    const user = userEvent.setup();
+    const dialog = await openPersonalUndo(user);
+    const submit = within(dialog).getByRole('button', { name: '撤銷' });
+    respondWith(25_000, [{ ...baseEntry, delta: 15_000 }]);
+    const respond = fetchMock.getMockImplementation()!;
+    const entriesResponse = holdResponse();
+    fetchMock.mockImplementation((url, init) =>
+      new URL(url).pathname.endsWith('/entries') ? entriesResponse.promise : respond(url, init),
+    );
+
+    act(() => {
+      void queryClient.invalidateQueries({ queryKey: COUNTERPARTIES_KEY });
+    });
+    await waitFor(() => expect(queryClient.isFetching({ queryKey: COUNTERPARTIES_KEY })).toBe(1));
+    expect(submit).toBeDisabled();
+    expect(within(dialog).queryByRole('group')).not.toBeInTheDocument();
+    await user.click(submit);
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toHaveLength(0);
+
+    const response = await respond('http://localhost/counterparties/cp-1/entries');
+    await act(async () => {
+      entriesResponse.resolve(response);
+      await entriesResponse.promise;
+    });
+    expect(await within(dialog).findByRole('group', { name: /\$250.+\$100/ })).toBeInTheDocument();
+    expect(submit).toBeEnabled();
+  });
+
+  it.each(['/counterparties/cp-1', '/counterparties/cp-1/entries'])(
+    '%s 背景讀取失敗時停用撤銷，讀取成功後恢復',
+    async (path) => {
+      renderDetail(20_000);
+      const user = userEvent.setup();
+      const dialog = await openPersonalUndo(user);
+      const submit = within(dialog).getByRole('button', { name: '撤銷' });
+      const respond = fetchMock.getMockImplementation()!;
+      fetchMock.mockImplementation((url, init) =>
+        new URL(url).pathname.endsWith(path)
+          ? Promise.reject(new TypeError('network'))
+          : respond(url, init),
+      );
+
+      await act(() => queryClient.invalidateQueries({ queryKey: COUNTERPARTIES_KEY }));
+      expect(await screen.findByText(/無法連線到伺服器/)).toBeInTheDocument();
+      expect(dialog).toBeInTheDocument();
+      expect(submit).toBeDisabled();
+      await user.click(submit);
+      expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toHaveLength(0);
+
+      respondWith(25_000, [{ ...baseEntry, delta: 15_000 }]);
+      await act(() => queryClient.invalidateQueries({ queryKey: COUNTERPARTIES_KEY }));
+      expect(
+        await within(dialog).findByRole('group', { name: /\$250.+\$100/ }),
+      ).toBeInTheDocument();
+      expect(submit).toBeEnabled();
+    },
+  );
+
+  it.each([
+    ['只能檢視', { ...ledger, role: 'VIEWER' }],
+    ['帳本封存', { ...ledger, archivedAt: '2026-09-15T00:00:00.000Z' }],
+  ] satisfies [string, LedgerSummary][])(
+    '%s後關閉個人撤銷視窗，恢復權限時不重開',
+    async (_reason, changedLedger) => {
+      renderDetail(20_000);
+      const user = userEvent.setup();
+      const dialog = await openPersonalUndo(user);
+      const submit = within(dialog).getByRole('button', { name: '撤銷' });
+      respondWith(20_000, [baseEntry], 1, { ledgers: [changedLedger] });
+
+      await act(() => queryClient.refetchQueries({ queryKey: LEDGERS_KEY }));
+      await waitFor(() =>
+        expect(screen.queryByRole('button', { name: '更多操作' })).not.toBeInTheDocument(),
+      );
+      await user.click(submit);
+      expect(dialog).not.toBeInTheDocument();
+
+      respondWith(20_000);
+      await act(() => queryClient.refetchQueries({ queryKey: LEDGERS_KEY }));
+      expect(await screen.findByRole('button', { name: '更多操作' })).toBeInTheDocument();
+      expect(screen.queryByRole('dialog', { name: '撤銷這筆？' })).not.toBeInTheDocument();
+      expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toHaveLength(0);
+    },
+  );
+
+  it('個人分頁最後一筆消失時，等待撤銷成功才關閉視窗', async () => {
+    renderDetail(20_000);
+    const user = userEvent.setup();
+    const dialog = await openPersonalUndo(user);
+    const result = holdResponse();
+    respondWith(0, []);
+    const respond = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((url, init) =>
+      init?.method === 'DELETE' ? result.promise : respond(url, init),
+    );
+    await user.click(within(dialog).getByRole('button', { name: '撤銷' }));
+    const pending = await within(dialog).findByRole('button', { name: '處理中…' });
+
+    await act(() => queryClient.invalidateQueries({ queryKey: COUNTERPARTIES_KEY }));
+    expect(await screen.findByText('目前沒有未還清紀錄。')).toBeInTheDocument();
+    expect(dialog).toBeInTheDocument();
+    expect(pending).toBeDisabled();
+
+    await act(async () => {
+      result.resolve(new Response(null, { status: 204 }));
+      await result.promise;
+    });
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toHaveLength(1);
+  });
+
+  it.each([0, -500])('餘額變成 %i 時關閉免除視窗，餘額恢復時不重開', async (balance) => {
+    renderDetail(5_000);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: '免除剩餘' }));
+    const dialog = screen.getByRole('dialog', { name: '免除剩餘' });
+    const submit = within(dialog).getByRole('button', { name: '免除' });
+
+    respondWith(balance);
+    await act(() => queryClient.invalidateQueries({ queryKey: COUNTERPARTIES_KEY }));
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: '免除剩餘' })).not.toBeInTheDocument(),
+    );
+    await user.click(submit);
+    expect(dialog).not.toBeInTheDocument();
+
+    respondWith(5_000);
+    await act(() => queryClient.invalidateQueries({ queryKey: COUNTERPARTIES_KEY }));
+    expect(await screen.findByRole('button', { name: '免除剩餘' })).toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: '免除剩餘' })).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0);
+  });
+
+  it('免除等待回應時即使餘額歸零仍保留視窗，成功後關閉', async () => {
+    renderDetail(5_000);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: '免除剩餘' }));
+    const dialog = screen.getByRole('dialog', { name: '免除剩餘' });
+    const result = holdResponse();
+    const respond = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((url, init) =>
+      init?.method === 'POST' ? result.promise : respond(url, init),
+    );
+    await user.click(within(dialog).getByRole('button', { name: '免除' }));
+    const pending = await within(dialog).findByRole('button', { name: '處理中…' });
+
+    respondWith(0, []);
+    await act(() => queryClient.invalidateQueries({ queryKey: COUNTERPARTIES_KEY }));
+    expect(await screen.findByText('目前沒有未還清紀錄。')).toBeInTheDocument();
+    expect(dialog).toBeInTheDocument();
+    expect(pending).toBeDisabled();
+    await user.click(pending);
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
+
+    await act(async () => {
+      result.resolve(Response.json({ counterparty: counterpartyForForm, entries: [] }));
+      await result.promise;
+    });
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+  });
 
   it('omits duplicate balance arrow and heading in expanded detail (debts-tabs2)', async () => {
     renderDetail(900);

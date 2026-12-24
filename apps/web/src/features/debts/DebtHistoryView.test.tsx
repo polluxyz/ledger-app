@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type {
   Account,
@@ -12,6 +12,7 @@ import type {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import { DebtHistoryView } from './DebtHistoryView';
+import { COUNTERPARTIES_KEY } from './use-debts';
 
 vi.mock('../auth/use-current-user', () => ({
   useCurrentUser: () => ({ data: { id: 'u-1' } }),
@@ -19,7 +20,7 @@ vi.mock('../auth/use-current-user', () => ({
 
 /** 歷史分頁以 API mock 驗證後端篩選、分頁與結清的修改和撤銷流程。 */
 describe('DebtHistoryView', () => {
-  const fetchMock = vi.fn();
+  const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>();
   const requests: { url: string; init?: RequestInit }[] = [];
 
   const currentLedger: LedgerSummary = {
@@ -162,13 +163,14 @@ describe('DebtHistoryView', () => {
 
   function renderHistory(onEditSplit = vi.fn()) {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    return render(
+    const result = render(
       <MemoryRouter>
         <QueryClientProvider client={queryClient}>
           <DebtHistoryView ledger={currentLedger} onEditSplit={onEditSplit} />
         </QueryClientProvider>
       </MemoryRouter>,
     );
+    return { queryClient, ...result };
   }
 
   beforeEach(() => {
@@ -246,6 +248,46 @@ describe('DebtHistoryView', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it('歷史分頁先收到新明細時，等餘額更新後才開放撤銷', async () => {
+    counterpartiesList = [{ ...counterpartyMing, balance: 20_000 }];
+    entriesByPage = { 1: [{ ...makeEntry('entry-1', '分帳還款'), splitId: 'split-1' }] };
+    entryTotal = 1;
+    const { queryClient } = renderHistory();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: '小明' }));
+    await user.click(await screen.findByRole('button', { name: '更多操作' }));
+    await user.click(screen.getByRole('menuitem', { name: '撤銷' }));
+    const dialog = screen.getByRole('dialog', { name: '撤銷這筆？' });
+    const submit = within(dialog).getByRole('button', { name: '撤銷' });
+    const respond = fetchMock.getMockImplementation()!;
+    let finishBalance!: (response: Response) => void;
+    const balanceResponse = new Promise<Response>((resolve) => {
+      finishBalance = resolve;
+    });
+    fetchMock.mockImplementation((url: string, init?: RequestInit) =>
+      new URL(url).pathname.endsWith('/counterparties') ? balanceResponse : respond(url, init),
+    );
+    counterpartiesList = [{ ...counterpartyMing, balance: 25_000 }];
+    entriesByPage[1] = [{ ...entriesByPage[1]![0]!, delta: -15_000, note: '更新後的分帳還款' }];
+
+    act(() => {
+      void queryClient.invalidateQueries({ queryKey: COUNTERPARTIES_KEY });
+    });
+    expect(await screen.findByText('更新後的分帳還款')).toBeInTheDocument();
+    expect(submit).toBeDisabled();
+    expect(within(dialog).queryByRole('group')).not.toBeInTheDocument();
+    await user.click(submit);
+    expect(requests.filter(({ init }) => init?.method === 'DELETE')).toHaveLength(0);
+
+    const response = await respond('http://localhost/counterparties?hasHistory=true');
+    await act(async () => {
+      finishBalance(response);
+      await balanceResponse;
+    });
+    expect(await within(dialog).findByRole('group', { name: /\$250.+\$400/ })).toBeInTheDocument();
+    expect(submit).toBeEnabled();
   });
 
   it('loads API-filtered personal and shared history, then expands both sections', async () => {

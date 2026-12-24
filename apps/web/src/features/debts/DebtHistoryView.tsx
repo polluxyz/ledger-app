@@ -97,6 +97,9 @@ export function DebtHistoryView({ onEditSplit }: DebtHistoryViewProps) {
                   <AnimatedDisclosure id={detailsId} open={expanded}>
                     <PersonHistoryDetail
                       person={person}
+                      balanceUnavailable={
+                        counterparties.fetchStatus !== 'idle' || counterparties.isError
+                      }
                       avatarLabels={avatarLabels}
                       writableLedgerIds={writableLedgerIds}
                       onEditSplit={onEditSplit}
@@ -148,11 +151,13 @@ export function DebtHistoryView({ onEditSplit }: DebtHistoryViewProps) {
 
 function PersonHistoryDetail({
   person,
+  balanceUnavailable,
   avatarLabels,
   writableLedgerIds,
   onEditSplit,
 }: {
   person: Counterparty;
+  balanceUnavailable: boolean;
   avatarLabels: ReadonlyMap<string, string>;
   writableLedgerIds: ReadonlySet<string>;
   onEditSplit: (splitId: string) => void;
@@ -162,27 +167,29 @@ function PersonHistoryDetail({
   if (entriesQuery.isLoading) {
     return <p className={styles.status}>載入中…</p>;
   }
-  if (entriesQuery.error) {
-    return <FormError error={entriesQuery.error} />;
-  }
-
   const entries = entriesQuery.data?.pages.flatMap((page) => page.items) ?? [];
-  if (entries.length === 0) {
-    return <p className={styles.empty}>沒有歷史紀錄</p>;
-  }
 
   return (
     <div className={styles.personHistoryDetail}>
+      {entriesQuery.error ? (
+        <FormError error={entriesQuery.error} />
+      ) : entries.length === 0 ? (
+        <p className={styles.empty}>沒有歷史紀錄</p>
+      ) : null}
       <DebtEntriesList
         entries={entries}
         balance={person.balance}
+        undoDataUnavailable={
+          balanceUnavailable || entriesQuery.fetchStatus !== 'idle' || entriesQuery.isError
+        }
+        hideRows={entriesQuery.isError}
         displayName={person.displayName}
         avatarLabels={avatarLabels}
         editable
         writableLedgerIds={writableLedgerIds}
         onEditSplit={onEditSplit}
       />
-      {entriesQuery.hasNextPage && (
+      {!entriesQuery.isError && entriesQuery.hasNextPage && (
         <div className={styles.loadMore}>
           <Button
             type="button"
