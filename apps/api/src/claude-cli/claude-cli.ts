@@ -108,7 +108,8 @@ async function removeBeforeDeadline(
   remove: () => Promise<void>,
   deadline: number,
 ): Promise<boolean> {
-  while (performance.now() < deadline) {
+  // 即使呼叫端已收到失敗結果，晚到的清理也必須至少嘗試一次。
+  do {
     try {
       await remove();
       return performance.now() < deadline;
@@ -119,7 +120,7 @@ async function removeBeforeDeadline(
     const waitMs = Math.min(25, deadline - performance.now());
     if (waitMs < 1) break;
     await delay(waitMs);
-  }
+  } while (performance.now() < deadline);
   return false;
 }
 
@@ -155,11 +156,14 @@ async function inEmptyDirectory(
     const fileRemoved =
       !fileToRemoveFirst ||
       (await removeBeforeDeadline(() => unlink(join(cwd, fileToRemoveFirst)), cleanupBy));
-    const directoryRemoved =
-      fileRemoved &&
-      (await removeBeforeDeadline(() => rm(cwd, { recursive: true, force: true }), cleanupBy));
+    const directoryRemoved = await removeBeforeDeadline(
+      () => rm(cwd, { recursive: true, force: true }),
+      cleanupBy,
+    );
     // 未確認的程序仍可能執行，須保留這個優先級較高的結果供呼叫端停收。
-    return directoryRemoved || failure === 'termination_unconfirmed' ? failure : 'cleanup_failed';
+    return (fileRemoved && directoryRemoved) || failure === 'termination_unconfirmed'
+      ? failure
+      : 'cleanup_failed';
   };
   let timer: NodeJS.Timeout | undefined;
   const result = await Promise.race([

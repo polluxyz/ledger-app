@@ -82,7 +82,7 @@ public static class CliJob {
                     InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
                     PropagationFlags.None, AccessControlType.Allow));
             }
-            Directory.SetAccessControl(Environment.CurrentDirectory, acl);
+            Directory.SetAccessControl(Environment.GetEnvironmentVariable("LEDGER_CLI_JOB_WORK_DIRECTORY"), acl);
             Console.Write("R");
             Console.Out.Flush();
             Console.OpenStandardInput().ReadByte();
@@ -104,6 +104,7 @@ public static class CliJob {
 
 export function startWindowsJob(pid: number, cwd: string) {
   const systemRoot = process.env.SystemRoot ?? 'C:\\Windows';
+  const tempRoot = tmpdir();
   const command = Buffer.from(jobScript + `\nexit [CliJob]::Run(${pid})`, 'utf16le').toString(
     'base64',
   );
@@ -111,8 +112,14 @@ export function startWindowsJob(pid: number, cwd: string) {
     win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
     ['-NoProfile', '-NonInteractive', '-EncodedCommand', command],
     {
-      cwd,
-      env: { SystemRoot: systemRoot, TEMP: tmpdir(), TMP: tmpdir() },
+      // 控制程序不可占用請求目錄，否則逾時強制結束時仍可能擋住目錄的刪除。
+      cwd: tempRoot,
+      env: {
+        SystemRoot: systemRoot,
+        TEMP: tempRoot,
+        TMP: tempRoot,
+        LEDGER_CLI_JOB_WORK_DIRECTORY: cwd,
+      },
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'ignore'],
     },

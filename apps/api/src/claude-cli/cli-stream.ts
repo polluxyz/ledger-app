@@ -147,8 +147,9 @@ export class CliStream {
   }
 
   private readUsage(value: unknown, source: 'partial' | 'final' | 'model'): void {
+    if (value == null) return;
     const usage = object(value);
-    if (!usage) return;
+    if (!usage) throw new TypeError('Invalid reported usage object');
     for (const [key, field] of Object.entries(usageFields)) {
       const count = tokenCount(usage[source === 'model' ? field : key]);
       // 模型彙總的各欄都要檢查。只以其中的輸出用量核對上限，其餘沿用 usage。

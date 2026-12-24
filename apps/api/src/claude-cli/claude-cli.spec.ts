@@ -7,6 +7,7 @@ import { dirname, isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { runClaudeCli } from './claude-cli';
 import * as processes from './cli-process';
+import { CliStream } from './cli-stream';
 import type { ClaudeCliInput } from './claude-cli.types';
 import { AI_WIRE_JSON_SCHEMA } from '../ai/ai-wire-format';
 import { claudeTextRequestSchema, toClaudeTextCliInput } from './claude-text-wire';
@@ -14,6 +15,7 @@ import { claudeTextRequestSchema, toClaudeTextCliInput } from './claude-text-wir
 const secret = 'C1_{機密}"\\路徑 c1-hidden@example.invalid';
 const actualRun = processes.runCliProcess;
 const actualRm = fs.rm;
+const actualMkdtemp = fs.mkdtemp;
 const fakeCli = join(__dirname, 'fake-claude.cjs');
 
 interface Marker {
@@ -72,6 +74,12 @@ async function waitForTree(): Promise<void> {
     if (performance.now() - before >= 8_000) throw new Error('替身未啟動完整程序樹');
     await delay(15);
   }
+}
+
+async function expectRemovedWithin700ms(path: string): Promise<void> {
+  const deadline = performance.now() + 700;
+  while (existsSync(path) && performance.now() < deadline) await delay(10);
+  expect(existsSync(path)).toBe(false);
 }
 
 function useFake(mode: string): void {
@@ -611,6 +619,89 @@ describe('Claude CLI 監督', () => {
     expect(removeDirectory.mock.calls.length).toBeGreaterThan(2);
   });
 
+  it.each([30, -13])(
+    '主執行緒停到期限偏移 %i 毫秒，晚到的程序仍清理提示檔與目錄',
+    async (offsetMs) => {
+      const deadlineAtMs = Date.now() + 5_000;
+      const pause = new Int32Array(new SharedArrayBuffer(4));
+      let resultLine = '';
+      let resumedAt: number | undefined;
+      let observedPath: string | undefined;
+      const unlink = jest.spyOn(fs, 'unlink');
+      const rm = jest.spyOn(fs, 'rm');
+      jest.spyOn(processes, 'runCliProcess').mockImplementation((options) =>
+        actualRun({
+          ...options,
+          args: [fakeCli, 'modelTokensOnly', marker, ...options.args],
+          onOutput: (chunk) => {
+            const failure = options.onOutput(chunk);
+            if (options.promptFile && resumedAt === undefined) {
+              resultLine += chunk.toString();
+              if (resultLine.includes('"type":"result"')) {
+                observedPath = options.promptFile.path;
+                Atomics.wait(pause, 0, 0, Math.max(0, deadlineAtMs + offsetMs - Date.now()));
+                resumedAt = Date.now();
+              }
+            }
+            return failure;
+          },
+        }),
+      );
+      const reply = await runClaudeCli(input({ deadlineAtMs }));
+      const returnedAt = Date.now();
+      expect(resumedAt).toBeGreaterThanOrEqual(deadlineAtMs + offsetMs - 2);
+      expect(returnedAt).toBeLessThanOrEqual(Math.max(resumedAt!, deadlineAtMs) + 30);
+      expect(reply.kind).toBe('termination_unconfirmed');
+      await expectRemovedWithin700ms(dirname(observedPath!));
+      expect(existsSync(observedPath!)).toBe(false);
+      expect(unlink.mock.calls.filter(([path]) => path === observedPath)).toEqual([[observedPath]]);
+      const directory = dirname(observedPath!);
+      expect(rm.mock.calls.filter(([path]) => path === directory)).toHaveLength(1);
+      const directoryCall = rm.mock.calls.findIndex(([path]) => path === directory);
+      expect(unlink.mock.invocationCallOrder[0]).toBeLessThan(
+        rm.mock.invocationCallOrder[directoryCall]!,
+      );
+    },
+  );
+
+  it('期限到達後才建立完成的暫存目錄會被移除', async () => {
+    const deadlineAtMs = Date.now() + 120;
+    let releaseCreation!: () => void;
+    const waitForRelease = new Promise<void>((resolve) => {
+      releaseCreation = resolve;
+    });
+    let creation: Promise<string> | undefined;
+    jest.spyOn(fs, 'mkdtemp').mockImplementationOnce(() => {
+      creation = waitForRelease.then(() => actualMkdtemp(join(folder, 'late-work-')));
+      return creation;
+    });
+    const launch = jest.spyOn(processes, 'runCliProcess');
+    try {
+      expect(await runClaudeCli(input({ deadlineAtMs }))).toMatchObject({ kind: 'cleanup_failed' });
+      await delay(Math.max(0, deadlineAtMs - Date.now()) + 15);
+    } finally {
+      releaseCreation();
+    }
+    expect(creation).toBeDefined();
+    await expectRemovedWithin700ms(await creation!);
+    expect(launch).not.toHaveBeenCalled();
+  });
+
+  it('刪提示檔到期仍失敗時，回傳後仍嘗試刪除目錄', async () => {
+    useFake('success');
+    jest
+      .spyOn(fs, 'unlink')
+      .mockRejectedValue(Object.assign(new Error('檔案忙碌'), { code: 'EBUSY' }));
+    const rm = jest.spyOn(fs, 'rm');
+    expect(await runClaudeCli(input({ deadlineAtMs: Date.now() + 5_000 }))).toMatchObject({
+      kind: 'cleanup_failed',
+    });
+    const [, request] = await marks();
+    expect(request?.cwd).toBeDefined();
+    await expectRemovedWithin700ms(request!.cwd!);
+    expect(rm.mock.calls.filter(([path]) => path === request?.cwd)).toHaveLength(1);
+  });
+
   it('只傳入允許的環境與固定設定，錯誤和日誌無句子、路徑、email 或憑證', async () => {
     useFake('malformed');
     const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
@@ -669,5 +760,44 @@ describe('Claude CLI 監督', () => {
     expect(log).not.toHaveBeenCalled();
     expect(warn).not.toHaveBeenCalled();
     expect(error).not.toHaveBeenCalled();
+  });
+});
+
+/** 直接檢驗 CLI 兩種報量格式，避免把整組格式錯誤的資料當成缺值。 */
+describe('Claude CLI 用量物件', () => {
+  it.each(['文字', 3, []])('拒絕整組用量不是物件的事件（第 %# 種）', (badUsage) => {
+    const model = 'fixture-model-exact';
+    const result = {
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      structured_output: {},
+      model,
+    };
+    for (const usage of [
+      { usage: badUsage, modelUsage: { [model]: { outputTokens: 1 } } },
+      { usage: { output_tokens: 1 }, modelUsage: { [model]: badUsage } },
+    ]) {
+      const stream = new CliStream(model, 512, 12_000, 50_000);
+      expect(stream.consume(Buffer.from(JSON.stringify({ ...result, ...usage }) + '\n'))).toBe(
+        'invalid_output',
+      );
+    }
+  });
+
+  it.each([
+    { usage: null, modelUsage: { fixture: { outputTokens: 1 } } },
+    { usage: { output_tokens: 1 }, modelUsage: { fixture: null } },
+  ])('整組用量為 null 時仍接受另一處有效的報量（第 %# 種）', (usage) => {
+    const stream = new CliStream('fixture', 512, 12_000, 50_000);
+    const result = {
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      structured_output: {},
+      ...usage,
+    };
+    expect(stream.consume(Buffer.from(JSON.stringify(result) + '\n'))).toBeUndefined();
+    expect(stream.finish(0)).toBeUndefined();
   });
 });
