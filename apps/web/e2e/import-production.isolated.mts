@@ -209,18 +209,19 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
     await dialog.getByRole('button', { name: '儲存修正' }).click();
     await expect(dialog).toBeHidden();
 
+    await page.getByRole('button', { name: '返回', exact: true }).click();
     await page.getByRole('button', { name: /^可確認/ }).click();
+    await page.getByRole('button', { name: '核對 虛構餐費', exact: true }).click();
     await page.getByRole('checkbox', { name: '選取 虛構餐費', exact: true }).click();
     await expect(page.getByRole('region', { name: '本次選取' })).toContainText('已選 1 筆');
     const previous = await request.get(`${batch}/reviews?filter=ready`, { headers });
     expect(previous.status()).toBe(200);
     const review = (await previous.json()) as { reviewVersion: Record<string, unknown> };
     expect(await harness.restart()).toMatchObject({ recognized: 1 });
+    await page.reload();
     await assistant(page);
     await page.getByRole('button', { name: '續辦 1 批', exact: true }).click();
-    await page.getByRole('button', { name: /^續辦 \d+ 批/ }).click();
     await page.getByRole('button', { name: /^續辦 匯入批次/ }).click();
-    await page.getByRole('button', { name: '開始核對' }).click();
     await reviewLink.click();
     await expect(page.getByRole('region', { name: '本次選取' })).toContainText('已選 1 筆');
     expect(await balance()).toBe(10000);
@@ -340,16 +341,16 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
     await expect(record).toHaveCount(0);
     await book(page, /虛構共享帳本/);
     await assistant(page);
-    await page.getByRole('button', { name: /^續辦 \d+ 批/ }).click();
-    await page.getByRole('button', { name: /^續辦 匯入批次/ }).click();
-    await page.getByRole('button', { name: '開始核對' }).click();
-    await expect(page.getByRole('heading', { name: /^匯入批次/ })).toBeVisible();
+    const historyButton = page.getByRole('button', { name: '匯入紀錄', exact: true });
+    await historyButton.click();
+    await expect(historySection).toBeVisible();
     expect(await harness.downgrade()).toEqual({ status: 'VIEWER' });
-    await page.getByRole('button', { name: '重新讀取進度' }).click();
+    await page.getByRole('button', { name: '返回', exact: true }).click();
+    await historyButton.click();
     await expect(
-      page.getByRole('alert').filter({ hasText: '目前無法操作這本帳本的匯入' }),
+      page.getByRole('status').filter({ hasText: '目前無法操作這本帳本的匯入' }),
     ).toBeVisible();
-    await expect(page.getByRole('heading', { name: /^匯入批次/ })).toHaveCount(0);
+    await expect(historySection).toHaveCount(0);
     expect((await request.get(history, { headers })).status()).toBe(403);
     expect((await request.post(`${batch}/confirmations`, repeat(await posted))).status()).toBe(403);
     await page.getByRole('button', { name: /的選單$|^帳號選單$/ }).click();
@@ -366,6 +367,7 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
     await expect(page.getByText('本頁沒有符合的匯入紀錄。')).toBeVisible();
     expect(await harness.expire()).toEqual({ status: 'expired' });
     await page.getByRole('button', { name: '返回', exact: true }).click();
+    await historyButton.click();
     await expect(page).toHaveURL(/login/);
 
     const disabled = await harness.disable();
@@ -405,7 +407,7 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
     expect(await harness.textState()).toEqual({ textParses: 1, transactions: 0 });
     await historyLink.click();
     await expect(page).toHaveURL(/\/transactions$/);
-    await expect(page.getByRole('heading', { name: '匯入紀錄', exact: true })).toBeVisible();
+    await expect(page.getByText('目前無法在這本帳本匯入。')).toBeVisible();
     expect(outside).toEqual([]);
   } finally {
     await harness.close();
@@ -626,6 +628,7 @@ for (const protect of [false, true]) {
       await dialog.getByRole('button', { name: '返回審核' }).click();
       expect(await harness.restart()).toMatchObject({ recognized: 1 });
       await page.reload();
+      await assistant(page);
       await page.getByRole('button', { name: /^續辦 \d+ 批/ }).click();
       await page.getByRole('button', { name: /^續辦 匯入批次/ }).click();
       await page.getByRole('button', { name: '開始核對' }).click();
@@ -753,6 +756,7 @@ for (const protect of [false, true]) {
         while (await page.getByRole('button', { name: '返回', exact: true }).isVisible())
           await page.getByRole('button', { name: '返回', exact: true }).click();
         await page.getByRole('button', { name: '開始核對' }).click();
+        await page.getByRole('button', { name: '重新讀取進度' }).click();
         if (await openReceipt.isVisible()) await openReceipt.click();
         await expect(receipt.getByRole('button', { name: '分類' })).toBeDisabled();
         const latest = await request.get(`${batch}/reviews`, { headers });
