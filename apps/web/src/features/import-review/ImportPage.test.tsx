@@ -539,6 +539,37 @@ describe('正式桌機匯入', () => {
     expect(screen.queryByRole('link', { name: '交易匯入' })).not.toBeInTheDocument();
   });
 
+  it('切換帳本後等匯入服務檢查結束才提供帳本選單', async () => {
+    const user = userEvent.setup();
+    const { rerender, element } = mount();
+    await screen.findByRole('region', { name: '匯入工作區' });
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    serve.mockImplementation((url, init) =>
+      new URL(url).pathname === `/api/ledgers/${second.id}/import-confirmations`
+        ? pending
+        : Promise.resolve(offlineResponse(url, init)),
+    );
+
+    rerender(element(second));
+    await waitFor(() => expect(requestCount('/import-confirmations')).toBe(2));
+    expect(screen.getByRole('status')).toHaveTextContent('讀取匯入服務中。');
+    expect(screen.queryByRole('group', { name: '作用中帳本' })).not.toBeInTheDocument();
+
+    await act(() => {
+      finish(json(page([])));
+      return pending;
+    });
+    await screen.findByRole('region', { name: '匯入工作區' });
+    const switcher = within(screen.getByRole('group', { name: '作用中帳本' }));
+    const trigger = switcher.getByRole('button', { name: /測試第二本/ });
+    await user.click(trigger);
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    expect(switcher.getByRole('option', { name: /測試第一本/ })).toBeVisible();
+  });
+
   it('窄畫面直接開啟匯入時不探測也不讀取批次', () => {
     vi.stubGlobal('matchMedia', () => ({ matches: true }));
     mount();
