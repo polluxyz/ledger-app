@@ -40,6 +40,8 @@ export interface RightPanelState {
   isAssistantOpen: boolean;
   isFormVisible: boolean;
   openAssistant: () => void;
+  /** 只交付使用者要求的開啟，右側欄重新掛載時沒有新請求。 */
+  consumeAssistantOpening: () => boolean;
   openAssistantRecord: (target: AssistantImportRecord) => void;
   registerAssistantRecord: (handler: (target: AssistantImportRecord) => boolean) => () => void;
   closeAssistant: () => void;

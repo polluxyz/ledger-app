@@ -10,6 +10,7 @@
  * 裡層固定 `--panel-width` 寬：外層縮窄時內容被裁掉，而不是被擠成一條直排的字。
  */
 .column {
+  --right-panel-motion: var(--motion-panel);
   grid-column: 3;
   align-self: start;
   position: sticky;
@@ -18,7 +19,7 @@
   height: 100vh;
   overflow: hidden;
   background-color: var(--color-surface);
-  transition: width var(--motion-panel) var(--motion-ease);
+  transition: width var(--right-panel-motion) var(--motion-ease);
 }
 
 .column[data-open] {
@@ -84,8 +85,8 @@
     transform: translateX(100%);
     visibility: hidden;
     transition:
-      transform var(--motion-panel) var(--motion-ease),
-      visibility 0s linear var(--motion-panel);
+      transform var(--right-panel-motion) var(--motion-ease),
+      visibility 0s linear var(--right-panel-motion);
   }
 
   .column[data-open] {
@@ -93,7 +94,7 @@
     transform: none;
     visibility: visible;
     transition:
-      transform var(--motion-panel) var(--motion-ease),
+      transform var(--right-panel-motion) var(--motion-ease),
       visibility 0s;
   }
 
@@ -105,8 +106,19 @@
   }
 }
 
-/* 只有助手的可見圖層在移動。表單仍沿用外欄的 320 毫秒過渡。 */
-.column[data-assistant-motion],
+/* 助手保留外欄的寬度過渡。裡層的短距離滑入由助手自己播放。 */
+.column[data-assistant-motion] {
+  --right-panel-motion: 0ms;
+}
+
+.column[data-assistant-motion][data-assistant-width='opening'][data-open] {
+  --right-panel-motion: var(--motion-assistant-open);
+}
+
+.column[data-assistant-motion][data-assistant-width='closing']:not([data-open]) {
+  --right-panel-motion: var(--motion-assistant-close);
+}
+
 .column[data-assistant-motion] .inner {
   transition: none;
 }

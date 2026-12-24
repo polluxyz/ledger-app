@@ -49,6 +49,7 @@ export function RightPanelProvider({ children }: { children: ReactNode }) {
   const [registrations, setRegistrations] = useState(0);
   const [assistantRegistrations, setAssistantRegistrations] = useState(0);
   const [assistantAt, setAssistantAt] = useState<string | null>(null);
+  const assistantOpening = useRef(false);
   const importRecordHandler = useRef<((target: AssistantImportRecord) => boolean) | null>(null);
   const [foreground, setForeground] = useState<'form' | 'assistant'>('form');
   const [formReturnRequest, setFormReturnRequest] = useState(0);
@@ -208,12 +209,20 @@ export function RightPanelProvider({ children }: { children: ReactNode }) {
     if (!slotRef.current?.contains(document.activeElement)) {
       assistantTriggerRef.current = document.activeElement;
     }
+    if (!isAssistantOpen) assistantOpening.current = true;
     setAssistantAt(locationKey);
     setForeground('assistant');
-  }, [canSwitchForm, locationKey]);
+  }, [canSwitchForm, isAssistantOpen, locationKey]);
+
+  const consumeAssistantOpening = useCallback(() => {
+    const requested = assistantOpening.current;
+    assistantOpening.current = false;
+    return requested;
+  }, []);
 
   const closeAssistant = useCallback(() => {
     if (!canSwitchForm()) return;
+    assistantOpening.current = false;
     setAssistantAt(null);
     setForeground('form');
     const trigger = assistantTriggerRef.current;
@@ -249,6 +258,7 @@ export function RightPanelProvider({ children }: { children: ReactNode }) {
       isAssistantOpen,
       isFormVisible,
       openAssistant,
+      consumeAssistantOpening,
       openAssistantRecord,
       registerAssistantRecord,
       closeAssistant,
@@ -271,6 +281,7 @@ export function RightPanelProvider({ children }: { children: ReactNode }) {
       isAssistantOpen,
       isFormVisible,
       openAssistant,
+      consumeAssistantOpening,
       openAssistantRecord,
       registerAssistantRecord,
       closeAssistant,

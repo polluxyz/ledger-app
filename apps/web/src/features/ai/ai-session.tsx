@@ -181,6 +181,8 @@ export function AiSessionProvider({
       for (const request of pendingRetypes.values()) request.abort();
       pendingRetypes.clear();
       confirmAllRef.current = null;
+      assistantMotionHistory.seen.clear();
+      assistantMotionHistory.seenFiles = new WeakSet();
 
       // 已送出的寫入仍持有鎖，直到請求結束。
       const pendingWrite = writeLockRef.current;
@@ -192,7 +194,7 @@ export function AiSessionProvider({
         busyKeys: pendingWrite ? new Set([pendingWrite.key]) : new Set<string>(),
       }));
     },
-    [pendingRetypes, updateState],
+    [assistantMotionHistory, pendingRetypes, updateState],
   );
 
   useLayoutEffect(

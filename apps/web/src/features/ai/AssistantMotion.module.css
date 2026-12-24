@@ -1,4 +1,4 @@
-/* 共用入口狀態。位移和透明度動畫由 assistant-motion.ts 在首次出現時套用。 */
+/* 共用入口狀態。互動時由 assistant-motion.ts 套用位移和透明度動畫。 */
 .launcher {
   position: relative;
 }
@@ -16,7 +16,7 @@
   transform: translateY(-1px);
 }
 
-.launcher:not([aria-disabled='true']):not([aria-expanded='true']):active .glyph {
+.launcher:not([aria-disabled='true']):active .glyph {
   transform: scale(0.91);
 }
 
@@ -85,6 +85,10 @@
   background: var(--color-accent);
   transform-origin: left;
   transition: transform var(--motion-assistant-progress) var(--motion-ease);
+}
+
+:global(:root[data-motion='off']) .meter > span {
+  transition: none;
 }
 
 .check {

@@ -45,6 +45,7 @@ import { useVoiceInput } from './use-voice-input';
 import {
   AssistantMotionContext,
   assistantSnapshot,
+  markAssistantWidthTransition,
   useAssistantLauncher,
   useAssistantMotion,
   useAssistantEntrance,
@@ -161,7 +162,7 @@ export function AiAssistant({
   const filePicker = useRef<HTMLInputElement>(null);
   const microphone = useRef<HTMLButtonElement>(null);
   const star = useRef<HTMLButtonElement>(null);
-  const launcherHandlers = useAssistantLauncher(motion, active, star);
+  const launcherHandlers = useAssistantLauncher(motion, star);
   const closeButton = useRef<HTMLButtonElement>(null);
   const atBottom = useRef(true);
   const returnTo = useRef<{ id: string; trigger?: HTMLElement } | null>(null);
@@ -439,6 +440,7 @@ export function AiAssistant({
   const resetPicture = useRef<ReturnType<typeof assistantSnapshot>>(undefined);
   const stopClosing = useRef<(() => void) | undefined>(undefined);
   const motionCanImport = !importSession?.accessLost && !importSession?.importClosed;
+  const { consumeAssistantOpening, isFormVisible } = panel;
 
   useLayoutEffect(
     () => () => {
@@ -450,32 +452,40 @@ export function AiAssistant({
   );
 
   useLayoutEffect(() => {
+    if (active || isFormVisible) stopClosing.current?.();
+  }, [active, isFormVisible]);
+
+  useLayoutEffect(() => {
     const element = root.current;
-    if (!active || !element) return;
-    stopClosing.current?.();
-    const stop = motion.once(element, 'open', 'panel-open');
-    if (!stop) return;
+    if (!active || !element || !consumeAssistantOpening()) return;
+    const clearWidthTransition = markAssistantWidthTransition(element, 'opening');
     const dialogue = element.querySelector('[data-assistant-part="chat"]:not([hidden])');
     const composer = element.querySelector('[data-assistant-part="input"]:not([hidden])');
-    const stopChat = dialogue ? motion.once(dialogue, 'chat', 'panel-chat') : undefined;
-    const stopInput = composer ? motion.once(composer, 'input', 'panel-input') : undefined;
+    const glyph = star.current?.querySelector('[data-assistant-glyph]');
+    const dot = star.current?.querySelector('[data-assistant-dot]');
+    const animations = [
+      motion.interact(element, 'open'),
+      dialogue ? motion.interact(dialogue, 'chat') : undefined,
+      composer ? motion.interact(composer, 'input') : undefined,
+      glyph ? motion.interact(glyph, 'opened') : undefined,
+      dot ? motion.interact(dot, 'dot') : undefined,
+    ];
     return () => {
-      stop();
-      stopChat?.();
-      stopInput?.();
+      for (const stop of animations) stop?.();
+      clearWidthTransition?.();
     };
-  }, [active, motion, panel.slot]);
+  }, [active, consumeAssistantOpening, motion]);
 
   useLayoutEffect(() => {
     const picture = resetPicture.current;
     const greeting = welcomeHeading.current;
     if (!picture || !active || !welcome || !greeting || screen || typeItem) return;
     picture.mount();
-    const stopOld = motion.play(picture.node, 'reset-out', () => {
+    const stopOld = motion.interact(picture.node, 'reset-out', () => {
       picture.node.remove();
       if (resetPicture.current === picture) resetPicture.current = undefined;
     });
-    const stopGreeting = motion.play(greeting, 'reset-in');
+    const stopGreeting = motion.interact(greeting, 'reset-in');
     return () => {
       stopOld?.();
       stopGreeting?.();
@@ -557,16 +567,18 @@ export function AiAssistant({
     if (!panel.isOpen) {
       const picture = assistantSnapshot(root.current);
       if (picture) {
+        const clearWidthTransition = markAssistantWidthTransition(root.current, 'closing');
         picture.mount();
         const stopParts: (() => void)[] = [];
-        stopClosing.current = motion.once(picture.node, 'close', 'panel-close', true, () => {
+        stopClosing.current = motion.interact(picture.node, 'close', () => {
           for (const stop of stopParts) stop?.();
           picture.node.remove();
+          clearWidthTransition?.();
           stopClosing.current = undefined;
         });
         if (stopClosing.current) {
           for (const part of picture.node.querySelectorAll('[data-assistant-part]')) {
-            const stop = motion.play(part, 'close-content');
+            const stop = motion.interact(part, 'close-content');
             if (stop) stopParts.push(stop);
           }
         }
@@ -682,6 +694,7 @@ export function AiAssistant({
     if (!active && count > 0) return `AI 記帳，${count} 筆草稿`;
     return 'AI 記帳';
   }
+  const draftNotice = count > 0 ? `有 ${count} 筆草稿待核對` : '';
 
   return (
     <AssistantMotionContext.Provider
@@ -717,7 +730,7 @@ export function AiAssistant({
                 data-error={error ? '' : undefined}
                 aria-hidden="true"
               >
-                {error ? '!' : count}
+                {count || '!'}
               </span>
             )}
             {!canOpen && (
@@ -729,11 +742,9 @@ export function AiAssistant({
           element,
         )}
       <span className={styles.visuallyHidden} role="status" aria-live="polite">
-        {error ??
-          (status ||
-            (isParsing
-              ? '整理文字中…'
-              : typeAnnouncement || (count > 0 ? `有 ${count} 筆草稿待核對` : '')))}
+        {error
+          ? [error, draftNotice].filter(Boolean).join(' ')
+          : status || (isParsing ? '整理文字中…' : typeAnnouncement || draftNotice)}
       </span>
       <RightPanelContent layer="assistant" expanded={expanded}>
         <div

@@ -20,8 +20,9 @@ import { LedgerSwitcher } from '../ledgers/LedgerSwitcher';
 import { writeToken, clearToken } from '../../lib/token-storage';
 import { invalidateAfterMoneyWrite } from '../../lib/invalidate-after-money-write';
 import { importRequestTrace, writeFailures } from './import-write-test-cases';
-import { RightPanel } from '../../app/RightPanel';
+import { RightPanel, RightPanelContent } from '../../app/RightPanel';
 import { RightPanelProvider } from '../../app/RightPanelProvider';
+import { useRightPanel } from '../../app/right-panel-context';
 import { PageToolbarSlotProvider } from '../../app/PageToolbarSlotProvider';
 import { usePageToolbarSlot } from '../../app/PageToolbarSlotContext';
 import { AppProviders } from '../../app/providers';
@@ -371,11 +372,13 @@ function Fixture({
   token,
   children,
   unmountInNarrow,
+  form,
 }: {
   active: LedgerSummary;
   token: string | null;
   children?: ReactNode;
   unmountInNarrow: boolean;
+  form?: ReactNode;
 }) {
   const client = useQueryClient();
   const desktop = useImportDesktop();
@@ -394,6 +397,7 @@ function Fixture({
           <LedgerSwitcher />
           <button type="button">面板外操作</button>
           <RightPanel />
+          {form}
           {token && (
             <AiSessionProvider>
               {(!unmountInNarrow || desktop) && (
@@ -407,7 +411,11 @@ function Fixture({
   );
 }
 
-function mount(children?: ReactNode, unmountInNarrow = false) {
+function mount(
+  children?: ReactNode,
+  unmountInNarrow = false,
+  { strict = false, form }: { strict?: boolean; form?: ReactNode } = {},
+) {
   const client = new QueryClient();
   const switchLedger = vi.fn();
   function element(active = ledger, token: string | null = 'session-a') {
@@ -432,7 +440,7 @@ function mount(children?: ReactNode, unmountInNarrow = false) {
                 error: null,
               }}
             >
-              <Fixture active={active} token={token} unmountInNarrow={unmountInNarrow}>
+              <Fixture active={active} token={token} unmountInNarrow={unmountInNarrow} form={form}>
                 {children}
               </Fixture>
             </ActiveLedgerContext.Provider>
@@ -441,7 +449,21 @@ function mount(children?: ReactNode, unmountInNarrow = false) {
       </QueryClientProvider>
     );
   }
-  return { ...render(element()), element, switchLedger };
+  return { ...render(element(), { reactStrictMode: strict }), element, switchLedger };
+}
+
+function TestTransactionForm() {
+  const { requestFocus } = useRightPanel();
+  return (
+    <>
+      <button type="button" onClick={requestFocus}>
+        新增測試交易
+      </button>
+      <RightPanelContent>
+        <input aria-label="測試交易金額" />
+      </RightPanelContent>
+    </>
+  );
 }
 
 /** 確認只有使用者點擊會送出寫入，並在切換時丟棄失效的範圍。 */
@@ -2551,16 +2573,25 @@ describe('正式桌機匯入', () => {
 
   /** 模擬瀏覽器仍在播放，操作與狀態必須能在動畫結束前完成。 */
   describe('AP-21 助手動畫', () => {
-    const cancel = vi.fn();
-    const animate = vi.fn<(frames: Keyframe[], timing: KeyframeAnimationOptions) => Animation>();
+    const cancel = vi.fn<() => void>();
+    const animate = vi.fn<
+      (
+        frames: Keyframe[],
+        timing: KeyframeAnimationOptions,
+      ) => {
+        cancel: () => void;
+        finished: Promise<Animation>;
+      }
+    >();
     const original = Object.getOwnPropertyDescriptor(Element.prototype, 'animate');
 
     beforeEach(() => {
       animate.mockReset();
       cancel.mockClear();
-      animate.mockImplementation(
-        () => ({ cancel, finished: new Promise(() => {}) }) as unknown as Animation,
-      );
+      animate.mockImplementation(() => ({
+        cancel: vi.fn(() => cancel()),
+        finished: new Promise(() => {}),
+      }));
       Object.defineProperty(Element.prototype, 'animate', { configurable: true, value: animate });
     });
 
@@ -2579,7 +2610,7 @@ describe('正式桌機匯入', () => {
     const plays = (property: keyof Keyframe, value: string | number) =>
       animate.mock.calls.filter(([frames]) => frames[0]?.[property] === value).length;
 
-    it('M4、M6、M7 首次播放，重開與跨斷點不重播', async () => {
+    it('M4 重開時播放，跨斷點時不重播 M4、M6、M7', async () => {
       const resize = controlDesktop();
       serveConversationText(1);
       mount(undefined, true);
@@ -2587,17 +2618,127 @@ describe('正式桌機匯入', () => {
       const field = await openChat(user);
       expect(field).toHaveFocus();
       expect(plays('transform', 'translateX(22px)')).toBe(1);
+      expect(field.closest('[data-registered]')).toHaveAttribute('data-assistant-width', 'opening');
       await sendText(user);
       expect(plays('transform', 'translateX(4px)')).toBe(1);
       expect(plays('transform', 'translateY(6px)')).toBe(1);
       await nextConversationAction(user, '關閉再打開');
+      expect(plays('transform', 'translateX(22px)')).toBe(2);
+      expect(plays('transform', 'translateX(5px)')).toBe(4);
       resize(false);
       expect(screen.queryByRole('region', { name: 'AI 記帳助手' })).toBeNull();
       resize(true);
       expect(await screen.findByRole('button', { name: '確認入帳：文字草稿 1' })).toBeEnabled();
-      expect(plays('transform', 'translateX(22px)')).toBe(1);
+      expect(composer().closest('[data-registered]')).not.toHaveAttribute('data-assistant-width');
+      expect(plays('transform', 'translateX(22px)')).toBe(2);
+      expect(plays('transform', 'translateX(5px)')).toBe(4);
       expect(plays('transform', 'translateX(4px)')).toBe(1);
       expect(plays('transform', 'translateY(6px)')).toBe(1);
+    });
+
+    it('M1、M2 每次滑過與按住都播放', async () => {
+      mount();
+      const user = userEvent.setup();
+      const entry = await screen.findByRole('button', { name: 'AI 記帳' });
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await user.hover(entry);
+        await user.unhover(entry);
+        fireEvent.pointerDown(entry);
+        fireEvent.pointerUp(entry);
+      }
+      const endings = animate.mock.calls.map(([frames]) => frames.at(-1)?.transform);
+      expect(endings.filter((value) => value === 'translateY(-1px)')).toHaveLength(2);
+      expect(endings.filter((value) => value === 'scale(.91)')).toHaveLength(2);
+    });
+
+    it('M3 每次打開都回正圖示與淡入小點，換斷點不播放', async () => {
+      const resize = controlDesktop();
+      mount(undefined, true);
+      const user = userEvent.setup();
+      await openChat(user);
+      await nextConversationAction(user, '關閉再打開');
+      expect(plays('transform', 'scale(.91)')).toBe(2);
+      const dotPlays = () =>
+        animate.mock.contexts.filter(
+          (target) => target instanceof Element && target.hasAttribute('data-assistant-dot'),
+        ).length;
+      expect(dotPlays()).toBe(2);
+      resize(false);
+      resize(true);
+      expect(await screen.findByRole('textbox', { name: '用一句話記帳' })).toBeVisible();
+      expect(plays('transform', 'scale(.91)')).toBe(2);
+      expect(dotPlays()).toBe(2);
+    });
+
+    it('StrictMode 略過探測掛載，草稿進場維持播放且跨斷點不重播', async () => {
+      const resize = controlDesktop();
+      serveConversationText(1);
+      mount(undefined, true, { strict: true });
+      const user = userEvent.setup();
+      await openChat(user);
+      await sendText(user);
+      const animation = animate.mock.results.find(
+        (_, index) => animate.mock.calls[index]?.[0][0]?.transform === 'translateY(6px)',
+      )?.value as { cancel: () => void } | undefined;
+      expect(animation?.cancel).not.toHaveBeenCalled();
+      expect(plays('transform', 'translateY(6px)')).toBe(1);
+      resize(false);
+      resize(true);
+      expect(await screen.findByRole('button', { name: '確認入帳：文字草稿 1' })).toBeEnabled();
+      expect(plays('transform', 'translateY(6px)')).toBe(1);
+    });
+
+    it('M5 開啟交易表單立即移除退場畫面', async () => {
+      mount(undefined, false, { form: <TestTransactionForm /> });
+      const user = userEvent.setup();
+      await openChat(user);
+      await user.click(screen.getByRole('button', { name: '關閉助手' }));
+      const old = screen
+        .getAllByText('你好，今天想記下什麼？')
+        .find((node) => node.closest('[aria-hidden="true"][inert]'));
+      expect(old).toBeInTheDocument();
+      expect(document.querySelector('[data-registered]')).toHaveAttribute(
+        'data-assistant-width',
+        'closing',
+      );
+      await user.click(screen.getByRole('button', { name: '新增測試交易' }));
+      expect(screen.getByRole('textbox', { name: '測試交易金額' })).toBeVisible();
+      expect(old).not.toBeInTheDocument();
+      expect(document.querySelector('[data-registered]')).not.toHaveAttribute(
+        'data-assistant-width',
+      );
+    });
+
+    it('M5 每次關閉都退場，即使上一個退場已中斷', async () => {
+      mount();
+      const user = userEvent.setup();
+      await openChat(user);
+      await nextConversationAction(user, '關閉再打開');
+      await user.click(screen.getByRole('button', { name: '關閉助手' }));
+      expect(
+        animate.mock.calls.filter(([frames]) => frames.at(-1)?.transform === 'translateX(22px)'),
+      ).toHaveLength(2);
+    });
+
+    it.each([0, 1])('解析失敗且有 %i 筆草稿時，按鈕與通知保留筆數', async (total) => {
+      serveConversationText(total);
+      mount();
+      const user = userEvent.setup();
+      await openChat(user);
+      if (total) await sendText(user);
+      await user.type(composer(), '無法解析的句子');
+      await user.click(screen.getByRole('button', { name: '送出' }));
+      const liveError = await waitFor(() => {
+        const node = screen
+          .getAllByRole('status')
+          .find((status) => status.textContent.includes('看不懂，換個說法再試。'));
+        expect(node).toBeDefined();
+        return node;
+      });
+      if (total) expect(liveError).toHaveTextContent('有 1 筆草稿待核對');
+      await user.click(screen.getByRole('button', { name: '關閉助手' }));
+      const label = total ? 'AI 記帳，1 筆草稿' : 'AI 記帳';
+      expect(screen.getByRole('button', { name: label })).toHaveTextContent(total ? '1' : '!');
     });
 
     it('M11、M12 畫勾時可繼續入帳及查看紀錄', async () => {
@@ -2657,6 +2798,9 @@ describe('正式桌機匯入', () => {
       const old = screen.getByText('測試用午餐').closest('[inert]');
       expect(old).toHaveAttribute('aria-hidden', 'true');
       expect(old?.querySelector('button:not(:disabled), a[href], [tabindex]')).toBeNull();
+      const names = '[aria-label], [aria-labelledby], [aria-description], [aria-describedby]';
+      expect(old?.matches(names)).toBe(false);
+      expect(old?.querySelector(names)).toBeNull();
       expect(screen.queryByRole('button', { name: /確認入帳/ })).toBeNull();
       expect(screen.getByRole('heading', { name: '你好，今天想記下什麼？' })).toBeVisible();
       expect(composer()).toBeEnabled();

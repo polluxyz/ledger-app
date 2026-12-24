@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { useState } from 'react';
@@ -222,6 +222,17 @@ describe('AI session', () => {
     mocks.authenticated = true;
     mocks.parse.mockReset();
     mocks.mutateAsync.mockReset().mockResolvedValue(undefined);
+  });
+
+  it('AP-21 新對話釋放前一輪的進場紀錄', () => {
+    const { result } = renderHook(useAiSession, { wrapper: Harness });
+    const file = new File([''], 'old.pdf');
+    const history = result.current.assistantMotionHistory;
+    history.seen.add('draft:old');
+    history.seenFiles.add(file);
+    act(() => result.current.resetConversation());
+    expect(history.seen.size).toBe(0);
+    expect(history.seenFiles.has(file)).toBe(false);
   });
 
   it('AP-20 清除對話後，晚到的文字整理不會產生草稿', async () => {
