@@ -1,25 +1,39 @@
-/** 連線只收一個 JSON 請求並回一個 JSON 結果。單一 NUL 用來通知取消。 */
+/** 同一條連線先取得名額，再送出文字。單一 NUL 用來通知取消。 */
 import { randomUUID } from 'node:crypto';
 import { createConnection, type Socket } from 'node:net';
 import { z } from 'zod';
-import { ClaudeTextRunner } from './claude-text-runner';
+import { ClaudeTextRunner, type ClaudeTextSlot } from './claude-text-runner';
 import {
   CLAUDE_TEXT_MAX_REQUEST_BYTES,
   CLAUDE_TEXT_MAX_RESPONSE_BYTES,
   CLAUDE_TEXT_TIMEOUT_MS,
   claudeTextRequestSchema,
   claudeTextResponseSchema,
-  type ClaudeTextRequest,
+  hasClaudeTextTime,
   type ClaudeTextResponse,
 } from './claude-text-wire';
 
-const probeSchema = z.strictObject({
+const claimSchema = z.strictObject({
   version: z.literal(1),
-  kind: z.literal('probe'),
-  recoveryId: z.uuid(),
+  kind: z.literal('claim'),
+  deadlineAtMs: z.int().nonnegative(),
+  recoveryId: z.uuid().optional(),
 });
-const readinessSchema = z.strictObject({ version: z.literal(1), ready: z.boolean() });
+const grantSchema = z.strictObject({
+  version: z.literal(1),
+  kind: z.enum(['granted', 'rejected']),
+});
 const responseMarginMs = 100;
+const replyCloseMs = 100;
+const maxConnections = 4;
+
+type SocketResult =
+  | ClaudeTextResponse
+  | {
+      kind: 'aborted' | 'timeout' | 'termination_unconfirmed';
+      usage: Record<string, never>;
+      durationMs: number;
+    };
 
 /** 上限先套在原始位元組，避免無效 JSON 或 UTF-8 佔用過多記憶體。 */
 class JsonLine {
@@ -45,158 +59,194 @@ class JsonLine {
   }
 }
 
-/** C5 可把同一個處理函式交給服務的 createServer。所有連線共用一個監督器。 */
+function jsonLine(value: unknown): string {
+  return JSON.stringify(value) + '\n';
+}
+
+/** 所有連線共用一個監督器。握手成功即占用名額，無需等內容到達。 */
 export function createClaudeTextConnectionHandler(
   executable: string,
   allowedEnv: NodeJS.ProcessEnv = process.env,
 ): (socket: Socket) => void {
   const runner = new ClaudeTextRunner(executable, allowedEnv);
   const recoveryId = randomUUID();
+  let connections = 0;
   return (socket) => {
+    if (connections >= maxConnections) {
+      socket.destroy();
+      return;
+    }
+    connections += 1;
     const controller = new AbortController();
-    const line = new JsonLine(CLAUDE_TEXT_MAX_REQUEST_BYTES);
-    let received = false;
-    const readTimer = setTimeout(() => socket.destroy(), CLAUDE_TEXT_TIMEOUT_MS);
+    const openedUntil = Date.now() + CLAUDE_TEXT_TIMEOUT_MS;
+    let deadlineAtMs = openedUntil;
+    let line = new JsonLine(256);
+    let slot: ClaudeTextSlot | undefined;
+    let executing = false;
+    let closeAfterReply: NodeJS.Timeout | undefined;
     const disconnect = () => {
-      clearTimeout(readTimer);
       controller.abort();
+      slot?.release();
+    };
+    const destroy = () => socket.destroy();
+    // 保留接收連線時的上限，避免系統時鐘回撥後延長既有連線。
+    const closeByOpened = setTimeout(destroy, CLAUDE_TEXT_TIMEOUT_MS);
+    let closeByDeadline: NodeJS.Timeout | undefined;
+    const reply = (value: unknown) => {
+      if (socket.destroyed || !socket.writable) return;
+      // end 的回呼在寫入排空之後，才開始計算對端仍未關閉的等待時間。
+      socket.end(jsonLine(value), () => {
+        if (!socket.destroyed) closeAfterReply = setTimeout(destroy, replyCloseMs);
+      });
     };
     socket.on('error', disconnect);
-    socket.on('close', disconnect);
     socket.on('end', disconnect);
+    socket.once('close', () => {
+      clearTimeout(closeByOpened);
+      clearTimeout(closeByDeadline);
+      clearTimeout(closeAfterReply);
+      disconnect();
+      connections -= 1;
+    });
     socket.on('data', (chunk: Buffer) => {
       try {
-        if (received) {
-          controller.abort();
-          if (chunk.length !== 1 || chunk[0] !== 0) socket.destroy();
+        if (executing) {
+          if (chunk.length === 1 && chunk[0] === 0) controller.abort();
+          else destroy();
           return;
         }
         const frame = line.push(chunk);
         if (!frame) return;
-        received = true;
-        clearTimeout(readTimer);
-        if (frame.rest.length > 0) {
-          if (frame.rest.length !== 1 || frame.rest[0] !== 0) {
-            socket.destroy();
+        if (!slot) {
+          const claim = claimSchema.parse(frame.value);
+          if (frame.rest.length > 0 || claim.deadlineAtMs > openedUntil) return destroy();
+          deadlineAtMs = claim.deadlineAtMs;
+          closeByDeadline = setTimeout(destroy, Math.max(0, deadlineAtMs - Date.now()));
+          // 新啟動的服務無從證明舊監督器留下的目錄是否已移除。
+          if (claim.recoveryId === undefined || claim.recoveryId === recoveryId) {
+            slot = runner.tryAcquire(deadlineAtMs - responseMarginMs, controller.signal);
+          }
+          if (!slot) {
+            socket.removeAllListeners('data');
+            reply({ version: 1, kind: 'rejected' });
             return;
           }
+          line = new JsonLine(CLAUDE_TEXT_MAX_REQUEST_BYTES);
+          socket.write(jsonLine({ version: 1, kind: 'granted' }));
+          return;
+        }
+
+        const request = claudeTextRequestSchema.parse(frame.value);
+        if (request.deadlineAtMs !== deadlineAtMs) return destroy();
+        if (frame.rest.length > 0) {
+          if (frame.rest.length !== 1 || frame.rest[0] !== 0) return destroy();
           controller.abort();
         }
-        const probe = probeSchema.safeParse(frame.value);
-        if (probe.success) {
-          // 新啟動的服務無從證明上一個服務的目錄已移除。
-          const ready = probe.data.recoveryId === recoveryId && runner.canAccept();
-          socket.end(JSON.stringify({ version: 1, ready }) + '\n');
-          return;
-        }
-        const request = claudeTextRequestSchema.parse(frame.value);
-        if (request.deadlineAtMs > Date.now() + CLAUDE_TEXT_TIMEOUT_MS) {
-          socket.destroy();
-          return;
-        }
-        // 監督器提早交還結果，留下跨程序傳回清理確認的時間。
-        const runtimeRequest = {
-          ...request,
-          deadlineAtMs: request.deadlineAtMs - responseMarginMs,
-        };
-        void runner
-          .run(runtimeRequest, controller.signal)
+        executing = true;
+        void slot
+          .run(request)
           .then((result) => {
-            if (socket.destroyed || !socket.writable) return;
-            const response = claudeTextResponseSchema.parse({
-              version: 1,
-              ...result,
-              ...(result.kind === 'cleanup_failed' ? { recoveryId } : {}),
-            });
-            socket.end(JSON.stringify(response) + '\n');
+            slot?.release();
+            reply(
+              claudeTextResponseSchema.parse({
+                version: 1,
+                ...result,
+                ...(result.kind === 'cleanup_failed' ? { recoveryId } : {}),
+              }),
+            );
           })
-          .catch(() => socket.destroy());
+          .catch(destroy);
       } catch {
-        socket.destroy();
+        destroy();
       }
     });
   };
 }
 
-/** 傳送後收不到有效回應，就無法確認服務端已完成終止及清理。 */
-function exchange<T>(
+/** 送出內容前斷線只取消名額。送出後須收到完整回應才能確認清理。 */
+export function acquireClaudeText(
   path: string,
-  request: ClaudeTextRequest | z.infer<typeof probeSchema>,
-  deadline: number,
+  deadlineAtMs: number,
   signal: AbortSignal,
-  parse: (value: unknown) => T,
-): Promise<{ value: T } | { failure: 'network' | 'aborted' | 'termination_unconfirmed' }> {
-  if (signal.aborted) return Promise.resolve({ failure: 'aborted' });
-  return new Promise((resolve) => {
+  recoveryId?: string,
+): Promise<ClaudeTextSlot<SocketResult> | undefined> {
+  if (signal.aborted || !hasClaudeTextTime(deadlineAtMs - responseMarginMs)) {
+    return Promise.resolve(undefined);
+  }
+  return new Promise((grant) => {
     const socket = createConnection({ path });
-    const line = new JsonLine(CLAUDE_TEXT_MAX_RESPONSE_BYTES);
-    let sent = false;
-    let response: { value: T } | undefined;
-    const finish = (
-      result: { value: T } | { failure: 'network' | 'aborted' | 'termination_unconfirmed' },
-    ) => {
+    const lost = new AbortController();
+    const slotSignal = AbortSignal.any([signal, lost.signal]);
+    const closedBeforeRun = () => (signal.aborted ? 'aborted' : 'timeout');
+    let line = new JsonLine(256);
+    let granted = false;
+    let finished = false;
+    let resolveRun: ((result: SocketResult) => void) | undefined;
+    let response: SocketResult | undefined;
+
+    const fail = () => {
+      if (finished) return;
+      finished = true;
       clearTimeout(timer);
       signal.removeEventListener('abort', cancel);
       socket.destroy();
-      resolve(result);
+      if (resolveRun) {
+        resolveRun(response ?? { kind: 'termination_unconfirmed', usage: {}, durationMs: 0 });
+      } else {
+        lost.abort();
+        grant(undefined);
+      }
     };
-    const fail = () => finish({ failure: sent ? 'termination_unconfirmed' : 'network' });
     const cancel = () => {
-      if (sent) socket.write('\0');
-      else finish({ failure: 'aborted' });
+      if (!resolveRun) fail();
+      else if (!response) socket.write('\0');
     };
-    const timer = setTimeout(fail, Math.max(0, deadline - Date.now()));
+    const timer = setTimeout(fail, Math.max(0, deadlineAtMs - Date.now()));
     signal.addEventListener('abort', cancel, { once: true });
     socket.on('error', fail);
     socket.on('close', fail);
+    socket.on('end', fail);
     socket.on('connect', () => {
       if (signal.aborted) return cancel();
-      sent = true;
-      socket.write(JSON.stringify(request) + '\n');
+      socket.write(jsonLine({ version: 1, kind: 'claim', deadlineAtMs, recoveryId }));
     });
     socket.on('data', (chunk: Buffer) => {
+      if (response) return;
       try {
         const frame = line.push(chunk);
         if (!frame) return;
         if (frame.rest.length > 0) return fail();
-        response = { value: parse(frame.value) };
+        if (!granted) {
+          if (grantSchema.parse(frame.value).kind !== 'granted') return fail();
+          granted = true;
+          line = new JsonLine(CLAUDE_TEXT_MAX_RESPONSE_BYTES);
+          grant({
+            signal: slotSignal,
+            release: fail,
+            run: (request) => {
+              if (
+                resolveRun ||
+                finished ||
+                slotSignal.aborted ||
+                !hasClaudeTextTime(deadlineAtMs - responseMarginMs)
+              ) {
+                return Promise.resolve({ kind: closedBeforeRun(), usage: {}, durationMs: 0 });
+              }
+              return new Promise<SocketResult>((resolve) => {
+                resolveRun = resolve;
+                socket.write(jsonLine(request));
+              });
+            },
+          });
+          return;
+        }
+        if (!resolveRun) return fail();
+        response = claudeTextResponseSchema.parse(frame.value);
+        // 已收完整回應。任何隨後的 close、error 或取消都沿用同一個結果。
+        queueMicrotask(fail);
       } catch {
         fail();
       }
     });
-    socket.on('end', () => {
-      if (response) finish(response);
-      else fail();
-    });
   });
-}
-
-export async function requestClaudeText(
-  path: string,
-  request: ClaudeTextRequest,
-  signal: AbortSignal,
-): Promise<
-  | ClaudeTextResponse
-  | {
-      kind: 'network' | 'aborted' | 'termination_unconfirmed';
-      usage: Record<string, never>;
-      durationMs: number;
-    }
-> {
-  const result = await exchange(path, request, request.deadlineAtMs, signal, (value) =>
-    claudeTextResponseSchema.parse(value),
-  );
-  if ('value' in result) return result.value;
-  return { kind: result.failure, usage: {}, durationMs: 0 };
-}
-
-export async function probeClaudeText(path: string, recoveryId: string): Promise<boolean> {
-  const result = await exchange(
-    path,
-    { version: 1, kind: 'probe', recoveryId },
-    Date.now() + 1000,
-    new AbortController().signal,
-    (value) => readinessSchema.parse(value),
-  );
-  return 'value' in result && result.value.ready;
 }

@@ -2,13 +2,14 @@
 import type { AiTextSettings } from '../config/ai-text-env';
 import type { ClaudeCliUsage } from '../claude-cli/claude-cli.types';
 import { ClaudeTextRunner } from '../claude-cli/claude-text-runner';
-import { probeClaudeText, requestClaudeText } from '../claude-cli/claude-text-socket';
+import { acquireClaudeText } from '../claude-cli/claude-text-socket';
 import { CLAUDE_TEXT_TIMEOUT_MS, claudeTextRequestSchema } from '../claude-cli/claude-text-wire';
 import {
   LlmProviderError,
   type LLMProvider,
   type LlmRequest,
   type LlmRequestContext,
+  type LlmReservation,
   type LlmResponse,
   type LlmUsage,
 } from './llm-provider';
@@ -19,7 +20,6 @@ export class ClaudeCliLlmProvider implements LLMProvider {
   private readonly runner?: ClaudeTextRunner;
   private readonly socket?: string;
   private stopped?: { recoveryId: string } | 'termination_unconfirmed';
-  private probing = false;
 
   constructor(settings: AiTextSettings) {
     const { connection, allowedUserIds } = settings;
@@ -28,26 +28,46 @@ export class ClaudeCliLlmProvider implements LLMProvider {
     const allowed = new Set(allowedUserIds);
     this.claudeText = {
       allows: (userId) => allowed.has(userId.toLowerCase()),
-      canAccept: () => this.canAccept(),
+      acquire: (context) => this.acquire(context),
     };
   }
 
-  private canAccept(): boolean {
-    if (this.runner) return this.runner.canAccept();
-    if (!this.stopped) return true;
-    if (this.stopped !== 'termination_unconfirmed' && this.socket && !this.probing) {
-      // 探測只查服務端是否完成清理。當前請求直接拒絕，也不扣次數。
-      this.probing = true;
-      void probeClaudeText(this.socket, this.stopped.recoveryId)
-        .then((ready) => {
-          if (ready) this.stopped = undefined;
-        })
-        .catch(() => undefined)
-        .finally(() => {
-          this.probing = false;
-        });
-    }
-    return false;
+  private async acquire(context: LlmRequestContext): Promise<LlmReservation | undefined> {
+    if (this.stopped === 'termination_unconfirmed') return undefined;
+    const { deadlineAtMs, signal } = context;
+    const slot = this.socket
+      ? await acquireClaudeText(this.socket, deadlineAtMs, signal, this.stopped?.recoveryId)
+      : this.runner?.tryAcquire(deadlineAtMs, signal);
+    if (!slot) return undefined;
+    this.stopped = undefined;
+    return {
+      signal: slot.signal,
+      release: () => slot.release(),
+      complete: async (request) => {
+        const parsed = claudeTextRequestSchema.safeParse({ ...request, version: 1, deadlineAtMs });
+        if (!parsed.success) throw new LlmProviderError('process_failed', null, 0);
+        const result = await slot.run(parsed.data);
+        if (this.socket && result.kind === 'termination_unconfirmed') this.stopped = result.kind;
+        if (
+          result.kind === 'cleanup_failed' &&
+          'recoveryId' in result &&
+          typeof result.recoveryId === 'string'
+        ) {
+          this.stopped = { recoveryId: result.recoveryId };
+        }
+        const usage = toUsage(result.usage);
+        switch (result.kind) {
+          case 'success':
+            return { content: result.structuredOutput, truncated: false, usage };
+          case 'refusal':
+            return { content: null, truncated: false, refused: true, usage };
+          case 'truncated':
+            return { content: null, truncated: true, usage };
+          default:
+            throw new LlmProviderError(result.kind, null, result.durationMs, undefined, usage);
+        }
+      },
+    };
   }
 
   async complete(
@@ -57,36 +77,12 @@ export class ClaudeCliLlmProvider implements LLMProvider {
       deadlineAtMs: Date.now() + CLAUDE_TEXT_TIMEOUT_MS,
     },
   ): Promise<LlmResponse> {
-    if (!this.canAccept()) throw new LlmProviderError('process_failed', null, 0);
-    if (context.signal.aborted) throw new LlmProviderError('aborted', null, 0);
-    if (Date.now() >= context.deadlineAtMs) throw new LlmProviderError('timeout', null, 0);
-    const parsed = claudeTextRequestSchema.safeParse({
-      version: 1,
-      deadlineAtMs: context.deadlineAtMs,
-      ...request,
-    });
-    if (!parsed.success) throw new LlmProviderError('process_failed', null, 0);
-    const result = this.socket
-      ? await requestClaudeText(this.socket, parsed.data, context.signal)
-      : await this.runner!.run(parsed.data, context.signal);
-    if (this.socket && result.kind === 'termination_unconfirmed') this.stopped = result.kind;
-    if (
-      result.kind === 'cleanup_failed' &&
-      'recoveryId' in result &&
-      typeof result.recoveryId === 'string'
-    ) {
-      this.stopped = { recoveryId: result.recoveryId };
-    }
-    const usage = toUsage(result.usage);
-    switch (result.kind) {
-      case 'success':
-        return { content: result.structuredOutput, truncated: false, usage };
-      case 'refusal':
-        return { content: null, truncated: false, refused: true, usage };
-      case 'truncated':
-        return { content: null, truncated: true, usage };
-      default:
-        throw new LlmProviderError(result.kind, null, result.durationMs, undefined, usage);
+    const slot = await this.acquire(context);
+    if (!slot) throw new LlmProviderError('process_failed', null, 0);
+    try {
+      return await slot.complete(request);
+    } finally {
+      slot.release();
     }
   }
 }

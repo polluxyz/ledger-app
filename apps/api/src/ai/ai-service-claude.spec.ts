@@ -3,6 +3,8 @@ import type { PrismaService } from '../prisma/prisma.service';
 import type { UsersService } from '../users/users.service';
 import type { AiQuotaService } from './ai-quota.service';
 import { AiService } from './ai.service';
+import type { LlmRequestContext } from './llm-provider';
+import { Logger } from '@nestjs/common';
 
 const dto = { text: '虛構早餐 60', ledgerId: 'own', today: '2040-01-01' };
 const unavailable = { errorCode: 'AI_UNAVAILABLE' };
@@ -18,13 +20,25 @@ function setup() {
     account: { findMany: jest.fn().mockResolvedValue([{ id: 'cash', name: '現金' }]) },
   };
   const users = { getRecordDefaults: jest.fn().mockResolvedValue({ accountId: 'cash' }) };
+  let occupied = false;
+  const complete = jest.fn().mockResolvedValue({ truncated: false, content: { drafts: [] } });
   const provider = {
     descriptor: { configured: true, provider: 'claude-cli', model: 'claude-haiku-5-5' },
     claudeText: {
       allows: jest.fn().mockReturnValue(true),
-      canAccept: jest.fn().mockReturnValue(true),
+      acquire: jest.fn(({ signal }: LlmRequestContext) => {
+        if (occupied) return Promise.resolve(undefined);
+        occupied = true;
+        return Promise.resolve({
+          signal,
+          complete,
+          release: () => {
+            occupied = false;
+          },
+        });
+      }),
     },
-    complete: jest.fn().mockResolvedValue({ truncated: false, content: { drafts: [] } }),
+    complete,
   };
   const quota = {
     reserve: jest.fn().mockResolvedValue({ day: '2040-01-01' }),
@@ -42,6 +56,21 @@ function setup() {
 
 /** 以單元測試確認先查權限、同步占位、以及失敗釋放。 */
 describe('AiService 的 Claude 收件順序', () => {
+  it('剩 230 毫秒的 3 句都不扣次數，下一句成功', async () => {
+    const { service, quota, provider } = setup();
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await expect(
+        service.parseTransaction('me', dto, {
+          deadlineAtMs: Date.now() + 230,
+          signal: new AbortController().signal,
+        }),
+      ).rejects.toMatchObject(unavailable);
+    }
+    expect(quota.reserve).not.toHaveBeenCalled();
+    expect(provider.complete).not.toHaveBeenCalled();
+    await expect(service.parseTransaction('me', dto)).resolves.toEqual({ drafts: [] });
+  });
+
   it('SC-P57：權限先於名單，名單先於清單與扣次數', async () => {
     const { service, prisma, provider, quota } = setup();
     provider.claudeText.allows.mockReturnValue(false);
@@ -110,6 +139,27 @@ describe('AiService 的 Claude 收件順序', () => {
       expect(provider.complete).not.toHaveBeenCalled();
     } finally {
       jest.useRealTimers();
+    }
+  });
+
+  it('合法回應到達後使用者若離線，使用紀錄列中斷且草稿不回傳', async () => {
+    const { service, quota } = setup();
+    const controller = new AbortController();
+    const log = jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+    quota.record.mockImplementationOnce(() => {
+      controller.abort();
+      return Promise.resolve();
+    });
+    try {
+      await expect(
+        service.parseTransaction('me', dto, {
+          signal: controller.signal,
+          deadlineAtMs: Date.now() + 60_000,
+        }),
+      ).rejects.toMatchObject(unavailable);
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('outcome=aborted '));
+    } finally {
+      log.mockRestore();
     }
   });
 });

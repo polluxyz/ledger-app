@@ -10,7 +10,12 @@ import * as processes from './cli-process';
 import { CliStream } from './cli-stream';
 import type { ClaudeCliInput } from './claude-cli.types';
 import { AI_WIRE_JSON_SCHEMA } from '../ai/ai-wire-format';
-import { claudeTextRequestSchema, toClaudeTextCliInput } from './claude-text-wire';
+import {
+  CLAUDE_TEXT_MIN_RUN_MS,
+  claudeTextRequestSchema,
+  toClaudeTextCliInput,
+} from './claude-text-wire';
+import { ClaudeTextRunner } from './claude-text-runner';
 
 const secret = 'C1_{機密}"\\路徑 c1-hidden@example.invalid';
 const actualRun = processes.runCliProcess;
@@ -500,6 +505,82 @@ describe('Claude CLI 監督', () => {
     const descendants = events.flatMap(({ descendant }) => (descendant ? [descendant] : []));
     expect(descendants).toHaveLength(2);
     expect(await Promise.all(descendants.map(isAlive))).toEqual([false, false]);
+  });
+
+  it.each(
+    Array.from(
+      { length: Number(process.env.C2_CLI_BOUNDARY_RUNS ?? '1') },
+      (_, index) => index + 1,
+    ),
+  )('C2 剛好達到最低時間，強制結束後仍接收下一句（第 %i 輪）', async () => {
+    useFake('tree');
+    const runner = new ClaudeTextRunner(process.execPath);
+    const signal = new AbortController().signal;
+    const now = Date.now();
+    const deadlineAtMs = now + CLAUDE_TEXT_MIN_RUN_MS;
+    const request = claudeTextRequestSchema.parse({
+      version: 1,
+      deadlineAtMs,
+      system: '虛構清單',
+      user: '早餐 60',
+      schema: AI_WIRE_JSON_SCHEMA,
+      maxOutputTokens: 512,
+    });
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
+    let work;
+    try {
+      const slot = runner.tryAcquire(deadlineAtMs, signal);
+      if (!slot) throw new Error('未取得最低時間的名額');
+      work = slot.run(request);
+    } finally {
+      clock.mockRestore();
+    }
+    const reply = await work;
+    expect(reply.kind).toBe('timeout');
+    expect(reply.durationMs).toBeLessThan(CLAUDE_TEXT_MIN_RUN_MS);
+    const events = await expectRequests(1);
+    const descendants = events.flatMap(({ descendant }) => descendant ?? []);
+    expect(descendants).toHaveLength(2);
+    expect(await Promise.all(descendants.map(isAlive))).toEqual([false, false]);
+    const next = runner.tryAcquire(Date.now() + 60_000, signal);
+    expect(next).toBeDefined();
+    next?.release();
+  });
+
+  it('取得名額後只剩 230 毫秒時，3 次都逾時而不啟動，下一句成功', async () => {
+    useFake('success');
+    const runner = new ClaudeTextRunner(process.execPath);
+    const signal = new AbortController().signal;
+    const now = Date.now();
+    const deadlineAtMs = now + 10_000;
+    const request = claudeTextRequestSchema.parse({
+      version: 1,
+      deadlineAtMs,
+      system: '虛構清單',
+      user: '早餐 60',
+      schema: AI_WIRE_JSON_SCHEMA,
+      maxOutputTokens: 512,
+    });
+    const clock = jest.spyOn(Date, 'now');
+    try {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        clock.mockReturnValue(now);
+        const slot = runner.tryAcquire(deadlineAtMs, signal);
+        if (!slot) throw new Error('未取得預留的名額');
+        clock.mockReturnValue(deadlineAtMs - 230);
+        try {
+          expect(await slot.run(request)).toMatchObject({ kind: 'timeout' });
+        } finally {
+          slot.release();
+        }
+      }
+      expect(await expectRequests(0)).toEqual([]);
+    } finally {
+      clock.mockRestore();
+    }
+    const next = runner.tryAcquire(deadlineAtMs, signal);
+    expect(await next?.run(request)).toMatchObject({ kind: 'success' });
+    await expectRequests(1);
   });
 
   it.each(Array.from({ length: Number(process.env.C1_RESIDUE_RUNS ?? '1') }, (_, i) => i + 1))(

@@ -15,20 +15,20 @@ import {
   type LlmUsage,
   type LlmTimings,
   type LlmRequestContext,
+  type LlmReservation,
 } from './llm-provider';
 import { AiQuotaService } from './ai-quota.service';
 import { AI_QUOTA_LIMITS, type AiQuotaLimits } from './ai-quota.tokens';
 import { loadAiCatalog, type AiCatalog } from './ai-catalog';
 import { validateAiDrafts } from './ai-draft-validation';
 import { AI_WIRE_JSON_SCHEMA } from './ai-wire-format';
-import { CLAUDE_TEXT_TIMEOUT_MS } from '../claude-cli/claude-text-wire';
+import { CLAUDE_TEXT_TIMEOUT_MS, hasClaudeTextTime } from '../claude-cli/claude-text-wire';
 import { aiUnavailable } from './ai-request-context';
 
 /** 先授權才讀清單與呼叫模型，只回草稿；使用者確認仍走既有交易 API。 */
 @Injectable()
 export class AiService {
   private readonly usageLogger = new Logger('AiUsage');
-  private claudeBusy = false;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -59,7 +59,10 @@ export class AiService {
     });
     try {
       // HTTP 可以先回逾時，實際工作仍持有名額，直到監督器回報清理結果。
-      return await Promise.race([this.parse(userId, dto, { signal, deadlineAtMs }), timeout]);
+      return await Promise.race([
+        this.parse(userId, dto, { signal, deadlineAtMs }, context?.signal),
+        timeout,
+      ]);
     } finally {
       clearTimeout(timer);
     }
@@ -69,6 +72,7 @@ export class AiService {
     userId: string,
     dto: ParseTransactionRequest,
     context?: LlmRequestContext,
+    clientSignal?: AbortSignal,
   ): Promise<ParseTransactionResponse> {
     await requireLedgerAccess(this.prisma, userId, dto.ledgerId, 'EDITOR', false);
     const claudeText = this.provider.claudeText;
@@ -97,12 +101,19 @@ export class AiService {
     );
     if (!context || !claudeText) return this.complete(userId, dto, catalog, defaults);
     this.requireActive(context);
-    if (this.claudeBusy || !claudeText.canAccept()) throw aiUnavailable();
-    this.claudeBusy = true;
+    if (!hasClaudeTextTime(context.deadlineAtMs)) throw aiUnavailable();
+    const slot = await claudeText.acquire(context);
+    if (!slot) throw aiUnavailable();
     try {
-      return await this.complete(userId, dto, catalog, defaults, context);
+      const result = await this.complete(userId, dto, catalog, defaults, {
+        context: { ...context, signal: slot.signal },
+        slot,
+        clientSignal,
+      });
+      this.requireActive(context);
+      return result;
     } finally {
-      this.claudeBusy = false;
+      slot.release();
     }
   }
 
@@ -115,7 +126,7 @@ export class AiService {
     dto: ParseTransactionRequest,
     catalog: AiCatalog,
     defaults: Parameters<typeof validateAiDrafts>[2],
-    context?: LlmRequestContext,
+    claude?: { context: LlmRequestContext; slot: LlmReservation; clientSignal?: AbortSignal },
   ): Promise<ParseTransactionResponse> {
     const user = dto.text.trim();
     const promptBytes =
@@ -125,7 +136,11 @@ export class AiService {
     const counts = `ledgers=${catalog.ledgers.size} categories=${catalog.categories.size} accounts=${catalog.accounts.size} promptBytes=${promptBytes}`;
     const identity = `provider=${this.provider.descriptor.provider} model=${this.provider.descriptor.model ?? 'none'}`;
     let day: string;
-    if (context) this.requireActive(context);
+    const context = claude?.context;
+    if (context) {
+      this.requireActive(context);
+      if (!hasClaudeTextTime(context.deadlineAtMs)) throw aiUnavailable();
+    }
     try {
       ({ day } = await (context
         ? this.quota.reserve(userId, context)
@@ -167,11 +182,12 @@ export class AiService {
       if (context && Date.now() >= context.deadlineAtMs) {
         throw new LlmProviderError('timeout', null, 0);
       }
-      const response = await (context
-        ? this.provider.complete(request, context)
+      const response = await (claude
+        ? claude.slot.complete(request)
         : this.provider.complete(request));
       usage = response.usage ?? null;
       timings = response.timings;
+      if (claude?.clientSignal?.aborted) throw new LlmProviderError('aborted', null, 0);
       if (response.refused) {
         outcome = 'refusal';
         return { drafts: [] };
@@ -215,6 +231,10 @@ export class AiService {
     } finally {
       const durationMs = Date.now() - started;
       await this.quota.record(userId, day, usage);
+      if (claude?.clientSignal?.aborted) {
+        outcome = 'aborted';
+        drafts = 0;
+      }
       this.usageLogger.log(
         `outcome=${outcome} ${identity} durationMs=${durationMs} promptTokens=${usage?.promptTokens ?? 'unknown'} completionTokens=${usage?.completionTokens ?? 'unknown'} drafts=${drafts} ${counts}${httpStatus === null ? '' : ` httpStatus=${httpStatus}`} tokenMs=${timings?.tokenMs ?? 'unknown'} headersMs=${timings?.headersMs ?? 'unknown'} bodyMs=${timings?.bodyMs ?? 'unknown'} reasoningTokens=${usage?.reasoningTokens ?? 'unknown'}`,
       );

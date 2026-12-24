@@ -10,6 +10,12 @@ const version = z.literal(1);
 export const CLAUDE_TEXT_MAX_REQUEST_BYTES = 1024 * 1024;
 export const CLAUDE_TEXT_MAX_RESPONSE_BYTES = 256 * 1024 + 1024;
 export const CLAUDE_TEXT_TIMEOUT_MS = 60_000;
+export const CLAUDE_TEXT_MIN_RUN_MS = 3_000;
+
+/** 確保監督器有時間啟動、終止、確認程序退出並清理。 */
+export function hasClaudeTextTime(deadlineAtMs: number): boolean {
+  return deadlineAtMs - Date.now() >= CLAUDE_TEXT_MIN_RUN_MS;
+}
 const maxUserBytes = 128 * 1024;
 const maxSchemaBytes = 12 * 1024;
 const maxOutputBytes = 256 * 1024;

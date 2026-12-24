@@ -89,7 +89,7 @@ export interface LLMProvider {
   readonly descriptor: LlmProviderDescriptor;
   readonly claudeText?: {
     allows(userId: string): boolean;
-    canAccept(): boolean;
+    acquire(context: LlmRequestContext): Promise<LlmReservation | undefined>;
   };
   complete(request: LlmRequest, context?: LlmRequestContext): Promise<LlmResponse>;
 }
@@ -97,6 +97,13 @@ export interface LLMProvider {
 export interface LlmRequestContext {
   deadlineAtMs: number;
   signal: AbortSignal;
+}
+
+/** 取得後才可扣次數。連線提早消失時， signal 會通知仍在等待的扣次數操作。 */
+export interface LlmReservation {
+  readonly signal: AbortSignal;
+  complete(request: LlmRequest): Promise<LlmResponse>;
+  release(): void;
 }
 
 /**

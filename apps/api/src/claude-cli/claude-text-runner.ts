@@ -1,7 +1,17 @@
 /** 本機監督器追蹤名額，並在確認清理前停收。 */
 import { runClaudeCli } from './claude-cli';
 import type { ClaudeCliResult } from './claude-cli.types';
-import { toClaudeTextCliInput, type ClaudeTextRequest } from './claude-text-wire';
+import {
+  hasClaudeTextTime,
+  toClaudeTextCliInput,
+  type ClaudeTextRequest,
+} from './claude-text-wire';
+
+export interface ClaudeTextSlot<Result = ClaudeCliResult> {
+  readonly signal: AbortSignal;
+  run(request: ClaudeTextRequest): Promise<Result>;
+  release(): void;
+}
 
 export class ClaudeTextRunner {
   private busy = false;
@@ -14,7 +24,7 @@ export class ClaudeTextRunner {
     private readonly allowedEnv: NodeJS.ProcessEnv = process.env,
   ) {}
 
-  canAccept(): boolean {
+  private canAccept(): boolean {
     if (!this.stopped) return !this.busy;
     if (this.recover && !this.recovering) {
       this.recovering = true;
@@ -33,25 +43,54 @@ export class ClaudeTextRunner {
     return false;
   }
 
-  async run(request: ClaudeTextRequest, signal: AbortSignal): Promise<ClaudeCliResult> {
-    if (!this.canAccept()) return { kind: 'process_failed', usage: {}, durationMs: 0 };
+  tryAcquire(deadlineAtMs: number, signal: AbortSignal): ClaudeTextSlot | undefined {
+    if (signal.aborted || !hasClaudeTextTime(deadlineAtMs) || !this.canAccept()) return undefined;
     this.busy = true;
-    try {
-      const result = await runClaudeCli(
-        toClaudeTextCliInput(request, {
-          executable: this.executable,
-          allowedEnv: this.allowedEnv,
-          signal,
-          onCleanupRequired: (recover) => {
-            this.recover = recover;
-          },
-        }),
-      );
-      this.stopped = result.kind === 'cleanup_failed' || result.kind === 'termination_unconfirmed';
-      if (result.kind === 'termination_unconfirmed') this.recover = undefined;
-      return result;
-    } finally {
+    let started = false;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      clearTimeout(timer);
+      signal.removeEventListener('abort', releaseBeforeStart);
       this.busy = false;
-    }
+    };
+    const releaseBeforeStart = () => {
+      if (!started) release();
+    };
+    const timer = setTimeout(releaseBeforeStart, deadlineAtMs - Date.now());
+    signal.addEventListener('abort', releaseBeforeStart, { once: true });
+    return {
+      signal,
+      release: releaseBeforeStart,
+      run: async (request) => {
+        if (signal.aborted) return { kind: 'aborted', usage: {}, durationMs: 0 };
+        if (!hasClaudeTextTime(deadlineAtMs)) return { kind: 'timeout', usage: {}, durationMs: 0 };
+        if (started || released) return { kind: 'process_failed', usage: {}, durationMs: 0 };
+        started = true;
+        clearTimeout(timer);
+        try {
+          return await this.run({ ...request, deadlineAtMs }, signal);
+        } finally {
+          release();
+        }
+      },
+    };
+  }
+
+  private async run(request: ClaudeTextRequest, signal: AbortSignal): Promise<ClaudeCliResult> {
+    const result = await runClaudeCli(
+      toClaudeTextCliInput(request, {
+        executable: this.executable,
+        allowedEnv: this.allowedEnv,
+        signal,
+        onCleanupRequired: (recover) => {
+          this.recover = recover;
+        },
+      }),
+    );
+    this.stopped = result.kind === 'cleanup_failed' || result.kind === 'termination_unconfirmed';
+    if (result.kind === 'termination_unconfirmed') this.recover = undefined;
+    return result;
   }
 }

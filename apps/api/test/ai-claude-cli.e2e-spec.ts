@@ -82,6 +82,7 @@ describe('Claude CLI 文字解析 (e2e)', () => {
   let documentMarker: string;
   let mode: string;
   let documentMode: string;
+  let socketPath: string;
   let log: jest.SpyInstance;
   const apps: E2EContext[] = [];
   const servers: Server[] = [];
@@ -99,6 +100,11 @@ describe('Claude CLI 文字解析 (e2e)', () => {
     await seed?.app.close();
   });
   beforeEach(async () => {
+    // 每個案例都使用同一位測試使用者。清空計數，讓案例各自驗證 50 次的正式上限。
+    await seed.prisma.$transaction([
+      seed.prisma.aiParseDailyUsage.deleteMany(),
+      seed.prisma.aiDailyUsage.deleteMany(),
+    ]);
     folder = await fs.mkdtemp(join(tmpdir(), 'text-cli-e2e-'));
     marker = join(folder, 'text.jsonl');
     documentMarker = join(folder, 'document.jsonl');
@@ -155,16 +161,118 @@ describe('Claude CLI 文字解析 (e2e)', () => {
 
   async function transport(kind: 'direct' | 'socket'): Promise<E2EContext> {
     if (kind === 'direct') return build();
-    const path =
+    socketPath =
       process.platform === 'win32'
         ? `\\\\.\\pipe\\ledger-c2-${randomUUID()}`
         : join(folder, 'text.sock');
     const server = createServer(createClaudeTextConnectionHandler(executable));
     servers.push(server);
-    server.listen(path);
+    server.listen(socketPath);
     await once(server, 'listening');
-    return build({ AI_TEXT_SOCKET: path, AI_TEXT_DEV_CLI: '' });
+    return connectToTextServer();
   }
+
+  function connectToTextServer(): Promise<E2EContext> {
+    return build({ AI_TEXT_SOCKET: socketPath, AI_TEXT_DEV_CLI: '' });
+  }
+
+  it('共用服務的第 2 個 API 忙碌拒絕且不扣次數', async () => {
+    const first = await transport('socket');
+    const second = await connectToTextServer();
+    mode = 'tree';
+    const controller = new AbortController();
+    const running = first.app.get(AiService).parseTransaction(
+      owner.userId,
+      {
+        text,
+        ledgerId: owner.ledgerId,
+        today: '2040-01-02',
+      },
+      { signal: controller.signal, deadlineAtMs: Date.now() + 15_000 },
+    );
+    const cancelled = expect(running).rejects.toMatchObject(unavailable);
+    try {
+      await waitUntil(
+        async () => (await marks(marker)).filter(({ descendant }) => descendant).length === 2,
+      );
+      const before = await usage();
+      const refused = await parse(second).expect(503);
+      expect(refused.body).toMatchObject(unavailable);
+      expect(await usage()).toEqual(before);
+      expect((await marks(marker)).filter(({ modelCall }) => modelCall === 1)).toHaveLength(1);
+    } finally {
+      controller.abort();
+      await cancelled;
+    }
+    await assertClean(await marks(marker));
+  }, 20_000);
+
+  it.each(['扣次數失敗', '離線', '期限到', '連線中斷'] as const)(
+    '取得服務名額後%s，不啟動替身且下一句成功',
+    async (failure) => {
+      const first = await transport('socket');
+      const second = await connectToTextServer();
+      const incoming = once(servers[0]!, 'connection') as Promise<[import('node:net').Socket]>;
+      const controller = new AbortController();
+      const before = await usage();
+      let rejectQuota!: (error: Error) => void;
+      let entered!: (signal: AbortSignal) => void;
+      const reserving = new Promise<AbortSignal>((done) => {
+        entered = done;
+      });
+      const hold = new Promise<never>((_resolve, reject) => {
+        rejectQuota = reject;
+      });
+      jest
+        .spyOn(first.app.get(AiQuotaService), 'reserve')
+        .mockImplementationOnce((_id, context) => {
+          if (!context) throw new Error('扣次數缺少取消訊號');
+          entered(context.signal);
+          return hold;
+        });
+      const running = first.app
+        .get(AiService)
+        .parseTransaction(
+          owner.userId,
+          {
+            text,
+            ledgerId: owner.ledgerId,
+            today: '2040-01-02',
+          },
+          {
+            signal: controller.signal,
+            deadlineAtMs: Date.now() + (failure === '期限到' ? 4_300 : 12_000),
+          },
+        )
+        .catch((error: unknown) => error);
+      try {
+        const signal = await reserving;
+        const [socket] = await incoming;
+        if (failure === '離線') controller.abort();
+        else if (failure === '連線中斷') socket.destroy();
+        else if (failure === '期限到') expect(await running).toMatchObject(unavailable);
+        if (failure !== '扣次數失敗') await waitUntil(() => signal.aborted);
+      } finally {
+        rejectQuota(new Error('fixture quota interruption'));
+        await running;
+      }
+      expect(launched()).not.toHaveBeenCalled();
+      expect(await usage()).toEqual(before);
+      await parse(second).expect(200);
+      await assertClean(await marks(marker));
+    },
+    20_000,
+  );
+
+  it('服務連不上時不扣次數也不啟動替身', async () => {
+    const first = await transport('socket');
+    await new Promise<void>((done) => servers[0]!.close(() => done()));
+    const before = await usage();
+    const response = await parse(first).expect(503);
+    expect(response.body).toMatchObject(unavailable);
+    expect(await usage()).toEqual(before);
+    expect(launched()).not.toHaveBeenCalled();
+  });
 
   function parse({ app }: E2EContext, caller = owner, ledgerId = caller.ledgerId, sentence = text) {
     return request(httpServer(app))
@@ -531,6 +639,14 @@ describe('Claude CLI 文字解析 (e2e)', () => {
         const response = await parse(target).expect(503);
         expect(response.body).toMatchObject(unavailable);
         expect(await usage()).toEqual(before);
+      }
+      if (kind === 'socket') {
+        const restarted = await connectToTextServer();
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const response = await parse(restarted).expect(503);
+          expect(response.body).toMatchObject(unavailable);
+          expect(await usage()).toEqual(before);
+        }
       }
       expect(launched()).toHaveBeenCalledTimes(2);
       const stops = log.mock.calls.filter(([value]: unknown[]) =>
