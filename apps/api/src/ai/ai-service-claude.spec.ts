@@ -496,6 +496,7 @@ describe('Claude 收件和用量的傳輸邊界', () => {
 
   it.each(['dropped', 'late'] as const)('回應 %s 後只由原監督器核發新名額', async (mode) => {
     let delayReply: (() => void) | undefined;
+    const connect = jest.spyOn(net, 'createConnection');
     const original = createClaudeTextConnectionHandler(process.execPath);
     await listen(original, (socket) => {
       const end = socket.end.bind(socket);
@@ -516,6 +517,9 @@ describe('Claude 收件和用量的傳輸邊界', () => {
     ).rejects.toMatchObject(unavailable);
     if (mode === 'late') {
       expect(delayReply).toBeDefined();
+      // service 與連線各有期限計時器。先等連線確定中斷，否則回應仍算準時，不屬於遺失。
+      const connection = connect.mock.results[0]?.value as Socket;
+      if (!connection.destroyed) await once(connection, 'close');
       delayReply?.();
     }
     expect(quota.reserve).toHaveBeenCalledTimes(1);
