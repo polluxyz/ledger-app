@@ -891,6 +891,7 @@ export function useSessionState({
   ) {
     const approval = preview.data.approval;
     if (!accounting || !approval || !view) return;
+    if (preview.kind === 'posted' && (refresh || needsRefresh)) return;
     if (inPanel && preview.kind === 'posted') {
       if (currentPosting() !== preview) return;
     } else if (!isDialogCurrent(preview)) return;
@@ -1197,7 +1198,11 @@ export function useSessionState({
 
   function selectBatch(id: string) {
     const status = expiredBatches.current.has(id) ? 'expired' : 'opening';
-    setSelected({ id, status });
+    setSelected((current) => ({
+      id,
+      status,
+      posting: status === 'opening' && current?.id === id ? current.posting : undefined,
+    }));
     setNeedsRefresh(false);
     setError('');
     setDialog(null);
@@ -1267,8 +1272,8 @@ export function useSessionState({
 
   function resumePanel(batchId: string, showSkipped = false) {
     if (importClosed || accessLost || active.current) return false;
-    if (selected?.id === batchId && selected.posting) return true;
     if (!selectBatch(batchId)) return true;
+    if (showSkipped) discardPosting(batchId);
     const target: ProgressTarget = showSkipped
       ? { batchId, scope: { ...INITIAL_SCOPE, filter: 'skipped' } }
       : { batchId, scope: INITIAL_SCOPE, resume: true };
@@ -1406,7 +1411,7 @@ export function useSessionState({
       });
   });
   const batchId = selected?.id;
-  const polling = !selected?.posting && view?.documents.some(isActiveDocument);
+  const polling = view?.documents.some(isActiveDocument);
   useEffect(() => {
     if (!batchId || !polling || importClosed || accessLost || refresh) return;
     const interval = setInterval(() => poll(batchId), 2500);

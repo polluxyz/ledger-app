@@ -277,11 +277,13 @@ export function PostingResultDialog({
   error,
   onClose,
   onResume,
+  onRetryProgress,
   onRecord,
   onTransaction,
 }: ResultDialogProps & {
   result: PostingResult;
   onResume: () => void;
+  onRetryProgress?: () => void;
   onRecord: () => void;
   onTransaction?: (id: string) => void;
 }) {
@@ -323,8 +325,18 @@ export function PostingResultDialog({
             </button>
           )}
           {pending && (
-            <button type="button" className={styles.primary} disabled={busy} onClick={onResume}>
+            <button
+              type="button"
+              className={styles.primary}
+              disabled={busy || Boolean(onRetryProgress)}
+              onClick={onResume}
+            >
               續辦未完成組別
+            </button>
+          )}
+          {onRetryProgress && (
+            <button type="button" disabled={busy} onClick={onRetryProgress}>
+              重新讀取進度
             </button>
           )}
         </div>

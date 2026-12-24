@@ -121,10 +121,14 @@ export function ReviewSession({
   const dialog = operationDialog ?? (panelScreen === 'review' ? sessionPanel.posting : null);
   const workspace = useRef<HTMLDivElement>(null);
   const inPanel = panelScreen !== undefined;
-  const error =
-    panelScreen === 'history' ? historyError : panelScreen === 'record' ? recordError : reviewError;
-  const activeView = !inPanel || panelScreen === 'review' ? view : null;
   const reviewRefresh = panelScreen === 'review' ? sessionPanel.panelRefresh : null;
+  const error =
+    panelScreen === 'history'
+      ? historyError
+      : panelScreen === 'record'
+        ? recordError
+        : reviewError || reviewRefresh?.error;
+  const activeView = !inPanel || panelScreen === 'review' ? view : null;
   const activeRecord =
     !inPanel ||
     (record?.batchId === recordTarget?.batchId && record?.data.id === recordTarget?.confirmationId)
@@ -440,8 +444,14 @@ export function ReviewSession({
         <PostingResultDialog
           {...dialogProps}
           result={dialog.result}
-
           onResume={() => post(dialog, true, inPanel)}
+          onRetryProgress={
+            reviewRefresh
+              ? sessionPanel.retryProgress
+              : needsRefresh
+                ? () => changeScope(view.scope, inPanel)
+                : undefined
+          }
           onTransaction={onTransaction}
           onRecord={() => {
             if (dialog.result.confirmationId) {
