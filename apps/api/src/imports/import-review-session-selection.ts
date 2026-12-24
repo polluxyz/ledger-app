@@ -220,5 +220,5 @@ export function prepareSelection(
     };
   }
 
-  return { choose, restore, view, summarize };
+  return { choose, restore, view, summarize, postedDraftIds };
 }

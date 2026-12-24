@@ -221,6 +221,7 @@ function transferPairs(
       draft.issues.set('TRANSFER_MATCH_REQUIRED', 'NEEDS_MATCH');
   }
   for (const { from, to } of new Set(paired.values())) {
+    if (posted(from) && posted(to)) continue;
     const blocked = (draft: CheckedDraft): boolean =>
       posted(draft) ||
       draft.decision === 'SKIP' ||

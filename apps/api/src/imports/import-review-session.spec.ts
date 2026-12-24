@@ -8,6 +8,8 @@ import { postingGroups } from './import-posting-plan';
 import { ImportPostingService } from './import-posting.service';
 import { reviewPages, type ImportReviewSnapshot } from './import-review-integration';
 import { ImportReviewSession } from './import-review-session';
+import { sourceUnit } from './import-review-session-digest';
+import { ImportReviewViewService, matchingView } from './import-review-view.service';
 import type {
   ReviewDecision,
   ReviewSessionState,
@@ -82,6 +84,11 @@ describe('T09 審核續辦', () => {
   let ledgerCurrency: string;
   let references: NonNullable<ConstructorParameters<typeof ImportReviewSession>[0]['references']>;
   let hasPostedReceiptSource: jest.Mock<Promise<boolean>>;
+  let claims: Awaited<
+    ReturnType<
+      NonNullable<ConstructorParameters<typeof ImportReviewSession>[0]['readSourceClaims']>
+    >
+  >;
   let store: ReviewSessionStore;
 
   function changeSource(
@@ -99,9 +106,9 @@ describe('T09 審核續辦', () => {
   }
 
   function open(
-    serializeReceiptEdit?: ConstructorParameters<
+    serializeWithPosting?: ConstructorParameters<
       typeof ImportReviewSession
-    >[0]['serializeReceiptEdit'],
+    >[0]['serializeWithPosting'],
   ): ImportReviewSession {
     return new ImportReviewSession({
       canEdit: () => canEdit,
@@ -111,7 +118,8 @@ describe('T09 審核續辦', () => {
       readLedgerCurrency: () => ledgerCurrency,
       references,
       hasPostedReceiptSource,
-      serializeReceiptEdit,
+      readSourceClaims: () => Promise.resolve(claims),
+      serializeWithPosting,
       store,
     });
   }
@@ -174,6 +182,7 @@ describe('T09 審核續辦', () => {
       selections: [],
     };
     references = () => [];
+    claims = [];
     hasPostedReceiptSource = jest.fn<Promise<boolean>, [BatchScope, string]>(() =>
       Promise.resolve(false),
     );
@@ -197,6 +206,86 @@ describe('T09 審核續辦', () => {
       },
     };
     changeSource([statement(1)]);
+  });
+
+  it('集中配對只提供未入帳草稿，已入帳列在目前頁面之外也不會出現在候選', async () => {
+    changeSource([statement(2)]);
+    claims = [{ sourceUnitId: sourceUnit(pointer(2)), confirmationId: 'formal', undone: false }];
+    const session = open();
+    await control(session, 3);
+    const current = await session.preview(scope, { ...all, limit: 1 });
+    expect(current.rows.map(({ ordinal }) => ordinal)).toEqual([1]);
+    expect(matchingView(current)).toMatchObject({
+      candidates: [{ id: 'draft-1' }],
+      suggestedIds: ['draft-1'],
+    });
+    expect(
+      current.matching.groups.flatMap(({ drafts }) => drafts.map(({ draftId }) => draftId)),
+    ).not.toContain('draft-2');
+  });
+
+  it.each(['桌機操作', '直接送出'] as const)('集中配對的%s拒絕已入帳草稿', async (mode) => {
+    changeSource([statement(2)]);
+    const session = open();
+    await control(session, 3);
+    const before = await session.preview(scope, all);
+    const account = before.matching.groups.find(({ role }) => role === 'ACCOUNT')!;
+    claims = [{ sourceUnitId: sourceUnit(pointer(2)), confirmationId: 'formal', undone: false }];
+    const { version, matching } = await session.preview(scope, all);
+    const saved = structuredClone(state);
+    const staging = { collection: () => Promise.resolve({ version: 1, total: 0, items: [] }) };
+    const views = new ImportReviewViewService(
+      staging as unknown as ImportStagingService,
+      session,
+      () => false,
+    );
+    const query = { filter: 'all', page: 1, documentId: '' } as const;
+    const send = (draftIds: string[]) =>
+      mode === '桌機操作'
+        ? views.apply(scope, query, version, {
+            kind: 'match',
+            revision: matching.version,
+            account: '銀行',
+            category: '支出',
+            ids: draftIds,
+          })
+        : session.applyMatching(scope, {
+            ...all,
+            version,
+            selections: [
+              { groupId: account.id, draftIds, choice: { kind: 'EXISTING', id: 'bank' } },
+            ],
+          });
+    await expect(send(['draft-1', 'draft-2'])).rejects.toMatchObject({
+      errorCode: mode === '桌機操作' ? 'VALIDATION_FAILED' : 'IMPORT_REVIEW_DECISION_INVALID',
+    });
+    expect(state).toEqual(saved);
+    await send(['draft-1']);
+    const updated = await session.preview(scope, all);
+    expect(updated.rows.flatMap(({ drafts }) => drafts.map(({ accountId }) => accountId))).toEqual([
+      'bank',
+      'cash',
+    ]);
+  });
+
+  it('配對等待入帳完成後才重驗版本及草稿，未改動剛入帳的決定', async () => {
+    const session = open(async (_scope, run) => {
+      claims = [{ sourceUnitId: sourceUnit(pointer(1)), confirmationId: 'formal', undone: false }];
+      await run();
+    });
+    const { version, matching } = await session.preview(scope, all);
+    const account = matching.groups.find(({ role }) => role === 'ACCOUNT')!;
+    const saved = structuredClone(state);
+    await expect(
+      session.applyMatching(scope, {
+        ...all,
+        version,
+        selections: [
+          { groupId: account.id, draftIds: ['draft-1'], choice: { kind: 'EXISTING', id: 'bank' } },
+        ],
+      }),
+    ).rejects.toMatchObject({ errorCode: 'IMPORT_SNAPSHOT_CHANGED' });
+    expect(state).toEqual(saved);
   });
 
   it('保存集中配對，未選 0 筆，明選 36 筆中的 30 筆並只計 2 個共用提案', async () => {

@@ -4,6 +4,7 @@ import { scopedCatalog } from './import-matching-candidates';
 import {
   restoreMatching,
   type ApplyMatching,
+  type MatchingPreview,
   type SavedMatchingDecision,
 } from './import-matching.service';
 import { currencyDigits } from './import-reconciliation-amounts';
@@ -59,10 +60,12 @@ export interface ReviewSessionInputs extends Omit<ReviewInputs, 'references'> {
     currency: string,
   ): readonly ReconciliationReference[] | Promise<readonly ReconciliationReference[]>;
   hasPostedReceiptSource?(scope: BatchScope, documentId: string): Promise<boolean>;
-  serializeReceiptEdit?(scope: BatchScope, run: () => Promise<void>): Promise<void>;
+  serializeWithPosting?(scope: BatchScope, run: () => Promise<void>): Promise<void>;
 }
 
 type MatchingDecisionKey = Pick<SavedMatchingDecision, 'documentId' | 'draftId' | 'role'>;
+type MatchingUpdate = ReviewVersion &
+  Pick<ApplyMatching, 'selections'> & { discard?: readonly MatchingDecisionKey[] };
 type DecisionUpdate = { decision: ReviewDecision; remove?: boolean };
 
 function matchingKey({ documentId, draftId, role }: MatchingDecisionKey): string {
@@ -161,10 +164,20 @@ export class ImportReviewSession {
         receipt.issues.push('收據來源曾入帳，無法重新入帳');
       }),
     );
+    const visibleMatching: MatchingPreview = {
+      ...matching.preview,
+      groups: matching.preview.groups.flatMap((group) => {
+        const drafts = group.drafts.filter(({ draftId }) => !selection.postedDraftIds.has(draftId));
+        return drafts.length ? [{ ...group, drafts }] : [];
+      }),
+      pendingDraftIds: matching.preview.pendingDraftIds.filter(
+        (draftId) => !selection.postedDraftIds.has(draftId),
+      ),
+    };
     return {
       version,
       ...versions(state),
-      matching: matching.preview,
+      matching: visibleMatching,
       filter,
       total: rows.length,
       allCount: documentRows.length,
@@ -212,13 +225,23 @@ export class ImportReviewSession {
     };
   }
 
-  async applyMatching(
-    scope: BatchScope,
-    request: ReviewVersion &
-      Pick<ApplyMatching, 'selections'> & { discard?: readonly MatchingDecisionKey[] },
-  ): Promise<void> {
+  async applyMatching(scope: BatchScope, request: MatchingUpdate): Promise<void> {
+    const target = { ...scope };
     const command = structuredClone(request);
+    const save = () => this.saveMatching(target, command);
+    // 確認入帳完成後才重讀版本，避免讀完草稿後才正式入帳。
+    if (this.inputs.serializeWithPosting) await this.inputs.serializeWithPosting(target, save);
+    else await save();
+  }
+
+  private async saveMatching(scope: BatchScope, command: MatchingUpdate): Promise<void> {
     const context = await this.fresh(scope, command);
+    const { postedDraftIds } = context.selection;
+    if (
+      command.selections.some(({ draftIds }) => draftIds.some((id) => postedDraftIds.has(id))) ||
+      command.discard?.some(({ draftId }) => postedDraftIds.has(draftId))
+    )
+      throw invalidReviewDecision();
     const discard = new Set(command.discard?.map(matchingKey));
     const orphans = new Set(context.matchingConflicts.map(matchingKey));
     if ([...discard].some((key) => !orphans.has(key))) throw invalidReviewDecision();
@@ -263,8 +286,8 @@ export class ImportReviewSession {
       ({ decision }) => decision?.kind === 'RECEIPT' || decision?.kind === 'ROW_CORRECTION',
     );
     const save = () => this.saveDecisions(target, request, entries, matches);
-    if (changesReceipt && this.inputs.serializeReceiptEdit)
-      await this.inputs.serializeReceiptEdit(target, save);
+    if (changesReceipt && this.inputs.serializeWithPosting)
+      await this.inputs.serializeWithPosting(target, save);
     else await save();
   }
 

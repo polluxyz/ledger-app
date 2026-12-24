@@ -13,6 +13,7 @@ import type {
   ReconciliationOptions,
   ReconciliationReference,
 } from './import-reconciliation.types';
+import { sourceUnit } from './import-review-session-digest';
 import type { ImportStagingService, OfflineProcessor } from './import-staging.service';
 import type { DraftInput, ImportJob, ImportPage, SourceRow } from './import-staging.types';
 import { convertImportTable, readLocalImportTable } from './import-table';
@@ -818,6 +819,37 @@ describe('T08 離線逐列核對', () => {
     expect(linked.links).toEqual([
       { transactionId: 'prior-transfer', sources: both.entries[0]!.sources },
     ]);
+  });
+
+  it('轉帳只有單邊已入帳時仍需核對，雙邊已入帳時不提示', async () => {
+    const documents = [
+      document('bank-doc', { rows: [row(1, '-1500000')], drafts: [draft('debit', 1, '-1500000')] }),
+      document('card-doc', { rows: [row(1, '1500000')], drafts: [draft('credit', 1, '1500000')] }),
+    ];
+    const service = openService();
+    const snapshot = { scope, documents };
+    const options = {
+      details: {
+        debit: { accountId: 'bank', kind: 'TRANSFER' },
+        credit: { accountId: 'card', kind: 'TRANSFER' },
+      },
+      transfers: [{ fromDraftId: 'debit', toDraftId: 'credit' }],
+    } as const;
+    const sourceIds = documents.map(({ documentId }) => sourceUnit({ documentId, ordinal: 1 }));
+    const one = await service.review(scope, snapshot, {
+      ...options,
+      postedSourceUnits: new Set(sourceIds.slice(0, 1)),
+    });
+    expect(one.rows[1]?.issues).toContain('TRANSFER_PARTNER_NEEDS_REVIEW');
+    expect(one.entries).toHaveLength(0);
+    const both = await service.review(scope, snapshot, {
+      ...options,
+      postedSourceUnits: new Set(sourceIds),
+    });
+    expect(both.rows.map(({ status }) => status)).toEqual(['POSTED', 'POSTED']);
+    for (const { issues } of both.rows)
+      expect(issues).not.toContain('TRANSFER_PARTNER_NEEDS_REVIEW');
+    expect(both.entries).toHaveLength(0);
   });
 
   it('跨頁採第一段說明，依來源說明配對退款，保留兩種日期', async () => {

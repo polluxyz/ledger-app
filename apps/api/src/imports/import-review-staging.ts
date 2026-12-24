@@ -27,7 +27,7 @@ type Staging = Pick<
 >;
 export interface StagedReviewSessionInputs extends Omit<
   ReviewSessionInputs,
-  'store' | 'readSnapshot' | 'serializeReceiptEdit'
+  'store' | 'readSnapshot' | 'serializeWithPosting'
 > {
   hints?: Parameters<typeof stagedReviewSource>[1];
 }
@@ -322,6 +322,6 @@ export function createStagedReviewSession(
     ...inputs,
     readSnapshot: stagedReviewSource(staging, hints),
     store: storeFor(staging),
-    serializeReceiptEdit: (scope, run) => staging.serializeWithPosting(scope, run),
+    serializeWithPosting: (scope, run) => staging.serializeWithPosting(scope, run),
   });
 }
