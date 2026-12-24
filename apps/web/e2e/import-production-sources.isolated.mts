@@ -201,66 +201,79 @@ test('桌機逐筆核對 7 類來源，辨識排隊時仍可記帳', async ({ pa
       );
       // 上傳回應會等檔案解碼。PDF 解碼本身最多可用 30 秒。
       const uploaded = observe(page, '/documents', 'POST', 35_000);
+      const readPath = createdId.then((id) => `${new URL(batches).pathname}/${id}/reviews`);
       const opened = page.waitForResponse(
         async (response) => {
           const path = new URL(response.url()).pathname;
           return (
-            response.request().method() === 'GET' &&
             path.endsWith('/reviews') &&
-            path === `${new URL(batches).pathname}/${await createdId}/reviews`
+            response.request().method() === 'GET' &&
+            path === (await readPath)
           );
         },
         { timeout: 40_000 },
       );
-      const reads: Response[] = [];
-      const observeRead = (response: Response) => {
-        if (
-          response.request().method() === 'GET' &&
-          new URL(response.url()).pathname.endsWith('/reviews')
-        )
-          reads.push(response);
+      const requests: Request[] = [];
+      const responses = new Map<Request, Response>();
+      const captureRequest = (request: Request) => {
+        if (request.method() === 'GET' && new URL(request.url()).pathname.endsWith('/reviews'))
+          requests.push(request);
       };
-      page.on('response', observeRead);
-      await page.getByRole('button', { name: '送出', exact: true }).click();
-      const response = await created;
-      expect(response.status()).toBe(201);
-      batchIds.set(sample.file, await createdId);
-      const document = await uploaded;
-      expect(document.status(), `${sample.file} 上傳狀態`).toBe(201);
-      const review = await opened;
-      const sentName = page.getByText(sample.file, { exact: true });
-      if (review.status() === 409) {
+      const captureResponse = (response: Response) => responses.set(response.request(), response);
+      page.on('request', captureRequest);
+      page.on('response', captureResponse);
+      try {
+        await page.getByRole('button', { name: '送出', exact: true }).click();
+        expect((await created).status()).toBe(201);
+        batchIds.set(sample.file, await createdId);
+        expect((await uploaded).status(), `${sample.file} 上傳狀態`).toBe(201);
+        const first = await opened;
+        const path = await readPath;
+        // 依批次路徑計數，查詢條件不符的額外讀取也會列入。
+        const attempts = () =>
+          requests.filter((request) => new URL(request.url()).pathname === path);
+        const statuses = () => attempts().map((request) => responses.get(request)?.status());
         const conflictCodes = ['IMPORT_SNAPSHOT_CHANGED', 'IMPORT_VERSION_CONFLICT'];
-        const { errorCode } = (await review.json()) as { errorCode: string };
-        expect(conflictCodes).toContain(errorCode);
-        uploadConflicts.push({ file: sample.file, errorCode });
-        // 兩種版本衝突都可能由原請求自動恢復，耗盡才提供手動重讀。
-        const attempts = () => reads.filter((response) => response.url() === review.url());
-        await expect
-          .poll(
-            () => attempts().some((attempt) => attempt.status() === 200) || attempts().length === 3,
-          )
-          .toBe(true);
-        const responses = attempts();
-        expect(responses.length).toBeLessThanOrEqual(3);
-        expect(responses[0]).toBe(review);
-        const recovered = responses.findIndex((attempt) => attempt.status() === 200);
-        for (const attempt of responses.slice(0, recovered === -1 ? undefined : recovered)) {
-          expect(attempt.status()).toBe(409);
-          const conflict = (await attempt.json()) as { errorCode: string };
+        let manual = false;
+        if (first.status() === 409) {
+          const { errorCode } = (await first.json()) as { errorCode: string };
+          expect(conflictCodes).toContain(errorCode);
+          uploadConflicts.push({ file: sample.file, errorCode });
+          await expect
+            .poll(
+              () =>
+                statuses().includes(200) || statuses().filter((code) => code === 409).length >= 3,
+            )
+            .toBe(true);
+          manual = !statuses().includes(200);
+          if (manual) {
+            expect(statuses()).toEqual([409, 409, 409]);
+            await expect(
+              page.getByRole('status').filter({ hasText: '無法讀取最新匯入進度' }),
+            ).toBeVisible();
+            await refresh.click();
+          }
+        } else {
+          expect(first.status(), `${sample.file} 上傳後的首個審核`).toBe(200);
+        }
+        await expect(page.getByText(sample.file, { exact: true })).toBeVisible();
+        await expect(page.getByRole('button', { name: '加入附件' })).toBeEnabled();
+        const completed = attempts();
+        expect(completed[0]).toBe(first.request());
+        expect(completed.map((request) => new URL(request.url()).search)).toEqual(
+          completed.map(() => '?filter=all&page=1'),
+        );
+        const sequence = statuses();
+        expect(sequence.length).toBeLessThanOrEqual(manual ? 6 : 3);
+        expect(sequence).toEqual([...Array.from({ length: sequence.length - 1 }, () => 409), 200]);
+        for (const request of completed.slice(0, -1)) {
+          const conflict = (await responses.get(request)!.json()) as { errorCode: string };
           expect(conflictCodes).toContain(conflict.errorCode);
         }
-        if (recovered === -1) {
-          await expect(
-            page.getByRole('status').filter({ hasText: '無法讀取最新匯入進度' }),
-          ).toBeVisible();
-          await refresh.click();
-        }
-      } else {
-        expect(review.status(), `${sample.file} 上傳後的首個審核`).toBe(200);
+      } finally {
+        page.off('request', captureRequest);
+        page.off('response', captureResponse);
       }
-      await expect(sentName).toBeVisible();
-      page.off('response', observeRead);
     }
     async function resume(file: string, target = page) {
       const title = batchTitle(file);
