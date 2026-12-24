@@ -66,6 +66,7 @@ export function AiDraftList({
       Array.from(
         new Map(
           items
+            .map((item) => ({ key: item.key, draft: draftCardContent(item).draft }))
             .filter(
               ({ key, draft }) =>
                 !blockedReasons.has(key) && draft.type !== 'TRANSFER' && draft.categoryId !== null,
@@ -477,13 +478,16 @@ export function AiDraftList({
 }
 
 function draftCardContent(item: AiDraftItem): Pick<AiDraftItem, 'draft' | 'note'> {
-  if (!item.previousKey || !item.edit) return item;
-  const { amount, title, date, accountId, toAccountId } = draftFromEditFields(
-    item.draft,
-    item.edit,
-  );
+  if (!item.edit) return item;
+  const { amount, title, date, accountId, toAccountId, categoryId, newCategoryName } =
+    draftFromEditFields(item.draft, item.edit);
   return {
-    draft: { ...item.draft, amount, title, date, accountId, toAccountId },
-    note: item.edit.note.trim(),
+    draft: {
+      ...item.draft,
+      ...(item.previousKey && { amount, title, date, accountId, toAccountId }),
+      categoryId,
+      newCategoryName,
+    },
+    note: item.previousKey ? item.edit.note.trim() : item.note,
   };
 }

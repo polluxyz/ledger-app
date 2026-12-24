@@ -29,6 +29,7 @@ import { useCreateTransactionForLedger } from '../transactions/use-transactions'
 import {
   applyDraftFieldEdit,
   canConfirmDraft,
+  draftFromEditFields,
   draftLedgerBlockReason,
   isDraftRetyping,
   type AiDraftItem,
@@ -555,6 +556,9 @@ export function AiSessionProvider({
       const { key } = item;
       const original = { ...item, retype: undefined };
       const revised = rebuildDraft(original, type, parsed);
+      const amount = item.edit
+        ? draftFromEditFields(item.draft, item.edit).amount
+        : item.draft.amount;
       const newKey = `ai-draft-${++draftSequenceRef.current}`;
       // 若之前的確認已入帳但回應遺失，沿用原防重鍵可阻止同一筆再寫入。
       updateState((state) => ({
@@ -573,7 +577,13 @@ export function AiSessionProvider({
         ),
         history: [
           ...state.history,
-          { ...original, edit: undefined, status: 'superseded', replacementType: type },
+          {
+            ...original,
+            draft: { ...original.draft, amount },
+            edit: undefined,
+            status: 'superseded',
+            replacementType: type,
+          },
         ],
       }));
       return newKey;

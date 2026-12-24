@@ -2175,6 +2175,27 @@ describe('AI drafts on the transactions page', () => {
     expect(review.queryByLabelText('分類')).toBeNull();
   });
 
+  it('T17d 未更新卡片顯示表單分類，原卡保留切換當時的金額', async () => {
+    vi.unstubAllGlobals();
+    const { assistant, user } = await openDesktopDrafts([
+      makeDraft({ categoryId: null, newCategoryName: '舊分類' }),
+    ]);
+    const editor = await openRetypeEditor(assistant, user, '支出', '早餐');
+    await user.selectOptions(editor.getByLabelText('分類'), 'cat-food');
+    await user.clear(editor.getByLabelText('金額'));
+    await user.type(editor.getByLabelText('金額'), '99');
+    await user.click(editor.getByRole('button', { name: '回到助手' }));
+    const before = within(assistant).getByRole('region', { name: '請核對交易草稿' });
+    expect(within(before).getByText('分類').nextElementSibling).toHaveTextContent('早餐');
+    expect(within(before).queryByText('＋舊分類')).toBeNull();
+    parseResponses.push({ drafts: [transferDraft()] });
+    await retype(assistant, user);
+    const original = await within(assistant).findByRole('region', { name: '原草稿已取代' }, WAIT);
+    expect(within(original).getByText('$99')).toBeVisible();
+    expect(within(original).queryByText('$60')).toBeNull();
+    expect(transactionRequests).toHaveLength(0);
+  });
+
   async function openRetypeEditor(
     assistant: HTMLElement,
     user: ReturnType<typeof userEvent.setup>,
