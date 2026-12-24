@@ -67,7 +67,7 @@ export default function StatsPage() {
   const navigate = useNavigate();
   const [direction, setDirection] = useState<Direction>('expense');
 
-  const switchingLedger = useRouteLedger();
+  const { switching: switchingLedger, waitingForRequestedLedger } = useRouteLedger();
   const selectedLedger = ledger;
 
   const ledgerId = selectedLedger?.id ?? null;
@@ -141,7 +141,7 @@ export default function StatsPage() {
   const chartTheme = useChartTheme();
 
   useEffect(() => {
-    if (switchingLedger || (legacyMine && !self)) return;
+    if (switchingLedger || waitingForRequestedLedger || (legacyMine && !self)) return;
     let search = canonicalSearch;
     if (ledgerLoading || !selectedLedger) {
       const params = new URLSearchParams(location.search);
@@ -167,6 +167,7 @@ export default function StatsPage() {
     navigate,
     selectedLedger,
     switchingLedger,
+    waitingForRequestedLedger,
   ]);
 
   function updateUrl(next: StatsUrlState, replace = false) {

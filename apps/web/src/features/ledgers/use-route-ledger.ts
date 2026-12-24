@@ -7,13 +7,13 @@ import { useActiveLedger } from './use-active-ledger';
 export function useRouteLedger() {
   const location = useLocation();
   const navigate = useNavigate();
-  const { ledger, ledgers, isLoading, setActiveLedgerId } = useActiveLedger();
+  const { ledger, ledgers, isLoading, error, setActiveLedgerId } = useActiveLedger();
   const confirmDiscard = useConfirmImportDiscard();
   const requestedId = new URLSearchParams(location.search).get('ledger')?.trim();
   const requested = ledgers.find(({ id }) => id === requestedId);
   const [handledKey, setHandledKey] = useState<string | null>(null);
   const promptedKey = useRef<string | null>(null);
-  const pending = !isLoading && handledKey !== location.key;
+  const pending = !isLoading && !error && handledKey !== location.key;
   const switching = pending && Boolean(requested && requested.id !== ledger?.id);
 
   useEffect(() => {
@@ -42,5 +42,5 @@ export function useRouteLedger() {
     navigate,
   ]);
 
-  return switching;
+  return { switching, waitingForRequestedLedger: Boolean(requestedId && (isLoading || error)) };
 }

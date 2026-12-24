@@ -63,7 +63,7 @@ import styles from './TransactionsPage.module.css';
  */
 export default function TransactionsPage() {
   const { ledger, isLoading: ledgerLoading, error: ledgerError } = useActiveLedger();
-  const switchToRouteLedger = useRouteLedger();
+  const { switching: switchToRouteLedger } = useRouteLedger();
 
   if (switchToRouteLedger) {
     return (
