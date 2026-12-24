@@ -227,6 +227,7 @@ export class ImportPostingService {
   }
 
   async confirm(actorId: string, rawScope: BatchScope, raw: PostingCommand): Promise<Outcome> {
+    const opening = this.staging.capturePostingOpening();
     const scope = { ...rawScope };
     const command = structuredClone(raw);
     await this.assertOwner(actorId, scope);
@@ -245,63 +246,75 @@ export class ImportPostingService {
     };
     const prior = await this.readOutcome(scope, command, params);
     if (this.replayOnly(prior, command)) return this.syncOutcome(scope, command, prior);
-    return this.staging.withPostingLock(scope, async (token) => {
-      const current = await this.readOutcome(scope, command, params);
-      if (this.replayOnly(current, command)) return this.syncOutcome(scope, command, current);
-      await this.options.interrupt?.('afterLock');
-      await assertLedgerWritable(this.prisma, scope.uploaderId, scope.ledgerId);
-      const { selection, groups } = await this.prepare(scope, command.review);
-      const requested = new Set(command.groupIds);
-      const claimed = new Set(
-        (
-          await this.prisma.importSourceClaim.findMany({
-            where: batchWhere(scope),
-            select: { sourceUnitId: true },
-          })
-        ).map(({ sourceUnitId }) => sourceUnitId),
-      );
-      const selected = groups.filter(
-        ({ group }) =>
-          requested.has(group.id) || !group.sources.some(({ unitId }) => claimed.has(unitId)),
-      );
-      if (
-        selected.length !== command.groupIds.length ||
-        approvalId(command.review, selected) !== command.previewId
-      )
-        throw reviewSnapshotConflict();
-      for (const { group, evidence } of selected) {
-        try {
-          const created = await this.commitGroup(scope, params, token, selection, group, evidence);
-          if (created) await this.options.interrupt?.('afterCommit');
-        } catch (error) {
-          if (isKeyConflict(error)) {
-            // 跨帳本的同鍵競爭也走同一套內容檢查。唯一衝突的交易已回滾。
-            const replay = await this.readOutcome(scope, command, params);
-            if (!this.replayOnly(replay, command)) throw error;
-            return this.syncOutcome(scope, command, replay);
+    return this.staging.withPostingLock(
+      scope,
+      async (token) => {
+        const current = await this.readOutcome(scope, command, params);
+        if (this.replayOnly(current, command)) return this.syncOutcome(scope, command, current);
+        await this.options.interrupt?.('afterLock');
+        await assertLedgerWritable(this.prisma, scope.uploaderId, scope.ledgerId);
+        const { selection, groups } = await this.prepare(scope, command.review);
+        const requested = new Set(command.groupIds);
+        const claimed = new Set(
+          (
+            await this.prisma.importSourceClaim.findMany({
+              where: batchWhere(scope),
+              select: { sourceUnitId: true },
+            })
+          ).map(({ sourceUnitId }) => sourceUnitId),
+        );
+        const selected = groups.filter(
+          ({ group }) =>
+            requested.has(group.id) || !group.sources.some(({ unitId }) => claimed.has(unitId)),
+        );
+        if (
+          selected.length !== command.groupIds.length ||
+          approvalId(command.review, selected) !== command.previewId
+        )
+          throw reviewSnapshotConflict();
+        for (const { group, evidence } of selected) {
+          try {
+            const created = await this.commitGroup(
+              scope,
+              params,
+              token,
+              selection,
+              group,
+              evidence,
+              opening,
+            );
+            if (created) await this.options.interrupt?.('afterCommit');
+          } catch (error) {
+            if (isKeyConflict(error)) {
+              // 跨帳本的同鍵競爭也走同一套內容檢查。唯一衝突的交易已回滾。
+              const replay = await this.readOutcome(scope, command, params);
+              if (!this.replayOnly(replay, command)) throw error;
+              return this.syncOutcome(scope, command, replay);
+            }
+            if (
+              !(error instanceof AppException) ||
+              !['IMPORT_MATCH_CONFLICT', 'IMPORT_SOURCE_ALREADY_POSTED'].includes(error.errorCode)
+            )
+              throw error;
+            await this.staging.recordPostingFailure(
+              scope,
+              command.previewId,
+              group.id,
+              error.errorCode,
+              selection.basis.validUntil,
+            );
           }
-          if (
-            !(error instanceof AppException) ||
-            !['IMPORT_MATCH_CONFLICT', 'IMPORT_SOURCE_ALREADY_POSTED'].includes(error.errorCode)
-          )
-            throw error;
-          await this.staging.recordPostingFailure(
-            scope,
-            command.previewId,
-            group.id,
-            error.errorCode,
-            selection.basis.validUntil,
-          );
         }
-      }
-      const result = await this.syncOutcome(
-        scope,
-        command,
-        await this.readOutcome(scope, command, params),
-      );
-      await this.options.interrupt?.('afterProgress');
-      return result;
-    });
+        const result = await this.syncOutcome(
+          scope,
+          command,
+          await this.readOutcome(scope, command, params),
+        );
+        await this.options.interrupt?.('afterProgress');
+        return result;
+      },
+      opening,
+    );
   }
 
   private async assertOwner(actorId: string, scope: BatchScope): Promise<void> {
@@ -416,7 +429,9 @@ export class ImportPostingService {
     } catch (error) {
       if (
         !(error instanceof AppException) ||
-        !['IMPORT_STORAGE_UNAVAILABLE', 'IMPORT_CAPACITY'].includes(error.errorCode)
+        !['IMPORT_STORAGE_UNAVAILABLE', 'IMPORT_CAPACITY', 'IMPORT_NOT_OPEN'].includes(
+          error.errorCode,
+        )
       )
         throw error;
       // 正式提交不依賴暫存可用。下次讀取同一請求時會再次修復。
@@ -431,6 +446,7 @@ export class ImportPostingService {
     { basis, ledgerCurrency }: Awaited<ReturnType<ImportPostingService['prepare']>>['selection'],
     group: PostingGroup,
     evidence: Evidence,
+    opening: number,
   ): Promise<boolean> {
     return this.prisma.$transaction(async (tx) => {
       const ledger = await lockPostingAccess(tx, scope);
@@ -452,7 +468,7 @@ export class ImportPostingService {
         })
       )
         throw postedSourceConflict();
-      await this.staging.verifyPosting(scope, token, basis);
+      await this.staging.verifyPosting(scope, token, basis, opening);
       let payerPersonId: string | undefined;
       if (ledger.kind === 'SHARED' && group.entries.some(({ type }) => type !== 'TRANSFER')) {
         // 保持目前成員與本人付款人關聯，避免同時清理付款人。
@@ -468,7 +484,8 @@ export class ImportPostingService {
       const write = async (id: string) => {
         await this.writeGroup(tx, scope, group, id, payerPersonId);
         await this.options.interrupt?.('beforeCommit');
-        await this.staging.verifyPosting(scope, token, basis);
+        // 最後一次許可核對與 PostgreSQL 提交之間仍有極短空隙。
+        await this.staging.verifyPosting(scope, token, basis, opening);
       };
       if (confirmationId) await write(confirmationId);
       else

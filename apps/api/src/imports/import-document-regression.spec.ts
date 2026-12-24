@@ -1,4 +1,5 @@
 /** 以本機辨識替身與實際暫存、核對和選取服務重現合送缺陷。 */
+import { initializeGenerationMarker } from './import-staging-disk';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -68,7 +69,9 @@ function fragment(page: number, ordinal = 1): ImportPage {
 // 權限和辨識為替身。選取及入帳計畫使用正式服務與各案例獨立的暫存。
 describe('T14 合送與續行回歸', () => {
   const owner = { ledgerId: randomUUID(), uploaderId: randomUUID() };
-  const clock = () => Date.UTC(2026, 11, 21);
+  const testTime = Date.UTC(2026, 11, 21);
+  let now: number;
+  const clock = () => now;
   const cash = randomUUID();
   const expense = randomUUID();
   let root: string;
@@ -96,8 +99,11 @@ describe('T14 合送與續行回歸', () => {
       ledgerMember: { findUnique: () => ({ role }) },
       ledger: { findUnique: () => ({ archivedAt: null }) },
     } as unknown as PrismaService;
+    initializeGenerationMarker({ root, generation: 't14-review' });
     staging = new ImportStagingService({ root, generation: 't14-review', clock }, prisma);
+    now = testTime - 86_400_000;
     await staging.onModuleInit();
+    now = testTime;
     recognize = jest.fn(({ pages }) => pages.map(({ page }, index) => fragment(page, index + 1)));
     recognizeSingle = jest.fn(({ page }) => fragment(page, page));
     service = new ImportDocumentService(
@@ -106,8 +112,10 @@ describe('T14 合送與續行回歸', () => {
       recognizeSingle,
       64,
       clock,
-      (input) => staging.decodePreview(input),
+      (input, expiresAt) => staging.decodePreview(input, expiresAt),
       recognize,
+      undefined,
+      true,
     );
     review = createStagedReviewSession(staging, {
       canEdit: () => role === 'OWNER',
@@ -269,9 +277,10 @@ describe('T14 合送與續行回歸', () => {
   it.each([{ plan: [1, 1] }, { plan: 'malformed' }])(
     '撤回同意時忽略已失效的計畫 $plan',
     async ({ plan }) => {
-      let checks = 0;
+      let revoked = false;
       const version = await approve([1, 1], async () => {
-        if (++checks === 3) {
+        if (!revoked && recognize.mock.calls.length === 1) {
+          revoked = true;
           expect(
             await service.confirm(
               scope,
@@ -286,6 +295,7 @@ describe('T14 合送與續行回歸', () => {
         return true;
       });
       expect(await service.drain()).toBe(1);
+      expect(revoked).toBe(true);
       expect(recognize).toHaveBeenCalledTimes(1);
     },
   );

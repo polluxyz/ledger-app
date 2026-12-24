@@ -1,4 +1,5 @@
 /** 以虛構 PDF 驗收逐頁確認、文件辨識替身及草稿暫存。 */
+import { initializeGenerationMarker } from '../src/imports/import-staging-disk';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -7,7 +8,6 @@ import { Readable } from 'node:stream';
 import { setImmediate } from 'node:timers/promises';
 import { AppException } from '../src/common/exceptions/app.exception';
 import { documents, type FixtureDocument } from '../src/imports/fixtures/sources.fixture-spec';
-import { decodeImportFile } from '../src/imports/import-decode';
 import {
   ImportDocumentService,
   type OfflineDocumentRecognizer,
@@ -80,13 +80,21 @@ async function withStaging<T>(
     },
     ledger: { findUnique: () => ({ archivedAt: null }) },
   } as unknown as PrismaService;
-  const clock = Date.now;
+  let initializingUsage = true;
+  const clock = () => Date.now() - (initializingUsage ? 86_400_000 : 0);
+  initializeGenerationMarker({ root, generation: 't14d' });
   const staging = new ImportStagingService({ root, generation: 't14d', clock }, prisma);
-  const service = new ImportDocumentService(staging, prisma, recognize, 64, clock, (input) =>
-    decodeImportFile(input, undefined, join(root, 'work')),
+  const service = new ImportDocumentService(
+    staging,
+    prisma,
+    recognize,
+    64,
+    clock,
+    (input, expiresAt) => staging.decodePreview(input, expiresAt),
   );
   try {
     await staging.onModuleInit();
+    initializingUsage = false;
     return await run(staging, service, ledgers);
   } finally {
     service.close();

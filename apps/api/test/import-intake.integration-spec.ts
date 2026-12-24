@@ -1,4 +1,5 @@
 /** 在隔離 SQLite 中驗證正式路由。只替換正式資料查詢與辨識。 */
+import { initializeGenerationMarker } from '../src/imports/import-staging-disk';
 import { randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -95,7 +96,9 @@ describe('正式匯入暫存及審核', () => {
   let membershipAt: number;
   let accountName: string;
   const sessions = new Map<string, { userId: string; revokedAt: Date | null; expiresAt: Date }>();
-  const recognize = jest.fn<ImportPage, [{ page: number }]>(({ page }) => ({ page, rows: [] }));
+  const recognize = jest.fn<ImportPage[], [{ pages: { page: number }[] }]>(({ pages }) =>
+    pages.map(({ page }) => ({ page, rows: [] })),
+  );
   const postedDocuments = new Set<string>();
   const base = `/api/ledgers/${ledger}/import-batches`;
   let auth: { Authorization: string };
@@ -162,23 +165,11 @@ describe('正式匯入暫存及審核', () => {
             ? {
                 recognize,
                 dailyPageLimit: 64,
-                disclosure: {
-                  recipient: '隔離測試',
-                  purpose: '轉成草稿',
-                  fields: '頁面像素',
-                  retention: '記憶體',
-                },
               }
             : undefined,
           tableSuggestion: withTableSuggestion
             ? {
                 transport: { suggest },
-                tableDisclosure: {
-                  recipient: '隔離測試',
-                  purpose: '欄位對應',
-                  fields: '遮蔽表頭和樣本',
-                  retention: '記憶體',
-                },
               }
             : undefined,
         }),
@@ -197,13 +188,15 @@ describe('正式匯入暫存及審核', () => {
 
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), 'import-intake-'));
-    now = Date.now();
+    initializeGenerationMarker({ root, generation });
+    now = Date.now() - 86_400_000;
     membershipAt = now;
     role = 'EDITOR';
     accountName = '錢包';
     recognize.mockClear();
     postedDocuments.clear();
     await start();
+    now += 86_400_000;
   });
 
   const suggest = jest.fn<Promise<string>, [{ copy: string }]>().mockResolvedValue(
@@ -258,7 +251,7 @@ describe('正式匯入暫存及審核', () => {
 
   async function recognizedReceipt(source: ImportPage) {
     const batch = await create();
-    recognize.mockReturnValueOnce(source);
+    recognize.mockReturnValueOnce([source]);
     const bytes = await readFile(fixture('files', 'receipt.png'));
     const { documentId } = await json<Upload>(upload(batch, bytes, 'IMAGE').expect(201));
     const client = request(app.getHttpServer());
@@ -1141,26 +1134,37 @@ describe('正式匯入暫存及審核', () => {
   test('缺辨識能力時仍能本機讀表，影像外送停用', async () => {
     await app.close();
     await start(false);
-    const batch = await create();
-    const uploaded = await json<Upload>(
-      upload(batch, await readFile(fixture('preview-files', 'transparent.png')), 'IMAGE').expect(
-        201,
-      ),
-    );
-    const url = `${base}/${batch.id}/documents/${uploaded.documentId}`;
+    const table = await create();
+    await upload(table, csv, 'CSV').expect(201);
+    await untilDocument(table.id, 'REVIEW_READY');
+
     const client = request(app.getHttpServer());
-    const preview = await json<Page>(client.get(`${url}/pages?page=1`).set(auth).expect(200));
-    expect(preview.canConsent).toBe(false);
-    await client
-      .post(`${url}/consents`)
-      .set(auth)
-      .send({
-        purpose: 'PAGE_RECOGNITION',
-        consent: true,
-        revision: preview.revision,
-        reviewedPages: [1],
-      })
-      .expect(503);
+    for (const [file, type] of [
+      ['transparent.png', 'IMAGE'],
+      ['hidden-text.pdf', 'PDF'],
+    ] as const) {
+      const batch = await create();
+      const uploaded = await json<Upload>(
+        upload(batch, await readFile(fixture('preview-files', file)), type).expect(201),
+      );
+      await untilDocument(batch.id, 'PAUSED');
+      const url = `${base}/${batch.id}/documents/${uploaded.documentId}`;
+      const preview = await json<Page>(client.get(`${url}/pages?page=1`).set(auth).expect(200));
+      expect(preview.canConsent).toBe(false);
+      await client
+        .post(`${url}/consents`)
+        .set(auth)
+        .send({
+          purpose: 'PAGE_RECOGNITION',
+          consent: true,
+          revision: preview.revision,
+          reviewedPages: [1],
+        })
+        .expect(503)
+        .expect(({ body }) =>
+          expect(body).toMatchObject({ errorCode: 'IMPORT_PROVIDER_UNAVAILABLE' }),
+        );
+    }
     expect(recognize).toHaveBeenCalledTimes(0);
   });
 

@@ -1,4 +1,6 @@
-﻿/** S2 的 11 個暫存操作。每次請求都經帳本守衛與服務層驗權。 */
+/** S2 的 11 個暫存操作。每次請求都經帳本守衛與服務層驗權。 */
+import { ImportAvailabilityGuard } from './import-availability.guard';
+import { ImportBodyParser } from './import-body-parser';
 import {
   applyDecorators,
   Body,
@@ -134,7 +136,7 @@ function emptyBody(request: Request): void {
 
 @ApiTags('Import staging')
 @ApiBearerAuth('jwt')
-@UseGuards(JwtAuthGuard, LedgerAccessGuard)
+@UseGuards(JwtAuthGuard, ImportAvailabilityGuard, LedgerAccessGuard, ImportBodyParser)
 @RequireLedgerRole('EDITOR')
 @UseInterceptors(ImportIntakeCacheInterceptor)
 @UseFilters(ImportIntakeExceptionsFilter)

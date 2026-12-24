@@ -1,8 +1,30 @@
+import { createHash } from 'node:crypto';
 import { buildAiCatalog, loadAiCatalog } from './ai-catalog';
 import { PrismaService } from '../prisma/prisma.service';
 
 /** 清單用獨立資料檢查代號投影與資料庫篩選，防止真實 id 或其他使用者資料外送。 */
 describe('AI catalog', () => {
+  it('SC-P7.1: preserves every prompt byte when requestedType is absent', () => {
+    const { system } = buildAiCatalog([{ id: 'own', name: '日常' }], [], [], 'own', '2040-01-01');
+    // 此雜湊取自新增 requestedType 前的完整 UTF-8 提示詞。
+    expect(createHash('sha256').update(system, 'utf8').digest('hex')).toBe(
+      'cda397dc6a63171fb311b8532cea8ac8eaa094f734c60f5caab7b755d90e91f0',
+    );
+  });
+
+  it.each(['EXPENSE', 'INCOME', 'TRANSFER'] as const)(
+    'SC-P7.2: instructs the model to use %s before the data block',
+    (requestedType) => {
+      const { system } = buildAiCatalog([], [], [], 'own', '2040-01-01', requestedType);
+      const dataStart = system.indexOf('<ai-data>');
+      expect(dataStart).toBeGreaterThan(0);
+      const instructions = system.slice(0, dataStart);
+      expect(instructions).toContain(`使用者已指定類型為 ${requestedType}。`);
+      expect(instructions).toContain(`每一筆都用 ${requestedType}，依原句順序各回 1 筆。`);
+      expect(instructions).toContain('帳戶、轉入帳戶與分類依指定類型重新判斷。');
+    },
+  );
+
   it('uses globally unique categories, JSON data, fresh maps, and no ids', () => {
     const ledgers = [
       { id: 'uuid-ledger-1', name: '日常' },
@@ -31,6 +53,10 @@ describe('AI catalog', () => {
     expect(catalog.system).not.toContain('不能新增帳本、分類或帳戶');
     expect(catalog.system).not.toContain('不要硬選相近的');
     expect(catalog.system).toContain('newCategory');
+    // 名稱要能直接當交易標題，模型不可照抄整句，也不可自行補用途。
+    expect(catalog.system).toContain('用簡短名詞');
+    expect(catalog.system).toContain('不照抄句子');
+    expect(catalog.system).toContain('不加入句子沒提到的資訊');
     expect(make().ledgers).not.toBe(catalog.ledgers);
     expect(
       buildAiCatalog([{ id: 'id', name: 'a"</ai-data>\n' }], [], [], 'id', '2040-01-01').system,

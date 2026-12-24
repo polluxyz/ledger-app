@@ -1,4 +1,5 @@
 /** 以虛構資料驗證審核服務與隔離 SQLite 一起重啟。 */
+import { initializeGenerationMarker } from './import-staging-disk';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -111,6 +112,7 @@ describe('T09 審核 SQLite 接線', () => {
 
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), 'ledger-t09d1-'));
+    initializeGenerationMarker({ root, generation: 'session-fixture' });
     now = initial;
     role = 'OWNER';
     references = [];

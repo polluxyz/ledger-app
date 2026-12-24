@@ -95,7 +95,7 @@ describe('AI entry', () => {
     '助手保留文字貼上，並將 %s 圖片交給匯入入口',
     async (kind) => {
       const user = userEvent.setup();
-      const probe = vi.spyOn(production, 'probeImport').mockResolvedValue(true);
+      const probe = vi.spyOn(production, 'probeImport').mockResolvedValue('open');
       const image = new File(['fake image'], '虛構截圖.png', { type: 'image/png' });
       function Destination() {
         const id = importIntakeId(useLocation().state);

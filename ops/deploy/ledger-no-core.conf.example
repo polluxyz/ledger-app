@@ -1,0 +1,4 @@
+# 安裝位置：/etc/sysctl.d/99-zz-ledger-no-core.conf
+# 指到非一般檔案的裝置，並覆蓋會啟動傾印處理程式的管線設定。
+kernel.core_pattern = /dev/null
+kernel.core_uses_pid = 0

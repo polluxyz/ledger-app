@@ -1,5 +1,7 @@
 /** 啟動單獨測試模組。只允許暫存目錄、回環隨機埠與虛構成員。 */
 import 'reflect-metadata';
+import { batchFixturePages } from './import-batch-fixtures';
+import { lstatSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { Socket } from 'node:net';
@@ -15,6 +17,7 @@ import { AllExceptionsFilter } from '../src/common/filters/all-exceptions.filter
 import { validateEnv } from '../src/config/env.validation';
 import { ImportStagingTestModule } from '../src/imports/import-staging-test.module';
 import { ImportStagingService } from '../src/imports/import-staging.service';
+import { initializeGenerationMarker } from '../src/imports/import-staging-disk';
 import {
   fixtureRecognizer,
   receiptPng,
@@ -38,12 +41,17 @@ async function serve(
   prefix: string,
   report: object,
   fixtures?: Record<string, string>,
+  initialized?: () => void,
 ) {
   app.setGlobalPrefix(prefix);
   app.useGlobalPipes(
     new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true }),
   );
   app.useGlobalFilters(new AllExceptionsFilter());
+  if (initialized) {
+    await app.init();
+    initialized();
+  }
   await app.listen(0, '127.0.0.1');
   process.stdout.write(JSON.stringify({ url: await app.getUrl(), fixtures }) + '\n');
   process.stdin.once('data', () => {
@@ -104,6 +112,9 @@ async function start() {
     await startOrdinary(counts);
     return;
   }
+  if (!lstatSync(join(root, 'generation'), { throwIfNoEntry: false })) {
+    initializeGenerationMarker({ root, generation: 'desktop-isolated' });
+  }
   const statement = statementPdf();
   const receipt = await receiptPng();
   const recognize = fixtureRecognizer(statement, receipt);
@@ -134,10 +145,12 @@ async function start() {
     category: { create: denyWrite },
     transaction: { create: denyWrite },
   };
+  let initializingUsage = true;
+  const clock = () => Date.now() - (initializingUsage ? 86_400_000 : 0);
   const result = await Test.createTestingModule({
     imports: [
-      ImportStagingTestModule.register(root, Date.now, membership, 'desktop-isolated', undefined, {
-        clock: Date.now,
+      ImportStagingTestModule.register(root, clock, membership, 'desktop-isolated', undefined, {
+        clock,
         canEdit: ({ ledgerId, uploaderId }) => Boolean(role(ledgerId, uploaderId)),
         accessVersion: ({ ledgerId, uploaderId }) =>
           Promise.resolve(role(ledgerId, uploaderId) ? 1 : undefined),
@@ -185,9 +198,11 @@ async function start() {
             reference: '松丘咖啡',
           },
         ],
-        recognize: (input) => {
-          counts.recognized++;
-          return recognize(input);
+        recognize: async ({ pages, ...settings }) => {
+          counts.recognized += pages.length;
+          const replies = [];
+          for (const page of pages) replies.push(await recognize({ ...settings, ...page }));
+          return batchFixturePages(replies);
         },
         transport: {
           suggest: ({ copy }) => {
@@ -235,16 +250,25 @@ async function start() {
       },
     })
     .compile();
-  await serve(result.createNestApplication({ logger: false }), 'test-api', counts, {
-    statement: statement.toString('base64'),
-    receipt: receipt.toString('base64'),
-    workbook: zipFixture(
-      xlsxFixtureParts([
-        { name: '匯出', rows: xlsxAppRows(3) },
-        { name: '另一份匯出', rows: xlsxAppRows(1) },
-      ]),
-    ).toString('base64'),
-  });
+  const app = result.createNestApplication({ logger: false });
+  await serve(
+    app,
+    'test-api',
+    counts,
+    {
+      statement: statement.toString('base64'),
+      receipt: receipt.toString('base64'),
+      workbook: zipFixture(
+        xlsxFixtureParts([
+          { name: '匯出', rows: xlsxAppRows(3) },
+          { name: '另一份匯出', rows: xlsxAppRows(1) },
+        ]),
+      ).toString('base64'),
+    },
+    () => {
+      initializingUsage = false;
+    },
+  );
 }
 
 void start().catch((error: unknown) => {

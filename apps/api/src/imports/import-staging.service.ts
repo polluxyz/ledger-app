@@ -1,16 +1,39 @@
 /** 驗權後將匯入操作送到隔離暫存。 */
 import { createHash, randomUUID } from 'node:crypto';
-import { createWriteStream, existsSync } from 'node:fs';
-import { lstat, readFile, rm } from 'node:fs/promises';
+import { close, createWriteStream, existsSync, open, write, writev } from 'node:fs';
+import { lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Transform, type Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
+import { finished, pipeline } from 'node:stream/promises';
 import { Worker } from 'node:worker_threads';
-import { Inject, Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  Logger,
+  type OnModuleDestroy,
+  type OnModuleInit,
+} from '@nestjs/common';
 import { AppException } from '../common/exceptions/app.exception';
+import type { ImportSettings } from '../config/import-env';
 import { requireLedgerAccess } from '../ledgers/require-ledger-access';
 import { PrismaService } from '../prisma/prisma.service';
-import { decodeImportFile } from './import-decode';
+import {
+  decodeImportFile,
+  ImportDecodeStorageError,
+  type DecodedImportFile,
+} from './import-decode';
+import { productionPermit } from './import-boot-permit';
+import {
+  inspectDirectory,
+  inspectMount,
+  isImportStorageFault,
+  readImportPermit,
+  readStagingDisk,
+  sameDirectory,
+  sameStagingDisk,
+  type MountIdentity,
+  type StagingDisk,
+} from './import-staging-disk';
 import {
   DAY,
   MAX_IMPORT_BYTES,
@@ -28,12 +51,17 @@ import {
   type ReviewState,
   type SaveReviewState,
   type SourceType,
+  type StagedRecognitionDocument,
   type StagingWorkerOptions,
 } from './import-staging.types';
+import { ImportRecognitionFailure, type RecognitionAuthorization } from './import-recognition';
+import { taiwanDay } from './import-recognition-day';
 
 export const IMPORT_STAGING_OPTIONS = Symbol('import-staging-options');
 export interface StagingOptions extends StagingWorkerOptions {
   clock: () => number;
+  // 離線測試入口明確提供暫存設定。正式入口另外套用開機許可與允許名單。
+  policy?: ImportSettings & { permit?: typeof productionPermit; mount?: typeof inspectMount };
 }
 
 export type OfflineProcessor<Result = ImportPage> = (input: {
@@ -47,6 +75,11 @@ type PublishablePages = ImportPage | ImportPage[];
 
 /** 同份文件的領件到發布，與人工操作共用順序。 */
 export type DocumentTurn = <T>(scope: DocumentScope, run: () => Promise<T>) => Promise<T>;
+
+export interface RecognitionOpening {
+  id: number;
+  signal: AbortSignal;
+}
 
 class OfflineProcessorError extends Error {}
 class ImportPublicationDenied extends Error {}
@@ -64,6 +97,7 @@ async function* processorPages(
   try {
     yield* processor(input);
   } catch (error) {
+    if (error instanceof ImportRecognitionFailure) throw error;
     if (error instanceof AppException && error.getStatus() >= 500) throw error;
     throw new OfflineProcessorError();
   }
@@ -80,11 +114,21 @@ interface WorkerReply {
   value?: unknown;
   error?: { status: number; code: string; message: string };
   disabled?: boolean;
+  locked?: boolean;
+  cleanupPending?: boolean;
+  cleanupBlocked?: boolean;
   nextExpiry?: number | null;
 }
 
 const unavailable = () =>
   new AppException(503, 'IMPORT_STORAGE_UNAVAILABLE', 'Import storage unavailable.');
+const notOpen = () => new AppException(403, 'IMPORT_NOT_OPEN', 'Import is not open.');
+const deniedBySwitch = (error: unknown): boolean =>
+  error instanceof AppException && error.errorCode === 'IMPORT_NOT_OPEN';
+class RetryableStagingLock extends AppException {}
+const canRetryCleanup = (error: unknown): boolean =>
+  error instanceof RetryableStagingLock ||
+  (error instanceof AppException && error.errorCode === 'IMPORT_CAPACITY');
 const badFile = () => new AppException(400, 'VALIDATION_FAILED', 'Invalid import document.');
 const postingScopeKey = (scope: BatchScope): string =>
   JSON.stringify([scope.ledgerId, scope.uploaderId, scope.batchId]);
@@ -106,11 +150,22 @@ interface IncomingUpload {
   expiresAt: number;
   stop: AbortController;
   settled: Promise<unknown>;
+  opening: number;
+  cleanup?: Promise<void>;
 }
 
 /** 由組合模組初始化工作執行緒，關閉時等候資料庫釋放。 */
 @Injectable()
 export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(ImportStagingService.name);
+  private disk?: StagingDisk;
+  private mode: 'off' | 'maintenance' | 'open' = 'off';
+  private opening = 0;
+  private openingStop = new AbortController();
+  private permitId?: string;
+  private areas: { path: string; identity: MountIdentity }[] = [];
+  private transition?: Promise<void>;
+  private onOpen?: () => void;
   private worker?: Worker;
   private nextId = 0;
   private pending = new Map<
@@ -120,13 +175,19 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   private failed = false;
   private closing = false;
   private ready = false;
-  private timer?: NodeJS.Timeout;
+  private timer?: { handle: NodeJS.Timeout; dueAt: number };
   private expiry: number | null = null;
+  private sweeping?: Promise<void>;
+  private fileStop?: Promise<void>;
+  private cleanupPending = false;
+  private cleanupBlocked = false;
   private processing = false;
   private active?: { job: ImportJob; stop: AbortController };
   private readonly interruptedJobs = new Set<ImportJob>();
   private readonly incoming = new Map<string, IncomingUpload>();
+  private readonly previews = new Map<AbortController, Promise<unknown>>();
   private readonly posting = new Map<string, Promise<void>>();
+  private readonly postingOpenings = new Map<string, number>();
 
   constructor(
     @Inject(IMPORT_STAGING_OPTIONS) private readonly options: StagingOptions,
@@ -134,7 +195,130 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   async onModuleInit(): Promise<void> {
+    const { policy } = this.options;
+    if (!policy) {
+      await this.startWorker();
+      await this.open();
+      return;
+    }
+    if (policy.invalid) this.logger.warn('IMPORT_CONFIG_INVALID');
+    if (!policy.disk) return;
+    try {
+      this.disk = readStagingDisk(policy.disk, policy.mount);
+      await this.startWorker();
+      this.mode = 'maintenance';
+      await this.sweep();
+    } catch (error) {
+      if (this.mode !== 'maintenance' || !canRetryCleanup(error)) this.disable();
+    }
+  }
+
+  private disable(): void {
+    if (this.options.policy && !this.failed && !this.closing)
+      this.logger.warn('IMPORT_STORAGE_UNAVAILABLE');
+    this.failed = true;
+    this.ready = false;
+    this.mode = 'off';
+    this.openingStop.abort();
+    this.cancelSchedule();
+    this.active?.stop.abort();
+    for (const upload of this.incoming.values()) upload.stop.abort();
+    for (const stop of this.previews.keys()) stop.abort();
+  }
+
+  async allows(userId: string): Promise<boolean> {
+    if (!this.options.policy) return true;
+    if (!this.inAllowList(userId)) return false;
+    await this.refreshMode();
+    try {
+      this.requireOpen(userId);
+      this.verifyAreas();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private inAllowList(userId: string): boolean {
+    const { policy } = this.options;
+    return !policy || policy.allowedUserIds.includes(userId.toLowerCase());
+  }
+
+  private readPermit(): string | undefined {
+    const { policy } = this.options;
+    if (!policy?.disk || !this.disk || this.failed || this.closing) return;
+    try {
+      const current = readStagingDisk(policy.disk, policy.mount);
+      if (!sameStagingDisk(this.disk, current)) throw unavailable();
+      const currentPermit = policy.enabled
+        ? readImportPermit(current, policy.permit ?? productionPermit)
+        : undefined;
+      if (this.mode === 'open' && currentPermit !== this.permitId) this.openingStop.abort();
+      return currentPermit;
+    } catch {
+      this.disable();
+      return;
+    }
+  }
+
+  private requireOpen(userId?: string, opening = this.opening): number {
+    if (this.options.policy) {
+      if (
+        this.mode !== 'open' ||
+        !this.permitId ||
+        opening !== this.opening ||
+        (userId !== undefined && !this.inAllowList(userId)) ||
+        this.readPermit() !== this.permitId
+      )
+        throw notOpen();
+    }
+    if (!this.ready || this.failed || this.closing) throw unavailable();
+    return this.opening;
+  }
+
+  private verifyAreas(onFailure = unavailable): void {
+    try {
+      for (const area of this.areas) {
+        if (!sameDirectory(area.identity, inspectDirectory(area.path))) throw unavailable();
+      }
+    } catch {
+      this.disable();
+      throw onFailure();
+    }
+  }
+
+  processWhenOpen(run: () => void): void {
+    this.onOpen = run;
+    if (this.mode === 'open') run();
+  }
+
+  /** 排程與請求共用轉換，放行時先清除再接受請求。 */
+  private async refreshMode(): Promise<void> {
+    if (!this.options.policy || this.mode === 'off' || this.closing || this.cleanupBlocked) return;
+    if (this.transition) return this.transition;
+    const update = async (): Promise<void> => {
+      try {
+        const permitId = this.readPermit();
+        if (this.failed || (this.mode === 'open' && permitId === this.permitId)) return;
+        if (this.mode === 'open') await this.enterMaintenance();
+        await this.fileStop;
+        if (permitId && this.readPermit() === permitId) {
+          await this.prepareOpen(permitId);
+          if (!this.cleanupBlocked && this.readPermit() === permitId) this.markOpen(permitId);
+        }
+      } catch (error) {
+        if (!deniedBySwitch(error) && !canRetryCleanup(error)) this.disable();
+      }
+    };
+    this.transition = update().finally(() => {
+      this.transition = undefined;
+    });
+    return this.transition;
+  }
+
+  private async startWorker(): Promise<void> {
     const built = join(__dirname, 'import-staging-worker.mjs');
+    const { directory, owner, windowsTestMode } = this.options.policy?.permit ?? productionPermit;
     const worker = new Worker(
       existsSync(built) ? built : join(__dirname, 'import-staging-worker.mts'),
       {
@@ -142,54 +326,91 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
           root: this.options.root,
           generation: this.options.generation,
           capacity: this.options.capacity,
+          mountedDisk: this.options.policy?.mount ? undefined : this.disk,
+          permit: this.disk && { disk: this.disk, location: { directory, owner, windowsTestMode } },
+          allowedUserIds: this.options.policy?.allowedUserIds,
+          wallClock: this.options.clock === Date.now,
         } satisfies StagingWorkerOptions,
         execArgv: [],
       },
     );
     this.worker = worker;
-    worker.on('message', ({ id, error, value, disabled, nextExpiry }: WorkerReply) => {
-      const pending = this.pending.get(id);
-      if (!pending) return;
-      this.pending.delete(id);
-      if (disabled) {
-        this.failed = true;
-        clearTimeout(this.timer);
-        this.active?.stop.abort();
-      } else if (nextExpiry !== undefined) {
-        this.expiry = nextExpiry;
-        this.schedule();
-      }
-      if (error) pending.reject(new AppException(error.status, error.code, error.message));
-      else pending.resolve(value);
-    });
+    worker.on(
+      'message',
+      ({
+        id,
+        error,
+        value,
+        disabled,
+        locked,
+        nextExpiry,
+        cleanupPending,
+        cleanupBlocked,
+      }: WorkerReply) => {
+        const pending = this.pending.get(id);
+        if (!pending) return;
+        this.pending.delete(id);
+        if (disabled) this.disable();
+        else {
+          if (nextExpiry !== undefined) this.expiry = nextExpiry;
+          if (cleanupPending !== undefined) this.cleanupPending = cleanupPending;
+          if (cleanupBlocked !== undefined) this.cleanupBlocked = cleanupBlocked;
+          if (this.cleanupBlocked && this.mode === 'open') void this.enterMaintenance();
+          this.schedule();
+        }
+        if (error) {
+          const ErrorType = locked ? RetryableStagingLock : AppException;
+          pending.reject(new ErrorType(error.status, error.code, error.message));
+        } else pending.resolve(value);
+      },
+    );
     const disconnected = () => {
-      this.failed = true;
-      clearTimeout(this.timer);
-      this.active?.stop.abort();
+      this.disable();
       for (const pending of this.pending.values()) pending.reject(unavailable());
       this.pending.clear();
     };
     worker.on('error', disconnected);
     worker.on('exit', disconnected);
-    // 第一個訊息也核對 SQLite 初始化結果，未就緒就停止測試入口。
-    await this.send({ operation: 'initialize' });
-    for (const scope of await this.send<DocumentScope[]>({ operation: 'queued' })) {
+    this.areas = await this.send({ operation: 'initialize' });
+  }
+
+  private async open(): Promise<void> {
+    await this.prepareOpen();
+    if (!this.cleanupBlocked) this.markOpen();
+    else await this.enterMaintenance();
+  }
+
+  private async prepareOpen(permitId?: string): Promise<void> {
+    await this.send({ operation: 'open' }, permitId);
+    if (this.cleanupBlocked) return;
+    for (const scope of await this.send<DocumentScope[]>({ operation: 'queued' }, permitId)) {
+      if (!this.inAllowList(scope.uploaderId)) continue;
       try {
         await this.access(scope);
       } catch (error) {
         if (!accessDenied(error)) throw error;
-        await this.sendAfterPosting(scope, { operation: 'skip', scope });
+        await this.sendAfterPosting(scope, { operation: 'skip', scope }, undefined, permitId);
       }
     }
+  }
+
+  private markOpen(permitId?: string): void {
+    this.permitId = permitId;
+    this.opening += 1;
+    this.openingStop = new AbortController();
     this.ready = true;
+    this.mode = 'open';
+    this.onOpen?.();
   }
 
   async onModuleDestroy(): Promise<void> {
+    if (this.closing) return;
     this.closing = true;
-    clearTimeout(this.timer);
+    this.openingStop.abort();
+    this.cancelSchedule();
     this.active?.stop.abort();
-    for (const upload of this.incoming.values()) upload.stop.abort();
-    await Promise.allSettled([...this.incoming.values()].map(({ settled }) => settled));
+    await this.stopFileWork();
+    await this.transition;
     if (!this.worker) return;
     try {
       if (!this.failed) await this.send(null);
@@ -198,33 +419,93 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  private async stopFileWork(): Promise<void> {
+    for (const upload of this.incoming.values()) upload.stop.abort();
+    for (const stop of this.previews.keys()) stop.abort();
+    await Promise.allSettled([
+      ...[...this.incoming.values()].map(({ settled }) => settled),
+      ...this.previews.values(),
+    ]);
+  }
+
+  private enterMaintenance(): Promise<void> {
+    this.ready = false;
+    this.mode = 'maintenance';
+    this.openingStop.abort();
+    this.active?.stop.abort();
+    this.fileStop ??= this.stopFileWork().finally(() => {
+      this.fileStop = undefined;
+    });
+    return this.fileStop;
+  }
+
+  private cancelSchedule(): void {
+    clearTimeout(this.timer?.handle);
+    this.timer = undefined;
+  }
+
   private schedule(): void {
-    clearTimeout(this.timer);
-    if (this.failed || this.closing) return;
+    if (this.failed || this.closing || this.sweeping) return;
     const deadline = Math.min(
       this.expiry ?? Infinity,
       ...[...this.incoming.values()].map(({ expiresAt }) => expiresAt),
     );
     const untilExpiry = deadline - this.options.clock();
-    if (!this.active && !Number.isFinite(untilExpiry)) return;
-    const delay = Math.max(1, Math.min(untilExpiry, this.active ? 1000 : 2_147_483_647));
-    this.timer = setTimeout(() => {
-      void this.sweep().catch(() => {
+    if (
+      !this.options.policy &&
+      !this.active &&
+      !this.cleanupPending &&
+      !Number.isFinite(untilExpiry)
+    )
+      return;
+    const interval = this.options.policy ? 30_000 : 2_147_483_647;
+    const delay =
+      untilExpiry <= 0
+        ? 1000
+        : Math.max(1, Math.min(untilExpiry, this.active || this.cleanupPending ? 1000 : interval));
+    // 資料期限用暫存時鐘換算延遲。現有計時器只與實際經過的時間比較。
+    const dueAt = performance.now() + delay;
+    if (this.timer && this.timer.dueAt <= dueAt) return;
+    this.cancelSchedule();
+    const handle = setTimeout(() => {
+      void this.sweep().catch((error: unknown) => {
         // 清除失敗時關閉入口，等重新初始化再檢查磁碟。
-        this.failed = true;
-        this.active?.stop.abort();
+        if (!canRetryCleanup(error)) this.disable();
       });
     }, delay);
-    this.timer.unref();
+    handle.unref();
+    this.timer = { handle, dueAt };
   }
 
   /** 讓離線測試用可控制時鐘觸發與清除排程相同的流程。 */
-  async sweep(): Promise<void> {
+  sweep(): Promise<void> {
+    if (this.sweeping) return this.sweeping;
+    this.cancelSchedule();
+    this.sweeping = this.sweepOnce().finally(() => {
+      this.sweeping = undefined;
+      this.schedule();
+    });
+    return this.sweeping;
+  }
+
+  private async sweepOnce(): Promise<void> {
+    await this.refreshMode();
+    await this.fileStop;
+    if (this.mode === 'off' && this.options.policy) return;
     for (const [fileId, upload] of this.incoming) {
       if (upload.expiresAt <= this.options.clock()) {
         upload.stop.abort();
         await this.discard(fileId);
       }
+    }
+    if (this.mode === 'maintenance') {
+      const wasBlocked = this.cleanupBlocked;
+      await this.send({ operation: 'sweepMaintenance' });
+      if (wasBlocked && !this.cleanupBlocked) {
+        if (this.options.policy) await this.refreshMode();
+        else await this.open();
+      }
+      return;
     }
     const active = this.active;
     if (active && !active.stop.signal.aborted) {
@@ -234,10 +515,12 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
         active.stop.abort();
       }
     }
-    await this.send({ operation: 'sweep' });
+    await this.send({ operation: 'sweep' }, this.permitId).catch((error: unknown) => {
+      if (!deniedBySwitch(error)) throw error;
+    });
   }
 
-  private send<T>(operation: Operation | null): Promise<T> {
+  private send<T>(operation: Operation | null, permitId?: string): Promise<T> {
     const worker = this.worker;
     if (!worker || this.failed || (this.closing && operation)) return Promise.reject(unavailable());
     const id = ++this.nextId;
@@ -246,7 +529,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
       try {
         worker.postMessage({
           id,
-          request: operation && { ...operation, now: this.options.clock() },
+          request: operation && { ...operation, now: this.options.clock(), permitId },
         });
       } catch {
         this.pending.delete(id);
@@ -259,22 +542,121 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     await requireLedgerAccess(this.prisma, scope.uploaderId, scope.ledgerId, 'EDITOR', false);
   }
 
-  private async authorized<T>(scope: OwnerScope, operation: Operation): Promise<T> {
-    if (!this.ready || this.failed || this.closing) throw unavailable();
+  async recognitionDocument(scope: DocumentScope): Promise<StagedRecognitionDocument | undefined> {
+    try {
+      return await this.authorized(scope, { operation: 'recognitionDocument', scope });
+    } catch (error) {
+      if (error instanceof AppException && error.errorCode === 'NOT_FOUND') return;
+      throw error;
+    }
+  }
+
+  recognitionUsage(scope: OwnerScope): Promise<number> {
+    return this.authorized(scope, { operation: 'recognitionUsage', scope });
+  }
+
+  captureRecognitionOpening(scope: OwnerScope): RecognitionOpening {
+    return { id: this.requireOpen(scope.uploaderId), signal: this.openingStop.signal };
+  }
+
+  verifyRecognitionOpening(scope: OwnerScope, opening: RecognitionOpening): void {
+    this.requireOpen(scope.uploaderId, opening.id);
+    if (opening.signal.aborted) throw notOpen();
+  }
+
+  /** 扣頁前後都驗權。最後一次驗權完成後，同步核對交付條件。 */
+  async deliverRecognition<T>(
+    target: Extract<Operation, { operation: 'deductRecognition' }>['target'],
+    limit: number,
+    current: () => boolean,
+    stillAuthorized: RecognitionAuthorization | undefined,
+    deliver: () => T,
+    requestOpening?: RecognitionOpening,
+  ): Promise<{ result: T } | undefined> {
+    const scope = 'job' in target ? target.job : target.scope;
+    const opening = 'job' in target ? target.job.opening : (requestOpening?.id ?? this.opening);
+    const sessionExpiresAt = stillAuthorized?.sessionExpiresAt;
+    const authorize = async () => {
+      if (stillAuthorized && !(await stillAuthorized())) return false;
+      if ('job' in target) await this.checkJobAccess(target.job);
+      else await this.access(scope);
+      return true;
+    };
+    try {
+      this.requireOpen(scope.uploaderId, opening);
+      if (!current()) return;
+      if (!(await authorize())) return;
+      this.requireOpen(scope.uploaderId, opening);
+      const batchKey = postingScopeKey(scope);
+      if (requestOpening?.signal.aborted || !current() || this.posting.has(batchKey)) return;
+      const checkedAt = this.options.clock();
+      const debitedAt = await this.send<number | null>(
+        { operation: 'deductRecognition', target, limit },
+        this.permitId,
+      );
+      const verifyingAt = this.options.clock();
+      if (debitedAt === null || !(await authorize())) return;
+      this.requireOpen(scope.uploaderId, opening);
+      if (requestOpening?.signal.aborted || !current() || this.posting.has(batchKey)) return;
+      const now = this.options.clock();
+      if (
+        (sessionExpiresAt !== undefined && !(now < sessionExpiresAt)) ||
+        now < Math.max(checkedAt, debitedAt, verifyingAt) ||
+        taiwanDay(now) !== taiwanDay(debitedAt)
+      )
+        return;
+    } catch (error) {
+      if (
+        error instanceof AppException &&
+        [
+          'FORBIDDEN',
+          'NOT_FOUND',
+          'LEDGER_ARCHIVED',
+          'UNAUTHORIZED',
+          'IMPORT_NOT_OPEN',
+          'IMPORT_DOCUMENT_REQUIRED',
+          'IMPORT_VERSION_CONFLICT',
+          'IMPORT_STORAGE_UNAVAILABLE',
+          'IMPORT_CAPACITY',
+        ].includes(error.errorCode)
+      )
+        return;
+      throw error;
+    }
+    return { result: deliver() };
+  }
+
+  private async authorized<T>(
+    scope: OwnerScope,
+    operation: Operation,
+    opening = this.opening,
+  ): Promise<T> {
+    this.requireOpen(scope.uploaderId, opening);
     if ('job' in operation) {
       const { job } = operation;
+      if (this.options.policy && job.opening !== opening) throw notOpen();
       // 進行中的離線工作可在本次確認後繼續發布，不必重新領件。
       if (operation.operation !== 'read' && operation.operation !== 'verify')
-        return this.sendAfterPosting(job, operation, () => this.checkJobAccess(job));
+        return this.sendAfterPosting(
+          job,
+          operation,
+          async () => {
+            await this.checkJobAccess(job);
+            this.requireOpen(job.uploaderId, opening);
+          },
+          this.permitId,
+        );
       await this.checkJobAccess(job);
     } else await this.access(scope);
-    return this.send(operation);
+    this.requireOpen(scope.uploaderId, opening);
+    return this.send(operation, this.permitId);
   }
 
   private async sendAfterPosting<T>(
     scope: BatchScope,
     operation: Operation | (() => Operation | undefined),
     checkAccess?: () => Promise<void>,
+    permitId?: string,
   ): Promise<T> {
     const key = postingScopeKey(scope);
     for (;;) {
@@ -289,7 +671,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
         if (this.posting.has(key)) continue;
       }
       const request = typeof operation === 'function' ? operation() : operation;
-      if (request) return this.send(request);
+      if (request) return this.send(request, permitId);
       throw new AppException(409, 'IMPORT_VERSION_CONFLICT', 'Import confirmation is stale.');
     }
   }
@@ -302,9 +684,13 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
         if (this.active?.job === job) this.active.stop.abort();
         try {
           await this.sendAfterPosting(job, { operation: 'invalidate', job });
-        } catch {
+        } catch (invalidateError) {
+          if (canRetryCleanup(invalidateError)) {
+            this.interruptedJobs.add(job);
+            throw error;
+          }
           // 無法確認舊工作已失效時，關閉此暫存服務。
-          this.failed = true;
+          this.disable();
           throw unavailable();
         }
       }
@@ -325,6 +711,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   private async recoverInterruptedJob(job: ImportJob): Promise<void> {
     if (this.failed || this.closing) return;
     this.interruptedJobs.add(job);
+    if (!this.ready) return;
     // 保留原錯誤。若暫存也失敗，下次領件前再釋放同一份工作。
     await this.releaseInterruptedJob(job).catch(() => undefined);
   }
@@ -363,18 +750,24 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** 同批確認依序進入 SQLite 工作執行緒，鎖由原暫存程序獨佔。 */
-  withPostingLock<T>(scope: BatchScope, run: (token: string) => Promise<T>): Promise<T> {
+  async withPostingLock<T>(
+    scope: BatchScope,
+    run: (token: string) => Promise<T>,
+    opening = this.capturePostingOpening(),
+  ): Promise<T> {
+    this.requireOpen(scope.uploaderId, opening);
     return this.serializeWithPosting(scope, async () => {
       const token = randomUUID();
-      await this.authorized(scope, { operation: 'lockPosting', scope, token });
+      await this.authorized(scope, { operation: 'lockPosting', scope, token }, opening);
+      this.postingOpenings.set(token, opening);
       try {
+        this.requireOpen(scope.uploaderId, opening);
         return await run(token);
       } finally {
+        this.postingOpenings.delete(token);
         // 撤權也要釋放。token 僅留在後端，SQLite 核對持有者。
         await this.send({ operation: 'unlockPosting', scope, token }).catch(() => {
-          this.failed = true;
-          clearTimeout(this.timer);
-          this.active?.stop.abort();
+          this.disable();
         });
       }
     });
@@ -398,9 +791,22 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  verifyPosting(scope: BatchScope, token: string, basis: PostingBasis): Promise<void> {
-    // 呼叫者已在 PostgreSQL 鎖定成員。避免另占一條正式庫連線。
-    return this.send({ operation: 'verifyPosting', scope, token, basis });
+  /** 先保留請求開始時的序號。重讀正式結果時不必驗證許可。 */
+  capturePostingOpening(): number {
+    return this.opening;
+  }
+
+  async verifyPosting(
+    scope: BatchScope,
+    token: string,
+    basis: PostingBasis,
+    opening: number,
+  ): Promise<void> {
+    // 開放前整理可能正在等同批入帳解鎖，因此這裡直接讀許可。
+    if (this.postingOpenings.get(token) !== opening) throw notOpen();
+    this.requireOpen(scope.uploaderId, opening);
+    await this.send({ operation: 'verifyPosting', scope, token, basis }, this.permitId);
+    this.requireOpen(scope.uploaderId, opening);
   }
 
   readPostingProgress(scope: BatchScope): Promise<string[]> {
@@ -455,10 +861,12 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   }
 
   async claim(scope: DocumentScope): Promise<ImportJob> {
+    const opening = this.requireOpen(scope.uploaderId);
     if (this.active)
       throw new AppException(409, 'IMPORT_VERSION_CONFLICT', 'An import is already processing.');
     if (this.interruptedJobs.size) await this.releaseInterruptedJobs();
-    return this.authorized(scope, { operation: 'claim', scope });
+    const job = await this.authorized<ImportJob>(scope, { operation: 'claim', scope }, opening);
+    return { ...job, opening };
   }
 
   /** 按佇列順序逐件處理，每次領件都重新驗權。 */
@@ -483,14 +891,17 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     processor: OfflineProcessor<PublishablePages>,
     documentTurn?: DocumentTurn,
   ): Promise<boolean> {
-    if (!this.ready || this.failed || this.closing) throw unavailable();
+    if (this.options.policy) await this.refreshMode();
+    if (this.mode === 'maintenance') return false;
+    const opening = this.requireOpen();
     if (this.processing) return false;
     this.processing = true;
     try {
       if (this.interruptedJobs.size) await this.releaseInterruptedJobs();
-      const scope = await this.send<DocumentScope | null>({ operation: 'next' });
+      this.requireOpen(undefined, opening);
+      const scope = await this.send<DocumentScope | null>({ operation: 'next' }, this.permitId);
       if (!scope) return false;
-      const run = () => this.processDocument(scope, processor);
+      const run = () => this.processDocument(scope, processor, opening);
       return await (documentTurn ? documentTurn(scope, run) : run());
     } finally {
       this.processing = false;
@@ -500,23 +911,42 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   private async processDocument(
     scope: DocumentScope,
     processor: OfflineProcessor<PublishablePages>,
+    opening: number,
   ): Promise<boolean> {
-    if (this.closing) return false;
+    if (!this.ready || this.closing) return false;
     let job: ImportJob;
     try {
-      job = await this.sendAfterPosting(scope, { operation: 'claim', scope }, () =>
-        this.access(scope),
+      const claimed = await this.sendAfterPosting<ImportJob>(
+        scope,
+        { operation: 'claim', scope },
+        async () => {
+          this.requireOpen(scope.uploaderId, opening);
+          await this.access(scope);
+          this.requireOpen(scope.uploaderId, opening);
+        },
+        this.permitId,
       );
+      job = { ...claimed, opening };
     } catch (error) {
       if (accessDenied(error)) {
-        await this.sendAfterPosting(scope, { operation: 'skip', scope });
+        await this.sendAfterPosting(
+          scope,
+          { operation: 'skip', scope },
+          () => {
+            this.requireOpen(scope.uploaderId, opening);
+            return Promise.resolve();
+          },
+          this.permitId,
+        );
         return true;
       }
       if (!(error instanceof AppException)) throw error;
+      if (error.errorCode === 'IMPORT_NOT_OPEN') return false;
       if (error.errorCode === 'IMPORT_DOCUMENT_REQUIRED') return true;
       if (error.errorCode === 'IMPORT_VERSION_CONFLICT') {
         // 等待人工操作時，文件可能已完成欄位套用。接著處理其他待辦文件。
-        const next = await this.send<DocumentScope | null>({ operation: 'next' });
+        this.requireOpen(undefined, opening);
+        const next = await this.send<DocumentScope | null>({ operation: 'next' }, this.permitId);
         return (
           next !== null &&
           (postingScopeKey(next) !== postingScopeKey(scope) || next.documentId !== scope.documentId)
@@ -530,6 +960,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     this.schedule();
     let pageNumber = job.pagesDone;
     let released = false;
+    let validatingCall = false;
     try {
       try {
         const original = await this.readOriginal(job);
@@ -543,6 +974,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
           },
         })) {
           if (stop.signal.aborted || this.closing) break;
+          validatingCall = Array.isArray(result);
           if (canPublish) {
             if (!(await this.publishAuthorized(job, result, canPublish))) break;
             pageNumber = Array.isArray(result) ? result.at(-1)!.page : result.page;
@@ -554,18 +986,28 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
             pageNumber = result.page;
           }
           if (pageNumber === job.pageCount) break;
+          validatingCall = false;
         }
         if (!stop.signal.aborted && pageNumber < job.pageCount) await this.pause(job);
         released = !stop.signal.aborted || pageNumber === job.pageCount;
       } catch (error) {
         const documentFailure =
           error instanceof OfflineProcessorError ||
+          error instanceof ImportRecognitionFailure ||
           (error instanceof AppException &&
             ['VALIDATION_FAILED', 'IMPORT_CAPACITY'].includes(error.errorCode));
         if (!documentFailure) throw error;
         if (!stop.signal.aborted && !this.closing && pageNumber < job.pageCount) {
           stop.abort();
-          await this.fail(job, 'IMPORT_PROCESSING_FAILED');
+          await this.fail(
+            job,
+            'IMPORT_PROCESSING_FAILED',
+            error instanceof ImportRecognitionFailure
+              ? error.reduceBatch
+              : validatingCall &&
+                  error instanceof AppException &&
+                  error.errorCode === 'VALIDATION_FAILED',
+          );
           released = true;
           throw new RecordedImportFailure();
         }
@@ -589,8 +1031,9 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   fail(
     job: ImportJob,
     failureCode: 'IMPORT_DECODE_FAILED' | 'IMPORT_PROCESSING_FAILED',
+    reduceBatch?: boolean,
   ): Promise<void> {
-    return this.releaseJob(job, { operation: 'fail', job, failureCode });
+    return this.releaseJob(job, { operation: 'fail', job, failureCode, reduceBatch });
   }
 
   private async releaseJob(job: ImportJob, operation: Operation): Promise<void> {
@@ -607,14 +1050,17 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   async readOriginal(job: ImportJob): Promise<Buffer> {
     const bytes = await this.authorized<Uint8Array>(job, { operation: 'read', job });
     await this.authorized(job, { operation: 'verify', job });
+    this.requireOpen(job.uploaderId, job.opening);
     return Buffer.from(bytes);
   }
 
   /** 預覽只讀指定版本的隔離原檔，讀完再驗權及核對是否仍有效。 */
   async readPreviewOriginal(scope: DocumentScope, contentVersion: number): Promise<Buffer> {
+    const opening = this.requireOpen(scope.uploaderId);
     const request = { operation: 'readPreviewOriginal', scope, contentVersion } as const;
-    const bytes = await this.authorized<Uint8Array>(scope, request);
-    await this.authorized(scope, { ...request, verifyOnly: true });
+    const bytes = await this.authorized<Uint8Array>(scope, request, opening);
+    await this.authorized(scope, { ...request, verifyOnly: true }, opening);
+    this.requireOpen(scope.uploaderId, opening);
     return Buffer.from(bytes);
   }
 
@@ -631,10 +1077,17 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
       ? { operation: 'publish', job, pages: result, callPlan: true }
       : { operation: 'publish', job, pages: [result] };
     try {
-      await this.sendAfterPosting(job, request, async () => {
-        await this.checkJobAccess(job);
-        if (!(await canPublish())) throw new ImportPublicationDenied();
-      });
+      const opening = this.requireOpen(job.uploaderId, job.opening);
+      await this.sendAfterPosting(
+        job,
+        request,
+        async () => {
+          await this.checkJobAccess(job);
+          if (!(await canPublish())) throw new ImportPublicationDenied();
+          this.requireOpen(job.uploaderId, opening);
+        },
+        this.permitId,
+      );
       return true;
     } catch (error) {
       if (error instanceof ImportPublicationDenied) return false;
@@ -649,7 +1102,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     readPage: () => ImportPage | undefined,
     stillAuthorized: () => Promise<boolean>,
   ): Promise<void> {
-    if (!this.ready || this.failed || this.closing) throw unavailable();
+    const opening = this.requireOpen(scope.uploaderId);
     return this.sendAfterPosting(
       scope,
       () => {
@@ -660,7 +1113,9 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
         await this.access(scope);
         if (!(await stillAuthorized()))
           throw new AppException(409, 'IMPORT_VERSION_CONFLICT', 'Import confirmation is stale.');
+        this.requireOpen(scope.uploaderId, opening);
       },
+      this.permitId,
     );
   }
 
@@ -683,15 +1138,23 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   }
 
   async receive(scope: BatchScope, stream: Readable): Promise<ReceivedFile> {
+    // 尚未接上 pipeline 時，來源也可能關閉或發出錯誤。
+    let sourceFailed = false;
+    void finished(stream, { cleanup: true, writable: false }).catch(() => {
+      sourceFailed = true;
+    });
+    let storageFailed = false;
+    // pipeline 會把來源錯誤傳給目的串流，只有檔案操作回報的錯誤算儲存失敗。
+    const storageResult =
+      <T extends unknown[]>(
+        callback: (error: NodeJS.ErrnoException | null, ...result: T) => void,
+      ) =>
+      (error: NodeJS.ErrnoException | null, ...result: T): void => {
+        if (error) storageFailed = true;
+        callback(error, ...result);
+      };
     const fileId = randomUUID();
     const path = this.workPath(fileId);
-    let receivedAt: number;
-    try {
-      receivedAt = await this.authorized(scope, { operation: 'reserveUpload', scope, fileId });
-    } catch (error) {
-      stream.resume();
-      throw error;
-    }
     let bytes = 0;
     const hash = createHash('sha256');
     const measure = new Transform({
@@ -706,29 +1169,87 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
       },
     });
     const stop = new AbortController();
-    const destination = createWriteStream(path, { flags: 'wx', mode: 0o600 });
+    const opening = this.opening;
+    const reserveAndWrite = async (): Promise<number> => {
+      const receivedAt = await this.authorized<number>(
+        scope,
+        { operation: 'reserveUpload', scope, fileId },
+        opening,
+      );
+      incoming.expiresAt = receivedAt + DAY;
+      this.requireOpen(scope.uploaderId, opening);
+      if (stop.signal.aborted || incoming.expiresAt <= this.options.clock()) throw expiredFile();
+      if (sourceFailed || stream.readableAborted || stream.readableEnded) throw unavailable();
+      this.verifyAreas();
+      const destination = createWriteStream(path, {
+        flags: 'wx',
+        mode: 0o600,
+        fs: {
+          open: (
+            path: string,
+            flags: string,
+            mode: number,
+            callback: (error: NodeJS.ErrnoException | null, fd: number) => void,
+          ) => open(path, flags, mode, storageResult(callback)),
+          write: (
+            fd: number,
+            buffer: Buffer,
+            offset: number,
+            length: number,
+            position: number | null,
+            callback: (error: NodeJS.ErrnoException | null, bytes: number) => void,
+          ) => write(fd, buffer, offset, length, position, storageResult(callback)),
+          writev: (
+            fd: number,
+            buffers: Buffer[],
+            position: number | null,
+            callback: (error: NodeJS.ErrnoException | null, bytes: number) => void,
+          ) => writev(fd, buffers, position, storageResult(callback)),
+          close: (fd: number, callback: (error: NodeJS.ErrnoException | null) => void) =>
+            close(fd, storageResult(callback)),
+        },
+      });
+      // 只有成功建立的工作檔可清除。若遇到同名檔，仍須釋放容量預留。
+      destination.once('open', () => {
+        incoming.created = true;
+      });
+      this.schedule();
+      await pipeline(stream, measure, destination, { signal: stop.signal });
+      this.requireOpen(scope.uploaderId, opening);
+      return receivedAt;
+    };
     const incoming: IncomingUpload = {
       fileId,
       path,
       scope: { ...scope },
       created: false,
       stop,
-      settled: pipeline(stream, measure, destination, { signal: stop.signal }),
-      expiresAt: receivedAt + DAY,
+      opening,
+      settled: Promise.resolve(),
+      expiresAt: this.options.clock() + DAY,
     };
-    // 只有成功建立的工作檔可清除。若遇到同名檔，仍須釋放容量預留。
-    destination.once('open', () => {
-      incoming.created = true;
-    });
     this.incoming.set(fileId, incoming);
+    const writing = reserveAndWrite();
+    incoming.settled = writing;
     this.schedule();
     try {
-      await incoming.settled;
+      const receivedAt = await writing;
+      await this.send({ operation: 'finishFileWrite', fileId });
+      this.requireOpen(scope.uploaderId, opening);
       return { fileId, bytes, digest: hash.digest('hex'), receivedAt };
     } catch (error) {
-      await this.discard(fileId);
-      if (stop.signal.aborted) throw expiredFile();
+      stream.resume();
+      try {
+        if (!this.failed && !this.closing) await this.discard(fileId);
+      } finally {
+        if (storageFailed) this.disable();
+      }
+      if (storageFailed) throw unavailable();
       if (error instanceof AppException) throw error;
+      if (stop.signal.aborted) {
+        if (!this.failed && !this.closing) this.requireOpen(scope.uploaderId, opening);
+        throw expiredFile();
+      }
       throw unavailable();
     }
   }
@@ -736,16 +1257,21 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   async discard(fileId: string): Promise<void> {
     const incoming = this.incoming.get(fileId);
     if (!incoming) return;
-    await incoming.settled.catch(() => undefined);
-    try {
-      if (incoming.created) await rm(incoming.path, { force: true });
-    } catch {
-      this.failed = true;
-      throw unavailable();
-    }
-    await this.send({ operation: 'releaseUpload', fileId: incoming.fileId });
-    this.incoming.delete(incoming.fileId);
-    this.schedule();
+    incoming.cleanup ??= (async () => {
+      await incoming.settled.catch(() => undefined);
+      try {
+        await this.send({
+          operation: 'releaseUpload',
+          fileId: incoming.fileId,
+          removeWork: incoming.created,
+        });
+      } finally {
+        // 執行緒先登記要釋放的工作，再清除檔案或嘗試寫入 SQLite。
+        this.incoming.delete(incoming.fileId);
+        this.schedule();
+      }
+    })();
+    await incoming.cleanup;
   }
 
   private async validate(
@@ -759,11 +1285,24 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     } = incoming;
     let bytes: Buffer;
     try {
+      this.verifyAreas();
       const info = await lstat(path);
       if (!info.isFile() || info.nlink !== 1 || info.size !== file.bytes) throw unavailable();
+      this.requireOpen(incoming.scope.uploaderId, incoming.opening);
+      if (signal.aborted || incoming.expiresAt <= this.options.clock()) throw expiredFile();
+      this.verifyAreas(notOpen);
       bytes = await readFile(path, { signal });
-    } catch {
-      if (signal.aborted) throw expiredFile();
+      this.requireOpen(incoming.scope.uploaderId, incoming.opening);
+    } catch (error) {
+      if (isImportStorageFault(error)) {
+        this.disable();
+        throw unavailable();
+      }
+      if (error instanceof AppException) throw error;
+      if (signal.aborted) {
+        this.requireOpen(incoming.scope.uploaderId, incoming.opening);
+        throw expiredFile();
+      }
       throw unavailable();
     }
     if (
@@ -775,13 +1314,15 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     if (sourceType === 'PDF' || sourceType === 'IMAGE') {
       const pdf = bytes.subarray(0, 5).toString('ascii') === '%PDF-';
       if (pdf !== (sourceType === 'PDF')) throw badFile();
-      const decoded = await decodeImportFile(
+      const decoded = await this.decode(
         bytes,
-        undefined,
-        join(this.options.root, 'work'),
         true,
         signal,
+        incoming.opening,
+        incoming.expiresAt,
+        incoming,
       );
+      this.requireOpen(incoming.scope.uploaderId, incoming.opening);
       if (signal.aborted) throw expiredFile();
       if (!decoded?.pageDigests) throw badFile();
       return [...decoded.pageDigests];
@@ -847,12 +1388,22 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
       incoming.scope.batchId !== scope.batchId
     )
       throw expiredFile();
+    this.requireOpen(scope.uploaderId, incoming.opening);
     if (sourceType === 'PDF' || sourceType === 'IMAGE') {
-      await this.authorized(scope, { operation: 'reserveDecode', scope, fileId: incoming.fileId });
+      await this.authorized(
+        scope,
+        { operation: 'reserveDecode', scope, fileId: incoming.fileId },
+        incoming.opening,
+      );
     }
     if (incoming.expiresAt <= this.options.clock() || incoming.stop.signal.aborted)
       throw expiredFile();
-    const validation = this.validate(file, sourceType, incoming);
+    this.requireOpen(scope.uploaderId, incoming.opening);
+    const validation = this.validate(file, sourceType, incoming).finally(async () => {
+      if ((sourceType === 'PDF' || sourceType === 'IMAGE') && !this.failed && !this.closing) {
+        await this.send({ operation: 'finishFileWrite', fileId: incoming.fileId });
+      }
+    });
     incoming.settled = validation;
     const pageDigests = await validation;
     const mutation: Mutation = {
@@ -870,7 +1421,11 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
         pageDigests,
       },
     };
-    const result = await this.authorized(scope, { operation: 'mutate', mutation, key, digest });
+    const result = await this.authorized(
+      scope,
+      { operation: 'mutate', mutation, key, digest },
+      incoming.opening,
+    );
     if (
       document &&
       this.active?.job.batchId === scope.batchId &&
@@ -881,7 +1436,49 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** 預覽的解碼工作檔也限於暫存磁碟。 */
-  decodePreview(input: unknown) {
-    return decodeImportFile(input, undefined, join(this.options.root, 'work'));
+  async decodePreview(input: unknown, expiresAt: number): Promise<DecodedImportFile | undefined> {
+    const opening = this.requireOpen();
+    const stop = new AbortController();
+    const pending = this.decode(input, false, stop.signal, opening, expiresAt);
+    this.previews.set(stop, pending);
+    try {
+      return await pending;
+    } finally {
+      this.previews.delete(stop);
+    }
+  }
+
+  private async decode(
+    input: unknown,
+    pageProof: boolean,
+    signal: AbortSignal,
+    opening: number,
+    expiresAt: number,
+    incoming?: IncomingUpload,
+  ): Promise<DecodedImportFile | undefined> {
+    try {
+      return await decodeImportFile(
+        input,
+        undefined,
+        join(this.options.root, 'work'),
+        pageProof,
+        signal,
+        () => this.verifyAreas(),
+        {
+          fileId: incoming?.fileId,
+          expiresAt,
+          checkAccess: () => {
+            this.requireOpen(incoming?.scope.uploaderId, opening);
+            if (!Number.isSafeInteger(expiresAt) || expiresAt <= this.options.clock())
+              throw expiredFile();
+          },
+          deferCleanup: (name) => this.send({ operation: 'deferDecodeCleanup', name }),
+        },
+      );
+    } catch (error) {
+      if (!(error instanceof ImportDecodeStorageError) && !isImportStorageFault(error)) throw error;
+      this.disable();
+      throw unavailable();
+    }
   }
 }

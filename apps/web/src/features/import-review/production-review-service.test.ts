@@ -27,11 +27,11 @@ describe('正式匯入 HTTP 用戶端', () => {
 
   it('只在帳本的暫存與歷史端點可用時開放入口', async () => {
     serve.mockResolvedValueOnce(json({}, 404));
-    expect(await probeImport('ledger-a', signal)).toBe(false);
+    expect(await probeImport('ledger-a', signal)).toBe('ledger-unavailable');
     serve.mockImplementation(() =>
       Promise.resolve(json({ items: [], total: 0, page: 1, limit: 1 })),
     );
-    expect(await probeImport('ledger-b', signal)).toBe(true);
+    expect(await probeImport('ledger-b', signal)).toBe('open');
     expect(serve.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
       '/api/ledgers/ledger-a/import-batches',
       '/api/ledgers/ledger-b/import-batches',
@@ -40,6 +40,16 @@ describe('正式匯入 HTTP 用戶端', () => {
     expect(new Headers(serve.mock.lastCall?.[1].headers).get('Authorization')).toBe(
       'Bearer offline-session',
     );
+  });
+
+  it.each([
+    [403, 'IMPORT_NOT_OPEN', 'not-open'],
+    [401, 'UNAUTHORIZED', 'login-required'],
+    [403, 'FORBIDDEN', 'ledger-unavailable'],
+    [503, 'INTERNAL_ERROR', 'unreachable'],
+  ])('區分匯入探測狀態 %s %s', async (statusCode, errorCode, expected) => {
+    serve.mockResolvedValueOnce(json({ statusCode, errorCode, message: errorCode }, statusCode));
+    expect(await probeImport('ledger-a', signal)).toBe(expected);
   });
 
   it('分多次上傳原檔且遺失回應時保留同一批及同一個防重鍵', async () => {

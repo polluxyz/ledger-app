@@ -1,4 +1,5 @@
 /** 以虛構實檔及隔離暫存驗證欄位建議、確認和草稿。 */
+import { initializeGenerationMarker } from './import-staging-disk';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -183,6 +184,13 @@ function expirySetup(fixed = true, duration = 300) {
     .fn<Promise<void>, [scope: DocumentScope, page: ImportPage]>()
     .mockResolvedValue(undefined);
   const staging = {
+    deliverRecognition: async (
+      _target: unknown,
+      _limit: unknown,
+      current: () => boolean,
+      authorized: () => Promise<boolean>,
+      send: () => unknown,
+    ) => ((await authorized()) && current() ? { result: send() } : undefined),
     collection: jest.fn(() => Promise.resolve(summary())),
     readPreviewOriginal: () =>
       Promise.resolve(
@@ -475,11 +483,14 @@ describe('從欄位建議到 S2 草稿', () => {
       },
       ledger: { findUnique: () => ({ archivedAt: null }) },
     } as unknown as PrismaService;
+    initializeGenerationMarker({ root, generation: 'assist-test' });
     staging = new ImportStagingService(
       { root, generation: 'assist-test', clock: () => now },
       prisma,
     );
+    now -= 86_400_000;
     await staging.onModuleInit();
+    now += 86_400_000;
     send = jest
       .fn<Promise<string>, Parameters<ImportTableAssistTransport['suggest']>>()
       .mockResolvedValue(JSON.stringify({ status: 'MAPPING', mapping }));
@@ -578,7 +589,7 @@ describe('從欄位建議到 S2 草稿', () => {
     if (result?.status !== 'SUGGESTED' || !result.confirmationId)
       throw new Error('測試需要欄位建議');
     expect(send).toHaveBeenCalledTimes(1);
-    expect(send.mock.calls[0]?.[0]).toEqual({ model: 'sonnet', effort: 'medium', copy });
+    expect(send.mock.calls[0]?.[0]).toEqual({ model: 'claude-sonnet-5-5', effort: 'medium', copy });
     expect(copy).not.toMatch(/明細|Wallet|2024|45351|000006|private-cache|20\+2/);
     expect(result.preview.rows.map(({ row, kind }) => [row, kind])).toEqual([
       [6, 'INCOME'],

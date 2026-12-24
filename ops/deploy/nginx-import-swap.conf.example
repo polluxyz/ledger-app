@@ -1,0 +1,3 @@
+# 安裝位置：/etc/systemd/system/nginx.service.d/ledger-import.conf
+[Service]
+MemorySwapMax=0

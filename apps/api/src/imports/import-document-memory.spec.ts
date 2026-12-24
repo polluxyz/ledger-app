@@ -32,6 +32,11 @@ function setup(decode: typeof decodeImportFile) {
   >();
   let pending: DocumentScope | undefined;
   const staging = {
+    recognitionDocument: (scope: DocumentScope) => ({
+      ...documents.get(scope.documentId),
+      originalPageOffset: 0,
+      recognitionMaxPages: 4,
+    }),
     collection: jest.fn(() => ({ items: [...documents.values()], total: documents.size })),
     drain: jest.fn(async (run: OfflineProcessor) => {
       if (!pending) return 0;

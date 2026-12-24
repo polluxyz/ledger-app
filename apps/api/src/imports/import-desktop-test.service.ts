@@ -36,21 +36,10 @@ export class ImportDesktopTestService implements OnModuleDestroy {
           bottom: Math.max(1, Math.floor(height / 8)),
         }),
       },
-      reportProviderError(error: unknown) {
-        if (error instanceof AppException) throw error;
-        throw new AppException(
-          422,
-          'IMPORT_PROVIDER_ERROR',
-          error instanceof Error ? error.message : String(error),
-        );
+      reportProviderError() {
+        throw new AppException(422, 'IMPORT_PROVIDER_ERROR', 'IMPORT_PROVIDER_ERROR');
       },
       dailyPageLimit: 256,
-      disclosure: {
-        recipient: '本機離線替身',
-        purpose: '將核對過的影像轉為草稿',
-        fields: '逐頁遮蔽後的圖片',
-        retention: '暫存在本次程序記憶體',
-      },
     });
     this.views = new ImportReviewViewService(
       staging,

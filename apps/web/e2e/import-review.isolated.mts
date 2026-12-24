@@ -429,7 +429,7 @@ test('供應商錯誤保留原文且只呼叫一次', async ({ page, context }) 
     await dialog.getByRole('button', { name: '查看外傳說明' }).click();
     await dialog.getByLabel('同意送出這份遮蔽副本').check();
     await dialog.getByRole('button', { name: '同意模擬外傳' }).click();
-    await expect(dialog.getByRole('alert')).toHaveText('離線辨識替身找不到這一頁的虛構色標');
+    await expect(dialog.getByRole('alert')).toHaveText('IMPORT_PROVIDER_ERROR');
     await dialog.getByRole('button', { name: '關閉' }).click();
     await page.getByRole('button', { name: '離開審核' }).click();
     await page.getByRole('button', { name: /^續辦 匯入批次/ }).click();
@@ -756,7 +756,7 @@ test('相同檔名與舊辨識色標的未知圖片不產生草稿', async ({ pa
     await dialog.getByRole('button', { name: '查看外傳說明' }).click();
     await dialog.getByLabel('同意送出這份遮蔽副本').check();
     await dialog.getByRole('button', { name: '同意模擬外傳' }).click();
-    await expect(dialog.getByRole('alert')).toHaveText('離線辨識替身找不到這一頁的虛構色標');
+    await expect(dialog.getByRole('alert')).toHaveText('IMPORT_PROVIDER_ERROR');
     const batch = await stagedBatch(request, harness.apiUrl);
     expect((await batch.read()).counts.drafts).toBe(0);
     expect(await batch.sources()).toEqual([]);

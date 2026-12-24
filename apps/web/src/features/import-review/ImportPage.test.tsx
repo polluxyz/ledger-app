@@ -375,6 +375,62 @@ describe('正式桌機匯入', () => {
     await screen.findByRole('heading', { name: batch.title });
   };
 
+  it('欄位建議忙碌時保留已選欄位與同意，使用原副本重試', async () => {
+    const doc = {
+      id: 'table',
+      name: '虛構匯出.csv',
+      state: 'columns' as const,
+      pageCount: 1,
+      draftCount: 0,
+      exclusion: null,
+      error: null,
+    };
+    const columns = {
+      revision: 'table-copy',
+      columns: ['Day', 'Note', 'Value'],
+      fields: { date: '', title: '', amount: '', direction: '', currency: '', transfer: '' },
+      sample: [['2026-12-23', '—', '-1.25']],
+      canSuggest: true,
+      suggested: false,
+      disclosure: { recipient: '替身', purpose: '辨識', fields: '表頭', retention: '暫存' },
+    };
+    const submitted: string[] = [];
+    serve.mockImplementation((url, init) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith('/reviews')) return Promise.resolve(json({ ...view, documents: [doc] }));
+      if (path.endsWith('/columns')) {
+        if (init.method !== 'POST') return Promise.resolve(json(columns));
+        if (typeof init.body !== 'string') throw new Error('預期收到欄位建議請求');
+        const { action } = JSON.parse(init.body) as { action: { revision: string } };
+        submitted.push(action.revision);
+        return Promise.resolve(
+          submitted.length === 1
+            ? json({ statusCode: 409, errorCode: 'IMPORT_RECOGNITION_BUSY', message: 'busy' }, 409)
+            : json({ ...columns, suggested: true }),
+        );
+      }
+      return Promise.resolve(offlineResponse(url, init));
+    });
+    const user = userEvent.setup();
+    mount();
+    await openBatch(user);
+    await user.click(screen.getByRole('button', { name: '檢查欄位 虛構匯出.csv' }));
+    const dialog = await screen.findByRole('dialog', { name: '檢查表格欄位' });
+    const date = within(dialog).getByLabelText('日期欄');
+    await user.selectOptions(date, 'Day');
+    const consent = within(dialog).getByRole('checkbox', { name: '同意送出表頭與遮蔽樣本' });
+    await user.click(consent);
+    const suggest = within(dialog).getByRole('button', { name: '同意外傳並取得建議' });
+    await user.click(suggest);
+    expect(await within(dialog).findByText('辨識忙碌，請稍後再試。')).toBeInTheDocument();
+    expect(date).toHaveValue('Day');
+    expect(consent).toBeChecked();
+    expect(suggest).toBeEnabled();
+    await user.click(suggest);
+    expect(await screen.findByText('已取得欄位建議')).toBeInTheDocument();
+    expect(submitted).toEqual(['table-copy', 'table-copy']);
+  });
+
   async function openReceipt(user: ReturnType<typeof userEvent.setup>) {
     await user.click(screen.getByRole('button', { name: '核對 虛構商店收據' }));
     return screen.findByRole('region', { name: '收據核對' });
@@ -489,6 +545,62 @@ describe('正式桌機匯入', () => {
     expect(screen.getByRole('status')).toHaveTextContent('請使用桌機開啟匯入審核。');
     expect(screen.queryByRole('button', { name: '上傳附件' })).not.toBeInTheDocument();
     expect(serve).not.toHaveBeenCalled();
+  });
+
+  it('匯入尚未開放時仍可從歷史開啟紀錄與預覽撤銷', async () => {
+    const user = userEvent.setup();
+    serve.mockImplementation((url, init) =>
+      Promise.resolve(
+        new URL(url).pathname.endsWith('/import-batches')
+          ? json({ statusCode: 403, errorCode: 'IMPORT_NOT_OPEN' }, 403)
+          : offlineResponse(url, init),
+      ),
+    );
+    mount();
+    expect(await screen.findByText('匯入尚未開放')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '上傳附件' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: '續辦匯入' })).not.toBeInTheDocument();
+    const history = await screen.findByRole('region', { name: '匯入歷史' });
+    await user.click(within(history).getByRole('button', { name: '查看紀錄' }));
+    await user.click(await screen.findByRole('button', { name: '預覽撤銷' }));
+    expect(requestCount('/undo-previews')).toBe(1);
+  });
+
+  it.each(['明細不存在', '歷史讀取失敗'])('匯入關閉且%s時仍可重試歷史', async (failure) => {
+    const user = userEvent.setup();
+    let failHistory = failure === '歷史讀取失敗';
+    serve.mockImplementation((url, init) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith('/import-batches'))
+        return Promise.resolve(json({ errorCode: 'IMPORT_NOT_OPEN' }, 403));
+      if (path.endsWith('/confirmations/missing'))
+        return Promise.resolve(json({ errorCode: 'NOT_FOUND' }, 404));
+      if (failHistory && path.endsWith('/import-confirmations')) {
+        failHistory = false;
+        return Promise.resolve(json({}, 503));
+      }
+      return Promise.resolve(offlineResponse(url, init));
+    });
+    mount(
+      failure === '明細不存在'
+        ? '/imports?ledger=ledger-a&batch=batch&confirmation=missing'
+        : '/imports',
+    );
+    await user.click(await screen.findByRole('button', { name: '查看匯入歷史' }));
+    expect(await screen.findByRole('region', { name: '匯入歷史' })).toBeInTheDocument();
+  });
+
+  it.each([401, 403])('匯入關閉且歷史回 %i 時隱藏重試按鈕', async (status) => {
+    serve.mockImplementation((url, init) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith('/import-batches'))
+        return Promise.resolve(json({ errorCode: 'IMPORT_NOT_OPEN' }, 403));
+      if (path.endsWith('/import-confirmations')) return Promise.resolve(json({}, status));
+      return Promise.resolve(offlineResponse(url, init));
+    });
+    mount();
+    await waitFor(() => expect(requestCount('/import-confirmations')).toBe(1));
+    expect(screen.queryByRole('button', { name: '查看匯入歷史' })).not.toBeInTheDocument();
   });
 
   it('助手選檔後交給正式匯入，只在目標帳本保留這次附件', async () => {
