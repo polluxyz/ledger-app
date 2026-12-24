@@ -9,6 +9,7 @@ import {
   type BrowserContext,
   type Page,
 } from '@playwright/test';
+import type { ReviewView } from '../src/features/import-review/review-service';
 import { startImportReviewHarness, startOrdinaryImportHarness } from './import-review-harness.mjs';
 
 const ledger = '3dda6fdf-2263-4cc2-9448-cdd5d77eacfa';
@@ -387,13 +388,43 @@ test('混合文件、表格建議、失效同意與隔離邊界', async ({ page,
     await grouped.first().click();
     const panel = reopened.getByRole('region', { name: '逐列核對' });
     await expect(panel).toContainText('整組 2 列');
+    const reviewed = reopened.waitForResponse(
+      (response) =>
+        response.url().endsWith('/desktop-review') &&
+        response.request().postDataJSON()?.command?.operation?.action?.kind ===
+          'reviewIndividually',
+    );
     await panel.getByRole('button', { name: '逐筆複核' }).click();
-    const groupSelection = reopened.getByLabel('選取 虛構圖片收據', { exact: true });
+    const reviewedResponse = await reviewed;
+    expect(reviewedResponse.status()).toBe(200);
+    const snapshot = (await reviewedResponse.json()) as ReviewView;
+    const row = snapshot.rows.find(({ title }) => title === '虛構圖片收據');
+    expect(row).toBeDefined();
+    const { command: current } = reviewedResponse.request().postDataJSON() as {
+      command: { scope: ReviewView['scope']; viewer: string };
+    };
+    const invalid = await request.post(after + desktop, {
+      headers: auth,
+      data: {
+        command: {
+          scope: current.scope,
+          viewer: current.viewer,
+          operation: {
+            kind: 'apply',
+            version: snapshot.version,
+            action: { kind: 'select', id: row!.id, selected: true },
+          },
+        },
+      },
+    });
+    expect(invalid.status()).toBe(400);
+    expect(await invalid.json()).toMatchObject({
+      errorCode: 'IMPORT_REVIEW_GROUP_REQUIRED',
+      message: '請在可見範圍內核對並明選整組',
+    });
+    const groupSelection = reopened.getByLabel('選取 虛構圖片收據 所屬整組', { exact: true });
     await expect(groupSelection).toHaveCount(2);
-    const rowSelection = groupSelection.first();
-    await expect(rowSelection).toBeEnabled();
-    await rowSelection.click();
-    await expect(reopened.getByRole('alert')).toContainText('請在可見範圍內核對並明選整組');
+    await expect(groupSelection.first()).toBeEnabled();
     await panel.getByRole('button', { name: '明選可見整組' }).click();
     await expect(reopened.getByRole('region', { name: '本次選取' })).toContainText('已選 1 筆');
 

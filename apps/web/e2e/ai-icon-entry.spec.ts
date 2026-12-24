@@ -69,7 +69,7 @@ test.describe('AI 記帳圖示入口', () => {
     await openTransactions(page);
     await page.getByRole('button', { name: 'AI 記帳', exact: true }).click();
     await expect(page.getByRole('button', { name: '匯入尚未開放' })).toBeDisabled();
-    await page.getByRole('button', { name: '匯入紀錄' }).click();
+    await page.getByRole('button', { name: '匯入紀錄', exact: true }).click();
     const history = page.getByRole('region', { name: '匯入紀錄' });
     await expect(history).toContainText('1 筆關聯交易');
     await page.getByRole('button', { name: '返回', exact: true }).click();
