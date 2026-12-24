@@ -178,9 +178,11 @@ export function useSessionState({
   const panelBlocked = refresh?.source === 'panel';
   const batchError = selected?.status === 'expired' ? BATCH_EXPIRED : refresh?.error;
   const [files, setFiles] = useState<File[]>([]);
-  const [uploadReceipt, setUploadReceipt] = useState<{ batchId: string; names: string[] } | null>(
-    null,
-  );
+  const [uploadReceipt, setUploadReceipt] = useState<{
+    batchId: string;
+    names: string[];
+    partialCount?: number;
+  } | null>(null);
   const [resumeFailed, setResumeFailed] = useState(false);
   const pollFailures = useRef(0);
   const [resumable, setResumable] = useState<ResumableBatch[]>([]);
@@ -1159,33 +1161,47 @@ export function useSessionState({
   }
 
   function submitFiles() {
-    if (!files.length || importClosed || panelBlocked) return;
+    if (!files.length || importClosed || panelBlocked || active.current) return;
+    // 新的建立請求還沒有批次識別碼，先清掉上一批的到期提示。
+    if (selected?.status === 'expired') setSelected(null);
     let batchId: string | undefined;
     run(
       async (signal) => {
-        const batch = await service.upload(
-          files,
-          signal,
-          (id) => {
-            if (signal.aborted) return;
-            if (!selectBatch(id)) throw new ImportBatchUnavailable(id);
-            batchId = id;
-            setUploadReceipt((current) =>
-              current?.batchId === id ? current : { batchId: id, names: [] },
-            );
-          },
-          (file, accepted) => {
-            if (signal.aborted) return;
-            if (accepted && batchId) {
-              const id = batchId;
-              setUploadReceipt((current) => ({
-                batchId: id,
-                names: [...(current?.batchId === id ? current.names : []), file.name],
-              }));
-            }
-            setFiles((current) => current.filter((item) => item !== file));
-          },
-        );
+        const batch = await service
+          .upload(
+            files,
+            signal,
+            (id) => {
+              if (signal.aborted) return;
+              if (!selectBatch(id)) throw new ImportBatchUnavailable(id);
+              batchId = id;
+              setUploadReceipt((current) =>
+                current?.batchId === id ? current : { batchId: id, names: [] },
+              );
+            },
+            (file, accepted) => {
+              if (signal.aborted) return;
+              if (accepted && batchId) {
+                const id = batchId;
+                setUploadReceipt((current) =>
+                  current?.batchId === id
+                    ? { ...current, names: [...current.names, file.name] }
+                    : { batchId: id, names: [file.name] },
+                );
+              }
+              setFiles((current) => current.filter((item) => item !== file));
+            },
+          )
+          .catch((reason: unknown) => {
+            const failedBatchId = batchId;
+            if (!signal.aborted && failedBatchId)
+              setUploadReceipt((current) =>
+                current?.batchId === failedBatchId && current.names.length
+                  ? { ...current, partialCount: current.names.length }
+                  : current,
+              );
+            throw reason;
+          });
         if (batchId !== batch.id && !selectBatch(batch.id))
           throw new ImportBatchUnavailable(batch.id);
         batchId = batch.id;
@@ -1424,6 +1440,7 @@ export function useSessionState({
         snapshot?.counts.booked,
         snapshot?.counts.match,
         snapshot?.documents.every(({ state }) => state === 'ready'),
+        uploadReceipt?.partialCount ? [uploadReceipt.batchId, uploadReceipt.partialCount] : null,
       ]),
       checks: (docId: string) => checks[checkKey(docId)],
       submittedCopy: (docId: string) => submittedCopies.get(checkKey(docId)),
