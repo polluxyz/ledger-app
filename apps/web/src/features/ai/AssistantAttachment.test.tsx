@@ -631,6 +631,24 @@ describe('助手附件', () => {
     expect(screen.queryByText(file.name)).toBeNull();
   });
 
+  it('第 11 輪：續辦清單失權自動關閉詢問後，焦點回到文字框', async () => {
+    const { service, probe } = setup();
+    const pending = deferred<Awaited<ReturnType<typeof service.listPage>>>();
+    service.listPage.mockReturnValueOnce(pending.promise);
+    const user = await open();
+    await waitFor(() => expect(service.listPage).toHaveBeenCalledTimes(1));
+    attach();
+    await user.click(button('新對話'));
+    button('繼續編輯').focus();
+    probe.mockResolvedValue('ledger-unavailable');
+    await act(async () => {
+      pending.reject(new ApiError(403, 'FORBIDDEN', ''));
+      await pending.promise.catch(() => {});
+    });
+    expect(screen.queryByRole('dialog', { name: '放棄未完成的內容？' })).toBeNull();
+    expect(textbox()).toHaveFocus();
+  });
+
   it('AP-06 檢查完成但辨識未開放時，顯示不可送出的原因', async () => {
     const { service } = setup();
     service.preview.mockResolvedValue({

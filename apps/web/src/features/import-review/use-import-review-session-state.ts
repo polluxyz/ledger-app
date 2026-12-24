@@ -94,7 +94,7 @@ type PostedDialog = Extract<ReviewDialog, { kind: 'posted' }>;
 type ConversationBatch = {
   settled: boolean;
   uncertain: boolean;
-  posting?: { confirmationId?: string; documents?: string };
+  posting?: { confirmationId?: string; version?: string };
 };
 const UNRESOLVED_BATCH: ConversationBatch = {
   settled: false,
@@ -141,28 +141,29 @@ function hasPendingReview(view: ReviewView) {
   );
 }
 
-function importedDocumentVersions(view: ReviewView) {
+function coversBatch(view: ReviewView) {
+  if (!view.scope.documentId) return true;
   const documents = view.documents.filter(({ uploadRejected }) => !uploadRejected);
-  if (!documents.length) return;
-  return JSON.stringify(
-    documents.map(({ id, contentVersion }) => JSON.stringify([id, contentVersion])).sort(),
-  );
+  return documents.length === 1 && documents[0]?.id === view.scope.documentId;
 }
 
 function checkConversationBatch(batch: ConversationBatch, view: ReviewView): ConversationBatch {
-  const versions = importedDocumentVersions(view);
+  // 入帳證據僅適用於原核對版本。版本改變時，改用新快照的來源列狀態。
   const posting =
-    batch.posting && versions !== batch.posting.documents
-      ? { ...batch.posting, documents: undefined }
+    batch.posting?.version && batch.posting.version !== view.version
+      ? { confirmationId: batch.posting.confirmationId }
       : batch.posting;
   const { all, booked, skipped } = view.counts;
   const covered =
-    Boolean(versions && posting?.documents === versions) ||
-    (!view.scope.documentId && all > 0 && all === booked + skipped);
+    Boolean(posting?.version && posting.version === view.version) ||
+    (coversBatch(view) && all > 0 && all === booked + skipped);
   return {
     ...batch,
     posting,
-    settled: Boolean(versions && covered && view.documents.every(({ state }) => state === 'ready')),
+    settled:
+      covered &&
+      view.documents.length > 0 &&
+      view.documents.every(({ state, uploadRejected }) => state === 'ready' && !uploadRejected),
   };
 }
 
@@ -338,6 +339,12 @@ export function useSessionState({
       currentView.current = next;
       setView(next);
       if (next) {
+        setConversationBatches((current) => {
+          const batch = current.get(next.batch.id);
+          return batch
+            ? new Map(current).set(next.batch.id, checkConversationBatch(batch, next))
+            : current;
+        });
         const versions = new Map(
           next.documents.map(({ id, contentVersion }) => [id, contentVersion]),
         );
@@ -417,19 +424,9 @@ export function useSessionState({
     [setDialog],
   );
 
-  const checkConversationProgress = useCallback((next: ReviewView) => {
-    setConversationBatches((current) => {
-      const batch = current.get(next.batch.id);
-      return batch
-        ? new Map(current).set(next.batch.id, checkConversationBatch(batch, next))
-        : current;
-    });
-  }, []);
-
   const acceptSnapshot = useCallback(
     (next: ReviewView, opening = false) => {
       if (expiredBatches.current.has(next.batch.id)) return;
-      checkConversationProgress(next);
       pollFailures.current = 0;
       setSelected((current) =>
         opening || current?.id === next.batch.id
@@ -449,7 +446,7 @@ export function useSessionState({
       );
       updateProgress(next);
     },
-    [checkConversationProgress, setDialog, updateProgress],
+    [setDialog, updateProgress],
   );
 
   const expireBatch = useCallback(
@@ -1012,13 +1009,12 @@ export function useSessionState({
               result.groups.every(({ status }) => status === 'POSTED');
             const summary = preview.data.posting?.counts;
             const { all, booked, skipped } = view.counts;
-            // 入帳回應以草稿計數，核對快照以來源列計數。兩邊分別比較，避免把排除的來源當成草稿。
+            // 沒有草稿的來源列也須處理，故以全批來源列核對涵蓋範圍。
             const covered =
               summary &&
-              (summary.remainingDrafts === 0 ||
-                (!view.scope.documentId &&
-                  summary.sourceRows > 0 &&
-                  summary.sourceRows + booked + skipped === all));
+              coversBatch(view) &&
+              summary.sourceRows > 0 &&
+              summary.sourceRows + booked + skipped === all;
             return new Map(current).set(
               view.batch.id,
               checkConversationBatch(
@@ -1028,7 +1024,7 @@ export function useSessionState({
                   posting: postedAll
                     ? {
                         confirmationId: result.confirmationId,
-                        documents: covered ? importedDocumentVersions(view) : undefined,
+                        version: covered ? view.version : undefined,
                       }
                     : undefined,
                 },
@@ -1188,18 +1184,6 @@ export function useSessionState({
         }
       },
       (next) => {
-        if (action.kind === 'skip' && !action.skipped) {
-          // 恢復略過的來源後，先前涵蓋全批的入帳證據已過期。
-          setConversationBatches((current) => {
-            const batch = current.get(next.batch.id);
-            return batch?.posting
-              ? new Map(current).set(next.batch.id, {
-                  ...batch,
-                  posting: { ...batch.posting, documents: undefined },
-                })
-              : current;
-          });
-        }
         acceptSnapshot(next);
         accepted();
       },
@@ -1515,9 +1499,7 @@ export function useSessionState({
   function dismissRejected(documentId: string) {
     if (!view || !accounting) return;
     accounting.dismissRejected(view.batch.id, documentId);
-    const next = { ...view, documents: view.documents.filter(({ id }) => id !== documentId) };
-    checkConversationProgress(next);
-    updateProgress(next);
+    updateProgress({ ...view, documents: view.documents.filter(({ id }) => id !== documentId) });
   }
 
   const poll = useEffectEvent((batchId: string) => {

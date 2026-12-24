@@ -363,11 +363,13 @@ describe('Transactions page', () => {
         }
         window.history.back();
         if (updating) {
-          await waitFor(() => expect(window.location.search).toBe(`?ledger=${second.id}`));
-          expect(screen.queryByRole('button', { name: '新增交易' })).toBeNull();
-          expect.soft(amount).toBeInTheDocument();
-          expect.soft(amount.closest('[inert]')).toBeInTheDocument();
-          expect(amount).toBeDisabled();
+          await waitFor(() => {
+            expect(window.location.search).toBe(`?ledger=${second.id}`);
+            expect(screen.queryByRole('button', { name: '新增交易' })).toBeNull();
+            expect(amount).toBeInTheDocument();
+            expect(amount.closest('[inert]')).toBeInTheDocument();
+            expect(amount).toBeDisabled();
+          });
           await user.keyboard('{Enter}');
           fireEvent.submit(form);
           expect(write).not.toHaveBeenCalled();
@@ -381,13 +383,19 @@ describe('Transactions page', () => {
             await pending;
           });
           if (state === '失敗後重試') {
-            const retry = await screen.findByRole('button', { name: '重試帳本清單' });
-            expect(window.location.search).toBe(`?ledger=${second.id}`);
-            expect(screen.queryByRole('button', { name: '新增交易' })).toBeNull();
+            const retry = await waitFor(() => {
+              expect(window.location.search).toBe(`?ledger=${second.id}`);
+              expect(screen.queryByRole('button', { name: '新增交易' })).toBeNull();
+              expect(amount).toBeDisabled();
+              return screen.getByRole('button', { name: '重試帳本清單' });
+            });
             await user.click(retry);
           }
         }
-        await waitFor(() => expect(window.location.search).toBe(`?ledger=${ledger.id}`));
+        await waitFor(() => {
+          expect(window.location.search).toBe(`?ledger=${ledger.id}`);
+          expect(screen.getByRole('button', { name: '新增交易' })).toBeEnabled();
+        });
         await open();
         const reopened = within(screen.getByRole('group', { name: '新增一筆交易' })).getByLabelText(
           '金額',

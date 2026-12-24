@@ -306,15 +306,12 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
     while (await page.getByRole('button', { name: '返回', exact: true }).isVisible())
       await page.getByRole('button', { name: '返回', exact: true }).click();
     const completed = page.getByRole('region', { name: '對話入帳結果' });
-    await expect(completed).toContainText('已處理完成');
-    const completedRecord = observe(page, `/confirmations/${second.confirmationId}`, 'GET');
-    await completed.getByRole('button', { name: '查看紀錄' }).click();
-    expect((await completedRecord).status()).toBe(200);
-    await page.getByRole('button', { name: '返回', exact: true }).click();
-    await expect(completed).toBeVisible();
+    // 核對快照尚未將分兩次寫入的來源都標成已入帳。尚無足夠資料可清除對話。
+    await expect(completed).toHaveCount(0);
     await page.getByRole('button', { name: '關閉助手', exact: true }).click();
     await page.getByRole('button', { name: 'AI 記帳', exact: true }).click();
     await expect(completed).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '開始核對', exact: true })).toBeVisible();
     expect(await balance()).toBe(6500);
     await page.getByRole('button', { name: '匯入紀錄', exact: true }).click();
     const historySection = page.getByRole('region', { name: '匯入紀錄' });

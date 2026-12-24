@@ -2620,7 +2620,17 @@ describe('正式桌機匯入', () => {
 
   function serveConversationImport(
     outcome: '成功' | '失敗' | '回應遺失' | '部分失敗',
-    scenario?: '略過' | '只有連結' | '另一分頁' | '拒收' | '兩批' | '保留草稿',
+    scenario?:
+      | '略過'
+      | '只有連結'
+      | '另一分頁'
+      | '拒收'
+      | '兩批'
+      | '保留草稿'
+      | '跨分頁復原'
+      | '無草稿的來源'
+      | '單一文件'
+      | '多文件限定一份',
   ) {
     const next = { ...batch, id: 'second-batch', title: '第二批文件' };
     const rejected = {
@@ -2631,15 +2641,27 @@ describe('正式桌機匯入', () => {
       uploadRejected: true,
     };
     const nextPosting =
-      scenario === '略過' || scenario === '保留草稿'
+      scenario === '略過' ||
+      scenario === '保留草稿' ||
+      scenario === '跨分頁復原' ||
+      scenario === '無草稿的來源' ||
+      scenario === '單一文件' ||
+      scenario === '多文件限定一份'
         ? {
             approval: { ...postingApproval, groupIds: ['first'] },
             summary: {
               ...posting.summary,
-              counts: { ...posting.summary.counts, sourceRows: 1, drafts: 1, remainingDrafts: 1 },
+              counts: {
+                ...posting.summary.counts,
+                sourceRows: 1,
+                drafts: 1,
+                remainingDrafts:
+                  scenario === '無草稿的來源' || scenario === '多文件限定一份' ? 0 : 1,
+              },
             },
           }
         : posting;
+    let posted = false;
     serve.mockImplementation((url, init) => {
       const path = new URL(url).pathname;
       if (scenario === '兩批' && path.endsWith('/import-batches'))
@@ -2647,12 +2669,32 @@ describe('正式桌機匯入', () => {
       if (scenario === '兩批' && path.endsWith(`/import-batches/${next.id}`))
         return Promise.resolve(json({ id: next.id, version: 1, counts: { drafts: 2 } }));
       if (path.endsWith('/reviews')) {
+        const restored = scenario === '跨分頁復原' && posted;
+        const documentScope = scenario === '單一文件' || scenario === '多文件限定一份';
         return Promise.resolve(
           json({
             ...view,
             batch: path.includes(next.id) ? next : batch,
-            documents: scenario === '拒收' ? [reviewDocument, rejected] : [reviewDocument],
-            counts: scenario === '略過' ? { ...view.counts, ready: 1, skipped: 1 } : view.counts,
+            batchTotals:
+              scenario === '無草稿的來源' ? { ...view.batchTotals, drafts: 1 } : view.batchTotals,
+            version: restored ? 'restored-in-another-tab' : view.version,
+            scope: documentScope ? { ...view.scope, documentId: reviewDocument.id } : view.scope,
+            documents:
+              scenario === '拒收'
+                ? [reviewDocument, rejected]
+                : scenario === '多文件限定一份'
+                  ? [reviewDocument, { ...reviewDocument, id: 'other-doc' }]
+                  : [reviewDocument],
+            counts:
+              scenario === '略過' || (scenario === '跨分頁復原' && !restored)
+                ? { ...view.counts, ready: 1, skipped: 1 }
+                : restored
+                  ? { ...view.counts, ready: 1, booked: 1 }
+                  : scenario === '無草稿的來源'
+                    ? { ...view.counts, ready: 1, duplicate: 1 }
+                    : documentScope
+                      ? { ...view.counts, all: 1, ready: 1 }
+                      : view.counts,
           }),
         );
       }
@@ -2673,6 +2715,7 @@ describe('正式桌機匯入', () => {
       if (path.endsWith('/confirmations')) {
         if (outcome === '回應遺失') return Promise.reject(new TypeError('Failed to fetch'));
         if (outcome === '失敗') return Promise.resolve(json({ errorCode: 'INTERNAL_ERROR' }, 503));
+        posted = true;
         return Promise.resolve(
           json(
             {
@@ -2716,6 +2759,30 @@ describe('正式桌機匯入', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: '返回' })).toBeEnabled());
     await user.click(screen.getByRole('button', { name: '返回' }));
   }
+
+  it.each(['跨分頁復原', '無草稿的來源', '多文件限定一份'] as const)(
+    '第 11 輪：%s 仍有未處理來源',
+    async (scenario) => {
+      serveConversationImport('成功', scenario);
+      mount();
+      const user = userEvent.setup();
+      await postConversationImport(user);
+      await leavePostingResult(user);
+      expect(resultCard()).toBeNull();
+      await nextConversationAction(user, '關閉再打開');
+      expect(screen.getByRole('button', { name: '開始核對' })).toBeVisible();
+      expect(resultCard()).toBeNull();
+    },
+  );
+
+  it('第 11 輪：全批只有所選文件時，單筆入帳後完成', async () => {
+    serveConversationImport('成功', '單一文件');
+    mount();
+    const user = userEvent.setup();
+    await postConversationImport(user);
+    await leavePostingResult(user);
+    expect(resultCard()).toHaveTextContent('已處理完成');
+  });
 
   it.each(['略過', '只有連結', '另一分頁', '拒收', '保留草稿'] as const)(
     'T17g 判斷匯入是否處理完：%s',

@@ -151,7 +151,9 @@ export function AiAssistant({
   const [typeKey, setTypeKey] = useState<string | null>(null);
   const [lengthError, setLengthError] = useState<string | null>(null);
   const [typeAnnouncement, setTypeAnnouncement] = useState('');
-  const [confirmResetLedger, setConfirmResetLedger] = useState<string | null>(null);
+  const [confirmReset, setConfirmReset] = useState<{ ledgerId: string; open: boolean } | null>(
+    null,
+  );
   const picking = session.drafts.find((item) => item.key === typeKey);
   const pickingLedger =
     picking &&
@@ -398,8 +400,16 @@ export function AiAssistant({
     isParsing ||
     session.drafts.some(isDraftRetyping) ||
     Boolean(importSession?.busy);
-  if (confirmResetLedger && (!active || confirmResetLedger !== ledger.id || !hasUnfinishedContent))
-    setConfirmResetLedger(null);
+  if (confirmReset && (!active || confirmReset.ledgerId !== ledger.id)) setConfirmReset(null);
+  else if (confirmReset?.open && !hasUnfinishedContent)
+    setConfirmReset({ ledgerId: ledger.id, open: false });
+  const resetAutoClosed = confirmReset?.open === false;
+  useLayoutEffect(() => {
+    if (!resetAutoClosed) return;
+    // 詢問已卸載。主動取消或放棄時，由原本的關閉流程處理焦點。
+    const target = input.current && !input.current.disabled ? input.current : closeButton.current;
+    if (target && !target.disabled) target.focus();
+  }, [resetAutoClosed]);
   const welcome = !hasConversation && !attachment.resumeOpen;
   const attachmentEvents = importIntakeEvents(
     active && attachment.desktop && !typeItem && !screen ? addFiles : undefined,
@@ -416,7 +426,7 @@ export function AiAssistant({
     voice.clearError();
     session.resetConversation();
     attachment.resetConversation();
-    setConfirmResetLedger(null);
+    setConfirmReset(null);
     setNavigation(undefined);
     setExpandedFor(undefined);
     setTypeKey(null);
@@ -429,7 +439,7 @@ export function AiAssistant({
 
   function requestNewConversation() {
     if (resetDisabled || session.hasPendingWrite() || importSession?.active.current) return;
-    if (hasUnfinishedContent) setConfirmResetLedger(ledger.id);
+    if (hasUnfinishedContent) setConfirmReset({ ledgerId: ledger.id, open: true });
     else {
       clearConversation();
       input.current?.focus();
@@ -1066,7 +1076,7 @@ export function AiAssistant({
             </>
           )}
           <ConfirmDialog
-            open={confirmResetLedger === ledger.id}
+            open={confirmReset?.open === true}
             title="放棄未完成的內容？"
             confirmLabel="放棄"
             cancelLabel="繼續編輯"
@@ -1076,7 +1086,7 @@ export function AiAssistant({
                 return;
               clearConversation();
             }}
-            onCancel={() => setConfirmResetLedger(null)}
+            onCancel={() => setConfirmReset(null)}
           />
         </div>
       </RightPanelContent>
