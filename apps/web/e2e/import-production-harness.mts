@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { expect, type Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 import { createServer } from 'vite';
 
 interface Fixtures {
@@ -142,4 +142,13 @@ export async function book(page: Page, name: RegExp) {
   const switcher = page.getByRole('group', { name: '作用中帳本' });
   await switcher.getByRole('button').click();
   await switcher.getByRole('option', { name }).click();
+}
+
+/** 上傳後的審核畫面要重新讀取，才會顯示背景處理完成後的按鈕。 */
+export async function waitForImportAction(page: Page, action: Locator) {
+  const refresh = page.getByRole('button', { name: '重新讀取進度' });
+  await expect(async () => {
+    if (!(await action.isVisible())) await refresh.click();
+    await expect(action).toBeVisible({ timeout: 500 });
+  }).toPass({ timeout: 7000 });
 }
