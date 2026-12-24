@@ -221,7 +221,8 @@ describe('T17c 讀取失敗交叉驗證', () => {
       if (manual) {
         errors.push({ status: 503, code: 'INTERNAL_ERROR' });
         await step(() => session().panel.resumePanel(target));
-        expect(session().panel.panelRefresh?.batchId).toBe(target);
+        expect(session().panel.batchId).toBe(target);
+        expect(session().panel.panelRefresh).toMatchObject({ resume: true });
       }
       if (poll) {
         const table = session().view!.documents[1]!;
@@ -264,7 +265,8 @@ describe('T17c 讀取失敗交叉驗證', () => {
       );
       expect(errors).toHaveLength(0);
       expect(session().busy).toBe(false);
-      expect(session().view?.batch.id).toBe(expired && current === target ? undefined : current);
+      expect(session().panel.batchId).toBe(target);
+      expect(session().view?.batch.id).toBe(!expired && (poll || written) ? target : undefined);
       expect(session().panel.files).toEqual(upload ? [] : [draft]);
       if (poll && expired) expect(session().dialog).toBeNull();
       if (poll && !expired)
