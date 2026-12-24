@@ -1,5 +1,5 @@
 /** 以離線 HTTP 回應驗證登入路由、確認與失權時的工作區行為。 */
-import { StrictMode, useState } from 'react';
+import { StrictMode, useLayoutEffect, useState, type ReactNode } from 'react';
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import type { LedgerSummary } from '@ledger/shared';
 import {
@@ -30,6 +30,7 @@ import TransactionsPage from '../../pages/TransactionsPage';
 import { AiAssistant } from '../ai/AiAssistant';
 import { AiSessionProvider } from '../ai/ai-session';
 import { ImportReviewProvider } from './ImportReviewProvider';
+import { useImportReviewSession } from './import-review-context';
 import { useImportDesktop } from './use-import-capability';
 import { createProductionReviewService } from './production-review-service';
 import { useSessionState } from './use-import-review-session-state';
@@ -365,7 +366,15 @@ function Slot() {
   return <div ref={setElement} data-testid="location" data-path={location.pathname} />;
 }
 
-function Fixture({ active, token }: { active: LedgerSummary; token: string | null }) {
+function Fixture({
+  active,
+  token,
+  children,
+}: {
+  active: LedgerSummary;
+  token: string | null;
+  children?: ReactNode;
+}) {
   const client = useQueryClient();
   return (
     <ImportReviewProvider
@@ -375,6 +384,7 @@ function Fixture({ active, token }: { active: LedgerSummary; token: string | nul
       createService={() => createProductionReviewService(active.id)}
       onMoneyWrite={() => invalidateAfterMoneyWrite(client)}
     >
+      {children}
       <RightPanelProvider>
         <PageToolbarSlotProvider>
           <Slot />
@@ -392,7 +402,7 @@ function Fixture({ active, token }: { active: LedgerSummary; token: string | nul
   );
 }
 
-function mount() {
+function mount(children?: ReactNode) {
   const client = new QueryClient();
   const switchLedger = vi.fn();
   function element(active = ledger, token: string | null = 'session-a') {
@@ -417,7 +427,9 @@ function mount() {
                 error: null,
               }}
             >
-              <Fixture active={active} token={token} />
+              <Fixture active={active} token={token}>
+                {children}
+              </Fixture>
             </ActiveLedgerContext.Provider>
           </MemoryRouter>
         </AuthContext.Provider>
@@ -825,7 +837,9 @@ describe('正式桌機匯入', () => {
     const app = mount();
     await postFirstGroup(user);
     if (action === '關閉並返回對話') {
+      const reads = requestCount('/batch/reviews');
       await user.click(screen.getByRole('button', { name: '返回審核' }));
+      expect(requestCount('/batch/reviews')).toBe(reads + 1);
       expect(screen.queryByRole('dialog', { name: '入帳結果' })).toBeNull();
       await user.click(screen.getByRole('button', { name: '返回' }));
       await user.click(await screen.findByRole('button', { name: '開始核對' }));
@@ -847,6 +861,93 @@ describe('正式桌機匯入', () => {
     expect(screen.queryByRole('dialog', { name: '入帳結果' })).toBeNull();
     expect(screen.queryByRole('button', { name: '續辦未完成組別' })).toBeNull();
     expect(requestCount('/confirmations')).toBe(1);
+  });
+
+  it('第 6 次複查：從對話撤銷後清除保留的入帳結果', async () => {
+    const user = userEvent.setup();
+    const resize = controlDesktop();
+    mount();
+    await postFirstGroup(user);
+    resize(false);
+    resize(true);
+    expect(screen.getByRole('button', { name: '開始核對' })).toBeVisible();
+    await user.click(screen.getByRole('button', { name: '匯入紀錄' }));
+    await user.click(await screen.findByRole('button', { name: '查看紀錄' }));
+    await user.click(await screen.findByRole('button', { name: '預覽撤銷' }));
+    await user.click(await screen.findByRole('button', { name: '確認撤銷' }));
+    expect(await screen.findByText('已撤銷 1 組。')).toBeVisible();
+    await user.click(screen.getByRole('button', { name: '返回紀錄' }));
+    await screen.findByRole('button', { name: '預覽撤銷' });
+    await user.click(screen.getByRole('button', { name: '返回' }));
+    await user.click(screen.getByRole('button', { name: '返回' }));
+    await user.click(await screen.findByRole('button', { name: '開始核對' }));
+    expect(await screen.findByRole('heading', { name: batch.title })).toBeVisible();
+    expect(screen.queryByRole('dialog', { name: '入帳結果' })).toBeNull();
+    expect(requestCount('/undos')).toBe(1);
+    expect(requestCount('/confirmations')).toBe(1);
+  });
+
+  it('第 6 次複查：入帳結果重讀原範圍並保留未套用的更正', async () => {
+    const user = userEvent.setup();
+    const initial = receiptView(receipt, 'initial');
+    serve.mockImplementation((url, init) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith('/reviews')) return Promise.resolve(json(initial));
+      if (path.endsWith('/decisions'))
+        return Promise.resolve(json({ errorCode: 'INTERNAL_ERROR' }, 503));
+      return Promise.resolve(offlineResponse(url, init));
+    });
+    let session: ReturnType<typeof useImportReviewSession> = null;
+    function ObserveSession() {
+      const current = useImportReviewSession();
+      useLayoutEffect(() => {
+        session = current;
+      }, [current]);
+      return null;
+    }
+    function getSession() {
+      if (!session) throw new Error('應有匯入審核狀態');
+      return session;
+    }
+    mount(<ObserveSession />);
+    await openBatch(user);
+    await typeCorrection(user);
+    await user.click(screen.getByRole('button', { name: '返回' }));
+    await user.click(screen.getByRole('button', { name: '查看確認前摘要' }));
+    await user.click(await screen.findByRole('button', { name: '確認入帳' }));
+    expect(await screen.findByText('已完成 1 / 2 組')).toBeVisible();
+
+    // 由既有更正流程觸發非讀取錯誤，重讀因此沿用核對範圍。
+    await act(() =>
+      Promise.resolve(
+        getSession().apply(
+          {
+            kind: 'correctRow',
+            id: receiptDraft.draftId ?? receiptDraft.id,
+            itemId: 'eggs',
+            amount: '80',
+            reason: '金額誤讀',
+          },
+          true,
+        ),
+      ),
+    );
+    expect(requestCount('/decisions')).toBe(1);
+    expect(getSession().needsRefresh).toBe(true);
+    expect(getSession().panel.panelRefresh).toBeNull();
+    const result = within(screen.getByRole('dialog', { name: '入帳結果' }));
+    const resume = result.getByRole('button', { name: '續辦未完成組別' });
+    expect(resume).toBeDisabled();
+    const reads = requestCount('/batch/reviews');
+    await user.click(result.getByRole('button', { name: '重新讀取進度' }));
+    expect(requestCount('/batch/reviews')).toBe(reads + 1);
+    expect(resume).toBeEnabled();
+    expect(requestCount('/confirmations')).toBe(1);
+
+    await user.click(result.getByRole('button', { name: '返回審核' }));
+    await openReceipt(user);
+    await user.click(screen.getByRole('button', { name: '更正 牛奶 金額' }));
+    expect(screen.getByLabelText('更正金額')).toHaveValue('81.25');
   });
 
   it.each(['套用', '改版'])('第 4 次複查 1：縮放後保留集中配對，%s後清除暫存', async (next) => {
@@ -2040,14 +2141,21 @@ describe('正式桌機匯入', () => {
   it('A3 入帳後繞過結果的返回按鈕，回核對仍重讀原範圍', async () => {
     let posted = false;
     serve.mockImplementation((url, init) => {
-      const path = new URL(url).pathname;
-      if (path.endsWith('/confirmations')) posted = true;
-      if (posted && path.endsWith('/reviews')) {
+      const { pathname, searchParams } = new URL(url);
+      if (pathname.endsWith('/confirmations')) posted = true;
+      if (pathname.endsWith('/reviews')) {
         return Promise.resolve(
           json({
             ...view,
-            batchTotals: { ...view.batchTotals, booked: 2 },
-            selection: { ...view.selection, selected: 0, canSummarize: false },
+            pages: 2,
+            scope: {
+              filter: searchParams.get('filter') === 'ready' ? 'ready' : 'all',
+              page: Number(searchParams.get('page') ?? 1),
+            },
+            ...(posted && {
+              batchTotals: { ...view.batchTotals, booked: 2 },
+              selection: { ...view.selection, selected: 0, canSummarize: false },
+            }),
           }),
         );
       }
@@ -2059,6 +2167,9 @@ describe('正式桌機匯入', () => {
     await user.click(await screen.findByRole('button', { name: '續辦 1 批' }));
     await user.click(screen.getByRole('button', { name: `續辦 ${batch.title}` }));
     await user.click(await screen.findByRole('button', { name: '開始核對' }));
+    await user.click(screen.getByRole('button', { name: '可入帳 2' }));
+    await user.click(await screen.findByRole('button', { name: '下一頁' }));
+    expect(new URL(reviewRequests('/reviews').at(-1)![0]).search).toBe('?filter=ready&page=2');
     await user.click(screen.getByRole('button', { name: '查看確認前摘要' }));
     await user.click(await screen.findByRole('button', { name: '確認入帳' }));
     await user.click(await screen.findByRole('button', { name: '查看匯入紀錄' }));
@@ -2068,6 +2179,7 @@ describe('正式桌機匯入', () => {
     expect(await screen.findByText('已選 0 筆 · 留待續辦 0 筆')).toBeVisible();
     expect(screen.getByRole('button', { name: '查看確認前摘要' })).toBeDisabled();
     expect(requestCount('/reviews')).toBe(reads + 1);
+    expect(new URL(reviewRequests('/reviews').at(-1)![0]).search).toBe('?filter=ready&page=2');
   });
 
   it('A4 交易仍可查但來源回 403 時清除單批紀錄', async () => {
