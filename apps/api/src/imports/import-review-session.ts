@@ -7,6 +7,7 @@ import {
   type SavedMatchingDecision,
 } from './import-matching.service';
 import { currencyDigits } from './import-reconciliation-amounts';
+import type { formalSourceClaims } from './import-posting-data';
 import { postedSourceConflict, reviewSnapshotConflict } from './import-reconciliation.service';
 import type {
   ReconciliationReference,
@@ -50,6 +51,7 @@ const filters: readonly ReviewStatus[] = [
 
 export interface ReviewSessionInputs extends Omit<ReviewInputs, 'references'> {
   store: ReviewSessionStore;
+  readSourceClaims?(scope: BatchScope): ReturnType<typeof formalSourceClaims>;
   readLedgerCurrency(scope: BatchScope): string | Promise<string>;
   references?(
     scope: BatchScope,
@@ -146,17 +148,17 @@ export class ImportReviewSession {
     await Promise.all(
       [...receipts].map(async ([id, receipt]) => {
         if (
-          receipt.posted ||
+          receipt.claimed ||
           !page.some(
             ({ documentId, ordinal }) => id === documentId && ordinal === receipt.anchor,
           ) ||
           !(await this.inputs.hasPostedReceiptSource?.(scope, id))
         )
           return;
-        receipt.posted = true;
+        receipt.claimed = true;
         receipt.canEdit = false;
         receipt.plannedEntries = 0;
-        receipt.issues.push('收據已入帳');
+        receipt.issues.push('收據來源曾入帳，無法重新入帳');
       }),
     );
     return {
@@ -404,9 +406,10 @@ export class ImportReviewSession {
     if (documentId && !snapshot.documents.some((doc) => doc.documentId === documentId))
       throw new AppException(404, 'NOT_FOUND', '找不到匯入文件');
     const now = this.now();
-    const [rawCatalog, ledgerCurrency] = await Promise.all([
+    const [rawCatalog, ledgerCurrency, sourceClaims] = await Promise.all([
       this.inputs.readCatalog(scope),
       this.inputs.readLedgerCurrency(scope),
+      this.inputs.readSourceClaims?.(scope) ?? [],
     ]);
     if (currencyDigits(ledgerCurrency) === undefined) throw reviewSnapshotConflict();
     const catalog = scopedCatalog(scope, rawCatalog);
@@ -450,9 +453,13 @@ export class ImportReviewSession {
     }
 
     const related = relatedDecisions(basis, ordinary);
+    const postedSourceUnits = new Set(
+      sourceClaims.filter(({ undone }) => !undone).map(({ sourceUnitId }) => sourceUnitId),
+    );
     const optionsFor = (records: readonly SavedReviewDecision[]) => ({
       ...applyReviewDecisions(records.map(({ decision }) => decision)),
       selectedDraftIds: [...matching.expiries.keys()],
+      postedSourceUnits,
     });
     // 待重核的決定只影響保留、略過及複核，兩次核對共用相同的既有交易。
     let references: Promise<readonly ReconciliationReference[]> | undefined;
@@ -503,6 +510,8 @@ export class ImportReviewSession {
       [...matchingConflicts].sort((a, b) => matchingKey(a).localeCompare(matchingKey(b))),
       decisions,
       reconciliation,
+      // 撤銷後保留占用歷史，版本不會回到入帳前。
+      ...(sourceClaims.length ? [sourceClaims] : []),
       ...(documentId ? [documentId] : []),
     ]);
     const savedSelections = [...state.selections].sort((a, b) =>

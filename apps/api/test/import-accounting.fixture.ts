@@ -216,8 +216,9 @@ export class ImportAccountingFixture {
   async prepare(
     uploaderId: string,
     count: number,
+    ledgerId: string = this.ledgerId,
   ): Promise<{ scope: BatchScope; review: ReviewVersion }> {
-    const owner = { ledgerId: this.ledgerId, uploaderId };
+    const owner = { ledgerId, uploaderId };
     const { id: batchId } = (await this.staging.mutate(
       { action: 'create', scope: owner },
       randomUUID(),
@@ -227,7 +228,7 @@ export class ImportAccountingFixture {
       data: { userId: uploaderId, name: `虛構現金 ${batchId}`, type: 'CASH' },
     });
     const { id: categoryId } = await this.prisma.category.create({
-      data: { ledgerId: this.ledgerId, name: `虛構支出 ${batchId}`, type: 'EXPENSE' },
+      data: { ledgerId, name: `虛構支出 ${batchId}`, type: 'EXPENSE' },
     });
     const amounts = Array.from({ length: count }, (_, index) => -(index + 1) * 100);
     const rows = [...amounts, amounts.reduce((sum, amount) => sum + amount, 0)];
@@ -262,7 +263,7 @@ export class ImportAccountingFixture {
             role: 'CATEGORY',
             candidates: [
               {
-                target: { kind: 'CATEGORY', id: categoryId, ledgerId: this.ledgerId },
+                target: { kind: 'CATEGORY', id: categoryId, ledgerId },
                 reason: 'VERIFIED',
               },
             ],

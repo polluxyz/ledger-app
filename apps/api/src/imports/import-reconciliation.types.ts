@@ -111,6 +111,8 @@ export interface TransferSelection {
 }
 
 export interface ReconciliationOptions {
+  /** 正式庫已占用且未撤銷的來源識別碼。 */
+  postedSourceUnits?: ReadonlySet<string>;
   details?: Readonly<Record<string, ReconciliationDetail>>;
   corrections?: Readonly<Record<string, DraftValues>>;
   controls?: Readonly<Record<string, readonly StatementControl[]>>;

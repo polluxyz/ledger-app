@@ -21,6 +21,7 @@ import { canPair, findCandidates, visibleReferences } from './import-reconciliat
 import { checkDraft, checkFeeLink, posted } from './import-reconciliation-drafts';
 import { checkSingleTransfers } from './import-reconciliation-transfers';
 import { hasReceiptComponents } from './import-review-receipt';
+import { sourceUnit } from './import-review-session-digest';
 import type { ImportStagingService } from './import-staging.service';
 import type { BatchScope, Collection, ImportPage, SourceRow } from './import-staging.types';
 import type {
@@ -376,12 +377,20 @@ function reconcile(
     const isReceipt = Boolean(options.receipts?.[doc.documentId]) || hasReceiptComponents(doc);
     const sourceRows = new Map<number, SourceRow>();
     const byOrdinal = new Map<number, CheckedDraft[]>();
+    const postedOrdinals = new Set<number>();
     for (const row of doc.rows) {
       const correction = corrections.get(
         rowKey({ documentId: doc.documentId, ordinal: row.ordinal }),
       );
       if (sourceRows.has(row.ordinal)) throw reviewSnapshotConflict();
       sourceRows.set(row.ordinal, correctedSource(row, correction));
+      if (
+        options.postedSourceUnits?.size &&
+        options.postedSourceUnits.has(
+          sourceUnit({ documentId: doc.documentId, ordinal: row.ordinal }),
+        )
+      )
+        postedOrdinals.add(row.ordinal);
     }
     const drafts = doc.drafts.map((draft) => {
       if (byId.has(draft.id)) throw reviewSnapshotConflict();
@@ -394,13 +403,14 @@ function reconcile(
       }
       return checked;
     });
-    return { doc, drafts, byOrdinal, sourceRows, isReceipt };
+    return { doc, drafts, byOrdinal, sourceRows, isReceipt, postedOrdinals };
   });
   const allDrafts = [...byId.values()];
   // 費用可以跨文件配對。核算各份帳單前要先看到兩端草稿。
   for (const draft of allDrafts) checkFeeLink(draft, byId);
 
-  const documents = prepared.map(({ doc, drafts, byOrdinal, sourceRows, isReceipt }) => {
+  const documents = prepared.map((document) => {
+    const { doc, drafts, byOrdinal, sourceRows, isReceipt, postedOrdinals } = document;
     const receiptSpec = options.receipts?.[doc.documentId];
     const receiptDraft = receiptSpec && drafts.find(({ data }) => data.id === receiptSpec.draftId);
     const receipt = receiptSpec && checkReceipt(doc, receiptSpec, sourceRows, receiptDraft);
@@ -461,10 +471,12 @@ function reconcile(
       )
         draft.issues.set('CARD_CREDIT_NEEDS_REVIEW', 'NEEDS_DATA');
     }
-    for (const [ordinal, related] of byOrdinal)
-      if (skippedRows.has(rowKey({ documentId: doc.documentId, ordinal })))
+    for (const [ordinal, related] of byOrdinal) {
+      if (postedOrdinals.has(ordinal)) for (const draft of related) draft.data.status = 'POSTED';
+      else if (skippedRows.has(rowKey({ documentId: doc.documentId, ordinal })))
         for (const draft of related) draft.decision = 'SKIP';
-    return { doc, drafts, byOrdinal, checks, receipt };
+    }
+    return { doc, drafts, byOrdinal, checks, receipt, postedOrdinals };
   });
 
   const overlapCandidates = findCandidates(allDrafts, history);
@@ -514,7 +526,7 @@ function reconcile(
     }
   }
 
-  const rows = documents.flatMap(({ doc, byOrdinal, checks }) =>
+  const rows = documents.flatMap(({ doc, byOrdinal, checks, postedOrdinals }) =>
     doc.rows.map((source): ReviewRow => {
       const pointer = { documentId: doc.documentId, ordinal: source.ordinal };
       const drafts = byOrdinal.get(source.ordinal) ?? [];
@@ -539,7 +551,10 @@ function reconcile(
         if (status !== 'MATCHED' && (!currency || !source.currency || source.currency === currency))
           issues.set(status, 'RECONCILIATION_ISSUE');
       const statuses = new Set(issues.values());
-      if (source.disposition === 'posted' || drafts.some(posted)) statuses.add('POSTED');
+      if (postedOrdinals.has(source.ordinal)) {
+        statuses.clear();
+        statuses.add('POSTED');
+      } else if (source.disposition === 'posted' || drafts.some(posted)) statuses.add('POSTED');
       else if (
         skippedRows.has(rowKey(pointer)) ||
         (drafts.length > 0 && drafts.every(({ decision }) => decision === 'SKIP')) ||

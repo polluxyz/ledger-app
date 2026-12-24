@@ -211,7 +211,7 @@ export function reviewRowView(review: DesktopReview, row: SessionReviewRow) {
     selection: row.selectable.allFiltered ? 'bulk' : row.selectable.explicit ? 'explicit' : 'none',
     selected: row.selected,
     canEdit: editable,
-    canSkip: editable || !!(receiptAnchor?.draftId && !receiptAnchor.posted),
+    canSkip: editable || !!(receiptAnchor?.draftId && !receiptAnchor.claimed),
     canReviewIndividually: editable && (staleReview || row.issues.some(requiresIndividualReview)),
     duplicateReference:
       row.duplicates.map((duplicate) => describeDuplicate(review, duplicate)).join('、') || null,

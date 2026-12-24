@@ -886,6 +886,13 @@ describe('T09 審核續辦', () => {
       tx as unknown as PrismaService,
       {} as ImportStagingService,
     );
+    transactionEvidence.mockResolvedValueOnce(
+      formal.claims.map(({ sourceUnitId }) => ({
+        sourceUnitId,
+        confirmationId: 'confirmation',
+        undone: false,
+      })),
+    );
     await expect(posting.remaining(scope.uploaderId, scope, group!.sources)).resolves.toEqual([]);
     await expect(findPostedReceipt(db, scope, receipt.documentId)).resolves.toBe(true);
     expect(findSource).toHaveBeenCalledWith({

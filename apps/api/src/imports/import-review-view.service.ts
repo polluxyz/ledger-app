@@ -232,7 +232,7 @@ function receiptDecision(
   if (!row) throw invalidDesktop('請選擇目前頁面的收據草稿');
   const { documentId } = row;
   const receipt = review.receipts.get(documentId)!;
-  if (receipt.posted) throw postedSourceConflict();
+  if (receipt.claimed) throw postedSourceConflict();
   if (!receipt.canEdit || !receipt.paid) throw invalidDesktop('請先核對收據來源');
   const sourceId = (ordinal: number) => rowId({ documentId, ordinal });
   const items = new Map(receipt.items.map((item) => [sourceId(item.ordinal), item]));
@@ -378,7 +378,7 @@ export class ImportReviewViewService {
       batch: {
         id: scope.batchId,
         title: batchLabel(scope.batchId),
-        pending: current.batch.drafts,
+        pending: current.selection.counts.remainingDrafts + current.selection.counts.drafts,
         expiryNotice: null,
       },
       version: current.version,
@@ -474,7 +474,7 @@ export class ImportReviewViewService {
           receipt &&
           receipt.anchor === row?.ordinal &&
           receipt.draftId === row.drafts[0]?.id &&
-          !receipt.posted;
+          !receipt.claimed;
         if (
           !row ||
           row.drafts.length !== 1 ||

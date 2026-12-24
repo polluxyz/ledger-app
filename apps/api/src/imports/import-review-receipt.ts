@@ -31,7 +31,7 @@ export interface ReceiptReview {
   difference?: { currency: string; amountMinor: string };
   plannedEntries: number;
   canEdit: boolean;
-  posted: boolean;
+  claimed: boolean;
   issues: string[];
 }
 
@@ -211,7 +211,7 @@ export function reviewReceipts(
           : undefined,
       plannedEntries: draftId ? (entryCounts.get(draftId) ?? 0) : 0,
       canEdit,
-      posted,
+      claimed: posted,
       issues,
     });
   }
