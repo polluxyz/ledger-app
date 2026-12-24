@@ -519,7 +519,10 @@ describe('Claude 收件和用量的傳輸邊界', () => {
       expect(delayReply).toBeDefined();
       // service 與連線各有期限計時器。先等連線確定中斷，否則回應仍算準時，不屬於遺失。
       const connection = connect.mock.results[0]?.value as Socket;
-      if (!connection.destroyed) await once(connection, 'close');
+      // Linux 可能先發出 ECONNRESET 再關閉，兩者都算中斷。events.once 遇到 error 會直接失敗。
+      if (!connection.destroyed) {
+        await new Promise<void>((done) => connection.once('close', () => done()));
+      }
       delayReply?.();
     }
     expect(quota.reserve).toHaveBeenCalledTimes(1);
