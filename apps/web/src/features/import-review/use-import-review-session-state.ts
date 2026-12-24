@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type SetStateAction,
 } from 'react';
 import { ApiError } from '../../lib/api-client';
 import { createIdempotencyKey } from '../../lib/idempotency-key';
@@ -82,15 +83,27 @@ type ProgressTarget = {
 };
 
 type ProgressRefresh = ProgressTarget & { source: 'panel' | 'poll' };
+type SelectedBatch = {
+  id: string;
+  status: 'opening' | 'ready' | 'stale' | 'expired';
+  retry?: Omit<ProgressRefresh, 'batchId'> & { error: string };
+};
 type HistoryScope = 'history' | 'record';
+type DialogScreen = {
+  kind: 'local' | 'hidden' | 'conversation' | 'history' | 'record' | 'review' | 'transaction';
+  batchId?: string;
+  itemId?: string;
+};
 
 type ActiveRequest = AbortController & {
   target: () => ProgressTarget | null;
+  dialogScreen: DialogScreen;
   savingPreview?: PreviewDialog;
   historyOperation?: HistoryScope;
 };
 
 const MAX_POLL_FAILURES = 3;
+const BATCH_EXPIRED = '這筆匯入資料已到期、已清除或無法存取。';
 
 function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
@@ -125,12 +138,23 @@ export function useSessionState({
   const { service } = owner;
   const accounting = production ? (service as ProductionReviewService) : undefined;
   const [batches, setBatches] = useState<ReviewBatch[] | null>(null);
-  const [view, setView] = useState<ReviewView | null>(null);
+  const [snapshot, setView] = useState<ReviewView | null>(null);
+  const [selected, setSelected] = useState<SelectedBatch | null>(null);
+  const view =
+    !accounting ||
+    (snapshot?.batch.id === selected?.id &&
+      (selected?.status === 'ready' || selected?.status === 'stale'))
+      ? snapshot
+      : null;
   const currentView = useRef<ReviewView | null>(null);
   const [history, setHistory] = useState<Page<ConfirmationRecord> | null>(null);
   const [historyPage, setHistoryPage] = useState(1);
   const [record, setRecord] = useState<{ batchId: string; data: ConfirmationDetail } | null>(null);
-  const [dialog, setDialog] = useState<ReviewDialog | null>(null);
+  const [openDialogState, setOpenDialogState] = useState<{
+    screen: DialogScreen;
+    content: ReviewDialog;
+  } | null>(null);
+  const dialog = openDialogState?.content ?? null;
   const [inspectedId, setInspectedId] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [historyError, setHistoryError] = useState('');
@@ -141,18 +165,15 @@ export function useSessionState({
   const getAccessGeneration = useCallback(() => accessGeneration.current, []);
   const [importClosed, setImportClosed] = useState(false);
   const [needsRefresh, setNeedsRefresh] = useState(false);
-  const [staleReview, setStaleReview] = useState<string | null>(null);
   const [staleHistory, setStaleHistory] = useState(false);
   const [staleRecord, setStaleRecord] = useState(false);
-  const [refresh, setRefresh] = useState<ProgressRefresh | null>(null);
-  const panelRefresh = refresh;
+  const refresh = selected?.retry ?? null;
   const panelBlocked = refresh?.source === 'panel';
+  const batchError = selected?.status === 'expired' ? BATCH_EXPIRED : refresh?.error;
   const [files, setFiles] = useState<File[]>([]);
   const [uploadReceipt, setUploadReceipt] = useState<{ batchId: string; names: string[] } | null>(
     null,
   );
-  const [panelBatch, setPanelBatch] = useState<string | null>(null);
-  const [resumeTargetId, setResumeTargetId] = useState<string | null>(null);
   const [resumeFailed, setResumeFailed] = useState(false);
   const pollFailures = useRef(0);
   const [resumable, setResumable] = useState<ResumableBatch[]>([]);
@@ -166,6 +187,7 @@ export function useSessionState({
   } | null>(null);
   const [disclosureDoc, setDisclosureDoc] = useState<string | null>(null);
   const active = useRef<ActiveRequest | null>(null);
+  const dialogScreen = useRef<DialogScreen>({ kind: 'local' });
   const pendingPosts = useRef(new Map<string, Extract<ReviewDialog, { kind: 'summary' }>>());
   const pendingFields = useRef(new Map<string, { value: unknown }>());
   const expiredBatches = useRef(new Set<string>());
@@ -173,17 +195,44 @@ export function useSessionState({
   const pollLoad = useRef<AbortController | null>(null);
   const resumeLoad = useRef<AbortController | null>(null);
   const mounted = useRef(false);
+  const setDialog = useCallback((update: SetStateAction<ReviewDialog | null>) => {
+    const current = dialogScreen.current;
+    const screen = active.current?.dialogScreen ?? current;
+    if (update !== null && (screen !== current || screen.kind === 'hidden')) return;
+    setOpenDialogState((previous) => {
+      const contents = previous?.screen === screen ? previous.content : null;
+      const next = typeof update === 'function' ? update(contents) : update;
+      return next === contents ? previous : next && { screen, content: next };
+    });
+  }, []);
+  const setDialogScreen = useCallback(
+    (kind: DialogScreen['kind'], batchId?: string, itemId?: string) => {
+      const current = dialogScreen.current;
+      if (current.kind === kind && current.batchId === batchId && current.itemId === itemId) return;
+      dialogScreen.current = { kind, batchId, itemId };
+      setOpenDialogState(null);
+    },
+    [],
+  );
+  function isDialogCurrent(content: ReviewDialog | null) {
+    return Boolean(
+      content &&
+      openDialogState?.content === content &&
+      openDialogState.screen === dialogScreen.current,
+    );
+  }
   if (owner.identity !== identity || owner.ledgerId !== ledgerId) {
     // 在第一次繪製新帳本前清除舊狀態。保留 Provider 下方的交易表單。
     setOwner({ identity, ledgerId, service: createService() });
     setBatches(null);
 
     setView(null);
+    setSelected(null);
     setHistory(null);
     setHistoryPage(1);
 
     setRecord(null);
-    setDialog(null);
+    setOpenDialogState(null);
     setInspectedId(null);
     setError('');
     setHistoryError('');
@@ -192,14 +241,10 @@ export function useSessionState({
     setAccessLost(false);
     setImportClosed(false);
     setNeedsRefresh(false);
-    setStaleReview(null);
     setStaleHistory(false);
     setStaleRecord(false);
-    setRefresh(null);
     setFiles([]);
     setUploadReceipt(null);
-    setPanelBatch(null);
-    setResumeTargetId(null);
     setResumable([]);
     setSkippedBatches([]);
     setResumeFailed(false);
@@ -237,78 +282,84 @@ export function useSessionState({
   }, [accounting, service, identity, ledgerId]);
 
   // 文件改版時只作廢綁定該文件的資料。
-  const updateProgress = useCallback((next: ReviewView | null) => {
-    const previous = currentView.current;
-    currentView.current = next;
-    setView(next);
-    if (next) {
-      const versions = new Map(
-        next.documents.map(({ id, contentVersion }) => [id, contentVersion]),
-      );
-      for (const key of pendingFields.current.keys()) {
-        const [batchId, documentId, version] = JSON.parse(key) as [
-          string,
-          string | null,
-          number | null,
-        ];
-        if (
-          batchId === next.batch.id &&
-          documentId &&
-          (!versions.has(documentId) || (versions.get(documentId) ?? null) !== version)
-        )
-          pendingFields.current.delete(key);
+  const updateProgress = useCallback(
+    (next: ReviewView | null) => {
+      const previous = currentView.current;
+      currentView.current = next;
+      setView(next);
+      if (next) {
+        const versions = new Map(
+          next.documents.map(({ id, contentVersion }) => [id, contentVersion]),
+        );
+        for (const key of pendingFields.current.keys()) {
+          const [batchId, documentId, version] = JSON.parse(key) as [
+            string,
+            string | null,
+            number | null,
+            string,
+            string,
+          ];
+          if (
+            batchId === next.batch.id &&
+            documentId &&
+            (!versions.has(documentId) || (versions.get(documentId) ?? null) !== version)
+          )
+            pendingFields.current.delete(key);
+        }
       }
-    }
-    if (!previous || !next || previous.batch.id !== next.batch.id) return;
-    const changed = new Set(
-      previous.documents
-        .filter((doc) => {
-          const latest = next.documents.find(({ id }) => id === doc.id);
-          return (
-            !latest ||
-            latest.contentVersion !== doc.contentVersion ||
-            latest.pageCount !== doc.pageCount
-          );
-        })
-        .map(({ id }) => id),
-    );
-    if (!changed.size) return;
-    const keys = [...changed].map((id) => JSON.stringify([next.batch.id, id]));
-    setChecks((current) => {
-      const remaining = { ...current };
-      for (const key of keys) delete remaining[key];
-      return remaining;
-    });
-    setSubmittedCopies((current) => {
-      const remaining = new Map(current);
-      for (const key of keys) remaining.delete(key);
-      return remaining;
-    });
-    setColumnPreview((current) => (current && changed.has(current.doc.id) ? null : current));
-    setDisclosureDoc((current) => (current && changed.has(current) ? null : current));
-    setDialog((current) => {
-      if (!current) return current;
-      const documentId =
-        'doc' in current
-          ? current.doc.id
-          : current.kind === 'upload'
-            ? current.document?.id
-            : current.kind === 'edit'
-              ? current.row.documentId
-              : current.kind === 'correctReceipt'
-                ? previous.rows.find(({ draftId, id }) => (draftId ?? id) === current.draftId)
-                    ?.documentId
-                : undefined;
-      return documentId && changed.has(documentId) ? null : current;
-    });
-  }, []);
+      if (!previous || !next || previous.batch.id !== next.batch.id) return;
+      const changed = new Set(
+        previous.documents
+          .filter((doc) => {
+            const latest = next.documents.find(({ id }) => id === doc.id);
+            return (
+              !latest ||
+              latest.contentVersion !== doc.contentVersion ||
+              latest.pageCount !== doc.pageCount
+            );
+          })
+          .map(({ id }) => id),
+      );
+      if (!changed.size) return;
+      const keys = [...changed].map((id) => JSON.stringify([next.batch.id, id]));
+      setChecks((current) => {
+        const remaining = { ...current };
+        for (const key of keys) delete remaining[key];
+        return remaining;
+      });
+      setSubmittedCopies((current) => {
+        const remaining = new Map(current);
+        for (const key of keys) remaining.delete(key);
+        return remaining;
+      });
+      setColumnPreview((current) => (current && changed.has(current.doc.id) ? null : current));
+      setDisclosureDoc((current) => (current && changed.has(current) ? null : current));
+      setDialog((current) => {
+        if (!current) return current;
+        const documentId =
+          'doc' in current
+            ? current.doc.id
+            : current.kind === 'upload'
+              ? current.document?.id
+              : current.kind === 'edit'
+                ? current.row.documentId
+                : current.kind === 'correctReceipt'
+                  ? previous.rows.find(({ draftId, id }) => (draftId ?? id) === current.draftId)
+                      ?.documentId
+                  : undefined;
+        return documentId && changed.has(documentId) ? null : current;
+      });
+    },
+    [setDialog],
+  );
 
   const acceptSnapshot = useCallback(
-    (next: ReviewView) => {
+    (next: ReviewView, opening = false) => {
       if (expiredBatches.current.has(next.batch.id)) return;
       pollFailures.current = 0;
-      setRefresh((current) => (current?.batchId === next.batch.id ? null : current));
-      setStaleReview((current) => (current === next.batch.id ? null : current));
+      setSelected((current) =>
+        opening || current?.id === next.batch.id ? { id: next.batch.id, status: 'ready' } : current,
+      );
       setNeedsRefresh(false);
       setInspectedId((current) => (next.rows.some(({ id }) => id === current) ? current : null));
       setDialog((current) =>
@@ -318,7 +369,7 @@ export function useSessionState({
       );
       updateProgress(next);
     },
-    [updateProgress],
+    [setDialog, updateProgress],
   );
 
   const expireBatch = useCallback(
@@ -333,7 +384,9 @@ export function useSessionState({
         active.current = null;
         setBusy(false);
       }
-      setRefresh((current) => (current?.batchId === batchId ? null : current));
+      setSelected((current) =>
+        current?.id === batchId ? { id: batchId, status: 'expired' } : current,
+      );
       setUploadReceipt((current) => (current?.batchId === batchId ? null : current));
       // 防重鍵只屬於未完成的上傳。已收名單不能拿來判斷待送檔案的批次。
       const expiredFiles = accounting?.discardPanelUpload(batchId);
@@ -342,15 +395,14 @@ export function useSessionState({
       setSkippedBatches((current) => current.filter(({ id }) => id !== batchId));
       setBatches((current) => current?.filter(({ id }) => id !== batchId) ?? null);
       const reviewing = currentView.current?.batch.id === batchId;
-      setDialog((current) => {
-        if (current?.kind === 'undo' || current?.kind === 'undone')
-          return current.batchId === batchId ? null : current;
-        return reviewing ? null : current;
-      });
+      setOpenDialogState((current) =>
+        current?.screen.batchId === batchId || (reviewing && current?.screen.kind === 'local')
+          ? null
+          : current,
+      );
       if (!reviewing) return;
       updateProgress(null);
       pollFailures.current = 0;
-      setPanelBatch(null);
       setNeedsRefresh(false);
       setChecks({});
       setColumnPreview(null);
@@ -375,19 +427,17 @@ export function useSessionState({
       setFiles([]);
       setUploadReceipt(null);
       updateProgress(null);
-      setPanelBatch(null);
-      setResumeTargetId(null);
+      setSelected(null);
       setResumable([]);
       setSkippedBatches([]);
       setResumeFailed(false);
-      setRefresh(null);
       setChecks({});
       setSubmittedCopies(new Map());
       setColumnPreview(null);
       setDisclosureDoc(null);
       setInspectedId(null);
-      setDialog((current) =>
-        keepHistory && (current?.kind === 'undo' || current?.kind === 'undone') ? current : null,
+      setOpenDialogState((current) =>
+        keepHistory && current?.screen.kind === 'record' ? current : null,
       );
     },
     [accounting, updateProgress],
@@ -410,7 +460,6 @@ export function useSessionState({
       setBusy(false);
       clearAttachments(closed);
       setNeedsRefresh(false);
-      setRefresh(null);
       setImportClosed(closed);
       setAccessLost(!closed);
       if (!closed) {
@@ -427,6 +476,14 @@ export function useSessionState({
     [clearAttachments],
   );
 
+  const requireRead = useCallback(({ batchId, ...target }: ProgressRefresh, error: string) => {
+    setSelected((current) =>
+      current?.id === batchId && current.status !== 'expired'
+        ? { ...current, retry: { ...target, error } }
+        : current,
+    );
+  }, []);
+
   const failProgressRead = useCallback(
     (reason: unknown, target: ProgressTarget, source: ProgressRefresh['source']) => {
       if (expiredBatches.current.has(target.batchId)) return;
@@ -438,14 +495,12 @@ export function useSessionState({
         (isMissingBatch(reason) && !target.scope.documentId)
       ) {
         expireBatch(target.batchId);
-        setError('這筆匯入資料已到期、已清除或無法存取。');
         return;
       }
       const recovery = isMissingBatch(reason) ? { ...target, scope: INITIAL_SCOPE } : target;
-      setRefresh({ ...recovery, source });
-      if (source !== 'poll') setError('無法讀取最新匯入進度。');
+      requireRead({ ...recovery, source }, '無法讀取最新匯入進度。');
     },
-    [expireBatch, loseAccess],
+    [expireBatch, loseAccess, requireRead],
   );
 
   const initializeDemo = useCallback(() => {
@@ -524,7 +579,6 @@ export function useSessionState({
     if (loseAccess(reason)) return;
     if (reason instanceof ImportBatchUnavailable) {
       expireBatch(reason.batchId);
-      setError(reason.message);
       return;
     }
     if (!accounting || !(reason instanceof ApiError)) {
@@ -550,18 +604,17 @@ export function useSessionState({
       if (target) {
         if (statusCode === 410) expireBatch(target.batchId);
         // 文件、草稿和批次共用 NOT_FOUND。先回到不限定文件的批次範圍。
-        else setRefresh({ batchId: target.batchId, scope: INITIAL_SCOPE, source });
-      }
-      setError('這筆匯入資料已到期、已清除或無法存取。');
+        else requireRead({ batchId: target.batchId, scope: INITIAL_SCOPE, source }, BATCH_EXPIRED);
+      } else setError(BATCH_EXPIRED);
     } else if (statusCode === 409) {
       const needsOriginal = errorCode === 'IMPORT_DOCUMENT_REQUIRED';
-      setError(
-        needsOriginal
-          ? panel && doc && view
-            ? ''
-            : '原檔已無法使用，請補上原始文件。'
-          : '匯入資料或權限已變更。請重新讀取後再確認。',
-      );
+      const message = needsOriginal
+        ? panel && doc && view
+          ? ''
+          : '原檔已無法使用，請補上原始文件。'
+        : '匯入資料或權限已變更。請重新讀取後再確認。';
+      if (target && (!needsOriginal || !panel)) requireRead({ ...target, source }, message);
+      else setError(message);
       if (panel && needsOriginal && doc && view) {
         updateProgress({
           ...view,
@@ -570,7 +623,6 @@ export function useSessionState({
           ),
         });
       }
-      if (target && (!needsOriginal || !panel)) setRefresh({ ...target, source });
       if (panel && errorCode === 'IMPORT_VERSION_CONFLICT' && target) {
         // 只重新讀取目前批次。任何寫入都要等使用者再次操作。
         try {
@@ -580,8 +632,7 @@ export function useSessionState({
             signal,
           });
           if (!signal.aborted && next.batch.id === target.batchId) {
-            if (next.batch.id !== panelBatch) enterPanel(next);
-            else acceptSnapshot(next);
+            acceptSnapshot(next);
             setError('匯入進度已更新，請重新檢查。');
           }
         } catch (refreshError) {
@@ -619,6 +670,7 @@ export function useSessionState({
     pollLoad.current = null;
     const controller = Object.assign(new AbortController(), {
       target,
+      dialogScreen: dialogScreen.current,
       savingPreview,
       historyOperation,
     });
@@ -677,9 +729,8 @@ export function useSessionState({
 
   function enter(next: ReviewView) {
     accounting?.discardUpload();
-    acceptSnapshot(next);
+    acceptSnapshot(next, Boolean(accounting));
     setNeedsRefresh(false);
-    setRefresh(null);
     setDialog(null);
     setInspectedId(null);
     setChecks({});
@@ -726,7 +777,7 @@ export function useSessionState({
     setHistory(null);
 
     setNeedsRefresh(false);
-    setRefresh(null);
+    setSelected(null);
     run((signal) => service.list(signal), setBatches);
   }
 
@@ -803,7 +854,7 @@ export function useSessionState({
     inPanel = false,
   ) {
     const approval = preview.data.approval;
-    if (!accounting || !approval || !view) return;
+    if (!accounting || !approval || !view || !isDialogCurrent(preview)) return;
     run(
       async (signal) => {
         if (inPanel && preview.kind === 'summary') pendingPosts.current.set(view.batch.id, preview);
@@ -825,7 +876,7 @@ export function useSessionState({
       },
       (result) => {
         onMoneyWrite?.();
-        setStaleReview(view.batch.id);
+        markReviewStale(view.batch.id);
         setStaleHistory(true);
         setStaleRecord(true);
         setDialog({ kind: 'posted', data: preview.data, key: preview.key, result });
@@ -834,10 +885,18 @@ export function useSessionState({
     );
   }
 
+  function markReviewStale(batchId: string) {
+    setSelected((current) =>
+      current?.id === batchId && current.status === 'ready'
+        ? { ...current, status: 'stale' }
+        : current,
+    );
+  }
+
   function markUndone(batchId: string) {
     setStaleHistory(true);
     setStaleRecord(true);
-    if (view?.batch.id === batchId) setStaleReview(batchId);
+    markReviewStale(batchId);
   }
 
   function closeDialog(inPanel = false) {
@@ -1033,10 +1092,18 @@ export function useSessionState({
     setDisclosureDoc(null);
   }
 
-  function enterPanel(next: ReviewView) {
-    enter(next);
-    setPanelBatch(next.batch.id);
-    setResumeTargetId(null);
+  function selectBatch(id: string) {
+    const status = expiredBatches.current.has(id) ? 'expired' : 'opening';
+    setSelected({ id, status });
+    setNeedsRefresh(false);
+    setError('');
+    setDialog(null);
+    setInspectedId(null);
+    setChecks({});
+    setColumnPreview(null);
+    setDisclosureDoc(null);
+    pollFailures.current = 0;
+    return status === 'opening';
   }
 
   function submitFiles() {
@@ -1049,7 +1116,7 @@ export function useSessionState({
           signal,
           (id) => {
             if (signal.aborted) return;
-            if (batchStatus.isExpired(id)) throw new ImportBatchUnavailable(id);
+            if (!selectBatch(id)) throw new ImportBatchUnavailable(id);
             batchId = id;
             setUploadReceipt((current) =>
               current?.batchId === id ? current : { batchId: id, names: [] },
@@ -1067,12 +1134,14 @@ export function useSessionState({
             setFiles((current) => current.filter((item) => item !== file));
           },
         );
+        if (batchId !== batch.id && !selectBatch(batch.id))
+          throw new ImportBatchUnavailable(batch.id);
         batchId = batch.id;
         signal.throwIfAborted();
         setFiles((current) => current.filter((file) => !files.includes(file)));
         return readAfterWrite(service.review({ batchId: batch.id, scope: INITIAL_SCOPE, signal }));
       },
-      enterPanel,
+      enter,
       true,
       undefined,
       () => (batchId ? { batchId, scope: INITIAL_SCOPE } : null),
@@ -1081,22 +1150,13 @@ export function useSessionState({
 
   function resumePanel(batchId: string, showSkipped = false) {
     if (importClosed || accessLost || active.current) return false;
-    setResumeTargetId(batchId);
-    if (expiredBatches.current.has(batchId)) {
-      setError('這筆匯入資料已到期、已清除或無法存取。');
-      return true;
-    }
-    if (view?.batch.id === batchId) {
-      setChecks({});
-      setDisclosureDoc(null);
-      setColumnPreview(null);
-    }
+    if (!selectBatch(batchId)) return true;
     const target: ProgressTarget = showSkipped
       ? { batchId, scope: { ...INITIAL_SCOPE, filter: 'skipped' } }
       : { batchId, scope: INITIAL_SCOPE, resume: true };
     run(
       (signal) => readProgress(target, signal),
-      enterPanel,
+      enter,
       true,
       undefined,
       () => target,
@@ -1107,9 +1167,9 @@ export function useSessionState({
 
   function prepareReview(batchId: string) {
     if (importClosed || accessLost || active.current) return false;
-    if (view?.batch.id !== batchId) return resumePanel(batchId);
-    setResumeTargetId(null);
-    if (staleReview === batchId || refresh?.batchId === batchId) changeScope(view.scope, true);
+    if (selected?.id !== batchId) return resumePanel(batchId);
+    if (selected.retry) retryProgress();
+    else if (view && (selected.status === 'stale' || needsRefresh)) changeScope(view.scope, true);
     return true;
   }
 
@@ -1183,12 +1243,12 @@ export function useSessionState({
   }
 
   function retryProgress() {
-    const target = panelRefresh;
-    if (!target) return;
+    if (!selected?.retry) return;
+    const target = { ...selected.retry, batchId: selected.id };
     run(
       (signal) => readProgress(target, signal),
       (next) => {
-        if (target.batchId === resumeTargetId || next.batch.id !== panelBatch) enterPanel(next);
+        if (selected.status === 'opening') enter(next);
         else acceptSnapshot(next);
       },
       true,
@@ -1227,16 +1287,17 @@ export function useSessionState({
         if (pollLoad.current === controller) pollLoad.current = null;
       });
   });
-  const polling = panelBatch === view?.batch.id && view?.documents.some(isActiveDocument);
+  const batchId = selected?.id;
+  const polling = view?.documents.some(isActiveDocument);
   useEffect(() => {
-    if (!panelBatch || !polling || importClosed || accessLost || panelRefresh) return;
-    const interval = setInterval(() => poll(panelBatch), 2500);
+    if (!batchId || !polling || importClosed || accessLost || refresh) return;
+    const interval = setInterval(() => poll(batchId), 2500);
     return () => {
       clearInterval(interval);
       pollLoad.current?.abort();
       pollLoad.current = null;
     };
-  }, [panelBatch, polling, importClosed, accessLost, panelRefresh, service]);
+  }, [batchId, polling, importClosed, accessLost, refresh, service]);
 
   const unavailable = busy || needsRefresh || panelBlocked;
   const canOpenUpload = !importClosed && !unavailable;
@@ -1256,9 +1317,11 @@ export function useSessionState({
     dialog,
     pendingFields: pendingFields.current,
     setDialog,
+    setDialogScreen,
+    isDialogCurrent,
     inspectedId,
     setInspectedId,
-    error,
+    error: (refresh?.source !== 'poll' && batchError) || error,
     historyError,
     recordError,
     busy,
@@ -1266,7 +1329,7 @@ export function useSessionState({
     loseAccess,
     importClosed,
     needsRefresh,
-    staleReview: staleReview === view?.batch.id,
+    staleReview: selected?.status === 'stale',
     staleHistory,
     staleRecord,
     resumeDemo,
@@ -1297,11 +1360,18 @@ export function useSessionState({
       files,
       setFiles,
       sentNames:
-        !resumeTargetId && uploadReceipt && (!panelBatch || uploadReceipt.batchId === panelBatch)
-          ? uploadReceipt.names
-          : [],
-      view: panelBatch === view?.batch.id && resumeTargetId === null ? view : null,
-      resumeTargetId,
+        uploadReceipt?.batchId === selected?.id && uploadReceipt ? uploadReceipt.names : [],
+      view,
+      batchId,
+      // 開啟另一批時畫面可暫時沒有內容，背景清單等新快照抵達後才更新。
+      inventoryKey: JSON.stringify([
+        snapshot?.batch.id,
+        snapshot?.batchTotals.drafts,
+        snapshot?.counts.skipped,
+        snapshot?.counts.booked,
+        snapshot?.counts.match,
+        snapshot?.documents.every(({ state }) => state === 'ready'),
+      ]),
       checks: (docId: string) => checks[checkKey(docId)],
       submittedCopy: (docId: string) => submittedCopies.get(checkKey(docId)),
       columnPreview,
@@ -1310,7 +1380,7 @@ export function useSessionState({
       resumable,
       skippedBatches,
       resumeFailed,
-      panelRefresh,
+      panelRefresh: selected && refresh ? { ...refresh, batchId: selected.id } : null,
       panelBlocked,
       retryProgress,
       dismissRejected,

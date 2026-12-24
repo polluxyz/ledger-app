@@ -40,7 +40,7 @@ import { useVoiceInput } from './use-voice-input';
 import styles from './AssistantPanel.module.css';
 
 type ImportScreen =
-  | { kind: 'review'; batchId: string }
+  | { kind: 'review' }
   | { kind: 'history' }
   | { kind: 'record'; batchId: string; confirmationId: string }
   | { kind: 'transaction'; id: string };
@@ -145,6 +145,8 @@ export function AiAssistant({
   const screens = owner?.screens ?? [];
   const screen =
     attachment.desktop && !importSession?.accessLost ? screens.at(-1)?.screen : undefined;
+  const setDialogScreen = importSession?.setDialogScreen;
+  const selectedBatch = importSession?.panel.batchId;
   const importHeading = useRef<HTMLHeadingElement>(null);
   const importContent = useRef<HTMLDivElement>(null);
   const [expandedFor, setExpandedFor] = useState<typeof navigation>();
@@ -157,9 +159,28 @@ export function AiAssistant({
   } | null>(null);
   const scrollAnchor = useRef<ReviewScrollAnchor | null>(null);
   const inspected =
-    screen?.kind === 'review' && importSession?.view?.batch.id === screen.batchId
+    screen?.kind === 'review'
       ? importSession?.view?.rows.find(({ id }) => id === importSession.inspectedId)?.id
       : null;
+  useLayoutEffect(() => {
+    if (!active || !attachment.desktop || typeItem || importSession?.accessLost)
+      setDialogScreen?.('hidden');
+    else if (screen?.kind === 'record')
+      setDialogScreen?.('record', screen.batchId, screen.confirmationId);
+    else if (!screen || screen.kind === 'review')
+      setDialogScreen?.(screen?.kind ?? 'conversation', selectedBatch, inspected ?? undefined);
+    else setDialogScreen?.(screen.kind);
+  }, [
+    active,
+    attachment.desktop,
+    typeItem,
+    importSession?.accessLost,
+    screen,
+    selectedBatch,
+    inspected,
+    setDialogScreen,
+  ]);
+  useLayoutEffect(() => () => setDialogScreen?.('hidden'), [setDialogScreen, importService]);
   const draftScroll = useRef(0);
   const draftAnchor = useRef<ReviewScrollAnchor | undefined>(undefined);
   const draftTrigger = useRef<HTMLElement | null>(null);
@@ -408,7 +429,12 @@ export function AiAssistant({
   function showRecord(batchId: string, confirmationId: string) {
     if (!importSession || importSession.active.current) return;
     importSession.openRecord(batchId, confirmationId);
-    if (screen?.kind !== 'record') showImport({ kind: 'record', batchId, confirmationId });
+    if (
+      screen?.kind !== 'record' ||
+      screen.batchId !== batchId ||
+      screen.confirmationId !== confirmationId
+    )
+      showImport({ kind: 'record', batchId, confirmationId });
   }
 
   function showReview(batchId: string, skipped = false) {
@@ -418,7 +444,7 @@ export function AiAssistant({
       : actions?.prepareReview(batchId);
     if (!accepted) return;
     importSession?.setInspectedId(null);
-    showImport({ kind: 'review', batchId });
+    showImport({ kind: 'review' });
   }
 
   function backFromImport() {
@@ -436,16 +462,18 @@ export function AiAssistant({
     if (!current) return;
     restore.current = current;
     const earlier = screens.slice(0, -1);
-    if (current.screen.kind !== 'transaction') importSession?.setDialog(null);
     setNavigation(owner && { ...owner, screens: earlier });
     const previous = earlier.at(-1)?.screen;
     if (!importSession) return;
     if (
       previous?.kind === 'record' &&
-      (importSession.staleRecord || importSession.record?.data.id !== previous.confirmationId)
+      (importSession.staleRecord ||
+        importSession.record?.batchId !== previous.batchId ||
+        importSession.record.data.id !== previous.confirmationId)
     )
       importSession.openRecord(previous.batchId, previous.confirmationId);
-    if (previous?.kind === 'review') importSession.panel.prepareReview(previous.batchId);
+    if (previous?.kind === 'review' && selectedBatch)
+      importSession.panel.prepareReview(selectedBatch);
     if (previous?.kind === 'history' && importSession.staleHistory)
       importSession.loadHistory(importSession.historyPage);
     if (!earlier.length && owner?.fromForm) panel.resumeForm();
@@ -453,9 +481,7 @@ export function AiAssistant({
 
   const screenTitle =
     screen?.kind === 'review'
-      ? inspected ||
-        (importSession?.view?.batch.id === screen.batchId &&
-          importSession.view.batchTotals.drafts === 1)
+      ? inspected || importSession?.view?.batchTotals.drafts === 1
         ? '單筆核對'
         : '核對清單'
       : screen?.kind === 'transaction'
@@ -879,7 +905,7 @@ export function AiAssistant({
                       importSession?.accounting && (
                         <ReviewSession
                           panelScreen={screen.kind}
-                          reviewBatchId={screen.kind === 'review' ? screen.batchId : undefined}
+                          recordTarget={screen.kind === 'record' ? screen : undefined}
                           expanded={expanded}
                           ledgerName={ledger.name}
                           onInspect={() => {
@@ -904,6 +930,7 @@ export function AiAssistant({
                           onRecord={showRecord}
                           onResumeSkipped={(batchId) => showReview(batchId, true)}
                           onDocument={(doc) => {
+                            setDialogScreen?.('conversation', selectedBatch);
                             setNavigation(undefined);
                             if (doc.state === 'columns')
                               importSession.columns(doc, undefined, undefined, true);

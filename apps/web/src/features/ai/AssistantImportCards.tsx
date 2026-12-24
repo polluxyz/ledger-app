@@ -65,6 +65,10 @@ export function AssistantImportCards({
     operation();
   }
 
+  function actOnDialog(operation: () => void) {
+    if (session.isDialogCurrent(attachedDialog)) operation();
+  }
+
   const disabled = !enabled || busy || panel.panelBlocked;
   const dialogError = session.error && (
     <p className={styles.notice} role="status">
@@ -115,7 +119,7 @@ export function AssistantImportCards({
         <div>
           {panel.panelRefresh.source === 'poll' && (
             <p className={styles.notice} role="status">
-              無法讀取最新匯入進度。
+              {panel.panelRefresh.error}
             </p>
           )}
           <Button
@@ -194,8 +198,12 @@ export function AssistantImportCards({
               onClose={session.closeDialog}
               doc={attachedDialog.doc}
               data={attachedDialog.data}
-              onPage={(page, change) => session.preview(attachedDialog.doc, page, change, true)}
-              onApply={(action) => session.apply(action, true, attachedDialog.doc)}
+              onPage={(page, change) =>
+                actOnDialog(() => session.preview(attachedDialog.doc, page, change, true))
+              }
+              onApply={(action) =>
+                actOnDialog(() => session.apply(action, true, attachedDialog.doc))
+              }
             />
           )}
           {attachedDialog.kind === 'columns' && (
@@ -209,10 +217,14 @@ export function AssistantImportCards({
               doc={attachedDialog.doc}
               data={attachedDialog.data}
               onSuggest={(revision) =>
-                session.columns(attachedDialog.doc, revision, undefined, true)
+                actOnDialog(() => session.columns(attachedDialog.doc, revision, undefined, true))
               }
-              onWorksheet={(sheet) => session.columns(attachedDialog.doc, undefined, sheet, true)}
-              onApply={(action) => session.apply(action, true, attachedDialog.doc)}
+              onWorksheet={(sheet) =>
+                actOnDialog(() => session.columns(attachedDialog.doc, undefined, sheet, true))
+              }
+              onApply={(action) =>
+                actOnDialog(() => session.apply(action, true, attachedDialog.doc))
+              }
             />
           )}
           {attachedDialog.kind === 'upload' && attachedDialog.document && (
@@ -223,8 +235,8 @@ export function AssistantImportCards({
               ledgerName={ledgerName}
               replacementName={attachedDialog.document.name}
               onSubmitFiles={([file]) => {
-                if (file && attachedDialog.document)
-                  panel.replacePanel(attachedDialog.document, file);
+                const { document } = attachedDialog;
+                if (file && document) actOnDialog(() => panel.replacePanel(document, file));
               }}
             />
           )}

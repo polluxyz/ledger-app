@@ -14,7 +14,7 @@ import { ColumnsDialog, FilePreviewDialog, UploadDialog } from './DocumentDialog
 import { ReceiptCorrectionDialog } from './ReceiptReview';
 import { ConfirmationDialog, DraftEditDialog, MatchingDialog } from './ReviewDialogs';
 import { ReviewWorkspace } from './ReviewWorkspace';
-import type { CreateReviewService, ReviewDocument } from './review-service';
+import type { CreateReviewService, ReviewAction, ReviewDocument } from './review-service';
 import { ImportReviewProvider } from './ImportReviewProvider';
 import { useImportReviewSession } from './import-review-context';
 import styles from './ImportReview.module.css';
@@ -48,7 +48,7 @@ export function ImportReviewApp({ identity, createService }: ImportReviewAppProp
 export function ReviewSession({
   ledgerName,
   panelScreen,
-  reviewBatchId,
+  recordTarget,
   expanded,
   onRecord,
   onTransaction,
@@ -59,7 +59,7 @@ export function ReviewSession({
 }: {
   ledgerName?: string;
   panelScreen?: 'review' | 'history' | 'record';
-  reviewBatchId?: string;
+  recordTarget?: { batchId: string; confirmationId: string };
   expanded?: boolean;
   onRecord?: (batchId: string, confirmationId: string) => void;
   onTransaction?: (id: string) => void;
@@ -78,6 +78,7 @@ export function ReviewSession({
     record,
     dialog,
     setDialog,
+    isDialogCurrent,
     inspectedId,
     setInspectedId,
     error: reviewError,
@@ -119,16 +120,13 @@ export function ReviewSession({
   const inPanel = panelScreen !== undefined;
   const error =
     panelScreen === 'history' ? historyError : panelScreen === 'record' ? recordError : reviewError;
-  const activeView =
+  const activeView = !inPanel || panelScreen === 'review' ? view : null;
+  const reviewRefresh = panelScreen === 'review' ? sessionPanel.panelRefresh : null;
+  const activeRecord =
     !inPanel ||
-    (panelScreen === 'review' && view?.batch.id === reviewBatchId && !sessionPanel.resumeTargetId)
-      ? view
+    (record?.batchId === recordTarget?.batchId && record?.data.id === recordTarget?.confirmationId)
+      ? record
       : null;
-  const reviewRefresh =
-    panelScreen === 'review' && sessionPanel.panelRefresh?.batchId === reviewBatchId
-      ? sessionPanel.panelRefresh
-      : null;
-  const activeRecord = !inPanel || panelScreen === 'record' ? record : null;
   const editing =
     dialog?.kind === 'edit' ? view?.rows.find(({ id }) => id === dialog.row.id) : undefined;
   const scopeStale =
@@ -153,6 +151,9 @@ export function ReviewSession({
     </p>
   ) : null;
   const dialogProps = { busy, error: errorNotice, onClose: () => closeDialog(inPanel) };
+  function applyDialog(action: ReviewAction) {
+    if (isDialogCurrent(dialog)) apply(action, inPanel);
+  }
   const seedExample = service.seedExample?.bind(service);
   const Heading = inPanel ? 'h2' : 'h1';
   return (
@@ -362,6 +363,7 @@ export function ReviewSession({
 
           initialFiles={dialog.files}
           onSubmitFiles={(files) => {
+            if (!isDialogCurrent(dialog)) return;
             const { document } = dialog;
             if (accessLost || (document ? unavailable || importClosed : !canOpenUpload)) return;
             if (document && accounting && files[0]) {
@@ -380,8 +382,10 @@ export function ReviewSession({
           doc={dialog.doc}
           data={dialog.data}
           production={Boolean(accounting)}
-          onPage={(page, change) => preview(dialog.doc, page, change)}
-          onApply={apply}
+          onPage={(page, change) => {
+            if (isDialogCurrent(dialog)) preview(dialog.doc, page, change);
+          }}
+          onApply={applyDialog}
         />
       )}
       {dialog?.kind === 'columns' && (
@@ -391,9 +395,13 @@ export function ReviewSession({
           doc={dialog.doc}
           data={dialog.data}
           production={Boolean(accounting)}
-          onSuggest={(revision) => columns(dialog.doc, revision)}
-          onWorksheet={(worksheet) => columns(dialog.doc, undefined, worksheet)}
-          onApply={apply}
+          onSuggest={(revision) => {
+            if (isDialogCurrent(dialog)) columns(dialog.doc, revision);
+          }}
+          onWorksheet={(worksheet) => {
+            if (isDialogCurrent(dialog)) columns(dialog.doc, undefined, worksheet);
+          }}
+          onApply={applyDialog}
         />
       )}
       {dialog?.kind === 'matching' && view && (
@@ -402,7 +410,7 @@ export function ReviewSession({
           plan={dialog.data}
           accounts={view.accounts}
           categories={view.categories}
-          onApply={(action) => apply(action, inPanel)}
+          onApply={applyDialog}
         />
       )}
       {editing && view && (
@@ -411,7 +419,7 @@ export function ReviewSession({
           row={editing}
           accounts={view.accounts}
           categories={view.categories}
-          onApply={(action) => apply(action, inPanel)}
+          onApply={applyDialog}
         />
       )}
       {dialog?.kind === 'correctReceipt' && view && (
@@ -419,7 +427,7 @@ export function ReviewSession({
           {...dialogProps}
           draftId={dialog.draftId}
           item={dialog.item}
-          onApply={(action) => apply(action, inPanel)}
+          onApply={applyDialog}
         />
       )}
       {dialog?.kind === 'summary' && (
@@ -444,22 +452,27 @@ export function ReviewSession({
           }}
         />
       )}
-      {dialog?.kind === 'undo' && accounting && record && (
-        <UndoPreviewDialog
-          {...dialogProps}
-          preview={dialog.data}
-          onConfirm={() =>
-            runHistory(
-              (signal) => accounting.undo(record.batchId, dialog.data.approval, dialog.key, signal),
-              (result) => {
-                onMoneyWrite?.();
-                markUndone(record.batchId);
-                setDialog({ kind: 'undone', batchId: record.batchId, result });
-              },
-            )
-          }
-        />
-      )}
+      {dialog?.kind === 'undo' &&
+        accounting &&
+        activeRecord?.batchId === dialog.batchId &&
+        activeRecord.data.id === dialog.data.approval.confirmationId && (
+          <UndoPreviewDialog
+            {...dialogProps}
+            preview={dialog.data}
+            onConfirm={() => {
+              if (!isDialogCurrent(dialog)) return;
+              runHistory(
+                (signal) =>
+                  accounting.undo(activeRecord.batchId, dialog.data.approval, dialog.key, signal),
+                (result) => {
+                  onMoneyWrite?.();
+                  markUndone(activeRecord.batchId);
+                  setDialog({ kind: 'undone', batchId: dialog.batchId, result });
+                },
+              );
+            }}
+          />
+        )}
       {dialog?.kind === 'undone' && <UndoResultDialog {...dialogProps} result={dialog.result} />}
       {dialog?.kind === 'exclusion' && (
         <Dialog open title="排除原因" className={styles.dialog} onClose={dialogProps.onClose}>

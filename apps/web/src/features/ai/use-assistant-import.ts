@@ -32,17 +32,8 @@ export function useAssistantImport(ledger: LedgerSummary, active: boolean) {
     if (active && observed && generation !== undefined) applyCapability?.(observed, generation);
   }, [active, observed, generation, applyCapability]);
   const loadResumable = useEffectEvent(() => workspace?.loadResumable());
-  const view = session?.view;
   const ownerService = session?.service;
-  const resumeKey = JSON.stringify([
-    ledger.id,
-    view?.batch.id,
-    view?.batchTotals.drafts,
-    view?.counts.skipped,
-    view?.counts.booked,
-    view?.counts.match,
-    view?.documents.every(({ state }) => state === 'ready'),
-  ]);
+  const resumeKey = workspace?.inventoryKey ?? '';
   useEffect(() => {
     if (!active || session?.accessLost || (status && status !== 'open')) {
       loaded.current = null;
