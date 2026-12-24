@@ -59,7 +59,7 @@ import {
 import { useCreateSplit, useDeleteSplit, useUpdateSplit } from './use-splits';
 import {
   useCreateTransaction,
-  useDeleteTransaction,
+  useTransactionDeletion,
   useUpdateTransaction,
 } from './use-transactions';
 import styles from './TransactionForm.module.css';
@@ -256,7 +256,6 @@ function MergedTransactionForm({
   const accounts = useAccounts();
   const accountOptions = selectableAccounts(accounts.data ?? []);
   const updateTransaction = useUpdateTransaction(ledger.id);
-  const deleteTransaction = useDeleteTransaction(ledger.id);
   const [title, setTitle] = useState(transaction.title ?? '');
   const [categoryId, setCategoryId] = useState(transaction.category?.id ?? '');
   const [accountId, setAccountId] = useState(transaction.account?.id ?? '');
@@ -264,6 +263,10 @@ function MergedTransactionForm({
   const [toAccountId, setToAccountId] = useState(transaction.toAccount?.id ?? '');
   const [toAccountSelectionTouched, setToAccountSelectionTouched] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(initialDeleteOpen ?? false);
+  const deleteTransaction = useTransactionDeletion(ledger.id, transaction.id, () => {
+    setDeleteOpen(false);
+    onSaved();
+  });
   const [submissionError, setSubmissionError] = useState<unknown>(null);
 
   const selectedAccountId = accountOptions.some((account) => account.id === accountId)
@@ -423,7 +426,7 @@ function MergedTransactionForm({
               variant="secondary"
               className={styles.deleteButton}
               onClick={() => {
-                deleteTransaction.reset();
+                deleteTransaction.resetError();
                 setDeleteOpen(true);
               }}
             >
@@ -433,26 +436,20 @@ function MergedTransactionForm({
         </fieldset>
       </form>
       <ConfirmDialog
-        open={deleteOpen}
+        open={deleteOpen || deleteTransaction.pending || Boolean(deleteTransaction.error)}
         title="刪除交易"
         message="確定要刪除這筆交易嗎？刪除後無法復原。"
         confirmLabel="刪除"
+        pendingLabel="刪除中…"
         error={deleteTransaction.error}
-        isPending={deleteTransaction.isPending}
+        isPending={deleteTransaction.pending}
         onCancel={() => {
           if (isSaving()) return;
           setDeleteOpen(false);
-          deleteTransaction.reset();
+          deleteTransaction.resetError();
         }}
         onConfirm={() => {
-          void runSaving(() =>
-            deleteTransaction.mutateAsync(transaction.id, {
-              onSuccess: () => {
-                setDeleteOpen(false);
-                onSaved();
-              },
-            }),
-          ).catch(() => {
+          void runSaving(() => deleteTransaction.submit()).catch(() => {
             // 刪除確認視窗會顯示請求錯誤。
           });
         }}
@@ -704,7 +701,10 @@ function TransactionFormContent({
   const accountOptions = selectableAccounts(accounts.data ?? []);
   const createTransaction = useCreateTransaction(ledgerId);
   const updateTransaction = useUpdateTransaction(ledgerId);
-  const deleteTransaction = useDeleteTransaction(ledgerId);
+  const deleteTransaction = useTransactionDeletion(ledgerId, transaction?.id, () => {
+    setDeleteTransactionOpen(false);
+    onSaved();
+  });
   const createCounterparty = useCreateCounterparty();
   const createSplit = useCreateSplit();
   const updateSplit = useUpdateSplit();
@@ -1782,7 +1782,7 @@ function TransactionFormContent({
             variant="secondary"
             className={styles.deleteButton}
             onClick={() => {
-              deleteTransaction.reset();
+              deleteTransaction.resetError();
               setDeleteTransactionOpen(true);
             }}
           >
@@ -1861,26 +1861,22 @@ function TransactionFormContent({
         </form>
         {transaction && !split && canDeleteTransactionFromEditor(transaction) && (
           <ConfirmDialog
-            open={deleteTransactionOpen}
+            open={
+              deleteTransactionOpen || deleteTransaction.pending || Boolean(deleteTransaction.error)
+            }
             title="刪除交易"
             message="確定要刪除這筆交易嗎？刪除後無法復原。"
             confirmLabel="刪除"
+            pendingLabel="刪除中…"
             error={deleteTransaction.error}
-            isPending={deleteTransaction.isPending}
+            isPending={deleteTransaction.pending}
             onCancel={() => {
               if (isSaving()) return;
               setDeleteTransactionOpen(false);
-              deleteTransaction.reset();
+              deleteTransaction.resetError();
             }}
             onConfirm={() => {
-              void runSaving(() =>
-                deleteTransaction.mutateAsync(transaction.id, {
-                  onSuccess: () => {
-                    setDeleteTransactionOpen(false);
-                    onSaved();
-                  },
-                }),
-              ).catch(() => {
+              void runSaving(() => deleteTransaction.submit()).catch(() => {
                 // 刪除確認視窗會顯示請求錯誤。
               });
             }}

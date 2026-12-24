@@ -62,7 +62,7 @@ export function useAssistantImport(ledger: LedgerSummary, active: boolean) {
                 ? problem.message
                 : '';
 
-  function add(added: File[], disabled: boolean) {
+  function add(added: File[], disabled: boolean, beforeAdd: () => void) {
     if (!added.length) return;
     if (!canOperate || !workspace || disabled || session?.active.current) {
       if (!status && !disabled) setAttempted(true);
@@ -78,7 +78,10 @@ export function useAssistantImport(ledger: LedgerSummary, active: boolean) {
             message: '不支援此檔案格式。請選擇 PDF、圖片、CSV、Excel 或 JSON。',
           },
     );
-    if (accepted.length) workspace.setFiles((previous) => [...new Set([...previous, ...accepted])]);
+    if (accepted.length) {
+      beforeAdd();
+      workspace.setFiles((previous) => [...new Set([...previous, ...accepted])]);
+    }
   }
 
   const resumeOpen = resumeLedger === ledger.id && canOperate;
@@ -97,6 +100,12 @@ export function useAssistantImport(ledger: LedgerSummary, active: boolean) {
     closeResume: () => {
       setResumeLedger(null);
       setAttempted(false);
+    },
+    resetConversation: () => {
+      workspace?.resetConversation();
+      setResumeLedger(null);
+      setAttempted(false);
+      setProblem(undefined);
     },
     add,
   };

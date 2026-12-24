@@ -178,7 +178,7 @@ export function FilePreviewDialog({
   const preview = (
     <Dialog
       open
-      title={consent ? '外傳說明與同意' : '逐頁預覽'}
+      title={consent ? '送出前確認' : '逐頁預覽'}
       className={styles.dialog}
       onClose={onClose}
     >
@@ -195,11 +195,11 @@ export function FilePreviewDialog({
               <dd>{disclosure.purpose}</dd>
               <dt>送出內容</dt>
               <dd>{disclosure.fields}</dd>
-              <dt>副本保留</dt>
+              <dt>保留期限</dt>
               <dd>{disclosure.retention}</dd>
             </dl>
             <p className={styles.callout}>
-              人工檢查可能漏看個資。這份同意只用於本次{production ? '送件' : '模擬送件'}。
+              人工檢查可能漏看個資。這份同意只適用於本次副本與送出計畫。送出後仍須另行確認入帳。
             </p>
             <label className={styles.checkLine}>
               <input
@@ -215,16 +215,6 @@ export function FilePreviewDialog({
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => {
-                  setConsent(false);
-                  setAccepted(false);
-                }}
-              >
-                返回預覽
-              </button>
-              <button
-                type="button"
-                disabled={busy}
                 onClick={() =>
                   onApply({
                     kind: 'decline',
@@ -233,7 +223,7 @@ export function FilePreviewDialog({
                   })
                 }
               >
-                暫不外傳
+                先不要
               </button>
               <button
                 type="button"
@@ -255,7 +245,7 @@ export function FilePreviewDialog({
                   })
                 }
               >
-                {production ? '同意外傳' : '同意模擬外傳'}
+                同意並送出
               </button>
             </div>
           </>
@@ -387,19 +377,19 @@ export function FilePreviewDialog({
                   <button type="button" disabled={closing} onClick={onClose}>
                     {closing ? '儲存後關閉' : panel ? '完成檢查' : '稍後處理'}
                   </button>
-                  {!panel && (
+                  {!panel && canConsent && (
                     <button
                       type="button"
                       className={styles.primary}
-                      disabled={busy || !canConsent}
+                      disabled={busy}
                       onClick={() => setConsent(true)}
                     >
-                      查看外傳說明
+                      送給 Claude 辨識
                     </button>
                   )}
                 </div>
                 {!panel && production && (!data.canConsent || !disclosure) && (
-                  <p>目前未開放外傳辨識。</p>
+                  <p>目前未開放辨識。</p>
                 )}
               </>
             )}
@@ -457,6 +447,7 @@ export function ColumnsDialog({
     () => data.fields,
   );
   const [accepted, setAccepted] = useState(false);
+  const [showConsent, setShowConsent] = useState(false);
   const [{ sheet, headerRow }, setWorksheet] = useReviewFormFields('worksheet', '', doc, () =>
     worksheetDefaults(data),
   );
@@ -547,10 +538,11 @@ export function ColumnsDialog({
         </div>
         {data.suggested ? (
           <p role="status">已取得欄位建議</p>
-        ) : panel ? null : production && !canSuggest ? (
+        ) : panel ? null : !canSuggest || !data.columns.length ? (
           <p>目前可手動指定欄位。</p>
-        ) : (
+        ) : showConsent ? (
           <>
+            <h3>送出前確認</h3>
             {production && disclosure && (
               <dl className={styles.details}>
                 <dt>接收方</dt>
@@ -563,6 +555,9 @@ export function ColumnsDialog({
                 <dd>{disclosure.retention}</dd>
               </dl>
             )}
+            <p className={styles.callout}>
+              人工檢查可能漏看個資。這份同意只適用於本次副本與送出計畫。送出後仍須另行確認入帳。
+            </p>
             <div className={styles.spread}>
               <label className={styles.checkLine}>
                 <input
@@ -575,13 +570,27 @@ export function ColumnsDialog({
               </label>
               <button
                 type="button"
+                disabled={busy}
+                onClick={() => {
+                  setAccepted(false);
+                  setShowConsent(false);
+                }}
+              >
+                先不要
+              </button>
+              <button
+                type="button"
                 disabled={busy || !accepted || !canSuggest || data.columns.length === 0}
                 onClick={() => onSuggest(data.revision)}
               >
-                {production ? '同意外傳並取得建議' : '取得模擬建議'}
+                同意並取得建議
               </button>
             </div>
           </>
+        ) : (
+          <button type="button" disabled={busy} onClick={() => setShowConsent(true)}>
+            請 Claude 建議欄位
+          </button>
         )}
         <div className={styles.formGrid}>
           {keys.map((key) => (

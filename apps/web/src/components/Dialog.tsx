@@ -21,6 +21,7 @@ interface DialogProps {
   variant?: DialogVariant;
   /** modal 尺寸需由內容調整時，附加在原生 `<dialog>` 的 CSS Module class。 */
   className?: string;
+  hideClose?: boolean;
   children: ReactNode;
 }
 
@@ -41,6 +42,7 @@ export function Dialog({
   onClose,
   variant = 'modal',
   className,
+  hideClose,
   children,
 }: DialogProps) {
   // 關閉時整個卸載（而非只是隱藏），因此下次開啟的內容必定是乾淨的——不會殘留
@@ -54,7 +56,7 @@ export function Dialog({
       {children}
     </PanelFrame>
   ) : (
-    <ModalFrame title={title} onClose={onClose} className={className}>
+    <ModalFrame title={title} onClose={onClose} className={className} hideClose={hideClose}>
       {children}
     </ModalFrame>
   );
@@ -64,21 +66,36 @@ interface FrameProps {
   title: string;
   onClose: () => void;
   className?: string;
+  hideClose?: boolean;
   children: ReactNode;
 }
 
-function Header({ title, onClose }: { title: string; onClose: () => void }) {
+function Header({
+  title,
+  onClose,
+  hideClose,
+}: Pick<FrameProps, 'title' | 'onClose' | 'hideClose'>) {
   return (
     <div className={styles.header}>
       <h2 className={styles.title}>{title}</h2>
-      <button type="button" className={styles.close} onClick={onClose} aria-label="關閉">
-        <Icon name="close" size={18} />
-      </button>
+      {!hideClose && (
+        <button type="button" className={styles.close} onClick={onClose} aria-label="關閉">
+          <Icon name="close" size={18} />
+        </button>
+      )}
     </div>
   );
 }
 
-function ModalFrame({ title, onClose, className, children }: FrameProps) {
+/** 子層的 layout effect 先執行，故先讓尚未顯示的父層回到原生堆疊。 */
+function showNestedModal(dialog: HTMLDialogElement) {
+  if (dialog.open || dialog.hasAttribute('data-modal-paused')) return;
+  const parent = dialog.parentElement?.closest<HTMLDialogElement>('dialog[data-modal-frame]');
+  if (parent) showNestedModal(parent);
+  dialog.showModal();
+}
+
+function ModalFrame({ title, onClose, className, hideClose, children }: FrameProps) {
   const paused = useContext(DialogPauseContext);
   const dialogRef = useRef<HTMLDialogElement>(null);
 
@@ -87,7 +104,7 @@ function ModalFrame({ title, onClose, className, children }: FrameProps) {
     if (!dialog) return;
     // 只收起原生視窗。原表單和進行中的請求留在原處。
     if (paused && dialog.open) dialog.close();
-    if (!paused && !dialog.open) dialog.showModal();
+    if (!paused) showNestedModal(dialog);
   }, [paused]);
 
   return (
@@ -95,12 +112,14 @@ function ModalFrame({ title, onClose, className, children }: FrameProps) {
       className={className ? `${styles.dialog} ${className}` : styles.dialog}
       ref={dialogRef}
       aria-label={title}
+      data-modal-frame=""
+      data-modal-paused={paused ? '' : undefined}
       // 略過子視窗的事件，以及暫停後延遲送達的事件。
       onClose={(event) => {
         if (event.target === event.currentTarget && !paused && !event.currentTarget.open) onClose();
       }}
     >
-      <Header title={title} onClose={onClose} />
+      <Header title={title} onClose={onClose} hideClose={hideClose} />
       {children}
     </dialog>
   );

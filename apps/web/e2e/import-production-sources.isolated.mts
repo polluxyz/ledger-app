@@ -120,15 +120,15 @@ async function openAssistant(page: Page) {
 
 async function prepareConsent(page: Page, name: string, pages: number) {
   const card = page.locator('article').filter({ hasText: name });
-  const disclosure = card.getByRole('button', { name: '查看外傳說明' });
-  await expect(disclosure).toBeDisabled();
+  const disclosure = card.getByRole('button', { name: '送給 Claude 辨識' });
+  await expect(disclosure).toHaveCount(0);
   const inspect = card.getByRole('button', { name: '檢查頁面', exact: true });
   await waitForImportAction(page, inspect);
   await inspect.click();
   const dialog = page.getByRole('dialog');
   for (let number = 1; number <= pages; number++) {
     await expect(dialog.getByRole('img', { name: `第 ${number} 頁預覽副本` })).toBeVisible();
-    if (number < pages) await expect(disclosure).toBeDisabled();
+    if (number < pages) await expect(disclosure).toHaveCount(0);
     const checked = dialog.getByLabel('已檢查這一頁');
     const saved = observe(page, '/redactions');
     await checked.click();
@@ -137,9 +137,9 @@ async function prepareConsent(page: Page, name: string, pages: number) {
     if (number < pages) await dialog.getByRole('button', { name: '下一頁' }).click();
   }
   await dialog.getByRole('button', { name: '完成檢查' }).click();
-  await expect(card.getByRole('button', { name: '同意外傳', exact: true })).toHaveCount(0);
+  await expect(card.getByRole('button', { name: '同意並送出', exact: true })).toHaveCount(0);
   await disclosure.click();
-  const consent = card.getByRole('button', { name: '同意外傳', exact: true });
+  const consent = card.getByRole('button', { name: '同意並送出', exact: true });
   return async () => {
     const sent = page.waitForRequest(
       (request) =>
@@ -370,7 +370,7 @@ test('桌機逐筆核對 7 類來源，辨識排隊時仍可記帳', async ({ pa
         await dialog.getByLabel('表頭列').fill('2');
         await dialog.getByRole('button', { name: '讀取工作表' }).click();
         await expect(dialog.getByLabel('金額欄')).toHaveValue('signedAmount');
-        await expect(dialog.getByRole('button', { name: '同意外傳並取得建議' })).toHaveCount(0);
+        await expect(dialog.getByRole('button', { name: '同意並取得建議' })).toHaveCount(0);
         const apply = observe(page, '/columns');
         await dialog.getByRole('button', { name: '套用欄位' }).click();
         expect((await apply).status()).toBe(200);

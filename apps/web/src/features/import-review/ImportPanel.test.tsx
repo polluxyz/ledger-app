@@ -2392,9 +2392,9 @@ describe('正式桌機匯入', () => {
     await user.selectOptions(within(dialog).getByLabelText('日期欄'), 'Day');
     await user.keyboard('{Escape}');
     expect(dialog).not.toBeInTheDocument();
-    const disclosure = screen.getByRole('button', { name: '查看欄位建議外傳說明' });
+    const disclosure = screen.getByRole('button', { name: '請 Claude 建議欄位' });
     await user.click(disclosure);
-    const suggest = screen.getByRole('button', { name: '同意外傳並取得建議' });
+    const suggest = screen.getByRole('button', { name: '同意並取得建議' });
     await user.click(suggest);
     expect(await screen.findByText('辨識忙碌，請稍後再試。')).toBeInTheDocument();
     expect(suggest).toBeEnabled();
@@ -2487,6 +2487,209 @@ describe('正式桌機匯入', () => {
     const field = await screen.findByRole('textbox', { name: '用一句話記帳' });
     return field;
   }
+
+  const nextActions = ['送下一句', '加入檔案', '關閉再打開'] as const;
+  type NextAction = (typeof nextActions)[number];
+  const syntheticFile = new File(['fake'], '下一份文件.pdf', { type: 'application/pdf' });
+  const composer = () => screen.getByRole('textbox', { name: '用一句話記帳' });
+  const resultCard = () => screen.queryByRole('region', { name: '對話入帳結果' });
+
+  async function nextConversationAction(
+    user: ReturnType<typeof userEvent.setup>,
+    action: NextAction,
+  ) {
+    if (action === '送下一句') {
+      await user.type(composer(), '下一句測試');
+      await user.click(screen.getByRole('button', { name: '送出' }));
+    } else if (action === '加入檔案') {
+      await waitFor(() => expect(screen.getByRole('button', { name: '加入附件' })).toBeEnabled());
+      fireEvent.drop(composer(), { dataTransfer: { files: [syntheticFile] } });
+      expect(screen.getByText(syntheticFile.name)).toBeVisible();
+    } else {
+      await user.click(screen.getByRole('button', { name: '關閉助手' }));
+      await user.click(screen.getByRole('button', { name: /^AI 記帳/ }));
+    }
+  }
+
+  function serveConversationText(total: number, fails = false) {
+    let parses = 0;
+    let writes = 0;
+    serve.mockImplementation((url, init) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith('/users/me')) return Promise.resolve(json({ id: 'user-a' }));
+      if (path.endsWith('/ledgers')) return Promise.resolve(json([ledger]));
+      if (path.endsWith('/ai/parse-transaction')) {
+        const drafts = Array.from({ length: ++parses === 1 ? total : 0 }, (_, index) => ({
+          ledgerId: ledger.id,
+          type: 'EXPENSE',
+          amount: 2500,
+          date: '2026-12-18',
+          title: `文字草稿 ${index + 1}`,
+          categoryId: 'category-a',
+          accountId: 'account-a',
+          newCategoryName: null,
+          toAccountId: null,
+          accountCandidateIds: [],
+          toAccountCandidateIds: [],
+        }));
+        return Promise.resolve(json({ drafts }));
+      }
+      if (path.endsWith('/transactions') && init.method === 'POST')
+        return Promise.resolve(
+          ++writes === 2 && fails ? json({ errorCode: 'INTERNAL_ERROR' }, 503) : json({}, 201),
+        );
+      return Promise.resolve(offlineResponse(url, init));
+    });
+  }
+
+  it.each([1, 3].flatMap((total) => nextActions.map((action) => [total, action] as const)))(
+    'AP-19 文字 %i 筆完成後，%s 清除對話',
+    async (total, action) => {
+      serveConversationText(total);
+      mount();
+      const user = userEvent.setup();
+      await user.type(await openChat(user), '原本的記帳句子');
+      await user.click(screen.getByRole('button', { name: '送出' }));
+      for (let index = 1; index <= total; index++) {
+        const confirm = await screen.findByRole('button', { name: `確認入帳：文字草稿 ${index}` });
+        await waitFor(() => expect(confirm).toBeEnabled());
+        await user.click(confirm);
+      }
+      const result = await screen.findByRole('region', { name: '對話入帳結果' });
+      expect(result).toHaveTextContent(`已入帳 ${total} 筆`);
+      expect(within(result).getByRole('link', { name: '查看紀錄' })).toHaveAttribute(
+        'href',
+        '/transactions',
+      );
+      await nextConversationAction(user, action);
+      expect(resultCard()).toBeNull();
+      expect(screen.queryByText('原本的記帳句子')).toBeNull();
+      expect(requestCount('/transactions')).toBe(total);
+    },
+  );
+
+  it.each([false, true])('AP-20 未確認或入帳失敗時保留文字草稿（失敗=%s）', async (fails) => {
+    serveConversationText(2, fails);
+    mount();
+    const user = userEvent.setup();
+    await user.type(await openChat(user), '原本的記帳句子');
+    await user.click(screen.getByRole('button', { name: '送出' }));
+    const first = await screen.findByRole('button', { name: '確認入帳：文字草稿 1' });
+    await waitFor(() => expect(first).toBeEnabled());
+    await user.click(first);
+    const confirm = await screen.findByRole('button', { name: '確認入帳：文字草稿 2' });
+    if (fails) {
+      await waitFor(() => expect(confirm).toBeEnabled());
+      await user.click(confirm);
+      await waitFor(() => expect(confirm).toBeEnabled());
+    }
+    await nextConversationAction(user, '關閉再打開');
+    expect(screen.getByText('原本的記帳句子')).toBeVisible();
+    expect(screen.getByRole('button', { name: '確認入帳：文字草稿 2' })).toBeVisible();
+    expect(resultCard()).toBeNull();
+    expect(requestCount('/transactions')).toBe(fails ? 2 : 1);
+  });
+
+  it('AP-20 文字已入帳時，未送附件仍保留同一個對話', async () => {
+    serveConversationText(1);
+    mount();
+    const user = userEvent.setup();
+    await user.type(await openChat(user), '原本的記帳句子');
+    await user.click(screen.getByRole('button', { name: '送出' }));
+    const confirm = await screen.findByRole('button', { name: '確認入帳：文字草稿 1' });
+    await nextConversationAction(user, '加入檔案');
+    await waitFor(() => expect(confirm).toBeEnabled());
+    await user.click(confirm);
+    await waitFor(() => expect(confirm).not.toBeInTheDocument());
+    await nextConversationAction(user, '關閉再打開');
+    expect(screen.getByText(syntheticFile.name)).toBeVisible();
+    expect(screen.getByText('原本的記帳句子')).toBeVisible();
+    expect(resultCard()).toBeNull();
+    expect(requestCount('/transactions')).toBe(1);
+  });
+
+  const reviewDocument = {
+    id: 'doc',
+    name: '本次匯入.pdf',
+    state: 'ready' as const,
+    pageCount: 1,
+    draftCount: 2,
+    exclusion: null,
+    error: null,
+  };
+
+  function serveConversationImport(outcome: '成功' | '失敗' | '回應遺失' | '部分失敗') {
+    serve.mockImplementation((url, init) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith('/reviews'))
+        return Promise.resolve(json({ ...view, documents: [reviewDocument] }));
+      if (path.endsWith('/ai/parse-transaction')) return Promise.resolve(json({ drafts: [] }));
+      if (path.endsWith('/confirmations')) {
+        if (outcome === '回應遺失') return Promise.reject(new TypeError('Failed to fetch'));
+        if (outcome === '失敗') return Promise.resolve(json({ errorCode: 'INTERNAL_ERROR' }, 503));
+        return Promise.resolve(
+          json(
+            {
+              confirmationId: 'record',
+              progressSynced: true,
+              groups: [
+                { groupId: 'first', status: 'POSTED', transactionIds: ['txn'] },
+                outcome === '部分失敗'
+                  ? { groupId: 'second', status: 'FAILED', code: 'NOT_FOUND' }
+                  : { groupId: 'second', status: 'POSTED', transactionIds: ['txn2'] },
+              ],
+            },
+            201,
+          ),
+        );
+      }
+      return Promise.resolve(offlineResponse(url, init));
+    });
+  }
+
+  async function postConversationImport(user: ReturnType<typeof userEvent.setup>) {
+    await openBatch(user);
+    await user.click(screen.getByRole('button', { name: '查看確認前摘要' }));
+    await user.click(await screen.findByRole('button', { name: '確認入帳' }));
+  }
+
+  it.each(nextActions)('AP-19 匯入 1 批完成後，%s 清除對話', async (action) => {
+    serveConversationImport('成功');
+    mount();
+    const user = userEvent.setup();
+    await postConversationImport(user);
+    await user.click(await screen.findByRole('button', { name: '返回審核' }));
+    await user.click(screen.getByRole('button', { name: '返回' }));
+    const result = await screen.findByRole('region', { name: '對話入帳結果' });
+    expect(result).toHaveTextContent('已入帳 2 筆');
+    expect(within(result).getByRole('button', { name: '查看紀錄' })).toBeVisible();
+    await nextConversationAction(user, action);
+    expect(resultCard()).toBeNull();
+    expect(screen.queryByText(reviewDocument.name)).toBeNull();
+    expect(requestCount('/confirmations')).toBe(1);
+  });
+
+  it.each(['失敗', '回應遺失', '部分失敗'] as const)(
+    'AP-20 匯入%s時，關閉再打開仍保留批次',
+    async (outcome) => {
+      serveConversationImport(outcome);
+      mount();
+      const user = userEvent.setup();
+      await postConversationImport(user);
+      if (outcome === '部分失敗') {
+        expect(await screen.findByText('已完成 1 / 2 組')).toBeVisible();
+      } else {
+        const dialog = screen.getByRole('dialog', { name: '確認前摘要' });
+        expect(await within(dialog).findByRole('alert')).toBeVisible();
+      }
+      await user.click(screen.getByRole('button', { name: '返回審核' }));
+      await user.click(screen.getByRole('button', { name: '返回' }));
+      await nextConversationAction(user, '關閉再打開');
+      expect(screen.getByRole('button', { name: '開始核對' })).toBeVisible();
+      expect(resultCard()).toBeNull();
+      expect(requestCount('/confirmations')).toBe(1);
+    },
+  );
 
   it('停用時附件入口不可用，切換帳本後重查，登出銷毀入口', async () => {
     serve.mockImplementation((url, init) =>

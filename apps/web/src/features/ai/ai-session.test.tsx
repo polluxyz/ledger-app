@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ParseTransactionResponse } from '@ledger/shared';
+import type { ParseTransactionRequest, ParseTransactionResponse } from '@ledger/shared';
 import { ApiError } from '../../lib/api-client';
 import { clearToken, writeToken } from '../../lib/token-storage';
 import { AiSessionProvider, useAiSession } from './ai-session';
@@ -12,7 +12,10 @@ const mocks = vi.hoisted(() => ({
   token: 'token-a',
   userId: 'user-a',
   authenticated: true,
-  parse: vi.fn(),
+  parse:
+    vi.fn<
+      (request: ParseTransactionRequest, signal?: AbortSignal) => Promise<ParseTransactionResponse>
+    >(),
   mutateAsync: vi.fn<(input: { idempotencyKey?: string }) => Promise<unknown>>(),
 }));
 
@@ -90,6 +93,9 @@ function SessionControls({ formKey = 'form-draft' }: { formKey?: string } = {}) 
       </button>
       <button type="button" onClick={() => void session.parse('新句子 100 現金', 'ledger-a')}>
         再解析
+      </button>
+      <button type="button" onClick={() => session.resetConversation()}>
+        清除對話
       </button>
       <button type="button" onClick={() => void session.confirmDraft('ai-draft-1')}>
         確認第一筆
@@ -216,6 +222,22 @@ describe('AI session', () => {
     mocks.authenticated = true;
     mocks.parse.mockReset();
     mocks.mutateAsync.mockReset().mockResolvedValue(undefined);
+  });
+
+  it('AP-20 清除對話後，晚到的文字整理不會產生草稿', async () => {
+    const late = deferred<ParseTransactionResponse>();
+    mocks.parse.mockReturnValueOnce(late.promise);
+    const user = userEvent.setup();
+    renderControls();
+    await user.click(screen.getByRole('button', { name: '解析' }));
+    expect(snapshot().isParsing).toBe(true);
+    await user.click(screen.getByRole('button', { name: '清除對話' }));
+    await act(() => {
+      late.resolve({ drafts: [firstDraft] });
+      return late.promise;
+    });
+    expect(snapshot()).toMatchObject({ drafts: [], error: null, isParsing: false });
+    expect(mocks.parse.mock.calls[0]?.[1]?.aborted).toBe(true);
   });
 
   it('W250 clears a draft after ×, after a successful confirm, on logout or user change, and on a fresh page lifetime', async () => {

@@ -537,7 +537,7 @@ describe('助手附件', () => {
     let dialog = await screen.findByRole('dialog', { name: '逐頁預覽' });
     expect(service.preview).toHaveBeenCalledTimes(1);
     await user.click(within(dialog).getByRole('button', { name: '完成檢查' }));
-    expect(button('查看外傳說明')).toBeDisabled();
+    expect(screen.queryByRole('button', { name: '送給 Claude 辨識' })).toBeNull();
     expect(service.apply).toHaveBeenCalledTimes(0);
     service.preview.mockResolvedValue({ ...preview, checked: true, allChecked: true });
     await user.click(button('檢查頁面'));
@@ -545,12 +545,109 @@ describe('助手附件', () => {
     await user.click(within(dialog).getByRole('button', { name: '完成檢查' }));
     expect(button('檢查頁面')).toHaveFocus();
     expect(screen.getByText('已檢查 2／2 頁')).toBeInTheDocument();
-    await user.click(button('查看外傳說明'));
+    await user.click(button('送給 Claude 辨識'));
     expect(screen.getByText(/這次送 2 頁，每次最多 4 頁/)).toBeInTheDocument();
     expect(service.apply).toHaveBeenCalledTimes(0);
-    await user.click(button('同意外傳'));
+    await user.click(button('同意並送出'));
     expect(service.apply).toHaveBeenCalledTimes(1);
     expect(service.preview).toHaveBeenCalledTimes(2);
+  });
+
+  it('AP-06 檢查 0、2、3 頁時才切換 3 頁 PDF 的主要按鈕', async () => {
+    const { service } = setup();
+    service.review.mockResolvedValue({
+      ...view,
+      documents: view.documents.map((doc) => ({ ...doc, pageCount: 3 })),
+    });
+    const user = await open();
+    attach();
+    await user.click(button('送出'));
+    const check = await screen.findByRole('button', { name: '檢查頁面' });
+    const send = () => screen.queryByRole('button', { name: '送給 Claude 辨識' });
+    expect(check.closest('article')?.querySelectorAll('button')).toHaveLength(1);
+    expect(send()).toBeNull();
+
+    service.preview.mockImplementation((_request, page) =>
+      Promise.resolve({
+        ...preview,
+        pageCount: 3,
+        page,
+        checked: true,
+        allChecked: page === 3,
+      }),
+    );
+    await user.click(check);
+    let dialog = await screen.findByRole('dialog', { name: '逐頁預覽' });
+    await user.click(within(dialog).getByRole('button', { name: '下一頁' }));
+    await user.click(within(dialog).getByRole('button', { name: '完成檢查' }));
+    expect(screen.getByText('已檢查 2／3 頁')).toBeVisible();
+    expect(send()).toBeNull();
+    await user.click(check);
+    dialog = await screen.findByRole('dialog', { name: '逐頁預覽' });
+    await user.click(within(dialog).getByRole('button', { name: '下一頁' }));
+    await user.click(within(dialog).getByRole('button', { name: '下一頁' }));
+    await user.click(within(dialog).getByRole('button', { name: '完成檢查' }));
+    expect(screen.getByText('已檢查 3／3 頁')).toBeVisible();
+    await user.click(button('送給 Claude 辨識'));
+    expect(screen.getByText('送出前確認')).toBeVisible();
+    expect(service.apply).toHaveBeenCalledTimes(0);
+    await user.click(button('同意並送出'));
+    expect(service.apply).toHaveBeenCalledTimes(1);
+  });
+
+  it('AP-20 新對話先詢問，繼續編輯保留附件，放棄後保留未送文字', async () => {
+    setup();
+    const user = await open();
+    await user.type(textbox(), '尚未送出的文字');
+    attach();
+    const start = button('新對話');
+    expect(start).toHaveAttribute('title', '新對話');
+    await user.click(start);
+    const confirm = screen.getByRole('dialog', { name: '放棄未完成的內容？' });
+    expect(within(confirm).getAllByRole('button')).toHaveLength(2);
+    await user.click(within(confirm).getByRole('button', { name: '繼續編輯' }));
+    expect(screen.getByText(file.name)).toBeVisible();
+    await user.click(start);
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: '放棄' }));
+    expect(screen.queryByText(file.name)).toBeNull();
+    expect(textbox()).toHaveValue('尚未送出的文字');
+    expect(button('記一筆')).toBeVisible();
+  });
+
+  it('AP-06 檢查完成但辨識未開放時，顯示不可送出的原因', async () => {
+    const { service } = setup();
+    service.preview.mockResolvedValue({
+      ...preview,
+      checked: true,
+      allChecked: true,
+      canConsent: false,
+    });
+    const user = await open();
+    attach();
+    await user.click(button('送出'));
+    await user.click(await screen.findByRole('button', { name: '檢查頁面' }));
+    const dialog = await screen.findByRole('dialog', { name: '逐頁預覽' });
+    await user.click(within(dialog).getByRole('button', { name: '完成檢查' }));
+    expect(button('送給 Claude 辨識')).toBeDisabled();
+    expect(screen.getByText('目前未開放辨識')).toBeVisible();
+    expect(service.apply).not.toHaveBeenCalled();
+  });
+
+  it('AP-20 作廢前一次的續辦清單回應', async () => {
+    const { service } = setup();
+    const late = deferred<Awaited<ReturnType<typeof service.listPage>>>();
+    service.listPage.mockReturnValueOnce(late.promise);
+    const user = await open();
+    await waitFor(() => expect(service.listPage).toHaveBeenCalledTimes(1));
+    await user.click(button('新對話'));
+    await waitFor(() => expect(service.listPage).toHaveBeenCalledTimes(2));
+    await act(() => {
+      late.resolve({ items: [batch], page: 1, limit: 20, total: 1 });
+      return late.promise;
+    });
+    expect(service.review).toHaveBeenCalledTimes(0);
+    expect(screen.queryByRole('button', { name: /續辦 \d+ 批/ })).toBeNull();
+    expect(button('記一筆')).toBeVisible();
   });
 
   it.each([
@@ -715,12 +812,12 @@ describe('助手附件', () => {
     await user.click(button('送出'));
     await user.click(await screen.findByRole('button', { name: '檢查頁面' }));
     await user.click(await screen.findByRole('button', { name: '完成檢查' }));
-    await user.click(button('查看外傳說明'));
-    await user.click(button('同意外傳'));
+    await user.click(button('送給 Claude 辨識'));
+    await user.click(button('同意並送出'));
     await waitFor(() => expect(service.review).toHaveBeenCalledTimes(2));
     expect(service.apply).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole('button', { name: '同意外傳' })).not.toBeInTheDocument();
-    expect(button('查看外傳說明')).toBeDisabled();
+    expect(screen.queryByRole('button', { name: '同意並送出' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '送給 Claude 辨識' })).toBeNull();
   });
 
   it('補件衝突出現補件操作，不當成版本衝突重讀', async () => {
@@ -763,13 +860,13 @@ describe('助手附件', () => {
     await user.click(button('送出'));
     await user.click(await screen.findByRole('button', { name: '檢查頁面' }));
     await user.click(await screen.findByRole('button', { name: '完成檢查' }));
-    await user.click(button('查看外傳說明'));
-    expect(button('同意外傳')).toBeInTheDocument();
+    await user.click(button('送給 Claude 辨識'));
+    expect(button('同意並送出')).toBeInTheDocument();
     if (reason === '登出') change({ token: null });
     else if (reason === '失去權限') change({ current: { ...ledger, role: 'VIEWER' } });
     else change({ current: { ...ledger, id: 'other' } });
     if (reason === '切回') change({});
-    expect(screen.queryByRole('button', { name: '同意外傳' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '同意並送出' })).not.toBeInTheDocument();
     expect(screen.queryByText(file.name)).not.toBeInTheDocument();
     expect(service.apply).toHaveBeenCalledTimes(0);
   });
@@ -815,12 +912,12 @@ describe('助手附件', () => {
     await user.click(button('送出'));
     await user.click(await screen.findByRole('button', { name: '檢查欄位' }));
     const dialog = await screen.findByRole('dialog', { name: '檢查表格欄位' });
-    expect(within(dialog).queryByRole('button', { name: '同意外傳並取得建議' })).toBeNull();
+    expect(within(dialog).queryByRole('button', { name: '同意並取得建議' })).toBeNull();
     await user.click(within(dialog).getByRole('button', { name: '關閉' }));
-    await user.click(button('查看欄位建議外傳說明'));
+    await user.click(button('請 Claude 建議欄位'));
     expect(service.columns).toHaveBeenCalledTimes(1);
     expect(service.columns.mock.calls[0]?.[1]).toBeUndefined();
-    await user.click(button('同意外傳並取得建議'));
+    await user.click(button('同意並取得建議'));
     expect(service.columns).toHaveBeenCalledTimes(2);
     expect(service.columns.mock.calls[1]?.[1]).toBe('table');
   });
@@ -974,12 +1071,12 @@ describe('T17c 第一輪', () => {
     service.preview.mockResolvedValueOnce({ ...preview, checked: true, allChecked: true });
     await user.click(await screen.findByRole('button', { name: '檢查頁面' }));
     await user.click(await screen.findByRole('button', { name: '完成檢查' }));
-    await user.click(button('查看外傳說明'));
+    await user.click(button('送給 Claude 辨識'));
     const delayed = deferred<ReviewView>();
     service.review.mockReturnValueOnce(delayed.promise);
     service.apply.mockRejectedValueOnce(new ApiError(409, 'IMPORT_VERSION_CONFLICT', 'offline'));
-    await user.click(button('同意外傳'));
-    expect(screen.queryByRole('button', { name: '同意外傳' })).toBeNull();
+    await user.click(button('同意並送出'));
+    expect(screen.queryByRole('button', { name: '同意並送出' })).toBeNull();
     await act(async () => {
       delayed.reject(new ApiError(503, 'INTERNAL_ERROR', 'offline'));
       await Promise.resolve();
@@ -987,7 +1084,7 @@ describe('T17c 第一輪', () => {
     expect(button('檢查頁面')).toBeDisabled();
     await user.click(button('重新讀取'));
     await waitFor(() => expect(button('檢查頁面')).toBeEnabled());
-    expect(button('查看外傳說明')).toBeDisabled();
+    expect(screen.queryByRole('button', { name: '送給 Claude 辨識' })).toBeNull();
   });
 
   it('F4 重新進同批會丟棄舊檢查，保留較新的文件版本', async () => {
@@ -1004,12 +1101,12 @@ describe('T17c 第一輪', () => {
     const delayed = deferred<ReviewView>();
     service.review.mockReturnValueOnce(delayed.promise);
     await user.click(button('續辦 測試批次'));
-    expect(screen.queryByRole('button', { name: '查看外傳說明' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '送給 Claude 辨識' })).toBeNull();
     await act(async () => {
       delayed.resolve(altered);
       await delayed.promise;
     });
-    expect(button('查看外傳說明')).toBeDisabled();
+    expect(screen.queryByRole('button', { name: '送給 Claude 辨識' })).toBeNull();
   });
 
   it('F5 拒收檔可獨立移除，完成的檔仍可核對', async () => {
@@ -1148,7 +1245,7 @@ describe('T17c 第一輪', () => {
     service.preview.mockResolvedValue(checked);
     await user.click(await screen.findByRole('button', { name: '檢查頁面' }));
     await user.click(await screen.findByRole('button', { name: '完成檢查' }));
-    await user.click(button('查看外傳說明'));
+    await user.click(button('送給 Claude 辨識'));
     writeToken('offline-example');
     const send = vi
       .fn<(url: string, init: RequestInit) => Promise<Response>>()
@@ -1161,7 +1258,7 @@ describe('T17c 第一輪', () => {
     service.apply.mockImplementation((...args) => real.apply(...args));
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     await act(async () => {
-      fireEvent.click(button('同意外傳'));
+      fireEvent.click(button('同意並送出'));
       await vi.advanceTimersByTimeAsync(1000);
     });
     vi.useRealTimers();
@@ -1170,7 +1267,7 @@ describe('T17c 第一輪', () => {
     await waitFor(() => expect(button('檢查頁面')).toBeEnabled());
     await user.click(button('檢查頁面'));
     await user.click(await screen.findByRole('button', { name: '完成檢查' }));
-    expect(button('查看外傳說明')).toBeDisabled();
+    expect(button('送給 Claude 辨識')).toBeDisabled();
     expect(send.mock.calls.map(([, init]) => init.method ?? 'GET')).toEqual([
       'POST',
       'GET',
@@ -1249,7 +1346,7 @@ describe('T17c 第二輪', () => {
     const user = await open();
     await upload(user);
     await checkPages(user);
-    await user.click(button('查看外傳說明'));
+    await user.click(button('送給 Claude 辨識'));
     const updated = { ...current, documents: [modern, { ...target, state: 'ready', error: null }] };
     writeToken('offline-example');
     const send = vi
@@ -1273,12 +1370,12 @@ describe('T17c 第二輪', () => {
     expect(new Headers(init.headers).get('Idempotency-Key')).toEqual(expect.any(String));
     if (kind === 'replace')
       expect(((init.body as FormData).get('file') as File).name).toBe('replacement.pdf');
-    expect(button('查看外傳說明')).toBeDisabled();
-    expect(screen.queryByRole('button', { name: '同意外傳' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '送給 Claude 辨識' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '同意並送出' })).toBeNull();
     service.preview.mockResolvedValue({ ...checked, revision: 'copy-v2' });
     await checkPages(user);
-    await user.click(button('查看外傳說明'));
-    await user.click(button('同意外傳'));
+    await user.click(button('送給 Claude 辨識'));
+    await user.click(button('同意並送出'));
     expect(service.apply).toHaveBeenCalledTimes(1);
     expect(service.apply.mock.calls[0]?.slice(0, 2)).toEqual([
       expect.objectContaining({ batchId: batch.id }),
@@ -1630,7 +1727,7 @@ describe('T17c 第三輪', () => {
     await user.click(button('送出'));
     await user.click(await screen.findByRole('button', { name: '檢查頁面' }));
     await user.click(button('完成檢查'));
-    await user.click(button('查看外傳說明'));
+    await user.click(button('送給 Claude 辨識'));
     service.review.mockRejectedValue(offline);
     for (let i = 0; i < 3; i++) await act(async () => vi.advanceTimersByTimeAsync(2500));
     expect(button('重新讀取')).toBeEnabled();
@@ -1641,7 +1738,7 @@ describe('T17c 第三輪', () => {
       .mockResolvedValueOnce(reply(afterConsent));
     vi.stubGlobal('fetch', send);
     service.apply.mockImplementation((...args) => real.apply(...args));
-    await user.click(button('同意外傳'));
+    await user.click(button('同意並送出'));
     await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
     expect(screen.queryByRole('button', { name: '重新讀取' })).toBeNull();
     const count = service.review.mock.calls.length;
@@ -1716,14 +1813,14 @@ describe('T17c 第三輪', () => {
     await user.click(button('送出'));
     await user.click(await screen.findByRole('button', { name: '檢查頁面' }));
     await user.click(button('完成檢查'));
-    await user.click(button('查看外傳說明'));
+    await user.click(button('送給 Claude 辨識'));
     await user.click(button('續辦 1 批'));
     service.review.mockRejectedValueOnce(offline);
     await user.click(button('續辦 測試批次'));
     await user.click(await screen.findByRole('button', { name: '重新讀取' }));
     await waitFor(() => expect(button('檢查頁面')).toBeEnabled());
-    expect(button('查看外傳說明')).toBeDisabled();
-    expect(screen.queryByRole('button', { name: '同意外傳' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '送給 Claude 辨識' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '同意並送出' })).toBeNull();
     expect(service.apply).not.toHaveBeenCalled();
   });
 
@@ -1782,7 +1879,7 @@ describe('R4 寫入組合／面板', () => {
     {
       entry: '同意',
       path: '/consents',
-      buttonName: '同意外傳',
+      buttonName: '同意並送出',
       documentMissing: true,
       hasKey: false,
     },
@@ -1899,7 +1996,7 @@ describe('R4 寫入組合／面板', () => {
           await user.click(button('檢查頁面'));
           if (entry === '同意') {
             await user.click(button('完成檢查'));
-            await user.click(button('查看外傳說明'));
+            await user.click(button('送給 Claude 辨識'));
           }
         } else if (entry === '欄位對應') {
           await user.click(button('檢查欄位'));

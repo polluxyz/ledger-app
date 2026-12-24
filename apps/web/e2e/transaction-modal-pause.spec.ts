@@ -44,7 +44,12 @@ async function retryLedgerRead(page: Page, ledgerId: string) {
   await expect(page).toHaveURL(new RegExp(`ledger=${ledgerId}`));
 }
 
-async function openDeleteConfirmation(page: Page, request: APIRequestContext, token: string) {
+async function openDeleteConfirmation(
+  page: Page,
+  request: APIRequestContext,
+  token: string,
+  draftTitle?: string,
+) {
   const ledger = await personalLedger(request, token);
   const category = await createCategory(request, token, ledger.id, {
     name: '虛構分類',
@@ -63,6 +68,7 @@ async function openDeleteConfirmation(page: Page, request: APIRequestContext, to
   await page.goto('/transactions');
   await page.getByText('虛構交易', { exact: true }).click();
   const editor = page.getByRole('dialog', { name: '編輯交易' });
+  if (draftTitle) await editor.getByRole('textbox', { name: '名稱' }).fill(draftTitle);
   await editor.getByRole('button', { name: '刪除', exact: true }).click();
   const confirmation = page.getByRole('dialog', { name: '刪除交易' });
   await expect(confirmation).toBeVisible();
@@ -137,6 +143,58 @@ for (const width of [1280, 820]) {
     await expect(page.locator('dialog:modal')).toHaveCount(0);
     await page.getByRole('button', { name: '新增交易' }).click();
     await expect(page.getByRole('group', { name: '新增一筆交易' })).toBeVisible();
+  });
+}
+
+for (const succeeds of [true, false]) {
+  test(`返回後重開同一筆保留刪除請求（成功=${succeeds}）`, async ({
+    signedInPage: page,
+    userA,
+    request,
+  }) => {
+    const { ledger, entry, confirmation } = await openDeleteConfirmation(
+      page,
+      request,
+      userA.token,
+      '未儲存的名稱',
+    );
+    let deletes = 0;
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    await page.route(
+      (url) => url.pathname.endsWith(`/transactions/${entry.id}`),
+      async (route) => {
+        if (route.request().method() !== 'DELETE') return route.fallback();
+        deletes++;
+        await pending;
+        if (succeeds) await route.continue();
+        else await route.fulfill({ status: 404, json: { errorCode: 'NOT_FOUND' } });
+      },
+    );
+    const sent = page.waitForRequest((req) => req.method() === 'DELETE');
+    await confirmation.getByRole('button', { name: '刪除', exact: true }).click();
+    await sent;
+    try {
+      await failLedgerReadOnBack(page);
+      await retryLedgerRead(page, ledger.id);
+      await page.getByText('虛構交易', { exact: true }).click();
+      await expect(confirmation.getByRole('button', { name: '刪除中…' })).toBeDisabled({
+        timeout: 3_000,
+      });
+    } finally {
+      finish();
+    }
+    if (succeeds) {
+      await expect(confirmation).toBeHidden();
+      await expect(page.getByText('虛構交易', { exact: true })).toHaveCount(0);
+    } else {
+      await expect(confirmation.getByRole('alert')).toContainText('找不到這筆資料');
+      await confirmation.getByRole('button', { name: '取消' }).click();
+      await expect(page.getByRole('textbox', { name: '名稱' })).toHaveValue('未儲存的名稱');
+    }
+    expect(deletes).toBe(1);
   });
 }
 

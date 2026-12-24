@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   actualAmountOf,
   type Cents,
@@ -15,6 +16,7 @@ import { Icon } from '../../components/Icon';
 import { DebtEntryEditForm } from '../debts/DebtEntryEditDialog';
 import { TransactionDialog } from './TransactionDialog';
 import { TransactionForm } from './TransactionForm';
+import { transactionDeletionState } from './use-transactions';
 import { SplitEditPanel } from './SplitEditPanel';
 import { getTransactionLabel } from './transaction-label';
 import { FillAccountForm } from '../settlements/FillAccountForm';
@@ -142,6 +144,33 @@ export function TransactionWorkbench({
   }
   const activeTarget: PanelTarget =
     target ?? (editing ? { kind: 'transaction', transaction: editing } : { kind: 'new' });
+  const queryClient = useQueryClient();
+  const transactionId = activeTarget.kind === 'transaction' ? activeTarget.transaction.id : null;
+  const requestedEditorKey =
+    activeTarget.kind === 'transaction'
+      ? `${ledger.id}:${editSessionKey}:${activeTarget.transaction.id}:${activeTarget.initialDeleteOpen ? 'delete' : 'edit'}`
+      : null;
+  const [editor, setEditor] = useState({
+    transactionId,
+    ledgerId: ledger.id,
+    request: requestedEditorKey,
+    key: requestedEditorKey,
+  });
+  const deletionState = transactionId
+    ? transactionDeletionState(queryClient, ledger.id, transactionId)
+    : undefined;
+  // 同一筆的刪除尚未處理完，重開時保留確認視窗及原本的表單輸入。
+  const retainedEditor =
+    editor.ledgerId === ledger.id &&
+    editor.transactionId === transactionId &&
+    (deletionState === 'pending' || deletionState === 'error');
+  if (editor.request !== requestedEditorKey)
+    setEditor({
+      transactionId,
+      ledgerId: ledger.id,
+      request: requestedEditorKey,
+      key: retainedEditor ? editor.key : requestedEditorKey,
+    });
   const ledgers = useLedgers(
     true,
     activeTarget.kind === 'debtTransaction' || activeTarget.kind === 'draft',
@@ -279,7 +308,7 @@ export function TransactionWorkbench({
             )}
             {activeTarget.kind === 'transaction' && (
               <TransactionDialog
-                key={`${editSessionKey}:${activeTarget.transaction.id}:${activeTarget.initialDeleteOpen ? 'delete' : 'edit'}`}
+                key={editor.key}
                 ledger={ledger}
                 transaction={activeTarget.transaction}
                 initialDeleteOpen={activeTarget.initialDeleteOpen}

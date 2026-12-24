@@ -18,7 +18,7 @@ import styles from './ImportReview.module.css';
 const FILTERS = Object.keys(REVIEW_FILTERS) as ReviewFilter[];
 const DOCUMENT_LABELS: Record<ReviewDocument['state'], string> = {
   preview: '待逐頁預覽',
-  declined: '未同意外傳',
+  declined: '未同意送出',
   columns: '待檢查欄位',
   ready: '待核對',
   failed: '讀取失敗',

@@ -8,6 +8,7 @@ import {
   type FormEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { Link } from 'react-router-dom';
 import { AI_TEXT_MAX_LENGTH, type LedgerSummary } from '@ledger/shared';
 import {
   ArrowUp,
@@ -18,12 +19,14 @@ import {
   Paperclip,
   PenLine,
   Sparkles,
+  SquarePen,
   X,
 } from 'lucide-react';
 import { RightPanelContent } from '../../app/RightPanel';
 import { useRightPanel, type AssistantImportRecord } from '../../app/right-panel-context';
 import { usePageToolbarSlot } from '../../app/PageToolbarSlotContext';
 import { Button } from '../../components/Button';
+import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { importIntakeEvents } from '../import-review/import-intake';
 import { ReviewSession } from '../import-review/ImportReviewApp';
 import { TransactionDetail } from '../import-review/ImportedTransactionDetail';
@@ -46,6 +49,37 @@ type ImportScreen =
   | { kind: 'transaction'; id: string };
 
 type ReviewScrollAnchor = { row?: string; offset: number; scroll: number };
+
+/** 文字與附件都要結清，且至少有 1 筆寫入成功，這個對話才完成。 */
+function completedConversation(
+  session: ReturnType<typeof useAiSession>,
+  attachment: ReturnType<typeof useAssistantImport>,
+) {
+  const batches = [...(attachment.workspace?.conversationBatches ?? [])];
+  if (
+    session.drafts.length ||
+    session.isParsing ||
+    session.isConfirmingAll ||
+    session.busyKeys.size ||
+    attachment.files.length ||
+    attachment.session?.pendingFields.size ||
+    attachment.session?.busy ||
+    batches.some(([, batch]) => !batch.settled || batch.uncertain)
+  )
+    return null;
+  const transactions = new Set(batches.flatMap(([, batch]) => batch.transactionIds));
+  const count =
+    session.history.filter(({ status }) => status === 'confirmed').length + transactions.size;
+  if (!count) return null;
+  const record = batches
+    .filter(([, batch]) => batch.transactionIds.length && batch.confirmationId)
+    .at(-1);
+  const confirmationId = record?.[1].confirmationId;
+  return {
+    count,
+    record: record && confirmationId ? { batchId: record[0], confirmationId } : null,
+  };
+}
 
 /** 記下列相對於捲動區的位置，讓窄版與寬版可以用同一列還原。 */
 function reviewScrollAnchor(
@@ -119,6 +153,9 @@ export function AiAssistant({
   const [typeKey, setTypeKey] = useState<string | null>(null);
   const [lengthError, setLengthError] = useState<string | null>(null);
   const [typeAnnouncement, setTypeAnnouncement] = useState('');
+  const [confirmResetLedger, setConfirmResetLedger] = useState<string | null>(null);
+  if (confirmResetLedger && (!active || confirmResetLedger !== ledger.id))
+    setConfirmResetLedger(null);
   const picking = session.drafts.find((item) => item.key === typeKey);
   const pickingLedger =
     picking &&
@@ -346,15 +383,15 @@ export function AiAssistant({
     Boolean(importSession?.accounting) &&
     !importSession?.busy &&
     !importSession?.accessLost;
+  const completed = completedConversation(session, attachment);
+  const resetDisabled = saving || isParsing || Boolean(importSession?.busy);
   const hasConversation =
     session.messages.length > 0 ||
     session.isParsing ||
     Boolean(attachment.workspace?.view || attachment.workspace?.sentNames.length);
   const welcome = !hasConversation && !attachment.resumeOpen;
   const attachmentEvents = importIntakeEvents(
-    active && attachment.desktop && !typeItem && !screen
-      ? (files) => attachment.add(files, attachDisabled)
-      : undefined,
+    active && attachment.desktop && !typeItem && !screen ? addFiles : undefined,
     false,
   );
   const resumeCount = attachment.canOperate ? (attachment.workspace?.resumable.length ?? 0) : 0;
@@ -362,6 +399,46 @@ export function AiAssistant({
     voice.status
   ];
   const count = session.drafts.length;
+
+  function clearConversation() {
+    voice.cancel();
+    voice.clearError();
+    session.resetConversation();
+    attachment.resetConversation();
+    setConfirmResetLedger(null);
+    setNavigation(undefined);
+    setExpandedFor(undefined);
+    setTypeKey(null);
+    setLengthError(null);
+    setTypeAnnouncement('');
+    returnTo.current = null;
+    submitFocusPending.current = false;
+    atBottom.current = true;
+  }
+
+  function requestNewConversation() {
+    if (resetDisabled || session.hasPendingWrite() || importSession?.active.current) return;
+    const unfinishedImport = [...(attachment.workspace?.conversationBatches.values() ?? [])].some(
+      (batch) => !batch.settled || batch.uncertain,
+    );
+    if (
+      session.drafts.length ||
+      hasAttachments ||
+      importSession?.pendingFields.size ||
+      unfinishedImport
+    )
+      setConfirmResetLedger(ledger.id);
+    else {
+      clearConversation();
+      input.current?.focus();
+    }
+  }
+
+  function addFiles(files: File[]) {
+    attachment.add(files, attachDisabled, () => {
+      if (completed) clearConversation();
+    });
+  }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -374,6 +451,7 @@ export function AiAssistant({
       setLengthError('請精簡至 200 字內。');
       return;
     }
+    if (completed) clearConversation();
     setLengthError(null);
     setTypeAnnouncement('');
     voice.clearError();
@@ -388,9 +466,12 @@ export function AiAssistant({
 
   function close() {
     if (!panel.canSwitchForm() || importSession?.active.current) return;
-    voice.cancel();
-    attachment.closeResume();
-    setTypeKey(null);
+    if (completed) clearConversation();
+    else {
+      voice.cancel();
+      attachment.closeResume();
+      setTypeKey(null);
+    }
     panel.closeAssistant();
     star.current?.focus();
   }
@@ -605,6 +686,16 @@ export function AiAssistant({
                   <button
                     type="button"
                     className={styles.square}
+                    aria-label="新對話"
+                    title="新對話"
+                    onClick={requestNewConversation}
+                    disabled={resetDisabled}
+                  >
+                    <SquarePen size={18} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.square}
                     aria-label="關閉助手"
                     ref={closeButton}
                     disabled={saving}
@@ -681,6 +772,25 @@ export function AiAssistant({
                     onResume={attachment.closeResume}
                     onReview={showReview}
                   />
+                )}
+                {completed && (
+                  <section className={styles.card} aria-label="對話入帳結果">
+                    <p>已入帳 {completed.count} 筆</p>
+                    {completed.record ? (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        onClick={() => {
+                          const record = completed.record;
+                          if (record) showRecord(record.batchId, record.confirmationId);
+                        }}
+                      >
+                        查看紀錄
+                      </Button>
+                    ) : (
+                      <Link to="/transactions">查看紀錄</Link>
+                    )}
+                  </section>
                 )}
               </div>
               <div className={styles.bottom} hidden={Boolean(screen)}>
@@ -771,7 +881,7 @@ export function AiAssistant({
                         enabled={canAttach}
                         label={attachment.label}
                         input={filePicker}
-                        onFiles={(files) => attachment.add(files, attachDisabled)}
+                        onFiles={addFiles}
                       />
                     ) : (
                       <span />
@@ -950,6 +1060,19 @@ export function AiAssistant({
               )}
             </>
           )}
+          <ConfirmDialog
+            open={confirmResetLedger === ledger.id}
+            title="放棄未完成的內容？"
+            confirmLabel="放棄"
+            cancelLabel="繼續編輯"
+            isPending={resetDisabled}
+            onConfirm={() => {
+              if (resetDisabled || session.hasPendingWrite() || importSession?.active.current)
+                return;
+              clearConversation();
+            }}
+            onCancel={() => setConfirmResetLedger(null)}
+          />
         </div>
       </RightPanelContent>
     </>

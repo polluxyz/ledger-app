@@ -1,4 +1,12 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useEffectEvent } from 'react';
+import {
+  keepPreviousData,
+  useMutation,
+  useMutationState,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
+import type { QueryClient } from '@tanstack/react-query';
 import type {
   CreateTransactionRequest,
   ListTransactionsQuery,
@@ -134,14 +142,70 @@ export function useUpdateTransaction(ledgerId: string | null) {
  * 刪除交易。後端是軟刪除（設 `deletedAt` 保留資料列供稽核），成功回 204 無內容。
  * 對使用者而言仍是回不去的——**後端沒有還原端點**，確認文案要講清楚。
  */
-export function useDeleteTransaction(ledgerId: string | null) {
+export function useDeleteTransaction(ledgerId: string | null, transactionId?: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
+    mutationKey: transactionId ? deleteTransactionKey(ledgerId, transactionId) : undefined,
+    gcTime: transactionId ? Infinity : undefined,
     mutationFn: (transactionId: string) =>
       apiRequest<void>(`/ledgers/${ledgerId!}/transactions/${transactionId}`, {
         method: 'DELETE',
       }),
     onSuccess: () => invalidateAfterMoneyWrite(queryClient),
   });
+}
+
+function deleteTransactionKey(ledgerId: string | null, transactionId?: string) {
+  return ['delete-transaction', ledgerId, transactionId] as const;
+}
+
+export function transactionDeletionState(
+  queryClient: QueryClient,
+  ledgerId: string | null,
+  transactionId: string,
+) {
+  return queryClient
+    .getMutationCache()
+    .findAll({
+      mutationKey: deleteTransactionKey(ledgerId, transactionId),
+      exact: true,
+    })
+    .at(-1)?.state.status;
+}
+
+/** 編輯表單重開時，從寫入快取接回同帳本、同交易的刪除狀態。 */
+export function useTransactionDeletion(
+  ledgerId: string | null,
+  transactionId: string | undefined,
+  onSaved: () => void,
+) {
+  const queryClient = useQueryClient();
+  const mutation = useDeleteTransaction(ledgerId, transactionId);
+  const filters = { mutationKey: deleteTransactionKey(ledgerId, transactionId), exact: true };
+  const mutations = useMutationState({ filters });
+  const state = mutations.at(-1);
+  const complete = useEffectEvent(onSaved);
+  useEffect(() => {
+    if (state?.status === 'success') complete();
+  }, [state?.status, transactionId, ledgerId]);
+
+  function resetError() {
+    mutation.reset();
+    const cache = queryClient.getMutationCache();
+    for (const entry of cache.findAll({ ...filters, status: 'error' })) cache.remove(entry);
+  }
+
+  return {
+    pending: state?.status === 'pending',
+    error: state?.error,
+    resetError,
+    async submit() {
+      if (!transactionId) return;
+      const latest = transactionDeletionState(queryClient, ledgerId, transactionId);
+      if (latest === 'pending' || latest === 'success') return;
+      resetError();
+      await mutation.mutateAsync(transactionId);
+    },
+  };
 }

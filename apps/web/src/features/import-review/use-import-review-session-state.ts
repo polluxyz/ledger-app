@@ -91,6 +91,18 @@ type ProgressTarget = {
 
 type ProgressRefresh = ProgressTarget & { source: 'panel' | 'poll' };
 type PostedDialog = Extract<ReviewDialog, { kind: 'posted' }>;
+type ConversationBatch = {
+  settled: boolean;
+  uncertain: boolean;
+  transactionIds: string[];
+  confirmationId?: string;
+  postedDocuments?: string;
+};
+const UNRESOLVED_BATCH: ConversationBatch = {
+  settled: false,
+  uncertain: false,
+  transactionIds: [],
+};
 type SelectedBatch = {
   id: string;
   status: 'opening' | 'ready' | 'stale' | 'expired';
@@ -132,6 +144,13 @@ function hasPendingReview(view: ReviewView) {
   );
 }
 
+function readyDocumentVersions(view: ReviewView) {
+  if (!view.documents.length || view.documents.some(({ state }) => state !== 'ready')) return;
+  return JSON.stringify(
+    view.documents.map(({ id, contentVersion }) => JSON.stringify([id, contentVersion])).sort(),
+  );
+}
+
 const isActiveDocument = ({ state }: ReviewDocument) => state === 'queued' || state === 'reading';
 const isMissingBatch = (reason: unknown) =>
   reason instanceof ApiError && [404, 410].includes(reason.statusCode);
@@ -149,6 +168,10 @@ export function useSessionState({
   const [batches, setBatches] = useState<ReviewBatch[] | null>(null);
   const [snapshot, setView] = useState<ReviewView | null>(null);
   const [selected, setSelected] = useState<SelectedBatch | null>(null);
+  const [conversationBatches, setConversationBatches] = useState(
+    new Map<string, ConversationBatch>(),
+  );
+  const [inventoryRevision, setInventoryRevision] = useState(0);
   const view =
     !accounting ||
     (snapshot?.batch.id === selected?.id &&
@@ -239,6 +262,7 @@ export function useSessionState({
 
     setView(null);
     setSelected(null);
+    setConversationBatches(new Map());
     setHistory(null);
     setHistoryPage(1);
 
@@ -381,6 +405,22 @@ export function useSessionState({
   const acceptSnapshot = useCallback(
     (next: ReviewView, opening = false) => {
       if (expiredBatches.current.has(next.batch.id)) return;
+      setConversationBatches((current) => {
+        const batch = current.get(next.batch.id);
+        if (!batch) return current;
+        const versions = readyDocumentVersions(next);
+        // 入帳回應已確認同步，但核對快照仍可能列出已入帳的來源。文件改版才作廢這份確認。
+        const postedDocuments = versions === batch.postedDocuments ? versions : undefined;
+        const snapshotSettled =
+          !next.scope.documentId &&
+          next.counts.all === next.counts.booked + next.counts.skipped &&
+          !hasPendingReview(next);
+        return new Map(current).set(next.batch.id, {
+          ...batch,
+          postedDocuments,
+          settled: Boolean(versions && (postedDocuments || snapshotSettled)),
+        });
+      });
       pollFailures.current = 0;
       setSelected((current) =>
         opening || current?.id === next.batch.id
@@ -418,6 +458,12 @@ export function useSessionState({
       setSelected((current) =>
         current?.id === batchId ? { id: batchId, status: 'expired' } : current,
       );
+      setConversationBatches((current) => {
+        const batch = current.get(batchId);
+        return batch
+          ? new Map(current).set(batchId, { ...batch, settled: false, postedDocuments: undefined })
+          : current;
+      });
       setUploadReceipt((current) => (current?.batchId === batchId ? null : current));
       // 防重鍵只屬於未完成的上傳。已收名單不能拿來判斷待送檔案的批次。
       const expiredFiles = accounting?.discardPanelUpload(batchId);
@@ -459,6 +505,7 @@ export function useSessionState({
       setUploadReceipt(null);
       updateProgress(null);
       setSelected(null);
+      setConversationBatches(new Map());
       setResumable([]);
       setSkippedBatches([]);
       setResumeFailed(false);
@@ -473,6 +520,19 @@ export function useSessionState({
     },
     [accounting, updateProgress],
   );
+
+  function resetConversation() {
+    active.current?.abort();
+    active.current = null;
+    pageLoad.current?.abort();
+    clearAttachments();
+    setHistory(null);
+    setRecord(null);
+    setError('');
+    setNeedsRefresh(false);
+    setBusy(false);
+    setInventoryRevision((revision) => revision + 1);
+  }
 
   const loseAccess = useCallback(
     (reason: unknown) => {
@@ -897,7 +957,13 @@ export function useSessionState({
     } else if (!isDialogCurrent(preview)) return;
     run(
       async (signal) => {
-        if (inPanel && preview.kind === 'summary') pendingPosts.current.set(view.batch.id, preview);
+        if (inPanel) {
+          if (preview.kind === 'summary') pendingPosts.current.set(view.batch.id, preview);
+          setConversationBatches((current) => {
+            const batch = current.get(view.batch.id) ?? UNRESOLVED_BATCH;
+            return new Map(current).set(view.batch.id, { ...batch, uncertain: true });
+          });
+        }
         try {
           const result = await accounting.post(
             view.batch.id,
@@ -906,10 +972,11 @@ export function useSessionState({
             resume,
             signal,
           );
+          signal.throwIfAborted();
           pendingPosts.current.delete(view.batch.id);
           return result;
         } catch (reason) {
-          if (reason instanceof ApiError && reason.statusCode < 500)
+          if (!signal.aborted && reason instanceof ApiError && reason.statusCode < 500)
             pendingPosts.current.delete(view.batch.id);
           throw reason;
         }
@@ -925,6 +992,32 @@ export function useSessionState({
           result,
         };
         if (inPanel) {
+          setConversationBatches((current) => {
+            const batch = current.get(view.batch.id) ?? UNRESOLVED_BATCH;
+            const postedAll =
+              result.progressSynced === true &&
+              approval.groupIds.length > 0 &&
+              approval.groupIds.every((id) =>
+                result.groups.some(({ groupId, status }) => groupId === id && status === 'POSTED'),
+              ) &&
+              result.groups.every(({ status }) => status === 'POSTED');
+            const transactionIds = new Set(batch.transactionIds);
+            for (const group of result.groups) {
+              if (group.status === 'POSTED')
+                for (const id of group.transactionIds) transactionIds.add(id);
+            }
+            const postedDocuments =
+              postedAll && preview.data.posting?.counts.remainingDrafts === 0
+                ? readyDocumentVersions(view)
+                : undefined;
+            return new Map(current).set(view.batch.id, {
+              settled: Boolean(postedDocuments),
+              uncertain: !postedAll,
+              transactionIds: [...transactionIds],
+              confirmationId: result.confirmationId ?? batch.confirmationId,
+              postedDocuments,
+            });
+          });
           setSelected((current) =>
             current?.id === view.batch.id
               ? { ...current, status: 'stale', posting: posted }
@@ -953,6 +1046,9 @@ export function useSessionState({
     setStaleRecord(true);
     markReviewStale(batchId);
     discardPosting(batchId);
+    setConversationBatches((current) =>
+      current.has(batchId) ? new Map(current).set(batchId, UNRESOLVED_BATCH) : current,
+    );
   }
 
   function discardPosting(batchId: string) {
@@ -1203,6 +1299,9 @@ export function useSessionState({
       status,
       posting: status === 'opening' && current?.id === id ? current.posting : undefined,
     }));
+    setConversationBatches((current) =>
+      current.has(id) ? current : new Map(current).set(id, UNRESOLVED_BATCH),
+    );
     setNeedsRefresh(false);
     setError('');
     setDialog(null);
@@ -1489,8 +1588,11 @@ export function useSessionState({
       view,
       batchId,
       posting: selected?.posting,
+      conversationBatches,
+      resetConversation,
       // 開啟另一批時畫面可暫時沒有內容，背景清單等新快照抵達後才更新。
       inventoryKey: JSON.stringify([
+        inventoryRevision,
         snapshot?.batch.id,
         snapshot?.batchTotals.drafts,
         snapshot?.counts.skipped,

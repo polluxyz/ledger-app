@@ -82,6 +82,7 @@ interface ConfirmAllRun {
 interface AiSessionValue extends AiSessionState {
   setText: (text: string) => void;
   clearInput: () => void;
+  resetConversation: () => void;
   getTextVersion: () => number;
   getIdentitySnapshot: () => AiSessionIdentitySnapshot;
   isIdentityCurrent: (snapshot: AiSessionIdentitySnapshot) => boolean;
@@ -162,6 +163,30 @@ export function AiSessionProvider({
     [],
   );
 
+  const resetConversation = useCallback(
+    (preserveText = true) => {
+      identityRef.current.generation += 1;
+      textVersionRef.current += 1;
+      parseLockRef.current = false;
+      parseRequestIdRef.current += 1;
+      parseAbortRef.current?.abort();
+      parseAbortRef.current = null;
+      for (const request of pendingRetypes.values()) request.abort();
+      pendingRetypes.clear();
+      confirmAllRef.current = null;
+
+      // 已送出的寫入仍持有鎖，直到請求結束。
+      const pendingWrite = writeLockRef.current;
+      updateState((current) => ({
+        ...EMPTY_STATE,
+        text: preserveText ? current.text : '',
+        writingKey: pendingWrite?.key ?? null,
+        busyKeys: pendingWrite ? new Set([pendingWrite.key]) : new Set<string>(),
+      }));
+    },
+    [pendingRetypes, updateState],
+  );
+
   useLayoutEffect(
     () => () => {
       // 其他分頁更換登入時，AuthProvider 會重建這棵樹；作廢舊閉包內的操作。
@@ -182,25 +207,10 @@ export function AiSessionProvider({
     identityRef.current = {
       token,
       userId,
-      generation: currentIdentity.generation + 1,
+      generation: currentIdentity.generation,
     };
-    textVersionRef.current += 1;
-    parseLockRef.current = false;
-    parseRequestIdRef.current += 1;
-    parseAbortRef.current?.abort();
-    parseAbortRef.current = null;
-    for (const request of pendingRetypes.values()) request.abort();
-    pendingRetypes.clear();
-    confirmAllRef.current = null;
-
-    // 已送出的新增請求仍持有寫入鎖，直到 API 請求真正結束；其餘使用者狀態立即清空。
-    const pendingWrite = writeLockRef.current;
-    updateState(() => ({
-      ...EMPTY_STATE,
-      writingKey: pendingWrite?.key ?? null,
-      busyKeys: pendingWrite ? new Set([pendingWrite.key]) : new Set<string>(),
-    }));
-  }, [currentUser.data?.id, pendingRetypes, token, updateState]);
+    resetConversation(false);
+  }, [currentUser.data?.id, resetConversation, token]);
 
   useLayoutEffect(() => {
     const previous = parseScopeRef.current;
@@ -736,19 +746,21 @@ export function AiSessionProvider({
     (key: string): boolean => {
       const lock = writeLockRef.current;
       const identity = identityRef.current;
+      const item = stateRef.current.drafts.find((draft) => draft.key === key);
       // 表單可先卸載，但只有送出時的登入狀態可以結清草稿。
       if (
         lock?.owner !== 'form' ||
         lock.key !== key ||
         lock.generation !== identity.generation ||
         readToken() !== identity.token ||
-        !stateRef.current.drafts.some((item) => item.key === key)
+        !item
       ) {
         return false;
       }
       updateState((current) => ({
         ...current,
         drafts: current.drafts.filter((item) => item.key !== key),
+        history: [...current.history, { ...item, status: 'confirmed' }],
       }));
       return true;
     },
@@ -760,6 +772,7 @@ export function AiSessionProvider({
       ...state,
       setText,
       clearInput,
+      resetConversation,
       getTextVersion,
       getIdentitySnapshot,
       isIdentityCurrent: isCurrentSession,
@@ -781,6 +794,7 @@ export function AiSessionProvider({
       state,
       setText,
       clearInput,
+      resetConversation,
       getTextVersion,
       getIdentitySnapshot,
       isCurrentSession,

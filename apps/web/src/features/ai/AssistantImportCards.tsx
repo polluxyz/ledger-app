@@ -13,7 +13,7 @@ type OpenDialog = (event: MouseEvent<HTMLButtonElement>, operation: () => void) 
 const expiryDate = new Intl.DateTimeFormat('zh-TW', { dateStyle: 'medium' });
 const attachmentStatus = {
   preview: '待檢查頁面',
-  declined: '已取消外傳',
+  declined: '已取消送出',
   columns: '待檢查欄位',
   queued: '排隊中',
   reading: '辨識中',
@@ -271,7 +271,7 @@ function AttachmentCard({
     fileRequired ||
     (doc.state === 'preview' && !awaitingProgress && Boolean(doc.pagesDone || submitted));
   const reason =
-    failureMessage(doc) || (paused && !fileRequired ? '請重新檢查剩餘頁，再同意外傳。' : '');
+    failureMessage(doc) || (paused && !fileRequired ? '請重新檢查剩餘頁，再送出辨識。' : '');
   const disclosure = table ? suggestion?.disclosure : latest?.disclosure;
   const canDisclose = Boolean(
     disclosure &&
@@ -279,6 +279,7 @@ function AttachmentCard({
       ? suggestion?.canSuggest && suggestion.columns.length
       : latest?.allChecked && latest.canConsent && submitted !== latest.revision),
   );
+  const showSend = table ? canDisclose : Boolean(latest?.allChecked);
   const dialogOpen = session.dialog !== null;
   const revealing = panel.disclosureDoc === doc.id && canDisclose && !dialogOpen;
   const status = awaitingProgress
@@ -287,8 +288,8 @@ function AttachmentCard({
       ? '已暫停'
       : preview && latest?.allChecked && doc.state !== 'declined'
         ? latest.canConsent
-          ? '待確認外傳'
-          : '目前未開放外傳辨識'
+          ? '待送出'
+          : '目前未開放辨識'
         : attachmentStatus[doc.state];
   return (
     <article className={styles.card} tabIndex={-1}>
@@ -320,7 +321,7 @@ function AttachmentCard({
           <>
             <Button
               type="button"
-              variant="secondary"
+              variant={!table && showSend ? 'secondary' : 'primary'}
               disabled={disabled}
               onClick={(event) =>
                 open(event, () =>
@@ -332,16 +333,15 @@ function AttachmentCard({
             >
               {table ? '檢查欄位' : '檢查頁面'}
             </Button>
-            {(!table || suggestion?.canSuggest) && (
+            {showSend && (
               <Button
                 type="button"
-                variant={table || canDisclose ? 'secondary' : 'primary'}
-                block={!table && !canDisclose}
+                variant={table ? 'secondary' : 'primary'}
                 disabled={disabled || dialogOpen || !canDisclose}
                 aria-expanded={revealing}
                 onClick={() => panel.setDisclosureDoc(revealing ? null : doc.id)}
               >
-                {table ? '查看欄位建議外傳說明' : '查看外傳說明'}
+                {table ? '請 Claude 建議欄位' : '送給 Claude 辨識'}
               </Button>
             )}
           </>
@@ -409,10 +409,8 @@ function Disclosure({
   onDecline?: () => void;
 }) {
   return (
-    <section
-      className={styles.importDisclosure}
-      aria-label={table ? '欄位建議外傳說明' : '外傳說明'}
-    >
+    <section className={styles.importDisclosure} aria-label="送出前確認">
+      <h3>送出前確認</h3>
       <dl>
         <dt>接收方</dt>
         <dd>{data.recipient}</dd>
@@ -424,18 +422,18 @@ function Disclosure({
         <dd>{data.retention}</dd>
       </dl>
       {!table && <p>請檢查交易備註、頁首、頁尾、完整卡號、銀行帳號與非必要個資。</p>}
-      <p>人工檢查可能漏看個資。這份同意只適用於本次副本與送出計畫。確認外傳後仍須另行確認入帳。</p>
+      <p>人工檢查可能漏看個資。這份同意只適用於本次副本與送出計畫。送出後仍須另行確認入帳。</p>
       <div className={styles.importActions}>
-        <Button type="button" variant="secondary" disabled={disabled} onClick={onCancel}>
-          返回
+        <Button
+          type="button"
+          variant="secondary"
+          disabled={disabled}
+          onClick={onDecline ?? onCancel}
+        >
+          先不要
         </Button>
-        {onDecline && (
-          <Button type="button" variant="secondary" disabled={disabled} onClick={onDecline}>
-            暫不外傳
-          </Button>
-        )}
         <Button type="button" disabled={disabled} onClick={onConfirm}>
-          {table ? '同意外傳並取得建議' : '同意外傳'}
+          {table ? '同意並取得建議' : '同意並送出'}
         </Button>
       </div>
     </section>

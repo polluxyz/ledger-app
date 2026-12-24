@@ -143,6 +143,26 @@ describe('Dialog', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  it('同時恢復時先開父視窗，再開子視窗', () => {
+    const frame = (paused: boolean) => (
+      <DialogPauseContext.Provider value={paused}>
+        <Dialog open title="父層" onClose={vi.fn()}>
+          <Dialog open title="子層" onClose={vi.fn()}>
+            內容
+          </Dialog>
+        </Dialog>
+      </DialogPauseContext.Provider>
+    );
+    const show = vi.spyOn(HTMLDialogElement.prototype, 'showModal');
+    const { rerender } = render(frame(false));
+    rerender(frame(true));
+    show.mockClear();
+    rerender(frame(false));
+    expect(
+      show.mock.contexts.map((dialog) => (dialog as HTMLElement).getAttribute('aria-label')),
+    ).toEqual(['父層', '子層']);
+  });
+
   it('巢狀視窗按 Esc 只通知關閉子層一次', () => {
     const parent = vi.fn();
     const child = vi.fn();

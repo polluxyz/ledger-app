@@ -157,8 +157,8 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
     ).toBe(404);
     expect(await harness.stagedFiles()).toContain('staging.sqlite');
 
-    const disclosure = page.getByRole('button', { name: '查看外傳說明' });
-    await expect(disclosure).toBeDisabled();
+    const disclosure = page.getByRole('button', { name: '送給 Claude 辨識' });
+    await expect(disclosure).toHaveCount(0);
     await previewButton.focus();
     await page.keyboard.press('Enter');
     let dialog = page.getByRole('dialog');
@@ -171,12 +171,12 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
     await expect(previewButton).toBeFocused();
     await disclosure.focus();
     await page.keyboard.press('Enter');
-    await expect(page.getByRole('region', { name: '外傳說明', exact: true })).toContainText(
+    await expect(page.getByRole('region', { name: '送出前確認', exact: true })).toContainText(
       '這次送 1 頁',
     );
     expect(uploadWrites.filter((url) => url.endsWith('/consents'))).toHaveLength(0);
     const consent = observe(page, '/consents');
-    await page.getByRole('button', { name: '同意外傳', exact: true }).focus();
+    await page.getByRole('button', { name: '同意並送出', exact: true }).focus();
     await page.keyboard.press('Enter');
     expect((await consent).status()).toBe(200);
     const consentRequest = (await consent).request();
@@ -305,6 +305,17 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
       .click();
     while (await page.getByRole('button', { name: '返回', exact: true }).isVisible())
       await page.getByRole('button', { name: '返回', exact: true }).click();
+    const completed = page.getByRole('region', { name: '對話入帳結果' });
+    await expect(completed).toContainText('已入帳 2 筆');
+    const completedRecord = observe(page, `/confirmations/${second.confirmationId}`, 'GET');
+    await completed.getByRole('button', { name: '查看紀錄' }).click();
+    expect((await completedRecord).status()).toBe(200);
+    await page.getByRole('button', { name: '返回', exact: true }).click();
+    await expect(completed).toBeVisible();
+    await page.getByRole('button', { name: '關閉助手', exact: true }).click();
+    await page.getByRole('button', { name: 'AI 記帳', exact: true }).click();
+    await expect(completed).toHaveCount(0);
+    expect(await balance()).toBe(6500);
     await page.getByRole('button', { name: '匯入紀錄', exact: true }).click();
     const historySection = page.getByRole('region', { name: '匯入紀錄' });
     await expect(historySection.getByRole('button', { name: '查看紀錄' })).toHaveCount(2);
@@ -473,17 +484,17 @@ for (const protect of [false, true]) {
       await previewButton.click();
       const dialog = page.getByRole('dialog');
       const checkedPage = dialog.getByLabel('已檢查這一頁');
-      const disclosure = page.getByRole('button', { name: '查看外傳說明' });
+      const disclosure = page.getByRole('button', { name: '送給 Claude 辨識' });
       await expect(checkedPage).not.toBeChecked();
-      await expect(disclosure).toBeDisabled();
-      await expect(page.getByRole('button', { name: '同意外傳', exact: true })).toHaveCount(0);
+      await expect(disclosure).toHaveCount(0);
+      await expect(page.getByRole('button', { name: '同意並送出', exact: true })).toHaveCount(0);
       await checkedPage.click();
       await expect(checkedPage).toBeChecked();
       await expect(disclosure).toBeDisabled();
       await dialog.getByRole('button', { name: '完成檢查' }).click();
-      await expect(page.getByRole('button', { name: '同意外傳', exact: true })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: '同意並送出', exact: true })).toHaveCount(0);
       await disclosure.click();
-      const consentButton = page.getByRole('button', { name: '同意外傳', exact: true });
+      const consentButton = page.getByRole('button', { name: '同意並送出', exact: true });
       const consent = observe(page, '/consents');
       await consentButton.click();
       expect((await consent).status()).toBe(200);
