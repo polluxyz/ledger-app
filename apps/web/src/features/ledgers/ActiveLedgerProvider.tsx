@@ -28,7 +28,10 @@ export function ActiveLedgerProvider({ children }: { children: ReactNode }) {
   const { isAuthenticated } = useAuth();
   // Provider 掛在路由之上；首頁的帳戶 context 只在登入後提供，這裡仍要擋掉訪客請求。
   // hook 不能有條件呼叫，所以用 enabled 避免打出註定 401 的請求。
-  const { data, isLoading, error } = useLedgers(false, isAuthenticated);
+  const { data, isLoading, isFetching, error, refetch } = useLedgers(false, isAuthenticated);
+  const retryLedgers = useCallback(() => {
+    void refetch();
+  }, [refetch]);
   const ledgers = useMemo(() => data ?? [], [data]);
 
   // 使用者上次選的帳本。它只是候選值，未必是最後生效的那一本。
@@ -57,8 +60,8 @@ export function ActiveLedgerProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo<ActiveLedgerContextValue>(
-    () => ({ ledger, ledgers, setActiveLedgerId, isLoading, error }),
-    [ledger, ledgers, setActiveLedgerId, isLoading, error],
+    () => ({ ledger, ledgers, setActiveLedgerId, isLoading, isFetching, error, retryLedgers }),
+    [ledger, ledgers, setActiveLedgerId, isLoading, isFetching, error, retryLedgers],
   );
 
   return <ActiveLedgerContext.Provider value={value}>{children}</ActiveLedgerContext.Provider>;

@@ -62,12 +62,17 @@ export default function StatsPage() {
     setActiveLedgerId,
     isLoading: ledgerLoading,
     error: ledgerError,
+    retryLedgers,
   } = useActiveLedger();
   const location = useLocation();
   const navigate = useNavigate();
   const [direction, setDirection] = useState<Direction>('expense');
 
-  const { switching: switchingLedger, waitingForRequestedLedger } = useRouteLedger();
+  const {
+    switching: switchingLedger,
+    waitingForRequestedLedger,
+    replacingMissingLedger,
+  } = useRouteLedger();
   const selectedLedger = ledger;
 
   const ledgerId = selectedLedger?.id ?? null;
@@ -114,7 +119,14 @@ export default function StatsPage() {
   const customRange =
     customRangeDraft?.periodKey === periodKey ? customRangeDraft.range : periodRange;
   const endMonth = getStatsPeriodEndMonth(state.period);
-  const queryLedgerId = ledgerLoading || switchingLedger || (legacyMine && !self) ? null : ledgerId;
+  const queryLedgerId =
+    ledgerLoading ||
+    switchingLedger ||
+    waitingForRequestedLedger ||
+    replacingMissingLedger ||
+    (legacyMine && !self)
+      ? null
+      : ledgerId;
   const hasFilters = countStatsFilters(state.filters) > 0;
   const statistics = useLedgerStatistics(queryLedgerId, {
     ...periodRange,
@@ -141,7 +153,13 @@ export default function StatsPage() {
   const chartTheme = useChartTheme();
 
   useEffect(() => {
-    if (switchingLedger || waitingForRequestedLedger || (legacyMine && !self)) return;
+    if (
+      switchingLedger ||
+      waitingForRequestedLedger ||
+      replacingMissingLedger ||
+      (legacyMine && !self)
+    )
+      return;
     let search = canonicalSearch;
     if (ledgerLoading || !selectedLedger) {
       const params = new URLSearchParams(location.search);
@@ -168,6 +186,7 @@ export default function StatsPage() {
     selectedLedger,
     switchingLedger,
     waitingForRequestedLedger,
+    replacingMissingLedger,
   ]);
 
   function updateUrl(next: StatsUrlState, replace = false) {
@@ -233,7 +252,12 @@ export default function StatsPage() {
     [ledgerError, ledgerLoading, ledgers, selectedLedger, setSwitcherLedger],
   );
 
-  if (ledgerLoading) {
+  if (
+    ledgerLoading ||
+    switchingLedger ||
+    replacingMissingLedger ||
+    (waitingForRequestedLedger && !ledgerError)
+  ) {
     return (
       <PageContent>
         <PageHeader title="統計" />
@@ -243,13 +267,14 @@ export default function StatsPage() {
       </PageContent>
     );
   }
-  if (ledgerError) {
+  if (ledgerError && (!selectedLedger || waitingForRequestedLedger)) {
     return (
       <PageContent>
         <PageHeader title="統計" />
         <p className={styles.status} role="alert">
           帳本暫時無法載入
         </p>
+        {retryLedgers && <Button onClick={retryLedgers}>重試帳本清單</Button>}
       </PageContent>
     );
   }

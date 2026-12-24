@@ -62,10 +62,10 @@ import styles from './TransactionsPage.module.css';
  * 可以記帳，留一張記不進去的表單只會讓人以為壞了。
  */
 export default function TransactionsPage() {
-  const { ledger, isLoading: ledgerLoading, error: ledgerError } = useActiveLedger();
-  const { switching: switchToRouteLedger } = useRouteLedger();
+  const { ledger, isLoading: ledgerLoading, error: ledgerError, retryLedgers } = useActiveLedger();
+  const { switching, waitingForRequestedLedger, replacingMissingLedger } = useRouteLedger();
 
-  if (switchToRouteLedger) {
+  if (switching || replacingMissingLedger) {
     return (
       <PageContent>
         <PageHeader title="交易" />
@@ -76,16 +76,19 @@ export default function TransactionsPage() {
     );
   }
 
-  if (ledger) {
+  if (ledger && !waitingForRequestedLedger) {
     return <LedgerTransactions key={ledger.id} ledger={ledger} />;
   }
 
   return (
     <PageContent>
       <PageHeader title="交易" />
-      {ledgerLoading && <p className={styles.note}>載入中…</p>}
+      {(ledgerLoading || (waitingForRequestedLedger && !ledgerError)) && (
+        <p className={styles.note}>載入中…</p>
+      )}
       {ledgerError && <FormError error={ledgerError} />}
-      {!ledgerLoading && !ledgerError && (
+      {ledgerError && retryLedgers && <Button onClick={retryLedgers}>重試帳本清單</Button>}
+      {!ledgerLoading && !waitingForRequestedLedger && !ledgerError && (
         <section className={styles.card}>
           <p className={styles.note}>找不到任何帳本。</p>
         </section>

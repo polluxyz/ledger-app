@@ -441,6 +441,84 @@ describe('正式桌機匯入', () => {
     await user.click(await screen.findByRole('button', { name: '查看紀錄' }));
   }
 
+  it.each(
+    ['/transactions', '/stats'].flatMap((pagePath) =>
+      (['有快取', '待重讀', '不存在'] as const).map((state) => ({ pagePath, state })),
+    ),
+  )('第 5 次複查 1：$pagePath 帳本清單 $state', async ({ pagePath, state }) => {
+    const user = userEvent.setup();
+    serve.mockImplementation((url) => {
+      const endpoint = new URL(url).pathname;
+      if (endpoint.includes('/statistics')) return Promise.resolve(json(null));
+      return Promise.resolve(json(endpoint.endsWith('/transactions') ? page([]) : []));
+    });
+    function RoutedLedger() {
+      const [active, setActive] = useState(ledger);
+      const [failed, setFailed] = useState(state !== '不存在');
+      const location = useLocation();
+      const ledgerState = {
+        ledger: active,
+        ledgers: state === '不存在' || (failed && state === '待重讀') ? [ledger] : [ledger, second],
+        setActiveLedgerId: (id: string) => setActive(id === second.id ? second : ledger),
+        isLoading: false,
+        error: failed ? new Error('帳本讀取失敗') : null,
+        retryLedgers: () => setFailed(false),
+      };
+      return (
+        <ActiveLedgerContext.Provider value={ledgerState}>
+          <output data-testid="active-ledger">{active.id}</output>
+          <output data-testid="route-ledger">
+            {new URLSearchParams(location.search).get('ledger')}
+          </output>
+          <RightPanelProvider>
+            <PageToolbarSlotProvider>
+              <AiSessionProvider>
+                {pagePath === '/stats' ? <StatsPage /> : <TransactionsPage />}
+              </AiSessionProvider>
+            </PageToolbarSlotProvider>
+          </RightPanelProvider>
+        </ActiveLedgerContext.Provider>
+      );
+    }
+    render(
+      <StrictMode>
+        <QueryClientProvider
+          client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+        >
+          <AuthContext.Provider
+            value={{
+              token: 'session-a',
+              isAuthenticated: true,
+              login: vi.fn(),
+              register: vi.fn(),
+              logout: vi.fn(),
+            }}
+          >
+            <MemoryRouter initialEntries={[`${pagePath}?ledger=${second.id}`]}>
+              <RoutedLedger />
+            </MemoryRouter>
+          </AuthContext.Provider>
+        </QueryClientProvider>
+      </StrictMode>,
+    );
+    if (state === '待重讀') {
+      expect(screen.queryByRole('button', { name: '新增交易' })).toBeNull();
+      expect(screen.getByTestId('route-ledger')).toHaveTextContent(second.id);
+      expect(screen.getByRole('alert')).toBeVisible();
+      await user.click(screen.getByRole('button', { name: '重試帳本清單' }));
+    }
+    const expected = state === '不存在' ? ledger : second;
+    expect(screen.getByTestId('active-ledger')).toHaveTextContent(expected.id);
+    expect(screen.getByTestId('route-ledger')).toHaveTextContent(expected.id);
+    expect(screen.queryByRole('alert')).toBeNull();
+    if (pagePath === '/transactions') {
+      expect(screen.getByRole('button', { name: '新增交易' })).toBeEnabled();
+      if (state === '不存在') expect(screen.getByText(expected.name)).toBeVisible();
+      else
+        expect(screen.getByRole('group', { name: '作用中帳本' })).toHaveTextContent(expected.name);
+    }
+  });
+
   it.each(['套用', '改版'])('第 4 次複查 1：縮放後保留集中配對，%s後清除暫存', async (next) => {
     const resize = controlDesktop();
     const user = userEvent.setup();
