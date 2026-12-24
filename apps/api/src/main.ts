@@ -8,6 +8,7 @@ import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import type { Env } from './config/env.validation';
 import { corsOptions } from './config/cors-options';
 import { installImportBodyParsers } from './imports/import-body-parser';
+import { markAiRequestDeadline } from './ai/ai-request-context';
 
 /**
  * 應用程式進入點（bootstrap）。在這裡把「全域」設定一次裝好：安全標頭、CORS、路由前綴、
@@ -35,6 +36,7 @@ async function bootstrap() {
 
   // 所有路由都掛在 /api 之下；Swagger UI 另外放在 /docs（見下方）。
   app.setGlobalPrefix('api');
+  app.use('/api/ai/parse-transaction', markAiRequestDeadline);
   installImportBodyParsers(app);
 
   app.useGlobalPipes(

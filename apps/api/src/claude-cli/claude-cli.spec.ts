@@ -3,7 +3,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { runClaudeCli } from './claude-cli';
 import * as processes from './cli-process';
@@ -221,7 +221,7 @@ describe('Claude CLI 監督', () => {
     expect(auth?.args).toEqual(['auth', 'status', '--json']);
     expect(request?.cwd).not.toBe(auth?.cwd);
     const promptPath = request?.args?.[request.args.indexOf('--system-prompt-file') + 1];
-    expect(promptPath && isAbsolute(promptPath)).toBe(true);
+    expect(promptPath).toBe('system-prompt.txt');
     expect(request?.args).toEqual([
       '--safe-mode',
       '--tools',
@@ -336,6 +336,7 @@ describe('Claude CLI 監督', () => {
     const system = categories.map((category) => `${category} ${'虛'.repeat(200)}`).join('\n');
     const request = claudeTextRequestSchema.parse({
       version: 1,
+      deadlineAtMs: Date.now() + 10_000,
       system,
       user: '虛構句子',
       schema: AI_WIRE_JSON_SCHEMA,

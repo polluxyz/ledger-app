@@ -102,4 +102,11 @@ C4 完成後，開發機就不再使用 Vertex。
 - Windows 使用 Job Object 追蹤整棵程序樹。實測確認 Windows 執行檔啟動需要 `SYSTEMROOT`，已列入允許清單。
 - `pnpm lint`、`pnpm typecheck`、`pnpm test` 與 `pnpm format:check` 通過。測試共通過 3,809 項，既有 15 項略過。C1 的 55 項全部通過。
 - Windows 中斷重複測試 20 次，殘留 0。7 項變異檢查都觸發預期失敗，已還原。本機紀錄 `docs/artifacts/ai-cli/c1-report.md` 包含完整指令與 TC 對照。
-- 本機 Debian 沒有 Linux 版 Node 與 pnpm。Linux 替身測試待驗。真實 CLI 呼叫數為 0，登入欄位與假伺服器計數待協調者驗證。
+- 本機 Debian 沒有 Linux 版 Node 與 pnpm。Linux 替身測試後續在 PR #323 的 CI 通過。C1 真實 CLI 呼叫數為 0。
+
+### C2（2026-12-24，離線）
+
+- 連線檔收到 API 的期限，監督器保留 100 毫秒讓清理結果傳回 API。使用者離線會傳送取消通知；API 收到清理結果才釋放名額。
+- 清理失敗由原監督器重查該次暫存目錄。只在確認程序退出且目錄移除後恢復。無法確認退出時持續停收。
+- Windows 用具名管道驗證連線及斷線。Linux 的連線檔與程序群組由 CI 驗證。
+- 本機檢查包含格式、靜態檢查、型別、建置與單元測試。完整 API 端對端測試通過 909 項。驗收對照與執行紀錄在 `docs/artifacts/ai-cli/c2-report.md`。

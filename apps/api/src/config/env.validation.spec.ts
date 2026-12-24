@@ -53,11 +53,12 @@ describe('validateEnv', () => {
     expect(validateEnv({ ...base, HOST: '0.0.0.0' }).HOST).toBe('0.0.0.0');
   });
 
-  it('defaults AI to fake without requiring external credentials', () => {
-    expect(validateEnv(base)).toMatchObject({
-      LLM_PROVIDER: 'fake',
-      GLM_BASE_URL: 'https://api.z.ai/api/paas/v4',
-    });
+  it('disables AI when the provider is missing or blank', () => {
+    for (const LLM_PROVIDER of [undefined, '', '  ']) {
+      expect(validateEnv({ ...base, LLM_PROVIDER }).LLM_PROVIDER).toBeNull();
+    }
+    expect(validateEnv(base).GLM_BASE_URL).toBe('https://api.z.ai/api/paas/v4');
+    expect(validateEnv({ ...base, LLM_PROVIDER: 'fake' }).LLM_PROVIDER).toBe('fake');
   });
 
   it('allows missing or blank GLM credentials at startup', () => {
@@ -88,7 +89,7 @@ describe('validateEnv', () => {
       VERTEX_LOCATION: 'global',
     });
     expect(() => validateEnv({ ...base, LLM_PROVIDER: 'anthropic' })).toThrow('LLM_PROVIDER');
-    expect(validateEnv(base).LLM_PROVIDER).toBe('fake');
+    expect(validateEnv(base).LLM_PROVIDER).toBeNull();
   });
 
   it('SC-P33: accepts Vertex, defaults global, and retains the explicit credential path', () => {

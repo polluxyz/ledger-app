@@ -7,7 +7,9 @@ import { claudeCliFailures, type ClaudeCliInput } from './claude-cli.types';
 import { hasSupportedOutputDepth } from './structured-output';
 
 const version = z.literal(1);
-const maxRequestBytes = 1024 * 1024;
+export const CLAUDE_TEXT_MAX_REQUEST_BYTES = 1024 * 1024;
+export const CLAUDE_TEXT_MAX_RESPONSE_BYTES = 256 * 1024 + 1024;
+export const CLAUDE_TEXT_TIMEOUT_MS = 60_000;
 const maxUserBytes = 128 * 1024;
 const maxSchemaBytes = 12 * 1024;
 const maxOutputBytes = 256 * 1024;
@@ -22,11 +24,14 @@ const usage = z.strictObject({
 export const claudeTextRequestSchema = z
   .strictObject({
     version,
+    deadlineAtMs: count,
     system: z
       .string()
       .refine(
         (value) =>
-          value !== '' && Buffer.byteLength(value) <= maxRequestBytes && !value.includes('\0'),
+          value !== '' &&
+          Buffer.byteLength(value) <= CLAUDE_TEXT_MAX_REQUEST_BYTES &&
+          !value.includes('\0'),
       ),
     user: z.string().refine((value) => value !== '' && Buffer.byteLength(value) <= maxUserBytes),
     // 此協定只接受已知的草稿格式，避免服務接受呼叫端自訂的模型格式。
@@ -42,7 +47,7 @@ export const claudeTextRequestSchema = z
       })
       .optional(),
   })
-  .refine((value) => Buffer.byteLength(JSON.stringify(value)) <= maxRequestBytes);
+  .refine((value) => Buffer.byteLength(JSON.stringify(value)) <= CLAUDE_TEXT_MAX_REQUEST_BYTES);
 
 export const claudeTextResponseSchema = z.discriminatedUnion('kind', [
   z.strictObject({
@@ -61,9 +66,16 @@ export const claudeTextResponseSchema = z.discriminatedUnion('kind', [
   }),
   z.strictObject({
     version,
-    kind: z.enum(claudeCliFailures),
+    kind: z.enum(claudeCliFailures).exclude(['cleanup_failed']),
     usage,
     durationMs: count,
+  }),
+  z.strictObject({
+    version,
+    kind: z.literal('cleanup_failed'),
+    usage,
+    durationMs: count,
+    recoveryId: z.uuid(),
   }),
 ]);
 
@@ -72,7 +84,7 @@ export type ClaudeTextResponse = z.infer<typeof claudeTextResponseSchema>;
 
 export function toClaudeTextCliInput(
   request: ClaudeTextRequest,
-  runtime: Pick<ClaudeCliInput, 'executable' | 'allowedEnv' | 'deadlineAtMs' | 'signal'>,
+  runtime: Pick<ClaudeCliInput, 'executable' | 'allowedEnv' | 'signal' | 'onCleanupRequired'>,
 ): ClaudeCliInput {
   const jsonSchema = createAnthropicOutputSchema(request.schema, request.codes);
   // Windows 啟動時會再跳脫 JSON 內的引號與反斜線。先限制格式大小，為其他參數留空間。
@@ -89,6 +101,7 @@ export function toClaudeTextCliInput(
   }
   return {
     ...runtime,
+    deadlineAtMs: request.deadlineAtMs,
     model: 'claude-haiku-5-5',
     effort: 'low',
     systemPrompt: request.system,
