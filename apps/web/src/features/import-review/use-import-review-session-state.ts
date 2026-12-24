@@ -616,7 +616,7 @@ export function useSessionState({
         });
       }
       if (target && (!needsOriginal || !panel)) setRefresh({ ...target, source });
-      if (panel && isReviewReadConflict(reason) && target) {
+      if (panel && errorCode === 'IMPORT_VERSION_CONFLICT' && target) {
         // 只重新讀取目前批次。任何寫入都要等使用者再次操作。
         try {
           const next = await service.review({
