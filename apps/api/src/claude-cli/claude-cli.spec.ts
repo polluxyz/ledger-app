@@ -622,46 +622,109 @@ describe('Claude CLI 監督', () => {
   it.each([30, -13])(
     '主執行緒停到期限偏移 %i 毫秒，晚到的程序仍清理提示檔與目錄',
     async (offsetMs) => {
-      const deadlineAtMs = Date.now() + 5_000;
+      const wallNow = performance.now.bind(performance);
+      const wallSetTimeout = setTimeout;
+      const wallClearTimeout = clearTimeout;
+      const testStartedAt = wallNow();
+      const budgetMs = 400;
+      const phases: string[] = [];
+      const record = (phase: string): void => {
+        phases.push(`${phase} ${Math.round(wallNow() - testStartedAt)} 毫秒`);
+      };
       const pause = new Int32Array(new SharedArrayBuffer(4));
+      const abort = new AbortController();
       let resultLine = '';
       let resumedAt: number | undefined;
+      let wallDeadline: number | undefined;
       let observedPath: string | undefined;
+      let finalTick: ReturnType<typeof setTimeout> | undefined;
       const unlink = jest.spyOn(fs, 'unlink');
       const rm = jest.spyOn(fs, 'rm');
-      jest.spyOn(processes, 'runCliProcess').mockImplementation((options) =>
-        actualRun({
+      jest.spyOn(processes, 'runCliProcess').mockImplementation(async (options) => {
+        const phase = options.promptFile ? '正式程序' : '登入';
+        record(`${phase}啟動`);
+        const reply = await actualRun({
           ...options,
           args: [fakeCli, 'modelTokensOnly', marker, ...options.args],
           onOutput: (chunk) => {
             const failure = options.onOutput(chunk);
-            if (options.promptFile && resumedAt === undefined) {
+            if (!failure && options.promptFile && resumedAt === undefined) {
+              if (!resultLine) record('收到正式輸出');
               resultLine += chunk.toString();
               if (resultLine.includes('"type":"result"')) {
+                record('收到結果行');
                 observedPath = options.promptFile.path;
-                Atomics.wait(pause, 0, 0, Math.max(0, deadlineAtMs + offsetMs - Date.now()));
-                resumedAt = Date.now();
+                const armedAt = wallNow();
+                wallDeadline = armedAt + budgetMs;
+                const resumeTarget = wallDeadline + offsetMs;
+                // Windows 定時器可能多等一個刻度。最後一小段仍阻塞主執行緒並讀實際時鐘。
+                Atomics.wait(pause, 0, 0, Math.max(0, resumeTarget - wallNow() - 20));
+                while (wallNow() < resumeTarget) {
+                  // 等到指定的期限偏移。
+                }
+                resumedAt = wallNow();
+                const elapsed = Math.floor(resumedAt - armedAt);
+                jest.advanceTimersByTime(elapsed);
+                if (resumedAt < wallDeadline) {
+                  finalTick = wallSetTimeout(
+                    () => {
+                      jest.advanceTimersByTime(
+                        Math.max(0, Math.floor(wallNow() - armedAt) - elapsed),
+                      );
+                    },
+                    wallDeadline - resumedAt + 1,
+                  );
+                }
               }
             }
             return failure;
           },
-        }),
-      );
-      const reply = await runClaudeCli(input({ deadlineAtMs }));
-      const returnedAt = Date.now();
-      expect(resumedAt).toBeGreaterThanOrEqual(deadlineAtMs + offsetMs - 2);
-      expect(returnedAt).toBeLessThanOrEqual(Math.max(resumedAt!, deadlineAtMs) + 30);
+        });
+        record(`${phase}回傳 ${reply.stopped ?? reply.code}`);
+        return reply;
+      });
+
+      // 初始化期間停住測試時鐘。收到結果後按主執行緒的實際停頓時間推進期限。
+      jest.useFakeTimers({
+        doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate', 'clearImmediate', 'hrtime'],
+      });
+      const watchdog = wallSetTimeout(() => {
+        record('等待測試程序逾時');
+        abort.abort();
+        jest.advanceTimersByTime(budgetMs + 50);
+      }, 20_000);
+      let reply: Awaited<ReturnType<typeof runClaudeCli>>;
+      let returnedAt: number;
+      try {
+        reply = await runClaudeCli(
+          input({ deadlineAtMs: Date.now() + budgetMs, signal: abort.signal }),
+        );
+        returnedAt = wallNow();
+      } finally {
+        wallClearTimeout(watchdog);
+        wallClearTimeout(finalTick);
+        jest.useRealTimers();
+      }
+      if (resumedAt === undefined || wallDeadline === undefined || observedPath === undefined) {
+        throw new Error(
+          `未進入停頓。分類 ${reply.kind}，實際耗時 ${Math.round(returnedAt - testStartedAt)} 毫秒。階段 ${phases.join('、')}`,
+        );
+      }
+      expect(resumedAt).toBeGreaterThanOrEqual(wallDeadline + offsetMs - 2);
+      if (offsetMs < 0) expect(resumedAt).toBeLessThan(wallDeadline);
+      expect(returnedAt).toBeLessThanOrEqual(Math.max(resumedAt, wallDeadline) + 30);
       expect(reply.kind).toBe('termination_unconfirmed');
-      await expectRemovedWithin700ms(dirname(observedPath!));
-      expect(existsSync(observedPath!)).toBe(false);
+      await expectRemovedWithin700ms(dirname(observedPath));
+      expect(existsSync(observedPath)).toBe(false);
       expect(unlink.mock.calls.filter(([path]) => path === observedPath)).toEqual([[observedPath]]);
-      const directory = dirname(observedPath!);
+      const directory = dirname(observedPath);
       expect(rm.mock.calls.filter(([path]) => path === directory)).toHaveLength(1);
       const directoryCall = rm.mock.calls.findIndex(([path]) => path === directory);
       expect(unlink.mock.invocationCallOrder[0]).toBeLessThan(
         rm.mock.invocationCallOrder[directoryCall]!,
       );
     },
+    25_000,
   );
 
   it('期限到達後才建立完成的暫存目錄會被移除', async () => {
