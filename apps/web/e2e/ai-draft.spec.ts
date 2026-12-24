@@ -104,6 +104,109 @@ test.describe('AI 文字記帳草稿', () => {
     expect(records.items.filter((record) => record.title === '早餐')).toHaveLength(0);
   });
 
+  for (const [reply, composing] of [
+    ['403', false],
+    ['403', true],
+    ['200', false],
+    ['逾時', false],
+    ['連線失敗', false],
+  ] as const) {
+    test(`匯入回覆 ${reply} 落在第一個字之後仍保留文字、焦點與游標${composing ? '，包含組字' : ''}`, async ({
+      signedInPage: page,
+    }) => {
+      let allowReply!: () => void;
+      const probe = new Promise<void>((resolve) => {
+        allowReply = resolve;
+      });
+      const emptyPage = { page: 1, limit: 20, total: 0, items: [] };
+      await page.route('**/import-batches?**', async (route) => {
+        await probe;
+        if (reply === '逾時' || reply === '連線失敗') {
+          await route.abort(reply === '逾時' ? 'timedout' : 'failed');
+          return;
+        }
+        if (reply === '200') {
+          await route.fulfill({ json: emptyPage });
+          return;
+        }
+        await route.fulfill({ status: 403, json: { errorCode: 'IMPORT_NOT_OPEN' } });
+      });
+      if (reply === '200') {
+        await page.route('**/import-confirmations?**', (route) =>
+          route.fulfill({ json: emptyPage }),
+        );
+      }
+      await openTransactions(page);
+      const requested = page.waitForRequest((req) => req.url().includes('/import-batches?'));
+      await page.getByRole('button', { name: /^AI 記帳/ }).press('Enter');
+      const text = page.getByRole('textbox', { name: '用一句話記帳' });
+      const firstField = await text.elementHandle();
+      const ime = composing ? await page.context().newCDPSession(page) : null;
+      await requested;
+      if (ime) {
+        await ime.send('Input.imeSetComposition', {
+          text: '早',
+          selectionStart: 1,
+          selectionEnd: 1,
+        });
+      } else {
+        await text.pressSequentially('早');
+      }
+      await expect(text).toHaveValue('早');
+      allowReply();
+      if (reply === '200') {
+        await expect(page.getByRole('button', { name: '加入附件' })).toBeEnabled();
+      } else if (reply === '403') {
+        await expect(page.getByRole('status').filter({ hasText: '匯入尚未開放' })).toBeVisible();
+      } else {
+        await expect(
+          page.getByRole('status').filter({ hasText: '無法確認能否匯入' }),
+        ).toBeVisible();
+      }
+      await expect(text).toBeFocused();
+      expect(await text.evaluate((field, original) => field === original, firstField)).toBe(true);
+      expect(await text.evaluate((field: HTMLTextAreaElement) => field.selectionStart)).toBe(1);
+      if (ime) await ime.send('Input.insertText', { text: '早' });
+      await text.pressSequentially(TWO_MEALS_TEXT.slice(1));
+      await expect(text).toHaveValue(TWO_MEALS_TEXT);
+    });
+  }
+
+  test('連續打字時，匯入 403 在第一個字送出後回應也保留順序', async ({ signedInPage: page }) => {
+    let release!: () => void;
+    const firstInput = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.exposeFunction('respondAfterFirstInput', release);
+    await page.route('**/import-batches?**', async (route) => {
+      await firstInput;
+      await route.fulfill({ status: 403, json: { errorCode: 'IMPORT_NOT_OPEN' } });
+    });
+    await openTransactions(page);
+    await page.getByRole('button', { name: /^AI 記帳/ }).press('Enter');
+    const text = page.getByRole('textbox', { name: '用一句話記帳' });
+    await text.evaluate((field) => {
+      const { respondAfterFirstInput } = window as Window & {
+        respondAfterFirstInput?: () => Promise<void>;
+      };
+      if (!respondAfterFirstInput) throw new Error('未安裝測試的匯入回應控制');
+      field.addEventListener(
+        'input',
+        () => {
+          void respondAfterFirstInput();
+        },
+        { once: true },
+      );
+    });
+    await text.pressSequentially(TWO_MEALS_TEXT);
+    await expect(page.getByRole('status').filter({ hasText: '匯入尚未開放' })).toBeVisible();
+    await expect(text).toBeFocused();
+    await expect(text).toHaveValue(TWO_MEALS_TEXT);
+    expect(await text.evaluate((field: HTMLTextAreaElement) => field.selectionStart)).toBe(
+      TWO_MEALS_TEXT.length,
+    );
+  });
+
   test('確認單筆草稿後更新明細與帳戶餘額，並保留其他草稿', async ({
     signedInPage: page,
     userA,
