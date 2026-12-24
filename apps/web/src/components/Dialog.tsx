@@ -1,5 +1,14 @@
-import { useEffect, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from 'react';
+import {
+  useContext,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react';
 import { Icon } from './Icon';
+import { DialogPauseContext } from './dialog-pause-context';
 import styles from './Dialog.module.css';
 
 /**
@@ -78,24 +87,46 @@ function Header({ title, onClose }: { title: string; onClose: () => void }) {
 }
 
 function ModalFrame({ title, onClose, className, children }: FrameProps) {
+  const paused = useContext(DialogPauseContext);
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const notified = useRef(false);
+  const [interrupted, setInterrupted] = useState(false);
+  const closeForPause = useEffectEvent(onClose);
 
-  // 掛載後才開啟：必須呼叫 showModal() 才會有焦點鎖定與遮罩，
-  // 單純加上 open 屬性並不會。
-  useEffect(() => {
-    dialogRef.current?.showModal();
-  }, []);
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (!paused) {
+      notified.current = false;
+      if (!dialog.open) dialog.showModal();
+      return;
+    }
+    // 隱藏的原生 modal 仍鎖住背景。先釋放，再通知呼叫端。
+    if (dialog.open) dialog.close();
+    if (notified.current) return;
+    notified.current = true;
+    setInterrupted(true);
+    closeForPause();
+  }, [paused]);
 
   return (
     <dialog
       className={className ? `${styles.dialog} ${className}` : styles.dialog}
       ref={dialogRef}
       aria-label={title}
-      // 使用者按 Esc（或其他方式）關閉時，讓父層狀態跟著同步。
-      onClose={onClose}
+      // 暫停引發的 close 事件也可能在重新開啟後才送達。
+      onClose={(event) => {
+        if (paused === null || (!paused && !event.currentTarget.open)) onClose();
+      }}
     >
       <Header title={title} onClose={onClose} />
-      {children}
+      {paused === null ? (
+        children
+      ) : (
+        <fieldset className={styles.modalBody} disabled={interrupted}>
+          {children}
+        </fieldset>
+      )}
     </dialog>
   );
 }

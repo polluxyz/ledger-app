@@ -149,6 +149,106 @@ describe('Transactions page', () => {
 
   const WAIT = { timeout: 5000 };
 
+  it.each(['免除剩餘', '刪除交易', '刪除送出中'] as const)(
+    '第 7 次複查：瀏覽器返回暫停時關閉 %s',
+    async (action) => {
+      const user = userEvent.setup();
+      const forgive = action === '免除剩餘';
+      const saving = action === '刪除送出中';
+      const path = forgive ? '/transactions?view=debts&tab=personal' : '/transactions';
+      const earlier = `${path}${forgive ? '&' : '?'}ledger=missing`;
+      window.history.pushState({ usr: null, key: 'missing-ledger', idx: 1 }, '', earlier);
+      window.history.pushState({ usr: null, key: 'current-ledger', idx: 2 }, '', '/transactions');
+      const base = fetchMock.getMockImplementation() as (
+        url: string,
+        init?: RequestInit,
+      ) => Promise<Response>;
+      let finishUpdate!: (response: Response) => void;
+      let finishWrite!: (response: Response) => void;
+      const update = new Promise<Response>((resolve) => {
+        finishUpdate = resolve;
+      });
+      const write = new Promise<Response>((resolve) => {
+        finishWrite = resolve;
+      });
+      const newRequest = vi.fn(() => write);
+      const listRequest = vi.fn(() => update);
+      let refreshing = false;
+      fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+        const endpoint = new URL(url, window.location.origin);
+        if (endpoint.pathname.endsWith('/ledgers') && !endpoint.search && refreshing)
+          return listRequest();
+        if (init?.method && !['GET', 'HEAD'].includes(init.method)) return newRequest();
+        return base(url, init);
+      });
+      try {
+        render(<App />);
+        let amount: HTMLElement | undefined;
+        if (forgive) {
+          await user.click(await screen.findByRole('button', { name: '新增交易' }));
+          amount = within(screen.getByRole('group', { name: '新增一筆交易' })).getByLabelText(
+            '金額',
+          );
+          await user.type(amount, '1234');
+          act(() => {
+            window.history.replaceState(window.history.state, '', path);
+            window.dispatchEvent(new PopStateEvent('popstate'));
+          });
+          await user.click(await screen.findByRole('button', { name: /小明/ }));
+          await user.click(await screen.findByRole('button', { name: '免除剩餘' }));
+        } else {
+          await user.click(await screen.findByText('午餐'));
+          const editor = await screen.findByRole('dialog', { name: '編輯交易' });
+          await user.click(within(editor).getByRole('button', { name: '刪除' }));
+        }
+        const title = forgive ? '免除剩餘' : '刪除交易';
+        const modal = await screen.findByRole('dialog', { name: title });
+        if (saving) await user.click(within(modal).getByRole('button', { name: '刪除' }));
+        if (amount) expect(amount).toHaveValue('1234');
+
+        refreshing = true;
+        act(() => {
+          focusManager.setFocused(false);
+          focusManager.setFocused(true);
+        });
+        await waitFor(() => expect(listRequest).toHaveBeenCalledTimes(1));
+        window.history.back();
+        await waitFor(() => expect(window.location.search).toContain('ledger=missing'));
+        refreshing = false;
+        await act(async () => {
+          finishUpdate(Response.json({ errorCode: 'NOT_FOUND' }, { status: 404 }));
+          await update;
+        });
+        const retry = await screen.findByRole('button', { name: '重試帳本清單' });
+        expect(modal).not.toHaveAttribute('open');
+        retry.focus();
+        expect(retry).toHaveFocus();
+        expect(newRequest).toHaveBeenCalledTimes(saving ? 1 : 0);
+        await user.click(retry);
+        await waitFor(() => expect(window.location.search).toContain(`ledger=${ledger.id}`));
+        if (saving) {
+          await act(async () => {
+            finishWrite(Response.json({ errorCode: 'NOT_FOUND' }, { status: 404 }));
+            await write;
+          });
+          expect(await within(modal).findByRole('alert')).toBeVisible();
+          expect(within(modal).getByRole('button', { name: '刪除' })).toBeDisabled();
+        } else {
+          expect(screen.queryByRole('dialog', { name: title })).toBeNull();
+        }
+        expect(newRequest).toHaveBeenCalledTimes(saving ? 1 : 0);
+        if (amount) {
+          await user.click(screen.getByRole('button', { name: '明細' }));
+          await user.click(screen.getByRole('button', { name: '新增交易' }));
+          expect(amount).toBeVisible();
+          expect(amount).toHaveValue('1234');
+        }
+      } finally {
+        focusManager.setFocused(undefined);
+      }
+    },
+  );
+
   it.each(['不存在', '更新中', '失敗後重試', '取消切換'] as const)(
     '第 6 次複查：瀏覽器返回遇到 %s 時保留未存交易',
     async (state) => {

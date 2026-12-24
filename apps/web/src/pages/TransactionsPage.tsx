@@ -8,6 +8,7 @@ import {
 } from '@ledger/shared';
 import { useRightPanel } from '../app/right-panel-context';
 import { Button } from '../components/Button';
+import { DialogPauseContext } from '../components/dialog-pause-context';
 import { FormError } from '../components/FormError';
 import { Icon } from '../components/Icon';
 import { PageContent } from '../components/PageContent';
@@ -66,7 +67,11 @@ export default function TransactionsPage() {
 
   return (
     <>
-      {ledger && <LedgerTransactions key={ledger.id} ledger={ledger} paused={settling} />}
+      {ledger && (
+        <DialogPauseContext.Provider value={settling}>
+          <LedgerTransactions key={ledger.id} ledger={ledger} paused={settling} />
+        </DialogPauseContext.Provider>
+      )}
       {(!ledger || settling) && (
         <PageContent>
           <PageHeader title="交易" />

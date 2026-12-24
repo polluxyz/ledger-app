@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { StrictMode, useState } from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { CategoryPicker } from '../features/transactions/CategoryPicker';
 import { Dialog } from './Dialog';
+import { DialogPauseContext } from './dialog-pause-context';
 
 /**
  * 共用彈窗外殼的測試。三件事是它存在的理由，因此各有獨立案例：
@@ -103,6 +104,22 @@ describe('Dialog', () => {
     await user.click(screen.getByRole('button', { name: '開啟' }));
 
     expect(screen.getByLabelText('名稱')).toHaveValue('');
+  });
+
+  it('暫停中掛載的 modal 不會開啟，且只通知呼叫端一次', () => {
+    const onClose = vi.fn();
+    const showModal = vi.spyOn(HTMLDialogElement.prototype, 'showModal');
+    render(
+      <StrictMode>
+        <DialogPauseContext.Provider value>
+          <Dialog open title="確認" onClose={onClose}>
+            <button type="button">送出</button>
+          </Dialog>
+        </DialogPauseContext.Provider>
+      </StrictMode>,
+    );
+    expect(showModal).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
 
