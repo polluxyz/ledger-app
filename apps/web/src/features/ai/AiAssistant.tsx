@@ -160,7 +160,16 @@ export function AiAssistant({
     const previous = restore.current;
     restore.current = null;
     if (importContent.current) importContent.current.scrollTop = previous?.scroll ?? 0;
-    if (previous?.trigger?.isConnected) previous.trigger.focus({ preventScroll: true });
+    const original = previous?.trigger;
+    const returnId = original?.dataset.assistantReturn;
+    const trigger = original?.isConnected
+      ? original
+      : returnId &&
+        Array.from(
+          importContent.current?.querySelectorAll<HTMLButtonElement>('[data-assistant-return]') ??
+            [],
+        ).find((button) => button.dataset.assistantReturn === returnId);
+    if (trigger) trigger.focus({ preventScroll: true });
     else if (screen) importHeading.current?.focus({ preventScroll: true });
   }, [active, screen, inspected]);
 

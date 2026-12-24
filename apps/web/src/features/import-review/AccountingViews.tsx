@@ -82,7 +82,11 @@ export function HistoryList({
               {record.groupCount} 組
             </small>
           </div>
-          <button type="button" onClick={() => onRecord(record)}>
+          <button
+            type="button"
+            data-assistant-return={`confirmation:${record.confirmationId}`}
+            onClick={() => onRecord(record)}
+          >
             查看紀錄
           </button>
         </div>
@@ -158,7 +162,12 @@ function TransactionEntry({
 }) {
   const label = `查看交易 ${id.slice(0, 8)}`;
   return (
-    <button type="button" disabled={!onTransaction} onClick={() => onTransaction?.(id)}>
+    <button
+      type="button"
+      data-assistant-return={`transaction:${id}`}
+      disabled={!onTransaction}
+      onClick={() => onTransaction?.(id)}
+    >
       {label}
     </button>
   );

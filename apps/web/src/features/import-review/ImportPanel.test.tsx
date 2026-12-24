@@ -932,7 +932,7 @@ describe('正式桌機匯入', () => {
     });
   });
 
-  it('AP-08 入帳回應遺失，展開收合與重回面板後沿用防重鍵', async () => {
+  it('AP-08／AP-14 鍵盤確認回應遺失，展開收合與重回面板後沿用防重鍵', async () => {
     const keys: (string | null)[] = [];
     serve.mockImplementation((url, init) => {
       const pathname = new URL(url).pathname;
@@ -947,9 +947,13 @@ describe('正式桌機匯入', () => {
     await openChat(user);
     await user.click(await screen.findByRole('button', { name: '續辦 1 批' }));
     await user.click(screen.getByRole('button', { name: `續辦 ${batch.title}` }));
-    await user.click(await screen.findByRole('button', { name: '開始核對' }));
-    await user.click(screen.getByRole('button', { name: '查看確認前摘要' }));
-    await user.click(await screen.findByRole('button', { name: '確認入帳' }));
+    (await screen.findByRole('button', { name: '開始核對' })).focus();
+    await user.keyboard('{Enter}');
+    expect(screen.getByRole('heading', { name: '核對清單' })).toHaveFocus();
+    screen.getByRole('button', { name: '查看確認前摘要' }).focus();
+    await user.keyboard('{Enter}');
+    (await screen.findByRole('button', { name: '確認入帳' })).focus();
+    await user.keyboard('{Enter}');
     await screen.findByRole('alert');
     await user.click(screen.getByRole('button', { name: '返回審核' }));
     await user.click(screen.getByRole('button', { name: '展開' }));
@@ -961,6 +965,27 @@ describe('正式桌機匯入', () => {
     expect(await screen.findByText('已完成 1 / 2 組')).toBeVisible();
     expect(keys).toEqual([expect.stringMatching(/^[a-f0-9-]{36}$/), keys[0]]);
     expect(requestCount('/confirmation-previews')).toBe(1);
+    expect(screen.getByTestId('location')).toHaveAttribute('data-path', '/transactions');
+  });
+
+  it('AP-13／AP-14 匯入紀錄與交易逐層返回，焦點回到原入口', async () => {
+    const user = userEvent.setup();
+    mount('對話');
+    await openChat(user);
+    await user.click(screen.getByRole('button', { name: '匯入紀錄' }));
+    const entry = await screen.findByRole('button', { name: '查看紀錄' });
+    entry.focus();
+    await user.keyboard('{Enter}');
+    expect(screen.getByRole('heading', { name: '單批紀錄' })).toHaveFocus();
+    const transaction = await screen.findByRole('button', { name: '查看交易 txn' });
+    transaction.focus();
+    await user.keyboard('{Enter}');
+    expect(screen.getByRole('heading', { name: '入帳交易' })).toHaveFocus();
+    expect(await screen.findByRole('heading', { name: '虛構交易' })).toBeVisible();
+    await user.click(screen.getByRole('button', { name: '返回' }));
+    expect(screen.getByRole('button', { name: '查看交易 txn' })).toHaveFocus();
+    await user.click(screen.getByRole('button', { name: '返回' }));
+    expect(screen.getByRole('button', { name: '查看紀錄' })).toHaveFocus();
     expect(screen.getByTestId('location')).toHaveAttribute('data-path', '/transactions');
   });
 

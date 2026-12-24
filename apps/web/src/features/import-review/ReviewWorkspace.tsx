@@ -354,6 +354,7 @@ function DraftList({
 }
 
 function SourceDocuments({
+  panel,
   view,
   busy,
   onDocument,
@@ -366,7 +367,7 @@ function SourceDocuments({
     <section className={styles.card} aria-label="來源文件">
       <div className={styles.cardHeader}>
         <h2>來源文件</h2>
-        <small>各份文件可分開處理。</small>
+        {!panel && <small>各份文件可分開處理。</small>}
       </div>
       <ul className={styles.documents}>
         {view.documents.map((doc) => (

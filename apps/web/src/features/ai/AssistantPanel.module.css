@@ -176,7 +176,7 @@
 .pendingFiles {
   list-style: none;
   padding: 0;
-  max-height: min(12rem, 30dvh);
+  max-height: min(calc(8 * var(--space-xl)), 30dvh);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
