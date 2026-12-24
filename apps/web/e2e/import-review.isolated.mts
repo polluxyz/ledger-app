@@ -14,7 +14,7 @@ import { startImportReviewHarness, startOrdinaryImportHarness } from './import-r
 const ledger = '3dda6fdf-2263-4cc2-9448-cdd5d77eacfa';
 const batches = `/test-api/ledgers/${ledger}/import-batches`;
 const identity = { 'X-Import-Test-Identity': 'a' };
-const filterNames = ['可確認', '待補資料', '疑似重複', '待配對', '核對異常', '已略過', '已入帳'];
+const filterNames = ['可入帳', '待補資料', '疑似重複', '待配對', '核對異常', '已略過', '已入帳'];
 test.use({ serviceWorkers: 'block' });
 
 function fixture(file: string) {
@@ -175,7 +175,7 @@ test('桌機從虛構文件進入審核，重啟後保留人工決定', async ({
     await expect(panel.getByRole('button', { name: '復原略過' })).toBeVisible();
 
     async function selectThirty(amount: string, exercisePages = false) {
-      await filter(page, '可確認');
+      await filter(page, '可入帳');
       if (exercisePages) {
         const table = page.getByRole('region', { name: '交易草稿' });
         const selectPage = table.getByLabel('選取本頁可批次選取的草稿');
@@ -187,7 +187,7 @@ test('桌機從虛構文件進入審核，重啟後保留人工決定', async ({
         await selectPage.click();
         await expect(selection).toContainText('已選 24 筆');
       }
-      await page.getByRole('button', { name: '選取目前篩選的 30 筆可確認草稿' }).click();
+      await page.getByRole('button', { name: '選取目前篩選的 30 筆可入帳草稿' }).click();
       await expect(selection).toContainText('已選 30 筆 · 留待續辦 6 筆');
       await selection.getByRole('button', { name: '查看確認前摘要' }).click();
       await expect(dialog.getByRole('row', { name: /^TWD / })).toContainText(amount);

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { expect, type Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 import { createServer } from 'vite';
 
 interface Fixtures {
@@ -142,4 +142,15 @@ export async function book(page: Page, name: RegExp) {
   const switcher = page.getByRole('group', { name: '作用中帳本' });
   await switcher.getByRole('button').click();
   await switcher.getByRole('option', { name }).click();
+}
+
+/** 等待背景匯入完成後的動作。需要時以產品的按鈕重讀。 */
+export async function waitForImportAction(page: Page, action: Locator) {
+  await expect(async () => {
+    if (!(await action.isVisible())) {
+      const refresh = page.getByRole('button', { name: /^(重新讀取進度|重新讀取)$/ });
+      if (await refresh.isVisible()) await refresh.click();
+    }
+    await expect(action).toBeVisible({ timeout: 500 });
+  }).toPass({ timeout: 7000 });
 }

@@ -45,11 +45,34 @@ test.describe('AI 記帳圖示入口', () => {
         json: { statusCode: 403, errorCode: 'IMPORT_NOT_OPEN', message: '匯入尚未開放' },
       }),
     );
+    await page.route('**/import-confirmations?*', (route) =>
+      route.fulfill({
+        json: {
+          items: [
+            {
+              batchId: 'fictional-batch',
+              confirmationId: 'fictional-record',
+              createdAt: '2026-12-22T08:00:00Z',
+              transactionCount: 1,
+              groupCount: 1,
+              undoneGroupCount: 0,
+              sourceTypes: ['CSV'],
+            },
+          ],
+          page: 1,
+          limit: 20,
+          total: 1,
+        },
+      }),
+    );
     await page.setViewportSize({ width: 901, height: 900 });
     await openTransactions(page);
     await page.getByRole('button', { name: 'AI 記帳', exact: true }).click();
     await expect(page.getByRole('button', { name: '匯入尚未開放' })).toBeDisabled();
-    await expect(page.getByRole('link', { name: '匯入紀錄' })).toBeVisible();
+    await page.getByRole('button', { name: '匯入紀錄' }).click();
+    const history = page.getByRole('region', { name: '匯入紀錄' });
+    await expect(history).toContainText('1 筆關聯交易');
+    await page.getByRole('button', { name: '返回', exact: true }).click();
     const input = page.getByRole('textbox', { name: '用一句話記帳' });
     await input.fill('早餐 60 現金');
     await expect(input).toBeEnabled();

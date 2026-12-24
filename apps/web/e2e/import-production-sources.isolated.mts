@@ -4,7 +4,13 @@ import { expect, test, type Page, type Response } from '@playwright/test';
 import type { Transaction } from '@ledger/shared';
 import type { ImportSource } from '../src/features/import-review/import-accounting';
 import type { ReviewView } from '../src/features/import-review/review-service';
-import { book, login, observe, startProductionImport } from './import-production-harness.mjs';
+import {
+  book,
+  login,
+  observe,
+  startProductionImport,
+  waitForImportAction,
+} from './import-production-harness.mjs';
 
 type Position = ImportSource['source']['positions'][number];
 type ExpectedDraft = { amount: number; positions: Position[]; currency?: string };
@@ -116,7 +122,9 @@ async function prepareConsent(page: Page, name: string, pages: number) {
   const card = page.locator('article').filter({ hasText: name });
   const disclosure = card.getByRole('button', { name: '查看外傳說明' });
   await expect(disclosure).toBeDisabled();
-  await card.getByRole('button', { name: '檢查頁面', exact: true }).click();
+  const inspect = card.getByRole('button', { name: '檢查頁面', exact: true });
+  await waitForImportAction(page, inspect);
+  await inspect.click();
   const dialog = page.getByRole('dialog');
   for (let number = 1; number <= pages; number++) {
     await expect(dialog.getByRole('img', { name: `第 ${number} 頁預覽副本` })).toBeVisible();
@@ -251,9 +259,28 @@ test('桌機逐筆核對 7 類來源，辨識排隊時仍可記帳', async ({ pa
     async function resume(file: string, target = page) {
       const title = batchTitle(file);
       await target.getByRole('button', { name: /^續辦 \d+ 批/ }).click();
-      const resumed = observe(target, '/reviews', 'GET');
+      const readPath = new URL(batchUrl(file) + '/reviews').pathname;
+      const matchesResume = (url: string, method: string) => {
+        const { pathname, searchParams } = new URL(url);
+        return pathname === readPath && searchParams.get('resume') === 'true' && method === 'GET';
+      };
+      const resumed = target.waitForResponse((response) =>
+        matchesResume(response.url(), response.request().method()),
+      );
+      const latest = target.waitForResponse(
+        (response) =>
+          matchesResume(response.url(), response.request().method()) && response.status() === 200,
+      );
       await target.getByRole('button', { name: `續辦 ${title}` }).click();
-      expect((await resumed).ok()).toBe(true);
+      const first = await resumed;
+      if (first.status() !== 200) {
+        expect(first.status()).toBe(409);
+        expect(await first.json()).toMatchObject({ errorCode: 'IMPORT_SNAPSHOT_CHANGED' });
+        const reload = target.getByRole('button', { name: '重新讀取', exact: true });
+        if (await Promise.race([latest.then(() => false), reload.waitFor().then(() => true)]))
+          await reload.click();
+      }
+      expect((await latest).status()).toBe(200);
     }
     const collection = async <T,>(file: string, name: string) => {
       const response = await request.get(`${batchUrl(file)}/${name}?page=1&limit=100`, { headers });
@@ -289,7 +316,9 @@ test('桌機逐筆核對 7 類來源，辨識排隊時仍可記帳', async ({ pa
     for (const sample of sourceCases.slice(0, 3)) {
       await upload(sample);
       if (sample.file.endsWith('.xlsx')) {
-        await page.getByRole('button', { name: '檢查欄位' }).click();
+        const checkColumns = page.getByRole('button', { name: '檢查欄位' });
+        await waitForImportAction(page, checkColumns);
+        await checkColumns.click();
         await dialog.getByLabel('工作表').selectOption('虛構明細');
         await dialog.getByLabel('表頭列').fill('2');
         await dialog.getByRole('button', { name: '讀取工作表' }).click();
