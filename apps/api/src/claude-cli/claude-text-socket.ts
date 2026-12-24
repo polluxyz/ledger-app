@@ -257,7 +257,11 @@ export function acquireClaudeText(
           return;
         }
         if (!execution) return fail();
-        response = claudeTextResponseSchema.parse(frame.value);
+        const result = claudeTextResponseSchema.parse(frame.value);
+        if (result.kind === 'cleanup_failed' && result.recoveryId !== execution.recoveryId) {
+          return fail();
+        }
+        response = result;
         // 已收完整回應。任何隨後的 close、error 或取消都沿用同一個結果。
         queueMicrotask(fail);
       } catch {

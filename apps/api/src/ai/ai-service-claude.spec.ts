@@ -235,6 +235,168 @@ describe('Claude 收件和用量的傳輸邊界', () => {
     return { ...setup(provider), actualProvider: provider };
   }
 
+  /** 以可控制的握手重現延遲核發或回應代號矛盾。 */
+  function readClaim(socket: Socket, received: (claim: { recoveryId?: string }) => void): void {
+    let input = '';
+    const read = (chunk: Buffer) => {
+      input += chunk.toString();
+      const end = input.indexOf('\n');
+      if (end < 0) return;
+      socket.off('data', read);
+      received(JSON.parse(input.slice(0, end)) as { recoveryId?: string });
+    };
+    socket.on('data', read);
+  }
+
+  function grant(socket: Socket, recoveryId: string, execute: () => void): void {
+    socket.once('data', execute);
+    socket.write(JSON.stringify({ version: 1, kind: 'granted', recoveryId }) + '\n');
+  }
+
+  function reply(socket: Socket, result: ClaudeCliResult, recoveryId?: string): void {
+    socket.end(JSON.stringify({ version: 1, ...result, recoveryId }) + '\n');
+  }
+
+  it('清理失敗回應冒用不同代號時，只能由原核發者恢復', async () => {
+    const originalId = randomUUID();
+    const otherId = randomUUID();
+    const executes = jest.fn();
+    let cleaned = false;
+    const original = (socket: Socket) =>
+      readClaim(socket, ({ recoveryId }) => {
+        if (recoveryId !== undefined && recoveryId !== originalId) {
+          socket.end('{"version":1,"kind":"rejected"}\n');
+          return;
+        }
+        grant(socket, originalId, () => {
+          executes();
+          if (cleaned) reply(socket, success);
+          else reply(socket, { kind: 'cleanup_failed', durationMs: 1, usage }, otherId);
+        });
+      });
+    await listen(original);
+    const { service, quota } = client();
+    await expect(service.parseTransaction('me', dto)).rejects.toMatchObject(unavailable);
+    expect(quota.reserve).toHaveBeenCalledTimes(1);
+    expect(executes).toHaveBeenCalledTimes(1);
+
+    await closeServer();
+    await listen((socket) =>
+      readClaim(socket, ({ recoveryId }) => {
+        if (recoveryId !== undefined && recoveryId !== otherId) {
+          socket.end('{"version":1,"kind":"rejected"}\n');
+          return;
+        }
+        grant(socket, otherId, () => {
+          executes();
+          reply(socket, success);
+        });
+      }),
+    );
+    const fromOther: unknown = await service
+      .parseTransaction('me', dto)
+      .catch((error: unknown) => error);
+    expect({
+      charges: quota.reserve.mock.calls.length,
+      executions: executes.mock.calls.length,
+    }).toEqual({ charges: 1, executions: 1 });
+    expect(fromOther).toMatchObject(unavailable);
+    await closeServer();
+    cleaned = true;
+    await listen(original);
+    await expect(service.parseTransaction('me', dto)).resolves.toMatchObject({
+      drafts: [{ type: 'EXPENSE' }],
+    });
+    expect(quota.reserve).toHaveBeenCalledTimes(2);
+    expect(executes).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['response_lost', 'termination_unconfirmed'] as const)(
+    '等待握手時收到 %s，釋放較早請求的名額並保留停收狀態',
+    async (failure) => {
+      const recoveryId = randomUUID();
+      const claims = jest.fn();
+      const executes = jest.fn();
+      let held!: (socket: Socket) => void;
+      const firstClaim = new Promise<Socket>((resolve) => {
+        held = resolve;
+      });
+      await listen((socket) =>
+        readClaim(socket, (claim) => {
+          claims(claim);
+          switch (claims.mock.calls.length) {
+            case 1:
+              held(socket);
+              return;
+            case 2:
+              grant(socket, recoveryId, () => {
+                executes();
+                if (failure === 'response_lost') socket.destroy();
+                else reply(socket, { kind: failure, durationMs: 1, usage });
+              });
+              return;
+            default:
+              socket.end('{"version":1,"kind":"rejected"}\n');
+          }
+        }),
+      );
+      const { service, quota } = client();
+      const waiting = service.parseTransaction('me', dto);
+      const socket = await firstClaim;
+      const released = once(socket, 'close');
+      await expect(service.parseTransaction('me', dto)).rejects.toMatchObject(unavailable);
+      grant(socket, recoveryId, () => {
+        executes();
+        reply(socket, success);
+      });
+      await expect(waiting).rejects.toMatchObject(unavailable);
+      await released;
+      expect(quota.reserve).toHaveBeenCalledTimes(1);
+      expect(executes).toHaveBeenCalledTimes(1);
+      await expect(service.parseTransaction('me', dto)).rejects.toMatchObject(unavailable);
+      if (failure === 'response_lost') {
+        expect(claims).toHaveBeenCalledTimes(3);
+        expect(claims).toHaveBeenLastCalledWith(expect.objectContaining({ recoveryId }));
+      } else {
+        expect(claims).toHaveBeenCalledTimes(2);
+      }
+      expect(quota.reserve).toHaveBeenCalledTimes(1);
+      expect(executes).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('不同監督器仍核發名額時，API 拒絕送出內容', async () => {
+    const originalId = randomUUID();
+    const executes = jest.fn();
+    await listen((socket) =>
+      readClaim(socket, () =>
+        grant(socket, originalId, () => {
+          executes();
+          socket.destroy();
+        }),
+      ),
+    );
+    const { service, quota } = client();
+    await expect(service.parseTransaction('me', dto)).rejects.toMatchObject(unavailable);
+    await closeServer();
+    const claims = jest.fn();
+    const otherId = randomUUID();
+    await listen((socket) =>
+      readClaim(socket, (claim) => {
+        claims(claim);
+        grant(socket, otherId, () => {
+          executes();
+          reply(socket, success);
+        });
+      }),
+    );
+    await expect(service.parseTransaction('me', dto)).rejects.toMatchObject(unavailable);
+    expect(claims).toHaveBeenCalledTimes(1);
+    expect(claims).toHaveBeenCalledWith(expect.objectContaining({ recoveryId: originalId }));
+    expect(quota.reserve).toHaveBeenCalledTimes(1);
+    expect(executes).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     ['socket', 3050, false],
     ['socket', 3100, true],

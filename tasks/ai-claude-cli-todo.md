@@ -18,6 +18,7 @@
   - 本機紀錄：`docs/artifacts/ai-cli/c2-report.md`。
   - 第 1 輪修正：同一連線先取得名額才扣次數。補上最低剩餘時間、關閉期限與取消順序。驗證紀錄在 `docs/artifacts/ai-cli/c2-fix1-report.md`。
   - 第 2 輪修正：依名額的執行期限扣次數，取消時保留已報用量，回應遺失只由原監督器確認恢復。驗證紀錄在 `docs/artifacts/ai-cli/c2-fix2-report.md`。
+  - 第 3 輪修正：清理失敗回應的代號須與核發時一致，另補上等待握手與代號核對測試。驗證紀錄在 `docs/artifacts/ai-cli/c2-fix3-report.md`。
 - [ ] **C3 正確率測試**（42 次真實呼叫）
   - 驗收：SC-P60、SC-P61。
 - [ ] **C4 開發機切換**（1 次真實呼叫）
