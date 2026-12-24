@@ -110,6 +110,7 @@ export function statisticsAttributionCte(
     LEFT JOIN "Counterparty" difference_owner ON difference_owner."id" = difference_entry."counterpartyId"
   ), attribution AS (
     SELECT t."id" AS "transactionId", t."date", t."type"::text AS direction,
+      t."title", t."differenceOfId" IS NULL AS "canOpen",
       t.kind, t."categoryId", t."categoryName", t."categoryIcon",
       t.kind || ':' || COALESCE(t."categoryId", '') AS key,
       COALESCE(p."id", t."creatorId") AS "personId",
@@ -137,7 +138,7 @@ export function statisticsTotalsSql(scope: StatisticsScope): Prisma.Sql {
 }
 
 /** 選人的條件套在展開後的份額；分類沿用呼叫者可見的分組，保護他人的往來。 */
-function attributionFilters(
+export function attributionFilters(
   perspective: StatisticsPerspective,
   { personIds, categoryIds, includeUncategorized }: StatisticsFilters,
 ): Prisma.Sql {

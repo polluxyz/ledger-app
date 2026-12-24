@@ -168,6 +168,8 @@ export const ErrorCode = {
   AI_DAILY_LIMIT: 'AI_DAILY_LIMIT',
   /** 匯入目前不開放給此請求。403。 */
   IMPORT_NOT_OPEN: 'IMPORT_NOT_OPEN',
+  /** 統計明細已更新，請重新載入。409。 */
+  STATISTICS_ENTRIES_CHANGED: 'STATISTICS_ENTRIES_CHANGED',
   /** 防重複送出的鍵缺少、空白、不是 UUID 或有多個值（R1 決策 363）。這時什麼都不寫入。400。 */
   IDEMPOTENCY_KEY_INVALID: 'IDEMPOTENCY_KEY_INVALID',
   /** 同一把鍵已用在別的端點、別的帳本或對象、或不同的內容（R1 決策 366 (a)）。409。 */

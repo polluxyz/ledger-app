@@ -137,6 +137,7 @@
 `version` 是符合條件的全部列算出的雜湊值（內容一變就不同的短碼）。
 它涵蓋交易編號、日期、金額、名稱、分類名稱、收支方向與歸屬，並和總額、明細在同一個 `RepeatableRead` 快照內計算。
 接續時 `version` 不符，回 409，前端從頭載入。版本相同代表整份結果沒變，所以用位置接續不會重複或遺漏。
+`offset` 與 `version` 缺一或格式錯誤時沿用 `INVALID_STATISTICS_FILTER` 回 400，版本不符的 409 使用 `STATISTICS_ENTRIES_CHANGED`。
 `offset` 不含交易編號，也無法從 `version` 讀出編號。
 現有的 `GET /ledgers/{ledgerId}/statistics` 不改。
 
