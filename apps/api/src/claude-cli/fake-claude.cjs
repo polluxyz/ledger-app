@@ -249,10 +249,28 @@ async function run() {
       return stopTrigger({ type: 'system', subtype: 'api_retry', error: 'authentication_failed' });
     case 'plain429':
       return stopTrigger({ type: 'system', subtype: 'api_retry', error: 'rate_limit' });
+    case 'plainRejected429':
+      return stopTrigger({
+        type: 'rate_limit_event',
+        rate_limit_info: { status: 'rejected', isUsingOverage: false },
+      });
+    case 'blankRateLimitType':
+      return stopTrigger({
+        type: 'rate_limit_event',
+        rate_limit_info: { status: 'rejected', isUsingOverage: false, rateLimitType: ' ' },
+      });
     case 'secondMessage':
       return stopTrigger(partial({ type: 'message_start', message: { ...assistant, id: secret } }));
     case 'limit':
-      return stopTrigger({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected' } });
+      return stopTrigger({
+        type: 'rate_limit_event',
+        rate_limit_info: {
+          status: 'rejected',
+          isUsingOverage: false,
+          resetsAt: 1798082905,
+          rateLimitType: 'five_hour',
+        },
+      });
     case 'overage':
       return stopTrigger({
         type: 'rate_limit_event',
@@ -285,6 +303,38 @@ async function run() {
       return process.stdout.write(
         event({ ...result, modelUsage: { [model]: { outputTokens: 10 } } }),
       );
+    case 'invalidUsageTokens':
+      return process.stdout.write(
+        event({ ...result, usage: { ...result.usage, input_tokens: -1 } }),
+      );
+    case 'unsafeModelTokens':
+      return process.stdout.write(
+        event({
+          ...result,
+          modelUsage: { [model]: { outputTokens: Number.MAX_SAFE_INTEGER + 1 } },
+        }),
+      );
+    case 'invalidModelCacheTokens':
+      return process.stdout.write(
+        event({ ...result, modelUsage: { [model]: { cacheCreationInputTokens: 1.5 } } }),
+      );
+    case 'nullUsageTokens':
+      return process.stdout.write(
+        event({
+          ...result,
+          usage: { ...result.usage, input_tokens: null },
+          modelUsage: { [model]: { outputTokens: null } },
+        }),
+      );
+    case 'deepStructured': {
+      const nested = '['.repeat(3_000) + '0' + ']'.repeat(3_000);
+      return process.stdout.write(
+        event(result).replace(
+          JSON.stringify(result.structured_output),
+          '{"drafts":' + nested + '}',
+        ),
+      );
+    }
     case 'structuredBytes':
       return process.stdout.write(
         event({ ...result, structured_output: { title: '字'.repeat(4_100) } }),

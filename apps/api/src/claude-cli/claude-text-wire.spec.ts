@@ -112,6 +112,30 @@ describe('Claude 文字服務的第 1 版格式', () => {
     }
   });
 
+  it('回應安全拒絕深層結構，並接受一般深度的物件', () => {
+    const nested = (depth: number): unknown =>
+      JSON.parse('['.repeat(depth) + '0' + ']'.repeat(depth)) as unknown;
+    const success = { version: 1, kind: 'success', durationMs: 50, usage: {} };
+    expect(
+      claudeTextResponseSchema.safeParse({ ...success, structuredOutput: { drafts: nested(12) } })
+        .success,
+    ).toBe(true);
+    expect(
+      claudeTextResponseSchema.safeParse({ ...success, structuredOutput: { drafts: nested(63) } })
+        .success,
+    ).toBe(true);
+    expect(
+      claudeTextResponseSchema.safeParse({ ...success, structuredOutput: { drafts: nested(64) } })
+        .success,
+    ).toBe(false);
+    expect(
+      claudeTextResponseSchema.safeParse({
+        ...success,
+        structuredOutput: { drafts: nested(3_000) },
+      }).success,
+    ).toBe(false);
+  });
+
   it('回應限制資料量，失敗不能帶草稿、原文及未定義的用量', () => {
     const failure = { version: 1, kind: 'timeout', durationMs: 600, usage: { outputTokens: 20 } };
     const success = { ...failure, kind: 'success', structuredOutput: { drafts: [] } };

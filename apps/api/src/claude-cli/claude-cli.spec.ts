@@ -1,9 +1,9 @@
 /** 以 Node 替身驗證 CLI 的固定結果、環境、送出次數與完成時的清理。 */
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { runClaudeCli } from './claude-cli';
 import * as processes from './cli-process';
@@ -113,6 +113,68 @@ async function isAlive(pid: number): Promise<boolean> {
     });
   const state = stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3);
   return state !== '' && state !== 'Z' && state !== 'X';
+}
+
+function startPromptLocker(promptPath: string, holdMs: number) {
+  const windows = process.platform === 'win32';
+  const systemRoot = process.env.SystemRoot ?? 'C:\\Windows';
+  const powershell = join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const windowsScript = [
+    '$ErrorActionPreference = "Stop"',
+    '$file = [IO.File]::Open($env:C1_LOCK_PATH, "Open", "Read", "Read")',
+    'try { [Console]::Write("R"); [Console]::Out.Flush(); Start-Sleep -Milliseconds ([int]$env:C1_LOCK_MS) } finally { $file.Dispose() }',
+  ].join('; ');
+  const linuxScript =
+    'const fs = require("node:fs"); const fd = fs.openSync(process.argv[1], "r"); process.stdout.write("R"); setTimeout(() => fs.closeSync(fd), Number(process.argv[2]));';
+  const locker = spawn(
+    windows ? powershell : process.execPath,
+    windows
+      ? ['-NoProfile', '-NonInteractive', '-Command', windowsScript]
+      : ['-e', linuxScript, '--', promptPath, String(holdMs)],
+    {
+      env: windows
+        ? { SystemRoot: systemRoot, C1_LOCK_PATH: promptPath, C1_LOCK_MS: String(holdMs) }
+        : {},
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    },
+  );
+  let locked = false;
+  const done = new Promise<void>((resolve) => {
+    locker.once('close', () => {
+      locked = false;
+      resolve();
+    });
+  });
+  const ready = new Promise<void>((resolve, reject) => {
+    locker.once('error', reject);
+    locker.once('close', () => reject(new Error('替身未取得檔案鎖')));
+    locker.stdout.once('data', (data: Buffer) => {
+      if (data.toString() !== 'R') return reject(new Error('替身的檔案鎖信號無效'));
+      locked = true;
+      resolve();
+    });
+  });
+  if (!windows) {
+    // Linux 開檔仍允許刪除。沿用獨立程序的開關時點，重現 Windows 的刪除錯誤。
+    const actualUnlink = fs.unlink;
+    const blocked = () => Object.assign(new Error('替身檔案仍鎖定'), { code: 'EBUSY' });
+    jest.spyOn(fs, 'unlink').mockImplementation(async (path) => {
+      if (path === promptPath && locked) throw blocked();
+      return actualUnlink(path);
+    });
+    jest.spyOn(fs, 'rm').mockImplementation(async (path, options) => {
+      if (path === dirname(promptPath) && locked && existsSync(promptPath)) throw blocked();
+      return actualRm(path, options);
+    });
+  }
+  return {
+    ready,
+    done,
+    stop: () => {
+      locker.kill('SIGKILL');
+    },
+  };
 }
 
 /** 實際啟動替身兩次。檢查登入完成才送出，並驗證每類結果只回傳公開欄位。 */
@@ -310,6 +372,7 @@ describe('Claude CLI 監督', () => {
   it.each([
     ['modelTokensOnly', 47],
     ['usageTokensHigher', 46],
+    ['nullUsageTokens', 46],
   ] as const)('輸出用量 %s 採 usage 與 modelUsage 的較大值', async (mode, outputTokens) => {
     useFake(mode);
     expect(await runClaudeCli(input())).toMatchObject({ kind: 'success', usage: { outputTokens } });
@@ -357,6 +420,8 @@ describe('Claude CLI 監督', () => {
     ['retry', 'process_failed'],
     ['authRetry', 'auth_failed'],
     ['plain429', 'process_failed'],
+    ['plainRejected429', 'process_failed'],
+    ['blankRateLimitType', 'process_failed'],
     ['secondMessage', 'process_failed'],
     ['limit', 'subscription_limit'],
     ['overage', 'extra_usage'],
@@ -385,6 +450,10 @@ describe('Claude CLI 監督', () => {
 
   it.each([
     ['resultError', 'process_failed'],
+    ['invalidUsageTokens', 'invalid_output'],
+    ['unsafeModelTokens', 'invalid_output'],
+    ['invalidModelCacheTokens', 'invalid_output'],
+    ['deepStructured', 'invalid_output'],
     ['nonSuccessSubtype', 'process_failed'],
     ['nullStructured', 'invalid_output'],
     ['arrayStructured', 'invalid_output'],
@@ -452,7 +521,7 @@ describe('Claude CLI 監督', () => {
     expect(await expectRequests(0)).toEqual([]);
   });
 
-  it('無法確認退出時回傳獨立分類並嘗試清理目錄', async () => {
+  it.each([false, true])('無法確認退出時維持優先分類（目錄移除失敗：%s）', async (failRemoval) => {
     useFake('success');
     jest
       .spyOn(processes, 'runCliProcess')
@@ -466,14 +535,65 @@ describe('Claude CLI 監督', () => {
         });
         return { ...reply, stopped: 'termination_unconfirmed' };
       });
-    expect(await runClaudeCli(input())).toMatchObject({ kind: 'termination_unconfirmed' });
-    await expectRequests(1);
+    if (failRemoval) {
+      jest.spyOn(fs, 'rm').mockImplementationOnce(actualRm).mockRejectedValue(new Error(secret));
+    }
+    expect(await runClaudeCli(input({ deadlineAtMs: Date.now() + 3_800 }))).toMatchObject({
+      kind: 'termination_unconfirmed',
+    });
+    if (failRemoval) {
+      const events = await marks();
+      expect(events.flatMap(({ modelCall }) => modelCall ?? [])).toEqual([1]);
+      expect(existsSync(join(events[1]!.cwd!, 'system-prompt.txt'))).toBe(false);
+    } else {
+      await expectRequests(1);
+    }
   });
 
-  it('正式請求清理失敗時回傳固定分類，且不附上成功的草稿', async () => {
+  it.each([
+    [500, 'success'],
+    [10_000, 'cleanup_failed'],
+  ] as const)('另一程序持有提示檔 %i 毫秒時回 %s，清理受共同期限限制', async (holdMs, kind) => {
+    let locker: ReturnType<typeof startPromptLocker> | undefined;
+    let promptPath: string | undefined;
+    jest.spyOn(processes, 'runCliProcess').mockImplementation(async (options) => {
+      const reply = await actualRun({
+        ...options,
+        args: [fakeCli, 'success', marker, ...options.args],
+      });
+      if (!options.promptFile) return reply;
+      promptPath = options.promptFile.path;
+      locker = startPromptLocker(promptPath, holdMs);
+      await locker.ready;
+      return reply;
+    });
+    const budgetMs = 4_500;
+    const deadlineAtMs = Date.now() + budgetMs;
+    try {
+      const reply = await runClaudeCli(input({ deadlineAtMs }));
+      expect(locker).toBeDefined();
+      expect(reply.kind).toBe(kind);
+      expect(existsSync(promptPath!)).toBe(kind === 'cleanup_failed');
+      if (kind === 'cleanup_failed') {
+        expect(reply).not.toHaveProperty('structuredOutput');
+        expect(reply.durationMs).toBeGreaterThanOrEqual(budgetMs - 25);
+        expect(reply.durationMs).toBeLessThanOrEqual(budgetMs);
+      } else {
+        await expectRequests(1);
+      }
+    } finally {
+      locker?.stop();
+      await locker?.done;
+    }
+  });
+
+  it('只有目錄刪不掉時，提示檔已刪除且到期回 cleanup_failed', async () => {
     useFake('success');
-    jest.spyOn(fs, 'rm').mockImplementationOnce(actualRm).mockRejectedValueOnce(new Error(secret));
-    const reply = await runClaudeCli(input());
+    const removeDirectory = jest
+      .spyOn(fs, 'rm')
+      .mockImplementationOnce(actualRm)
+      .mockRejectedValue(new Error(secret));
+    const reply = await runClaudeCli(input({ deadlineAtMs: Date.now() + 3_800 }));
     expect(reply).toEqual({
       kind: 'cleanup_failed',
       usage: {
@@ -487,6 +607,8 @@ describe('Claude CLI 監督', () => {
     const events = await marks();
     expect(events.flatMap(({ modelCall }) => modelCall ?? [])).toEqual([1]);
     expect(existsSync(events[1]!.cwd!)).toBe(true);
+    expect(existsSync(join(events[1]!.cwd!, 'system-prompt.txt'))).toBe(false);
+    expect(removeDirectory.mock.calls.length).toBeGreaterThan(2);
   });
 
   it('只傳入允許的環境與固定設定，錯誤和日誌無句子、路徑、email 或憑證', async () => {

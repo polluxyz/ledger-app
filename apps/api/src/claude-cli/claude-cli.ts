@@ -1,7 +1,8 @@
 /** 先確認訂閱登入，再啟動單次 CLI 請求。每個程序各自使用空暫存目錄。 */
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { debuglog } from 'node:util';
 import { z } from 'zod';
 import { runCliProcess } from './cli-process';
@@ -15,6 +16,7 @@ const authStatus = z.object({
   subscriptionType: z.string().nullish(),
 });
 const subscriptionTypes = new Set(['pro', 'max', 'team', 'enterprise']);
+const promptFilename = 'system-prompt.txt';
 const apiCredentials = new Set([
   'ANTHROPIC_API_KEY',
   'ANTHROPIC_AUTH_TOKEN',
@@ -102,10 +104,36 @@ function parseAuthStatus(
   }
 }
 
+async function removeBeforeDeadline(
+  remove: () => Promise<void>,
+  deadline: number,
+): Promise<boolean> {
+  while (performance.now() < deadline) {
+    try {
+      await remove();
+      return performance.now() < deadline;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT')
+        return performance.now() < deadline;
+    }
+    const waitMs = Math.min(25, deadline - performance.now());
+    if (waitMs < 1) break;
+    await delay(waitMs);
+  }
+  return false;
+}
+
 async function inEmptyDirectory(
   deadline: number,
   run: (cwd: string) => Promise<ClaudeCliFailure | undefined>,
+  fileToRemoveFirst?: string,
 ): Promise<ClaudeCliFailure | undefined> {
+  // 在共同期限內保留最後一次定時器與結果的排程時間，Windows 的定時器刻度較粗。
+  const dispatchMarginMs = Math.min(
+    process.platform === 'win32' ? 20 : 4,
+    Math.max(0, (deadline - performance.now()) / 4),
+  );
+  const cleanupBy = deadline - dispatchMarginMs;
   let timedOut = false;
   let stage: 'creating' | 'running' | 'cleaning' = 'creating';
   let failure: ClaudeCliFailure | undefined;
@@ -123,13 +151,15 @@ async function inEmptyDirectory(
       failure = 'process_failed';
     }
     stage = 'cleaning';
-    try {
-      await rm(cwd, { recursive: true, force: true, maxRetries: 2, retryDelay: 20 });
-    } catch {
-      // 若同時無法確認程序退出，呼叫端仍須看到該分類並停止收件。
-      if (failure !== 'termination_unconfirmed') return 'cleanup_failed';
-    }
-    return failure;
+    // 提示檔先單獨清理，以免其他檔案或目錄的錯誤留下提示。兩步共用程序期限。
+    const fileRemoved =
+      !fileToRemoveFirst ||
+      (await removeBeforeDeadline(() => unlink(join(cwd, fileToRemoveFirst)), cleanupBy));
+    const directoryRemoved =
+      fileRemoved &&
+      (await removeBeforeDeadline(() => rm(cwd, { recursive: true, force: true }), cleanupBy));
+    // 未確認的程序仍可能執行，須保留這個優先級較高的結果供呼叫端停收。
+    return directoryRemoved || failure === 'termination_unconfirmed' ? failure : 'cleanup_failed';
   };
   let timer: NodeJS.Timeout | undefined;
   const result = await Promise.race([
@@ -144,7 +174,7 @@ async function inEmptyDirectory(
               : 'cleanup_failed',
           );
         },
-        Math.max(0, deadline - performance.now()),
+        Math.max(0, cleanupBy - performance.now()),
       );
     }),
   ]);
@@ -218,42 +248,47 @@ export async function runClaudeCli(input: ClaudeCliInput): Promise<ClaudeCliResu
   });
   if (authFailure) return result({ kind: authFailure });
 
-  const failure = await inEmptyDirectory(deadline, async (cwd) => {
-    const promptFile = { path: join(cwd, 'system-prompt.txt'), text: input.systemPrompt };
-    const reply = await runCliProcess({
-      ...options,
-      cwd,
-      promptFile,
-      args: [
-        '--safe-mode',
-        '--tools',
-        '',
-        '--no-session-persistence',
-        '--max-turns',
-        '1',
-        '--model',
-        input.model,
-        '--effort',
-        input.effort,
-        '--system-prompt-file',
-        promptFile.path,
-        '-p',
-        '--json-schema',
-        JSON.stringify(input.jsonSchema),
-        '--input-format',
-        'stream-json',
-        '--output-format',
-        'stream-json',
-        '--verbose',
-        '--include-partial-messages',
-      ],
-      input:
-        JSON.stringify({ type: 'user', message: { role: 'user', content: input.content } }) + '\n',
-      maxRawOutputBytes: rawOutputLimit,
-      onOutput: (chunk) => stream.consume(chunk),
-    });
-    return reply.stopped ?? stream.finish(reply.code);
-  });
+  const failure = await inEmptyDirectory(
+    deadline,
+    async (cwd) => {
+      const promptFile = { path: join(cwd, promptFilename), text: input.systemPrompt };
+      const reply = await runCliProcess({
+        ...options,
+        cwd,
+        promptFile,
+        args: [
+          '--safe-mode',
+          '--tools',
+          '',
+          '--no-session-persistence',
+          '--max-turns',
+          '1',
+          '--model',
+          input.model,
+          '--effort',
+          input.effort,
+          '--system-prompt-file',
+          promptFile.path,
+          '-p',
+          '--json-schema',
+          JSON.stringify(input.jsonSchema),
+          '--input-format',
+          'stream-json',
+          '--output-format',
+          'stream-json',
+          '--verbose',
+          '--include-partial-messages',
+        ],
+        input:
+          JSON.stringify({ type: 'user', message: { role: 'user', content: input.content } }) +
+          '\n',
+        maxRawOutputBytes: rawOutputLimit,
+        onOutput: (chunk) => stream.consume(chunk),
+      });
+      return reply.stopped ?? stream.finish(reply.code);
+    },
+    promptFilename,
+  );
   if (failure) return result({ kind: failure });
   if (signal.aborted) return result({ kind: 'aborted' });
   if (performance.now() >= deadline) return result({ kind: 'timeout' });

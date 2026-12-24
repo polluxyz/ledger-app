@@ -1,5 +1,6 @@
 /** 逐行檢查 CLI 事件，只保留用量數字及唯一成功的結構化輸出。 */
 import type { ClaudeCliFailure, ClaudeCliUsage } from './claude-cli.types';
+import { hasSupportedOutputDepth } from './structured-output';
 
 export function object(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -8,7 +9,10 @@ export function object(value: unknown): Record<string, unknown> | undefined {
 }
 
 function tokenCount(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+  if (value == null) return undefined;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0)
+    throw new TypeError('Invalid reported token count');
+  return value;
 }
 
 const usageFields = {
@@ -108,8 +112,11 @@ export class CliStream {
 
     const message = object(event.message);
     const delta = object(event.delta);
-    this.readUsage(message?.usage, message?.stop_reason != null);
-    this.readUsage(event.usage, event.type === 'message_delta' || event.type === 'result');
+    this.readUsage(message?.usage, message?.stop_reason != null ? 'final' : 'partial');
+    this.readUsage(
+      event.usage,
+      event.type === 'message_delta' || event.type === 'result' ? 'final' : 'partial',
+    );
     const reason = stopReason(delta?.stop_reason ?? message?.stop_reason ?? event.stop_reason);
     if (reason) return reason;
     if (event.type === 'result') return this.readResult(event);
@@ -126,7 +133,11 @@ export class CliStream {
       case 'rate_limit_event': {
         const limit = object(event.rate_limit_info);
         if (limit?.isUsingOverage === true || limit?.overageInUse === true) return 'extra_usage';
-        return limit?.status === 'rejected' ? 'subscription_limit' : undefined;
+        if (limit?.status !== 'rejected') return undefined;
+        // CLI 也會用 rejected 回報一般 429。只有明確指明訂閱額度種類時才算用完。
+        return typeof limit.rateLimitType === 'string' && limit.rateLimitType.trim() !== ''
+          ? 'subscription_limit'
+          : 'process_failed';
       }
       case 'error':
         return event.error === 'authentication_failed' ? 'auth_failed' : 'process_failed';
@@ -135,14 +146,15 @@ export class CliStream {
     }
   }
 
-  private readUsage(value: unknown, final: boolean): void {
+  private readUsage(value: unknown, source: 'partial' | 'final' | 'model'): void {
     const usage = object(value);
     if (!usage) return;
     for (const [key, field] of Object.entries(usageFields)) {
-      const count = tokenCount(usage[key]);
-      if (count === undefined) continue;
+      const count = tokenCount(usage[source === 'model' ? field : key]);
+      // 模型彙總的各欄都要檢查。只以其中的輸出用量核對上限，其餘沿用 usage。
+      if (count === undefined || (source === 'model' && field !== 'outputTokens')) continue;
       this.usage[field] = Math.max(this.usage[field] ?? 0, count);
-      if (final && field === 'outputTokens') this.finalOutputTokensSeen = true;
+      if (source !== 'partial' && field === 'outputTokens') this.finalOutputTokensSeen = true;
     }
   }
 
@@ -180,13 +192,14 @@ export class CliStream {
       const models = Object.keys(modelUsage);
       if (models.length !== 1 || models[0] !== this.model) return 'model_mismatch';
       this.actualModelSeen = true;
-      this.readUsage({ output_tokens: object(modelUsage[this.model])?.outputTokens }, true);
+      this.readUsage(modelUsage[this.model], 'model');
     }
     if ((this.usage.outputTokens ?? 0) > this.maxOutputTokens) return 'output_too_large';
     if (event.subtype === 'error_max_structured_output_retries') return 'invalid_output';
     if (event.is_error === true || event.subtype !== 'success') return 'process_failed';
     const structured = object(event.structured_output);
-    if (event.is_error !== false || !structured) return 'invalid_output';
+    if (event.is_error !== false || !structured || !hasSupportedOutputDepth(structured))
+      return 'invalid_output';
     if (Buffer.byteLength(JSON.stringify(structured)) > this.maxOutputBytes)
       return 'output_too_large';
     this.structuredOutput = structured;

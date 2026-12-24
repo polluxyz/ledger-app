@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { AI_WIRE_JSON_SCHEMA } from '../ai/ai-wire-format';
 import { createAnthropicOutputSchema } from '../ai/anthropic-output-schema';
 import { claudeCliFailures, type ClaudeCliInput } from './claude-cli.types';
+import { hasSupportedOutputDepth } from './structured-output';
 
 const version = z.literal(1);
 const maxRequestBytes = 1024 * 1024;
@@ -50,8 +51,13 @@ export const claudeTextResponseSchema = z.discriminatedUnion('kind', [
     usage,
     durationMs: count,
     structuredOutput: z
-      .record(z.string(), z.json())
-      .refine((value) => Buffer.byteLength(JSON.stringify(value)) <= maxOutputBytes),
+      .unknown()
+      .refine(hasSupportedOutputDepth)
+      .pipe(
+        z
+          .record(z.string(), z.json())
+          .refine((value) => Buffer.byteLength(JSON.stringify(value)) <= maxOutputBytes),
+      ),
   }),
   z.strictObject({
     version,
