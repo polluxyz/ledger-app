@@ -1,6 +1,6 @@
 /** 驗證桌機匯入各類來源、逐筆核對及辨識排隊期間的記帳。 */
 import { randomUUID } from 'node:crypto';
-import { expect, test, type Page, type Response } from '@playwright/test';
+import { expect, test, type Page, type Request, type Response } from '@playwright/test';
 import type { Transaction } from '@ledger/shared';
 import type { ImportSource } from '../src/features/import-review/import-accounting';
 import type { ReviewView } from '../src/features/import-review/review-service';
@@ -264,6 +264,16 @@ test('桌機逐筆核對 7 類來源，辨識排隊時仍可記帳', async ({ pa
         const { pathname, searchParams } = new URL(url);
         return pathname === readPath && searchParams.get('resume') === 'true' && method === 'GET';
       };
+      const requests: Request[] = [];
+      const responses: Response[] = [];
+      const captureRequest = (request: Request) => {
+        if (matchesResume(request.url(), request.method())) requests.push(request);
+      };
+      const captureResponse = (response: Response) => {
+        if (matchesResume(response.url(), response.request().method())) responses.push(response);
+      };
+      target.on('request', captureRequest);
+      target.on('response', captureResponse);
       const resumed = target.waitForResponse((response) =>
         matchesResume(response.url(), response.request().method()),
       );
@@ -271,16 +281,34 @@ test('桌機逐筆核對 7 類來源，辨識排隊時仍可記帳', async ({ pa
         (response) =>
           matchesResume(response.url(), response.request().method()) && response.status() === 200,
       );
-      await target.getByRole('button', { name: `續辦 ${title}` }).click();
-      const first = await resumed;
-      if (first.status() !== 200) {
-        expect(first.status()).toBe(409);
-        expect(await first.json()).toMatchObject({ errorCode: 'IMPORT_SNAPSHOT_CHANGED' });
-        const reload = target.getByRole('button', { name: '重新讀取', exact: true });
-        if (await Promise.race([latest.then(() => false), reload.waitFor().then(() => true)]))
-          await reload.click();
+      try {
+        await target.getByRole('button', { name: `續辦 ${title}` }).click();
+        let manual = false;
+        const first = await resumed;
+        if (first.status() !== 200) {
+          const reload = target.getByRole('button', { name: '重新讀取', exact: true });
+          manual = await Promise.race([
+            latest.then(() => false),
+            reload.waitFor().then(() => true),
+          ]);
+          if (manual) {
+            expect(responses.map((response) => response.status())).toEqual([409, 409, 409]);
+            await reload.click();
+          }
+        }
+        const success = await latest;
+        expect(responses.at(-1)).toBe(success);
+        expect(responses.map((response) => response.request())).toEqual(requests);
+        const failures = responses.slice(0, -1);
+        expect(failures.length).toBeLessThanOrEqual(manual ? 5 : 2);
+        for (const response of failures) {
+          expect(response.status()).toBe(409);
+          expect(await response.json()).toMatchObject({ errorCode: 'IMPORT_SNAPSHOT_CHANGED' });
+        }
+      } finally {
+        target.off('request', captureRequest);
+        target.off('response', captureResponse);
       }
-      expect((await latest).status()).toBe(200);
     }
     const collection = async <T,>(file: string, name: string) => {
       const response = await request.get(`${batchUrl(file)}/${name}?page=1&limit=100`, { headers });
