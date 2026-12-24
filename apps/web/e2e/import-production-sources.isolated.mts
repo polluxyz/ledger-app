@@ -4,7 +4,13 @@ import { expect, test, type Page } from '@playwright/test';
 import type { Transaction } from '@ledger/shared';
 import type { ImportSource } from '../src/features/import-review/import-accounting';
 import type { ReviewView } from '../src/features/import-review/review-service';
-import { book, login, observe, startProductionImport } from './import-production-harness.mjs';
+import {
+  book,
+  login,
+  observe,
+  startProductionImport,
+  waitForImportAction,
+} from './import-production-harness.mjs';
 
 type Position = ImportSource['source']['positions'][number];
 type ExpectedDraft = { amount: number; positions: Position[]; currency?: string };
@@ -107,7 +113,9 @@ function displayPosition(position: Position): string {
 }
 
 async function prepareConsent(page: Page, name: string, pages: number) {
-  await page.getByRole('button', { name: `預覽 ${name}`, exact: true }).click();
+  const preview = page.getByRole('button', { name: `預覽 ${name}`, exact: true });
+  await waitForImportAction(page, preview);
+  await preview.click();
   const dialog = page.getByRole('dialog');
   const disclosure = dialog.getByRole('button', { name: '查看外傳說明' });
   for (let number = 1; number <= pages; number++) {
@@ -251,7 +259,9 @@ test('桌機逐筆核對 7 類來源，辨識排隊時仍可記帳', async ({ pa
     for (const sample of sourceCases.slice(0, 3)) {
       await upload(sample);
       if (sample.file.endsWith('.xlsx')) {
-        await page.getByRole('button', { name: `檢查欄位 ${sample.name}` }).click();
+        const checkColumns = page.getByRole('button', { name: `檢查欄位 ${sample.name}` });
+        await waitForImportAction(page, checkColumns);
+        await checkColumns.click();
         await dialog.getByLabel('工作表').selectOption('虛構明細');
         await dialog.getByLabel('表頭列').fill('2');
         await dialog.getByRole('button', { name: '讀取工作表' }).click();
