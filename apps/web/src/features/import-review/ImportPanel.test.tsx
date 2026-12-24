@@ -733,8 +733,8 @@ describe('正式桌機匯入', () => {
     expect(screen.queryByRole('button', { name: '加入附件' })).toBeNull();
   });
 
-  it('AP-15 窄畫面開啟助手時不探測匯入服務', async () => {
-    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  it('AP-15 900 像素開啟助手時不探測匯入服務', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 900px)' }));
     const user = userEvent.setup();
     mount('對話');
     expect(await openChat(user)).toBeEnabled();

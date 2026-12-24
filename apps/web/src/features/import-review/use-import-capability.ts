@@ -12,7 +12,7 @@ import { AuthContext } from '../auth/auth-context';
 import { isLedgerWritable } from '../ledgers/use-ledgers';
 import { probeImport, type ImportCapability } from './production-review-service';
 
-const mobileQuery = '(max-width: 899px)';
+const mobileQuery = '(max-width: 900px)';
 
 function subscribe(notify: () => void) {
   const viewport = window.matchMedia?.(mobileQuery);

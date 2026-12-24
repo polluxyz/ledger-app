@@ -695,7 +695,7 @@
   flex: none;
 }
 
-@media (max-width: 899px) {
+@media (max-width: 900px) {
   .desktop {
     display: none;
   }
