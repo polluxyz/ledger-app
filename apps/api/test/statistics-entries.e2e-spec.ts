@@ -109,6 +109,46 @@ describe('Statistics entries (e2e)', () => {
     }
   });
 
+  it('AT-04: 台灣曾實施夏令時間的日期仍按固定 UTC+08:00 顯示', async () => {
+    const { dailyLedgerId, me, categories } = examples;
+    await createStatisticsTransaction(prisma, {
+      ledgerId: dailyLedgerId,
+      creatorId: me.userId,
+      accountId: me.cashId,
+      categoryId: categories.breakfast,
+      type: 'EXPENSE',
+      amount: 100,
+      date: new Date('1979-07-01T15:30:00Z'),
+    });
+    const day = '1979-07-01';
+    const page = await readPage({ from: day, to: day }, dailyLedgerId);
+    expect(page.totals.ledger.expense).toBe(100);
+    expect(page.count).toBe(1);
+    expect(page.entries.map((entry) => entry.date)).toEqual([day]);
+  });
+
+  it('AT-04: 只查收入時，兩種口徑的支出為零且筆數只算收入', async () => {
+    const all = await readPage();
+    expect(all.totals.ledger.expense).toBeGreaterThan(0);
+    expect(all.totals.mine.expense).toBeGreaterThan(0);
+    const income = await readPage({ direction: 'INCOME' });
+    expect(income.totals).toEqual({
+      ledger: { income: 20000, expense: 0, net: 20000 },
+      mine: { income: 20000, expense: 0, net: 20000 },
+    });
+    expect(income.count).toBe(1);
+    expect(income.entries.map((entry) => entry.direction)).toEqual(['INCOME']);
+  });
+
+  it('AT-05: 分類條件只換順序時，版本與分頁結果相同', async () => {
+    const { dinner, daily } = examples.categories;
+    const first = await readPage({ categoryIds: [dinner, daily] });
+    expect(first.count).toBe(2);
+    const reordered = await readPage({ categoryIds: [daily, dinner] });
+    expect(reordered.version).toBe(first.version);
+    expect(reordered).toEqual(first);
+  });
+
   it.each([0, 5, 6])('AT-05: %d 筆且同一天時依編號跨頁，以分帳份額加總', async (count) => {
     const { homeLedgerId, me, mePersonId, meiPersonId } = examples;
     const ids: string[] = [];
@@ -163,6 +203,52 @@ describe('Statistics entries (e2e)', () => {
       );
       expect(sum(combined).expense).toBe(count * (perspective === 'LEDGER' ? 30 : 10));
     }
+  });
+
+  it('AT-05: 先按台灣曆日再按編號分頁，改日期後拒絕舊版本', async () => {
+    const { homeLedgerId, me, categories } = examples;
+    const olderId = '00000000-0000-4000-8000-000000000001';
+    const firstId = '00000000-0000-4000-8000-000000000002';
+    const secondId = '00000000-0000-4000-8000-000000000003';
+    for (const [id, date] of [
+      [secondId, '2026-11-06T15:00:00Z'],
+      [olderId, '2026-11-05T15:59:00Z'],
+      [firstId, '2026-11-05T17:00:00Z'],
+    ] as const) {
+      await createStatisticsTransaction(prisma, {
+        id,
+        ledgerId: homeLedgerId,
+        creatorId: me.userId,
+        accountId: me.cashId,
+        categoryId: categories.dinner,
+        type: 'EXPENSE',
+        amount: 100,
+        date: new Date(date),
+      });
+    }
+    const query = { from: '2026-11-01', to: '2026-11-30', limit: 2 };
+    const first = await readPage(query);
+    expect(first.entries.map((entry) => [entry.date, entry.transactionId])).toEqual([
+      ['2026-11-06', firstId],
+      ['2026-11-06', secondId],
+    ]);
+    expect(first.nextOffset).toBe(2);
+    const continuation = { ...query, offset: first.nextOffset, version: first.version };
+    const second = await readPage(continuation);
+    expect(second.entries.map((entry) => [entry.date, entry.transactionId])).toEqual([
+      ['2026-11-05', olderId],
+    ]);
+    expect(second.nextOffset).toBeNull();
+
+    await prisma.transaction.update({
+      where: { id: olderId },
+      data: { date: new Date('2026-11-06T16:00:00Z') },
+    });
+    const stale = await entries(continuation).expect(409);
+    expect(stale.body).toMatchObject({ errorCode: 'STATISTICS_ENTRIES_CHANGED' });
+    const refreshed = await readPage(query);
+    expect(refreshed.entries[0]?.transactionId).toBe(olderId);
+    expect(refreshed.entries[0]?.date).toBe('2026-11-07');
   });
 
   it.each(['add', 'delete', 'amount', 'title', 'category name', 'shares'] as const)(
@@ -241,6 +327,14 @@ describe('Statistics entries (e2e)', () => {
           ['FORGIVE', 'FORGIVEN'].includes(row.debtEntry?.kind ?? '')),
     );
     expect(ownFixed).toHaveLength(4);
+    // 不同人的差額金額相同，使用曆日區分回應中沒有編號的差額。
+    const ownDifferenceDay = '2026-10-16';
+    await prisma.transaction.updateMany({
+      where: {
+        id: { in: ownFixed.filter((row) => row.differenceOfId !== null).map((row) => row.id) },
+      },
+      data: { date: new Date(`${ownDifferenceDay}T00:00:00Z`) },
+    });
     const note = '只給本人看的備註';
     await prisma.debtEntry.updateMany({
       where: { counterparty: { ownerId: me.userId } },
@@ -274,19 +368,26 @@ describe('Statistics entries (e2e)', () => {
       expect(json).not.toContain(forbidden);
     }
     for (const row of ownFixed) {
-      const match = (entry: EntriesPage['entries'][number]) =>
-        entry.amount === row.amount && entry.direction === row.type;
-      expect(other.entries).toContainEqual(
-        expect.objectContaining({ amount: row.amount, groupKind: 'UNCATEGORIZED' }),
-      );
       if (row.differenceOfId !== null) {
-        for (const page of [owner, other]) {
-          const difference = page.entries.filter(match);
-          expect(difference.length).toBeGreaterThan(0);
-          for (const entry of difference) expect(entry).not.toHaveProperty('transactionId');
+        for (const [page, groupKind] of [
+          [owner, 'DIFFERENCE'],
+          [other, 'UNCATEGORIZED'],
+        ] as const) {
+          const difference = page.entries.filter(
+            (entry) =>
+              entry.date === ownDifferenceDay &&
+              entry.amount === row.amount &&
+              entry.direction === row.type,
+          );
+          expect(difference).toHaveLength(1);
+          expect(difference[0]?.groupKind).toBe(groupKind);
+          expect(difference[0]).not.toHaveProperty('transactionId');
           expect(JSON.stringify(page)).not.toContain(row.id);
         }
       } else {
+        expect(other.entries.find((entry) => entry.transactionId === row.id)?.groupKind).toBe(
+          'UNCATEGORIZED',
+        );
         expect(owner.entries).toContainEqual(
           expect.objectContaining({
             transactionId: row.id,

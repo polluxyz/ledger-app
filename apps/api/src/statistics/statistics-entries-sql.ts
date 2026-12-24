@@ -56,7 +56,8 @@ export function statisticsEntriesSql(
     GROUP BY "transactionId", "date", "title", "canOpen", direction, kind, "categoryId", "categoryName"
   ), entries AS (
     SELECT *, ${amountColumn} AS amount,
-      to_char(("date" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Taipei', 'YYYY-MM-DD') AS day
+      -- 與篩選期間一致，將 UTC 時間固定加 8 小時以避開歷史夏令時間。
+      to_char("date" + interval '8 hours', 'YYYY-MM-DD') AS day
     FROM per_transaction
   ), summary AS (
     SELECT
