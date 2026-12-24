@@ -30,6 +30,7 @@ const DOCUMENT_LABELS: Record<ReviewDocument['state'], string> = {
 interface WorkspaceProps {
   view: ReviewView;
   panel?: boolean;
+  expanded?: boolean;
   ledgerName?: string;
   busy: boolean;
   inspected: ReviewDraft | undefined;
@@ -88,7 +89,11 @@ export function ReviewWorkspace(props: WorkspaceProps) {
           </div>
         </dl>
         <div className={styles.workspace}>
-          {!onlyDraft && (!props.panel || !row) && <DraftList {...props} />}
+          {!onlyDraft && (
+            <div hidden={Boolean(props.panel && row)}>
+              <DraftList {...props} />
+            </div>
+          )}
           {row && (
             <DraftInspection
               key={row.id}
@@ -149,10 +154,20 @@ export function ReviewWorkspace(props: WorkspaceProps) {
   );
 }
 
-function DraftList({ view, busy, inspected, onScope, onAction, onInspect }: WorkspaceProps) {
+function DraftList({
+  view,
+  busy,
+  inspected,
+  onScope,
+  onAction,
+  onInspect,
+  panel,
+  expanded,
+}: WorkspaceProps) {
   const { scope, counts, documents } = view;
   const bulkRows = view.rows.filter((row) => row.selection === 'bulk');
   const checked = bulkRows.length > 0 && bulkRows.every((row) => row.selected);
+  const compact = Boolean(panel && !expanded);
   return (
     <section className={styles.card} aria-label="交易草稿">
       <div className={styles.cardHeader}>
@@ -212,10 +227,10 @@ function DraftList({ view, busy, inspected, onScope, onAction, onInspect }: Work
           </div>
         </div>
       </div>
-      <table className={styles.table} aria-label="逐列草稿">
+      <table className={styles.table} data-compact={compact ? '' : undefined} aria-label="逐列草稿">
         <thead>
           <tr>
-            <th scope="col">
+            <th scope="col" hidden={compact}>
               <input
                 type="checkbox"
                 aria-label="選取本頁可批次選取的草稿"
@@ -229,16 +244,23 @@ function DraftList({ view, busy, inspected, onScope, onAction, onInspect }: Work
                 }
               />
             </th>
-            <th scope="col">摘要與來源</th>
+            <th scope="col">{compact ? '名稱' : '摘要與來源'}</th>
+            {compact && <th scope="col">日期</th>}
             <th scope="col">金額</th>
-            <th scope="col">帳戶與分類</th>
+            <th scope="col" hidden={compact}>
+              帳戶與分類
+            </th>
             <th scope="col">狀態</th>
           </tr>
         </thead>
         <tbody>
           {view.rows.map((row) => (
-            <tr key={row.id} data-inspected={inspected?.id === row.id}>
-              <td>
+            <tr
+              key={row.id}
+              data-inspected={inspected?.id === row.id}
+              data-selected={row.selected ? '' : undefined}
+            >
+              <td hidden={compact}>
                 <input
                   type="checkbox"
                   aria-label={`選取 ${row.title || row.positions[0]}`}
@@ -259,34 +281,43 @@ function DraftList({ view, busy, inspected, onScope, onAction, onInspect }: Work
                 >
                   {row.title || <span className={styles.muted}>{row.positions[0]}</span>}
                 </button>
-                <small>
-                  {row.date || '日期待補'} ·{' '}
-                  {documents.find((doc) => doc.id === row.documentId)?.name}
-                </small>
-                {(row.title || row.positions.length > 1) && (
+                {!compact && (
+                  <small>
+                    {row.date || '日期待補'} ·{' '}
+                    {documents.find((doc) => doc.id === row.documentId)?.name}
+                  </small>
+                )}
+                {!compact && (row.title || row.positions.length > 1) && (
                   <small>{row.positions.slice(row.title ? 0 : 1).join('、')}</small>
                 )}
               </td>
+              {compact && <td>{row.date || '待補'}</td>}
               <td className={styles.number} data-direction={row.direction}>
                 {showAmount(row.money)}
-                <small>{row.direction}</small>
+                {!compact && <small>{row.direction}</small>}
               </td>
-              <td>
+              <td hidden={compact}>
                 {row.account || '帳戶待配對'}
                 <small>{row.category || '分類待配對'}</small>
               </td>
               <td>
                 <span className={styles.status} data-status={row.status}>
-                  {REVIEW_FILTERS[row.status]}
+                  {compact && row.status === 'ready'
+                    ? '可入帳'
+                    : compact && row.status === 'missing'
+                      ? (row.reasons[0] ?? REVIEW_FILTERS[row.status])
+                      : REVIEW_FILTERS[row.status]}
                 </span>
-                {row.reasons.length > 0 && <small>{row.reasons.length} 項核對事項</small>}
-                {row.selection === 'explicit' && <small>只可逐筆選取</small>}
+                {!compact && row.reasons.length > 0 && (
+                  <small>{row.reasons.length} 項核對事項</small>
+                )}
+                {!compact && row.selection === 'explicit' && <small>只可逐筆選取</small>}
               </td>
             </tr>
           ))}
           {view.rows.length === 0 && (
             <tr>
-              <td colSpan={5} className={styles.empty}>
+              <td colSpan={compact ? 4 : 5} className={styles.empty}>
                 {view.batchTotals.drafts
                   ? '這個篩選目前沒有草稿。'
                   : '處理來源文件後，草稿會出現在這裡。'}

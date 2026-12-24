@@ -49,6 +49,22 @@
   height: 100%;
 }
 
+@media (min-width: 901px) {
+  .column[data-assistant]:has(.fullHeight[data-expanded]:not([hidden])) {
+    z-index: 15;
+    overflow: visible;
+  }
+
+  .column[data-assistant] .inner:has(.fullHeight[data-expanded]:not([hidden])) {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: 0;
+    width: min(1040px, calc(100vw - var(--sidebar-width)));
+    background: var(--color-surface);
+    box-shadow: var(--shadow-md);
+  }
+}
+
 /*
  * ≤ 900px：蓋在內容上的抽屜（spec 2i 假設 4）。脫離 grid，從右邊滑進來。
  * `visibility` 晚一個動畫時間才變 hidden，收起的滑出動畫才看得到。

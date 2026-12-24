@@ -29,6 +29,7 @@ import {
   type DocumentPreview,
   type ImportReviewService,
   type ReviewView,
+  type ReviewDraft,
 } from '../import-review/review-service';
 import { importRequestTrace, writeFailures } from '../import-review/import-write-test-cases';
 import { AiAssistant } from './AiAssistant';
@@ -188,6 +189,81 @@ function attach() {
 /** 同一面板內完成各步驟，並控制回應抵達的順序。 */
 describe('助手附件', () => {
   afterEach(() => vi.restoreAllMocks());
+
+  it.each([1, 2, 40])('AP-07 %i 筆在面板核對，展開沿用選取和清單', async (total) => {
+    const { service } = setup();
+    const rows: ReviewDraft[] = Array.from({ length: Math.min(total, 20) }, (_, index) => ({
+      id: String(index),
+      title: `草稿 ${index + 1}`,
+      date: '2026-12-23',
+      documentId: 'doc',
+      positions: [`第 ${index + 1} 列`],
+      amount: '10',
+      direction: '支出',
+      account: '現金',
+      category: '飲食',
+      keepDuplicate: false,
+      status: 'ready',
+      reasons: [],
+      money: { currency: 'TWD', minor: 1000, decimalPlaces: 2 },
+      sourceMoney: null,
+      selection: 'bulk',
+      selected: true,
+      canReviewIndividually: false,
+      canEdit: true,
+      canSkip: true,
+      duplicateReference: null,
+      group: null,
+    }));
+    const snapshot = {
+      ...view,
+      rows,
+      pages: Math.ceil(total / 20),
+      bulkCount: total,
+      documents: view.documents.map((doc) => ({
+        ...doc,
+        state: 'ready' as const,
+        draftCount: total,
+      })),
+      batchTotals: { sourceRows: total, drafts: total, booked: 0 },
+      counts: { ...view.counts, all: total, ready: total },
+      selection: { ...view.selection, selected: total },
+    };
+    service.review.mockResolvedValue(snapshot);
+    const user = await open();
+    attach();
+    await user.click(button('送出'));
+    const start = await screen.findByRole('button', { name: '開始核對' });
+    start.focus();
+    await user.keyboard('{Enter}');
+    expect(
+      screen.getByRole('heading', { name: total === 1 ? '單筆核對' : '核對清單' }),
+    ).toHaveFocus();
+    if (total === 1) {
+      expect(screen.queryByRole('table', { name: '逐列草稿' })).toBeNull();
+      expect(screen.getByRole('heading', { name: '草稿 1' })).toBeVisible();
+      return;
+    }
+    const table = screen.getByRole('table', { name: '逐列草稿' });
+    expect(
+      within(table)
+        .getAllByRole('columnheader')
+        .map((header) => header.textContent),
+    ).toEqual(['名稱', '日期', '金額', '狀態']);
+    expect(within(table).getAllByRole('row')).toHaveLength(rows.length + 1);
+    const draft = within(table).getByRole('button', { name: '核對 草稿 1' });
+    draft.focus();
+    await user.keyboard('{Enter}');
+    expect(screen.getByRole('heading', { name: '單筆核對' })).toHaveFocus();
+    await user.click(button('返回'));
+    expect(draft).toHaveFocus();
+    await user.click(button('展開'));
+    expect(within(table).getByRole('columnheader', { name: '帳戶與分類' })).toBeVisible();
+    expect(within(table).getByRole('checkbox', { name: '選取 草稿 1' })).toBeChecked();
+    await user.click(button('收合'));
+    expect(within(table).queryByRole('columnheader', { name: '帳戶與分類' })).toBeNull();
+    expect(service.review).toHaveBeenCalledTimes(1);
+  });
 
   it('送出才上傳，逐頁操作之外讀頁 0 次，另按同意才外傳', async () => {
     const { service } = setup();

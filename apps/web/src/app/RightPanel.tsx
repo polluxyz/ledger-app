@@ -42,10 +42,12 @@ export function RightPanel() {
 export function RightPanelContent({
   layer = 'form',
   fullHeight = false,
+  expanded = false,
   children,
 }: {
   layer?: 'form' | 'assistant';
   fullHeight?: boolean;
+  expanded?: boolean;
   children: ReactNode;
 }) {
   const { slot, register, isAssistantOpen } = useRightPanel();
@@ -58,6 +60,7 @@ export function RightPanelContent({
   return createPortal(
     <div
       className={layer === 'assistant' || fullHeight ? styles.fullHeight : undefined}
+      data-expanded={layer === 'assistant' && expanded ? '' : undefined}
       hidden={hidden}
       inert={hidden}
     >

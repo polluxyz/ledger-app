@@ -81,6 +81,9 @@ export function AiAssistant({
     attachment.desktop && !importSession?.accessLost ? screens.at(-1)?.screen : undefined;
   const importHeading = useRef<HTMLHeadingElement>(null);
   const importContent = useRef<HTMLDivElement>(null);
+  const [expandedFor, setExpandedFor] = useState<typeof navigation>();
+  const canExpand = screen && screen.kind !== 'transaction';
+  const expanded = Boolean(canExpand && expandedFor === navigation);
   const restore = useRef<{ trigger: HTMLElement | null; scroll: number } | null>(null);
   const inspected = screen?.kind === 'review' ? importSession?.inspectedId : null;
   const draftScroll = useRef(0);
@@ -310,7 +313,7 @@ export function AiAssistant({
               ? '處理中…'
               : typeAnnouncement || (count > 0 ? `有 ${count} 筆草稿待核對` : '')))}
       </span>
-      <RightPanelContent layer="assistant">
+      <RightPanelContent layer="assistant" expanded={expanded}>
         <div
           className={styles.panel}
           ref={root}
@@ -608,6 +611,16 @@ export function AiAssistant({
                       </h2>
                     </div>
                     <div className={styles.row}>
+                      {canExpand && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          aria-expanded={expanded}
+                          onClick={() => setExpandedFor(expanded ? undefined : navigation)}
+                        >
+                          {expanded ? '收合' : '展開'}
+                        </Button>
+                      )}
                       {panel.isOpen && (
                         <Button
                           type="button"
@@ -640,6 +653,7 @@ export function AiAssistant({
                       importSession?.accounting && (
                         <ReviewSession
                           panelScreen={screen.kind}
+                          expanded={expanded}
                           production={{
                             ledgerId: ledger.id,
                             ledgerName: ledger.name,

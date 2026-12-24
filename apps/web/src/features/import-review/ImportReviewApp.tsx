@@ -66,6 +66,7 @@ export function ReviewSession({
   production,
   showHistory,
   panelScreen,
+  expanded,
   onRecord,
   onTransaction,
   onInspect,
@@ -73,6 +74,7 @@ export function ReviewSession({
   production?: ProductionSession;
   showHistory?: boolean;
   panelScreen?: 'review' | 'history' | 'record';
+  expanded?: boolean;
   onRecord?: (batchId: string, confirmationId: string) => void;
   onTransaction?: (id: string) => void;
   onInspect?: () => void;
@@ -174,7 +176,12 @@ export function ReviewSession({
   const seedExample = service.seedExample?.bind(service);
   const Heading = production ? 'h2' : 'h1';
   return (
-    <div ref={workspace}>
+    <div
+      ref={workspace}
+      className={inPanel ? styles.app : undefined}
+      data-panel={inPanel ? '' : undefined}
+      data-expanded={expanded ? '' : undefined}
+    >
       {!inPanel && (
         <header className={styles.topbar}>
           <div className={styles.actions}>
@@ -250,6 +257,7 @@ export function ReviewSession({
               setDialog({ kind: 'correctReceipt', draftId, item })
             }
             panel={inPanel}
+            expanded={expanded}
             onSummary={summarize}
           />
         ) : production && accounting && activeRecord ? (
