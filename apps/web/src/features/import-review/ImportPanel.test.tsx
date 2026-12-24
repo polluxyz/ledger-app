@@ -441,6 +441,254 @@ describe('正式桌機匯入', () => {
     await user.click(await screen.findByRole('button', { name: '查看紀錄' }));
   }
 
+  it.each(['套用', '改版'])('第 4 次複查 1：縮放後保留集中配對，%s後清除暫存', async (next) => {
+    const resize = controlDesktop();
+    const user = userEvent.setup();
+    const matchingView = {
+      ...view,
+      canMatch: true,
+      accounts: ['現金', '存款'],
+      categories: ['飲食', '交通'],
+    };
+    let revision = 'matching-v1';
+    serve.mockImplementation((url, init) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith('/reviews') || (path.endsWith('/matching') && init.method === 'POST'))
+        return Promise.resolve(json(matchingView));
+      if (path.endsWith('/matching'))
+        return Promise.resolve(
+          json({
+            revision,
+            account: { name: '現金', kind: 'CASH', institution: '' },
+            category: '飲食',
+            candidates: [
+              { id: 'first', title: '候選甲', source: '帳單', exception: null },
+              { id: 'second', title: '候選乙', source: '帳單', exception: null },
+            ],
+            suggestedIds: ['first'],
+          }),
+        );
+      return Promise.resolve(offlineResponse(url, init));
+    });
+    mount();
+    await openBatch(user);
+    async function matching() {
+      await user.click(screen.getByRole('button', { name: '集中配對' }));
+      return within(await screen.findByRole('dialog', { name: '集中配對' }));
+    }
+    const initial = await matching();
+    await user.selectOptions(initial.getByLabelText('帳戶'), '存款');
+    await user.selectOptions(initial.getByLabelText('分類'), '交通');
+    await user.click(initial.getByRole('checkbox', { name: /候選乙/ }));
+    resize(false);
+    expect(screen.queryByRole('dialog', { name: '集中配對' })).toBeNull();
+    resize(true);
+    await user.click(await screen.findByRole('button', { name: '開始核對' }));
+    const reopened = await matching();
+    expect(reopened.getByLabelText('帳戶')).toHaveValue('存款');
+    expect(reopened.getByLabelText('分類')).toHaveValue('交通');
+    expect(reopened.getByRole('checkbox', { name: /候選乙/ })).toBeChecked();
+    const leave = () => {
+      const event = new Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    expect(leave()).toBe(true);
+    if (next === '套用') {
+      await user.click(reopened.getByRole('button', { name: '套用至 2 筆' }));
+      expect(lastBody('/matching')).toMatchObject({
+        action: { revision, ids: ['first', 'second'], account: '存款', category: '交通' },
+      });
+    } else {
+      await user.click(reopened.getByRole('button', { name: '取消' }));
+      revision = 'matching-v2';
+    }
+    const fresh = await matching();
+    expect(fresh.getByLabelText('帳戶')).toHaveValue('現金');
+    expect(fresh.getByLabelText('分類')).toHaveValue('飲食');
+    expect(fresh.getByRole('checkbox', { name: /候選乙/ })).not.toBeChecked();
+    expect(leave()).toBe(false);
+  });
+
+  it.each(['/transactions', '/stats'])(
+    '第 4 次複查 2：%s 帳本清單重試後採用網址的帳本',
+    async (path) => {
+      const user = userEvent.setup();
+      serve.mockImplementation((url) => {
+        const endpoint = new URL(url).pathname;
+        if (endpoint.includes('/statistics')) return Promise.resolve(json(null));
+        return Promise.resolve(json(endpoint.endsWith('/transactions') ? page([]) : []));
+      });
+      function RetryFromPage() {
+        const [active, setActive] = useState(ledger);
+        const [failed, setFailed] = useState(true);
+        const location = useLocation();
+        return (
+          <ActiveLedgerContext.Provider
+            value={{
+              ledger: active,
+              ledgers: failed ? [ledger] : [ledger, second],
+              setActiveLedgerId: (id) => setActive(id === second.id ? second : ledger),
+              isLoading: false,
+              error: failed ? new Error('清單讀取失敗') : null,
+            }}
+          >
+            <output data-testid="active-ledger">{active.id}</output>
+            <output data-testid="route-ledger">
+              {new URLSearchParams(location.search).get('ledger')}
+            </output>
+            <button type="button" onClick={() => setFailed(false)}>
+              重試帳本
+            </button>
+            <RightPanelProvider>
+              <PageToolbarSlotProvider>
+                <AiSessionProvider>
+                  {path === '/stats' ? <StatsPage /> : <TransactionsPage />}
+                </AiSessionProvider>
+              </PageToolbarSlotProvider>
+            </RightPanelProvider>
+          </ActiveLedgerContext.Provider>
+        );
+      }
+      render(
+        <StrictMode>
+          <QueryClientProvider
+            client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+          >
+            <AuthContext.Provider
+              value={{
+                token: 'session-a',
+                isAuthenticated: true,
+                login: vi.fn(),
+                register: vi.fn(),
+                logout: vi.fn(),
+              }}
+            >
+              <MemoryRouter initialEntries={[`${path}?ledger=${second.id}`]}>
+                <RetryFromPage />
+              </MemoryRouter>
+            </AuthContext.Provider>
+          </QueryClientProvider>
+        </StrictMode>,
+      );
+      expect(screen.getByTestId('active-ledger')).toHaveTextContent(ledger.id);
+      expect(screen.getByTestId('route-ledger')).toHaveTextContent(second.id);
+      await user.click(screen.getByRole('button', { name: '重試帳本' }));
+      expect(screen.getByTestId('active-ledger')).toHaveTextContent(second.id);
+      expect(screen.getByTestId('route-ledger')).toHaveTextContent(second.id);
+    },
+  );
+
+  it('第 4 次複查 3：新上傳建立失敗時顯示當次錯誤', async () => {
+    let creations = 0;
+    serve.mockImplementation((url, init) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith('/import-batches') && init.method === 'POST' && ++creations === 2)
+        return Promise.resolve(
+          json({ errorCode: 'INTERNAL_ERROR', message: '這次無法建立批次' }, 503),
+        );
+      if (path.endsWith('/documents') && init.method === 'POST')
+        return Promise.resolve(json({ errorCode: 'NOT_FOUND' }, 404));
+      return Promise.resolve(offlineResponse(url, init));
+    });
+    const user = userEvent.setup();
+    mount();
+    await user.upload(
+      await openUpload(user),
+      new File(['fake'], '舊檔.pdf', { type: 'application/pdf' }),
+    );
+    await user.click(screen.getByRole('button', { name: '送出' }));
+    expect(await screen.findByText(/已到期、已清除/)).toBeVisible();
+    await user.upload(
+      await openUpload(user),
+      new File(['fake'], '新檔.pdf', { type: 'application/pdf' }),
+    );
+    await user.click(screen.getByRole('button', { name: '送出' }));
+    expect(creations).toBe(2);
+    expect(screen.queryByText(/已到期、已清除/)).toBeNull();
+    expect(screen.getByRole('button', { name: '移除 新檔.pdf' })).toBeEnabled();
+    expect(screen.getByText('發生未預期的錯誤，請稍後再試。')).toBeVisible();
+  });
+
+  it.each(['縮放', '查看交易'])('第 4 次複查 4：%s後仍可查看入帳結果及續辦', async (exit) => {
+    const resize = controlDesktop();
+    const user = userEvent.setup();
+    const held = holdResponse();
+    serve.mockImplementation((url, init) => {
+      if (
+        new URL(url).pathname.endsWith('/confirmations') &&
+        init.method === 'POST' &&
+        requestCount('/confirmations') === 1
+      )
+        return held.promise;
+      return Promise.resolve(offlineResponse(url, init));
+    });
+    mount();
+    await openBatch(user);
+    await user.click(screen.getByRole('button', { name: '查看確認前摘要' }));
+    await user.click(await screen.findByRole('button', { name: '確認入帳' }));
+    if (exit === '縮放') resize(false);
+    await act(async () => {
+      held.resolve(
+        json(
+          {
+            confirmationId: 'record',
+            groups: [
+              { groupId: 'first', status: 'POSTED', transactionIds: ['txn'] },
+              { groupId: 'second', status: 'PENDING' },
+            ],
+          },
+          201,
+        ),
+      );
+      await held.promise;
+    });
+    if (exit === '縮放') {
+      resize(true);
+      await user.click(await screen.findByRole('button', { name: '開始核對' }));
+    } else {
+      await screen.findByText('已完成 1 / 2 組');
+      await user.click(screen.getByRole('button', { name: '查看交易 txn' }));
+      await screen.findByRole('heading', { name: '入帳交易' });
+      await user.click(screen.getByRole('button', { name: '返回' }));
+    }
+    expect(screen.getByText('已完成 1 / 2 組')).toBeVisible();
+    expect(requestCount('/confirmations')).toBe(1);
+    await user.click(screen.getByRole('button', { name: '續辦未完成組別' }));
+    expect(await screen.findByText('已完成 2 / 2 組')).toBeVisible();
+    const requests = reviewRequests('/confirmations');
+    expect(requests).toHaveLength(2);
+    expect(new Headers(requests[1]![1].headers).get('Idempotency-Key')).toBe(
+      new Headers(requests[0]![1].headers).get('Idempotency-Key'),
+    );
+  });
+
+  it('第 4 次複查 5：移除失敗檔仍可續辦同次成功檔', async () => {
+    let submissions = 0;
+    serve.mockImplementation((url, init) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith('/import-batches') && init.method !== 'POST')
+        return Promise.resolve(json(page(submissions ? [batch] : [])));
+      if (path.endsWith('/documents') && init.method === 'POST' && ++submissions === 2)
+        return Promise.resolve(json({ errorCode: 'INTERNAL_ERROR' }, 503));
+      return Promise.resolve(offlineResponse(url, init));
+    });
+    const user = userEvent.setup();
+    mount();
+    await user.upload(
+      await openUpload(user),
+      ['已送.pdf', '失敗.pdf'].map((name) => new File(['fake'], name, { type: 'application/pdf' })),
+    );
+    expect(screen.queryByRole('button', { name: /^續辦/ })).toBeNull();
+    await user.click(screen.getByRole('button', { name: '送出' }));
+    await user.click(screen.getByRole('button', { name: '移除 失敗.pdf' }));
+    expect(screen.getByText('已送.pdf')).toBeVisible();
+    await continueBatch(user);
+    expect(await screen.findByRole('button', { name: '開始核對' })).toBeEnabled();
+    expect(submissions).toBe(2);
+    expect(new URL(reviewRequests('/reviews').at(-1)![0]).searchParams.get('resume')).toBe('true');
+  });
+
   const otherBatch = { ...batch, id: 'other', title: '乙批' };
 
   function skippedView() {
@@ -758,7 +1006,6 @@ describe('正式桌機匯入', () => {
   );
 
   it.each(interleavings)('批次交錯 $order、乙回 $status', async ({ status, order }) => {
-    const user = userEvent.setup();
     const resize = controlDesktop();
     const alpha = {
       ...view,
@@ -768,116 +1015,203 @@ describe('正式桌機匯入', () => {
     };
     const beta = { ...skippedView(), scope: { ...INITIAL_SCOPE, filter: 'skipped' as const } };
     let response = 200;
-    const operations: string[] = [];
+    const traffic: string[] = [];
     serve.mockImplementation((url, init) => {
-      const { pathname, searchParams } = new URL(url);
-      const id = pathname.split('/').at(-2);
-      const filter = searchParams.get('filter');
+      const { pathname, search, searchParams } = new URL(url);
+      const path = pathname.split(`/ledgers/${ledger.id}/`).at(-1);
+      const trace = `${init.method ?? 'GET'} ${path}${search}`;
       if (pathname.endsWith('/decisions')) {
-        operations.push(`write:${id}`);
+        traffic.push(`${trace} ${init.body as string}`);
         return Promise.resolve(json(beta));
       }
-      if (pathname.endsWith('/reviews') && (searchParams.has('resume') || filter !== 'all')) {
-        operations.push(`${id}:${searchParams.has('resume') ? 'resume' : filter}:${response}`);
+      if (
+        pathname.endsWith('/reviews') &&
+        (searchParams.has('resume') || searchParams.get('filter') !== 'all')
+      ) {
+        traffic.push(`${trace} ${response}`);
         if (response !== 200)
           return Promise.resolve(
             json({ errorCode: response === 503 ? 'INTERNAL_ERROR' : 'NOT_FOUND' }, response),
           );
-        return Promise.resolve(json(id === batch.id ? alpha : beta));
+        return Promise.resolve(json(pathname.endsWith('/batch/reviews') ? alpha : beta));
       }
+      traffic.push(trace);
+      if (pathname.endsWith('/users/me')) return Promise.resolve(json(null));
       return Promise.resolve(otherBatchResponse(url, init));
     });
     const button = (name: string) => screen.getByRole('button', { name });
-    const recent = (operation: string) => expect(operations.at(-1)).toBe(operation);
-    const back = async () => user.click(button('返回'));
-    const historyTitle = () =>
-      within(screen.getByRole('region', { name: '匯入工作區' })).findByRole('heading', {
-        name: '匯入紀錄',
-      });
-    async function checkAlpha() {
-      expect(await screen.findByRole('heading', { name: batch.title })).toBeVisible();
+    const absent = (name: string) => expect(screen.queryByRole('button', { name })).toBeNull();
+    function heading(name: string) {
+      expect(
+        within(screen.getByRole('region', { name: '匯入工作區' })).getByRole('heading', { name }),
+      ).toBeVisible();
+    }
+    function alphaReady() {
+      heading(batch.title);
       expect(button(`核對 ${receiptDraft.title}`)).toBeEnabled();
-      expect(screen.queryByRole('button', { name: '核對 乙批草稿' })).toBeNull();
+      absent('核對 乙批草稿');
     }
-    async function resumeAlpha() {
-      await continueBatch(user);
-      await user.click(await screen.findByRole('button', { name: '開始核對' }));
-      await checkAlpha();
-      recent('batch:resume:200');
-    }
-    async function retryAlpha() {
-      response = 503;
-      await user.click(button('重新讀取進度'));
-      expect(await screen.findByRole('alert')).toHaveTextContent('無法讀取最新匯入進度');
-      expect(button(`核對 ${receiptDraft.title}`)).toBeDisabled();
-      recent('batch:ready:503');
-      response = 200;
-      await user.click(button('重新讀取進度'));
-      await checkAlpha();
-      recent('batch:ready:200');
-    }
-    async function selectBeta() {
-      await user.click(button('匯入紀錄'));
-      expect(await historyTitle()).toBeVisible();
-      await user.click(await screen.findByRole('button', { name: '核對已略過批次 乙批' }));
-      expect(await screen.findByRole('heading', { name: '乙批' })).toBeVisible();
+    function betaReady() {
+      heading('乙批');
       expect(button('核對 乙批草稿')).toBeEnabled();
-      expect(screen.queryByRole('button', { name: `核對 ${receiptDraft.title}` })).toBeNull();
-      recent('other:skipped:200');
-      await user.click(button('核對 乙批草稿'));
-      await user.click(button('復原略過'));
-      expect(await screen.findByRole('button', { name: '復原略過' })).toBeEnabled();
-      recent('write:other');
+      absent(`核對 ${receiptDraft.title}`);
     }
-    async function expireBeta() {
-      response = status;
-      await user.click(button('重新讀取進度'));
-      expect(await screen.findByRole('alert')).toHaveTextContent('已到期');
-      expect(button('返回')).toBeEnabled();
-      expect(screen.queryByRole('button', { name: '復原略過' })).toBeNull();
-      expect(screen.queryByRole('button', { name: '重新讀取進度' })).toBeNull();
-      recent(`other:skipped:${status}`);
+    function chat(next?: string) {
+      expect(screen.getByRole('textbox', { name: '用一句話記帳' })).toBeVisible();
+      if (next) expect(button(next)).toBeEnabled();
+      else absent('開始核對');
+    }
+    const probe = ['GET import-batches?page=1&limit=1', 'GET import-confirmations?page=1&limit=1'];
+    const inventory = ['GET import-batches?page=1&limit=20', 'GET import-batches/batch'];
+    const betaDetail = 'GET import-batches/other';
+    const alphaListRead = 'GET import-batches/batch/reviews?filter=all&page=1';
+    const betaListRead = 'GET import-batches/other/reviews?filter=all&page=1';
+    const betaExpiredInventory = [...inventory, alphaListRead];
+    async function step(
+      action: string | (() => void),
+      check: () => void,
+      requests: { action?: string; background?: string[] } = {},
+    ) {
+      traffic.length = 0;
+      await act(async () => {
+        if (typeof action === 'string') {
+          const control = button(action);
+          expect(control).toBeEnabled();
+          fireEvent.click(control);
+        } else action();
+        await Promise.resolve();
+      });
+      check();
+      const expected = [
+        ...(requests.action ? [requests.action] : []),
+        ...(requests.background ?? []),
+      ];
+      expect(traffic, typeof action === 'string' ? action : '調整寬度').toEqual(expected);
+    }
+    const resumeAlpha = async (betaExpired = false) => {
+      await step('續辦 1 批', () => chat(`續辦 ${batch.title}`));
+      await step(`續辦 ${batch.title}`, () => chat('開始核對'), {
+        action: 'GET import-batches/batch/reviews?filter=all&page=1&resume=true 200',
+        background: betaExpired ? inventory : [...inventory, betaDetail, betaListRead],
+      });
+      await step('開始核對', alphaReady);
+    };
+    const retryAlpha = async (betaExpired = false) => {
+      response = 503;
+      await step(
+        '重新讀取進度',
+        () => {
+          expect(screen.getByRole('alert')).toHaveTextContent('無法讀取最新匯入進度');
+          expect(button(`核對 ${receiptDraft.title}`)).toBeDisabled();
+        },
+        { action: 'GET import-batches/batch/reviews?filter=ready&page=2 503', background: probe },
+      );
+      if (status === 410) {
+        await shrink();
+        await step(
+          () => resize(true),
+          () => chat('重新讀取'),
+          {
+            background: [
+              ...probe,
+              ...inventory,
+              ...(betaExpired ? [] : [betaDetail, betaListRead]),
+            ],
+          },
+        );
+      } else await step('返回', () => chat('重新讀取'));
       response = 200;
-    }
+      await step('重新讀取', () => chat('開始核對'), {
+        action: 'GET import-batches/batch/reviews?filter=ready&page=2 200',
+      });
+      await step('開始核對', alphaReady);
+    };
+    const shrink = async () =>
+      step(
+        () => resize(false),
+        () => {
+          absent('重新讀取進度');
+          expect(button('匯入紀錄')).toBeDisabled();
+        },
+      );
 
     mount();
-    await openChat(user);
+    expect(traffic).toEqual(['GET /api/users/me']);
+    await step('AI 記帳', () => chat('續辦 1 批'), {
+      background: [...probe, ...inventory, betaDetail, alphaListRead, betaListRead],
+    });
     await resumeAlpha();
     if (order === '甲先重讀') await retryAlpha();
-    await back();
-    await selectBeta();
+    await step('返回', () => chat('匯入紀錄'));
+    await step(
+      '匯入紀錄',
+      () => {
+        heading('匯入紀錄');
+        expect(button('核對已略過批次 乙批')).toBeEnabled();
+      },
+      { action: 'GET import-confirmations?page=1&limit=20' },
+    );
+    await step('核對已略過批次 乙批', betaReady, {
+      action: 'GET import-batches/other/reviews?filter=skipped&page=1 200',
+      background: [...inventory, betaDetail, alphaListRead],
+    });
+    await step('核對 乙批草稿', () => {
+      expect(button('復原略過')).toBeEnabled();
+      absent(`核對 ${receiptDraft.title}`);
+    });
+    await step('復原略過', () => expect(button('復原略過')).toBeEnabled(), {
+      action: `POST import-batches/other/decisions ${JSON.stringify({
+        scope: { ...INITIAL_SCOPE, filter: 'skipped' },
+        version: beta.version,
+        action: { kind: 'skip', id: receiptDraft.id, skipped: false },
+      })}`,
+    });
     if (order === '甲先重讀') {
-      resize(false);
-      expect(screen.queryByRole('heading', { name: '乙批' })).toBeNull();
-      resize(true);
-      await user.click(await screen.findByRole('button', { name: '開始核對' }));
-      expect(await screen.findByRole('heading', { name: '乙批' })).toBeVisible();
-      expect(button('核對 乙批草稿')).toBeEnabled();
-      recent('write:other');
-      await expireBeta();
-      await back();
-    } else {
-      await expireBeta();
-      await back();
-      expect(await historyTitle()).toBeVisible();
-      await back();
-      resize(false);
-      resize(true);
-      expect(await screen.findByText(/已到期、已清除/)).toBeVisible();
+      await shrink();
+      await step(
+        () => resize(true),
+        () => chat('開始核對'),
+        { background: [...probe, ...inventory, betaDetail, alphaListRead] },
+      );
+      await step('開始核對', betaReady);
+    } else if (status === 410) {
+      await step('返回', betaReady);
     }
-    expect(screen.queryByRole('button', { name: '重新讀取' })).toBeNull();
-    expect(screen.queryByRole('button', { name: '開始核對' })).toBeNull();
-    await resumeAlpha();
-    if (order === '乙先到期') await retryAlpha();
-    expect(operations).toEqual([
-      'batch:resume:200',
-      ...(order === '甲先重讀' ? ['batch:ready:503', 'batch:ready:200'] : []),
-      'other:skipped:200',
-      'write:other',
-      `other:skipped:${status}`,
-      'batch:resume:200',
-      ...(order === '乙先到期' ? ['batch:ready:503', 'batch:ready:200'] : []),
-    ]);
+    response = status;
+    await step(
+      '重新讀取進度',
+      () => {
+        expect(screen.getByRole('alert')).toHaveTextContent('已到期');
+        expect(button('返回')).toBeEnabled();
+        absent('復原略過');
+        absent('重新讀取進度');
+      },
+      {
+        action: `GET import-batches/other/reviews?filter=skipped&page=1 ${status}`,
+        background: [...probe, ...betaExpiredInventory],
+      },
+    );
+    response = 200;
+    if (order === '乙先到期') {
+      if (status === 404) {
+        await step('返回', () => {
+          heading('匯入紀錄');
+          absent('核對已略過批次 乙批');
+        });
+      }
+      await shrink();
+      await step(
+        () => resize(true),
+        () => {
+          chat();
+          expect(screen.getByText(/已到期、已清除/)).toBeVisible();
+        },
+        { background: [...probe, ...betaExpiredInventory] },
+      );
+    } else await step('返回', () => chat());
+    absent('重新讀取');
+    await resumeAlpha(true);
+    if (order === '乙先到期') await retryAlpha(true);
   });
 
   it('複查 1：只改日期後集中配對，隱藏的帳戶與分類送出新值', async () => {
