@@ -48,6 +48,7 @@ export function ImportReviewApp({ identity, createService }: ImportReviewAppProp
 export function ReviewSession({
   ledgerName,
   panelScreen,
+  reviewBatchId,
   expanded,
   onRecord,
   onTransaction,
@@ -58,6 +59,7 @@ export function ReviewSession({
 }: {
   ledgerName?: string;
   panelScreen?: 'review' | 'history' | 'record';
+  reviewBatchId?: string;
   expanded?: boolean;
   onRecord?: (batchId: string, confirmationId: string) => void;
   onTransaction?: (id: string) => void;
@@ -72,12 +74,15 @@ export function ReviewSession({
     batches,
     view,
     history,
+    historyPage,
     record,
     dialog,
     setDialog,
     inspectedId,
     setInspectedId,
-    error,
+    error: reviewError,
+    historyError,
+    recordError,
     busy,
     accessLost,
     importClosed,
@@ -112,12 +117,26 @@ export function ReviewSession({
   } = useImportReviewSession()!;
   const workspace = useRef<HTMLDivElement>(null);
   const inPanel = panelScreen !== undefined;
-  const activeView = !inPanel || panelScreen === 'review' ? view : null;
+  const error =
+    panelScreen === 'history' ? historyError : panelScreen === 'record' ? recordError : reviewError;
+  const activeView =
+    !inPanel ||
+    (panelScreen === 'review' && view?.batch.id === reviewBatchId && !sessionPanel.resumeTargetId)
+      ? view
+      : null;
+  const reviewRefresh =
+    panelScreen === 'review' && sessionPanel.panelRefresh?.batchId === reviewBatchId
+      ? sessionPanel.panelRefresh
+      : null;
   const activeRecord = !inPanel || panelScreen === 'record' ? record : null;
+  const editing =
+    dialog?.kind === 'edit' ? view?.rows.find(({ id }) => id === dialog.row.id) : undefined;
   const scopeStale =
     (activeView && staleReview) ||
     (activeRecord && staleRecord) ||
     (panelScreen === 'history' && staleHistory);
+  const canReload =
+    panelScreen === 'review' ? reviewRefresh || activeView : scopeStale || (inPanel && error);
   const showRecord = onRecord ?? openRecord;
   useLayoutEffect(() => (inPanel ? undefined : initializeDemo()), [inPanel, initializeDemo]);
   useLayoutEffect(() => {
@@ -159,38 +178,30 @@ export function ReviewSession({
       <section aria-label="匯入工作區" aria-busy={busy}>
         {importClosed && <p role="status">匯入尚未開放</p>}
         {!dialog && errorNotice}
-        {accounting &&
-          !accessLost &&
-          !dialog &&
-          (needsRefresh ||
-            sessionPanel.panelRefresh ||
-            scopeStale ||
-            activeView ||
-            (inPanel && error)) && (
-            <div className={styles.content}>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => {
-                  if (inPanel && panelScreen === 'review' && sessionPanel.panelRefresh)
-                    sessionPanel.retryProgress();
-                  else if (activeRecord) showRecord(activeRecord.batchId, activeRecord.data.id);
-                  else if (panelScreen === 'record') onRetryRecord?.();
-                  else if (activeView) changeScope(activeView.scope, inPanel);
-                  else if (panelScreen === 'history') loadHistory(history?.page ?? 1);
-                }}
-              >
-                重新讀取進度
-              </button>
-            </div>
-          )}
+        {accounting && !accessLost && !dialog && canReload && (
+          <div className={styles.content}>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                if (reviewRefresh) sessionPanel.retryProgress();
+                else if (activeRecord) showRecord(activeRecord.batchId, activeRecord.data.id);
+                else if (panelScreen === 'record') onRetryRecord?.();
+                else if (activeView) changeScope(activeView.scope, inPanel);
+                else if (panelScreen === 'history') loadHistory(historyPage);
+              }}
+            >
+              重新讀取進度
+            </button>
+          </div>
+        )}
         {accessLost ? null : scopeStale ? (
           busy && <p role="status">讀取中。</p>
         ) : activeView ? (
           <ReviewWorkspace
             view={activeView}
             ledgerName={ledgerName}
-            busy={unavailable}
+            busy={inPanel ? busy || needsRefresh || reviewRefresh?.source === 'panel' : unavailable}
             inspected={activeView.rows.find((row) => row.id === inspectedId)}
             onScope={(scope) => changeScope(scope, inPanel)}
             onAction={(action) => apply(action, inPanel)}
@@ -236,7 +247,7 @@ export function ReviewSession({
             <HistoryDetail
               record={activeRecord.data}
 
-              busy={unavailable}
+              busy={busy}
               onTransaction={onTransaction}
               onUndo={(groupIds) =>
                 runHistory(
@@ -247,13 +258,19 @@ export function ReviewSession({
                       signal,
                       groupIds,
                     ),
-                  (data) => setDialog({ kind: 'undo', data, key: createIdempotencyKey() }),
+                  (data) =>
+                    setDialog({
+                      kind: 'undo',
+                      batchId: activeRecord.batchId,
+                      data,
+                      key: createIdempotencyKey(),
+                    }),
                 )
               }
               onUndoRecord={(id) =>
                 runHistory(
                   (signal) => accounting.undoRecord(activeRecord.batchId, id, signal),
-                  (result) => setDialog({ kind: 'undone', result }),
+                  (result) => setDialog({ kind: 'undone', batchId: activeRecord.batchId, result }),
                 )
               }
             />
@@ -275,7 +292,7 @@ export function ReviewSession({
                 ))}
               </section>
             )}
-            <fieldset disabled={unavailable} className={styles.history}>
+            <fieldset disabled={busy} className={styles.history}>
               <HistoryList
                 data={history}
                 onPage={loadHistory}
@@ -388,10 +405,10 @@ export function ReviewSession({
           onApply={(action) => apply(action, inPanel)}
         />
       )}
-      {dialog?.kind === 'edit' && view && (
+      {editing && view && (
         <DraftEditDialog
           {...dialogProps}
-          row={dialog.row}
+          row={editing}
           accounts={view.accounts}
           categories={view.categories}
           onApply={(action) => apply(action, inPanel)}
@@ -437,7 +454,7 @@ export function ReviewSession({
               (result) => {
                 onMoneyWrite?.();
                 markUndone(record.batchId);
-                setDialog({ kind: 'undone', result });
+                setDialog({ kind: 'undone', batchId: record.batchId, result });
               },
             )
           }

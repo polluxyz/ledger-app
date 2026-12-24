@@ -37,6 +37,7 @@ import { useAuth } from '../features/auth/use-auth';
 import { useCurrentUser } from '../features/auth/use-current-user';
 import { useCategories } from '../features/categories/use-categories';
 import { LedgerSwitcher } from '../features/ledgers/LedgerSwitcher';
+import { useConfirmImportDiscard } from '../features/import-review/import-review-context';
 import { useActiveLedger } from '../features/ledgers/use-active-ledger';
 import { HomeLayoutRenderer, type HomeCardContents } from '../features/home/HomeLayoutRenderer';
 import { HomeLayoutConflictDialog } from '../features/home/HomeLayoutConflictDialog';
@@ -119,6 +120,7 @@ function ledgerMonthLabel(name: string, periodStart: string): string {
  * 帳戶 query 在 Provider 外建立，首頁的表單與待處理卡因此共用同一個 observer。
  */
 function LedgerView() {
+  const confirmImportDiscard = useConfirmImportDiscard();
   const {
     ledger,
     setActiveLedgerId,
@@ -140,10 +142,11 @@ function LedgerView() {
   const clearPendingMarkedAction = useCallback(() => setPendingMarkedAction(null), []);
   const switchToMarkedLedger = useCallback(
     (transaction: MarkedTransaction, intent: MarkedActionIntent) => {
+      if (!confirmImportDiscard()) return;
       setPendingMarkedAction({ transaction, intent });
       setActiveLedgerId(transaction.ledger.id);
     },
-    [setActiveLedgerId],
+    [confirmImportDiscard, setActiveLedgerId],
   );
 
   const page = ledger ? (

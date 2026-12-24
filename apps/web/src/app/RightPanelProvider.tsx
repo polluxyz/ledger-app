@@ -7,6 +7,7 @@ import {
   type PanelFormReplacement,
 } from './right-panel-context';
 import { useOptionalAiSession } from '../features/ai/ai-session';
+import { confirmDiscardChanges } from '../lib/confirm-discard';
 
 /**
  * 右側欄狀態的提供者（spec 2i §4.2、plan D21）。欄位與內容怎麼分工見
@@ -94,7 +95,7 @@ export function RightPanelProvider({ children }: { children: ReactNode }) {
       if (!canSwitchForm()) return false;
       const guard = formGuardRef.current;
       const dirty = isOpen && guard?.isDirty(replacement?.scope);
-      if (dirty && !window.confirm('目前表單有未儲存的內容。要放棄修改嗎？')) return false;
+      if (dirty && !confirmDiscardChanges()) return false;
       if (replacement) replacement.apply();
       else if (dirty) guard?.reset();
       return true;

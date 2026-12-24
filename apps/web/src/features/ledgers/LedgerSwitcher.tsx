@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import type { LedgerSummary } from '@ledger/shared';
 import { Icon } from '../../components/Icon';
+import { useConfirmImportDiscard } from '../import-review/import-review-context';
 import { useActiveLedger } from './use-active-ledger';
 import styles from './LedgerSwitcher.module.css';
 
@@ -32,6 +33,7 @@ import styles from './LedgerSwitcher.module.css';
  */
 export function LedgerSwitcher({ beforeChange }: { beforeChange?: () => boolean }) {
   const { ledger, ledgers, setActiveLedgerId } = useActiveLedger();
+  const confirmImportDiscard = useConfirmImportDiscard();
 
   // 還沒載入完或一本都沒有時什麼都不顯示。頁首那一排不是講這件事的地方，
   // 「找不到任何帳本」由總覽、交易頁與 `/ledgers` 各自處理。
@@ -46,6 +48,7 @@ export function LedgerSwitcher({ beforeChange }: { beforeChange?: () => boolean 
         ledgers={ledgers}
         onSelect={(id) => {
           if (id === ledger.id) return true;
+          if (!confirmImportDiscard()) return false;
           if (beforeChange?.() === false) return false;
           setActiveLedgerId(id);
           return true;

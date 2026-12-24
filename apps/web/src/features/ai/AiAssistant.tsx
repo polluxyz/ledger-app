@@ -40,9 +40,43 @@ import { useVoiceInput } from './use-voice-input';
 import styles from './AssistantPanel.module.css';
 
 type ImportScreen =
-  | { kind: 'review' | 'history' }
+  | { kind: 'review'; batchId: string }
+  | { kind: 'history' }
   | { kind: 'record'; batchId: string; confirmationId: string }
   | { kind: 'transaction'; id: string };
+
+type ReviewScrollAnchor = { row?: string; offset: number; scroll: number };
+
+/** 記下列相對於捲動區的位置，讓窄版與寬版可以用同一列還原。 */
+function reviewScrollAnchor(
+  container: HTMLElement,
+  target?: HTMLElement | null,
+): ReviewScrollAnchor {
+  const { top, bottom } = container.getBoundingClientRect();
+  const row =
+    target ??
+    Array.from(container.querySelectorAll<HTMLElement>('[data-review-row]')).find((element) => {
+      const rect = element.getBoundingClientRect();
+      return rect.bottom > top && rect.top < bottom;
+    });
+  return {
+    row: row?.dataset.reviewRow,
+    offset: (row?.getBoundingClientRect().top ?? top) - top,
+    scroll: container.scrollTop,
+  };
+}
+
+function restoreReviewScroll(container: HTMLElement, anchor: ReviewScrollAnchor) {
+  const row = Array.from(container.querySelectorAll<HTMLElement>('[data-review-row]')).find(
+    (element) => element.dataset.reviewRow === anchor.row,
+  );
+  container.scrollTop = row
+    ? container.scrollTop +
+      row.getBoundingClientRect().top -
+      container.getBoundingClientRect().top -
+      anchor.offset
+    : anchor.scroll;
+}
 
 /** 桌機星星與對話共用一個助手，切換至表單時由右側欄保留兩層內容。 */
 export function AiAssistant({
@@ -116,13 +150,18 @@ export function AiAssistant({
   const [expandedFor, setExpandedFor] = useState<typeof navigation>();
   const canExpand = screen && screen.kind !== 'transaction';
   const expanded = Boolean(canExpand && expandedFor === navigation);
-  const restore = useRef<{ trigger: HTMLElement | null; scroll: number } | null>(null);
-  const scrollAnchor = useRef<{ row?: string; offset: number; scroll: number } | null>(null);
+  const restore = useRef<{
+    trigger: HTMLElement | null;
+    scroll: number;
+    anchor?: ReviewScrollAnchor;
+  } | null>(null);
+  const scrollAnchor = useRef<ReviewScrollAnchor | null>(null);
   const inspected =
-    screen?.kind === 'review'
+    screen?.kind === 'review' && importSession?.view?.batch.id === screen.batchId
       ? importSession?.view?.rows.find(({ id }) => id === importSession.inspectedId)?.id
       : null;
   const draftScroll = useRef(0);
+  const draftAnchor = useRef<ReviewScrollAnchor | undefined>(undefined);
   const draftTrigger = useRef<HTMLElement | null>(null);
   const draftIndex = useRef(0);
   const previousInspection = useRef<typeof inspected>(null);
@@ -181,6 +220,7 @@ export function AiAssistant({
     const list = importContent.current;
     const rowDisappeared = screen?.kind === 'review' && prior && !inspected && !previous;
     if (list) list.scrollTop = previous?.scroll ?? (rowDisappeared ? draftScroll.current : 0);
+    if (list && previous?.anchor) restoreReviewScroll(list, previous.anchor);
     const original = previous?.trigger;
     const returnId = original?.dataset.assistantReturn;
     const trigger = original?.isConnected
@@ -204,15 +244,7 @@ export function AiAssistant({
     const content = importContent.current;
     scrollAnchor.current = null;
     if (!content || !anchor) return;
-    const row = Array.from(content.querySelectorAll<HTMLElement>('[data-review-row]')).find(
-      (element) => element.dataset.reviewRow === anchor.row,
-    );
-    content.scrollTop = row
-      ? content.scrollTop +
-        row.getBoundingClientRect().top -
-        content.getBoundingClientRect().top -
-        anchor.offset
-      : anchor.scroll;
+    restoreReviewScroll(content, anchor);
   }, [expanded]);
 
   useLayoutEffect(() => {
@@ -362,20 +394,7 @@ export function AiAssistant({
 
   function toggleExpanded() {
     const content = importContent.current;
-    if (content) {
-      const { top, bottom } = content.getBoundingClientRect();
-      const row = Array.from(content.querySelectorAll<HTMLElement>('[data-review-row]')).find(
-        (element) => {
-          const rect = element.getBoundingClientRect();
-          return rect.bottom > top && rect.top < bottom;
-        },
-      );
-      scrollAnchor.current = {
-        row: row?.dataset.reviewRow,
-        offset: (row?.getBoundingClientRect().top ?? top) - top,
-        scroll: content.scrollTop,
-      };
-    }
+    if (content && !inspected) scrollAnchor.current = reviewScrollAnchor(content);
     setExpandedFor(expanded ? undefined : navigation);
   }
 
@@ -392,10 +411,24 @@ export function AiAssistant({
     if (screen?.kind !== 'record') showImport({ kind: 'record', batchId, confirmationId });
   }
 
+  function showReview(batchId: string, skipped = false) {
+    const actions = importSession?.panel;
+    const accepted = skipped
+      ? actions?.resumePanel(batchId, true)
+      : actions?.prepareReview(batchId);
+    if (!accepted) return;
+    importSession?.setInspectedId(null);
+    showImport({ kind: 'review', batchId });
+  }
+
   function backFromImport() {
     if (importSession?.active.current) return;
     if (inspected) {
-      restore.current = { trigger: draftTrigger.current, scroll: draftScroll.current };
+      restore.current = {
+        trigger: draftTrigger.current,
+        scroll: draftScroll.current,
+        anchor: draftAnchor.current,
+      };
       importSession?.setInspectedId(null);
       return;
     }
@@ -412,16 +445,17 @@ export function AiAssistant({
       (importSession.staleRecord || importSession.record?.data.id !== previous.confirmationId)
     )
       importSession.openRecord(previous.batchId, previous.confirmationId);
-    if (previous?.kind === 'review' && importSession.staleReview && importSession.view)
-      importSession.changeScope(importSession.view.scope, true);
+    if (previous?.kind === 'review') importSession.panel.prepareReview(previous.batchId);
     if (previous?.kind === 'history' && importSession.staleHistory)
-      importSession.loadHistory(importSession.history?.page ?? 1);
+      importSession.loadHistory(importSession.historyPage);
     if (!earlier.length && owner?.fromForm) panel.resumeForm();
   }
 
   const screenTitle =
     screen?.kind === 'review'
-      ? inspected || importSession?.view?.batchTotals.drafts === 1
+      ? inspected ||
+        (importSession?.view?.batch.id === screen.batchId &&
+          importSession.view.batchTotals.drafts === 1)
         ? '單筆核對'
         : '核對清單'
       : screen?.kind === 'transaction'
@@ -611,7 +645,7 @@ export function AiAssistant({
                   }}
                   onFillRetyped={() => setTypeAnnouncement('已重新檢整，請核對新草稿。')}
                 />
-                {active && attachment.desktop && importSession && (
+                {active && !screen && attachment.desktop && importSession && (
                   <AssistantImportCards
                     key={ledger.id}
                     ledgerName={ledger.name}
@@ -619,10 +653,7 @@ export function AiAssistant({
                     enabled={attachment.canOperate}
                     showResume={attachment.resumeOpen}
                     onResume={attachment.closeResume}
-                    onReview={() => {
-                      importSession.setInspectedId(null);
-                      showImport({ kind: 'review' });
-                    }}
+                    onReview={showReview}
                   />
                 )}
               </div>
@@ -664,16 +695,18 @@ export function AiAssistant({
                 >
                   {hasAttachments && (
                     <>
-                      <AssistantPendingFiles
-                        key={ledger.id}
-                        files={attachment.files}
-                        busy={Boolean(importSession?.busy)}
-                        onRemove={(index) =>
-                          attachment.workspace?.setFiles((files) =>
-                            files.filter((_, position) => position !== index),
-                          )
-                        }
-                      />
+                      {active && !screen && (
+                        <AssistantPendingFiles
+                          key={ledger.id}
+                          files={attachment.files}
+                          busy={Boolean(importSession?.busy)}
+                          onRemove={(index) =>
+                            attachment.workspace?.setFiles((files) =>
+                              files.filter((_, position) => position !== index),
+                            )
+                          }
+                        />
+                      )}
                       <p className={styles.notice}>
                         磁碟損壞可能使未確認進度遺失。請保留原始文件。
                       </p>
@@ -846,12 +879,20 @@ export function AiAssistant({
                       importSession?.accounting && (
                         <ReviewSession
                           panelScreen={screen.kind}
+                          reviewBatchId={screen.kind === 'review' ? screen.batchId : undefined}
                           expanded={expanded}
                           ledgerName={ledger.name}
                           onInspect={() => {
                             draftScroll.current = importContent.current?.scrollTop ?? 0;
                             const trigger = document.activeElement;
                             draftTrigger.current = trigger instanceof HTMLElement ? trigger : null;
+                            const container = importContent.current;
+                            draftAnchor.current = container
+                              ? reviewScrollAnchor(
+                                  container,
+                                  trigger?.closest<HTMLElement>('[data-review-row]'),
+                                )
+                              : undefined;
                             const buttons = Array.from(
                               importContent.current?.querySelectorAll('[data-review-row] button') ??
                                 [],
@@ -861,10 +902,7 @@ export function AiAssistant({
                               : 0;
                           }}
                           onRecord={showRecord}
-                          onResumeSkipped={(batchId) => {
-                            importSession.panel.resumePanel(batchId, true);
-                            showImport({ kind: 'review' });
-                          }}
+                          onResumeSkipped={(batchId) => showReview(batchId, true)}
                           onDocument={(doc) => {
                             setNavigation(undefined);
                             if (doc.state === 'columns')

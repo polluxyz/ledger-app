@@ -449,13 +449,12 @@ export function ColumnsDialog({
   onWorksheet: (worksheet: { sheet: string; headerRow: number }) => void;
   onApply: (action: ReviewAction) => void;
 }) {
-  const [overrides, setOverrides] = useReviewFormFields<Partial<ColumnFields>>(
+  const [fields, setFields] = useReviewFormFields<ColumnFields>(
     'columns',
     JSON.stringify([data.sheet, data.headerRow, data.columns]),
     doc,
-    () => ({}),
+    () => data.fields,
   );
-  const fields = { ...data.fields, ...overrides };
   const [accepted, setAccepted] = useState(false);
   const [{ sheet, headerRow }, setWorksheet] = useReviewFormFields('worksheet', '', doc, () => ({
     sheet: data.sheet ?? '',
@@ -495,7 +494,7 @@ export function ColumnsDialog({
               <select
                 value={sheet}
                 disabled={busy}
-                onChange={(event) => setWorksheet({ sheet: event.target.value, headerRow })}
+                onChange={(event) => setWorksheet({ sheet: event.target.value })}
               >
                 <option value="">請選擇</option>
                 {data.sheets.map((name) => (
@@ -511,7 +510,7 @@ export function ColumnsDialog({
                 max={2000}
                 value={Number.isNaN(headerRow) ? '' : headerRow}
                 disabled={busy}
-                onChange={(event) => setWorksheet({ sheet, headerRow: event.target.valueAsNumber })}
+                onChange={(event) => setWorksheet({ headerRow: event.target.valueAsNumber })}
               />
             </label>
             <button
@@ -591,7 +590,11 @@ export function ColumnsDialog({
               <select
                 value={fields[key] ?? ''}
                 disabled={busy}
-                onChange={(event) => setOverrides({ ...overrides, [key]: event.target.value })}
+                onChange={(event) =>
+                  setFields({
+                    [key]: event.target.value || (data.fields[key] === undefined ? undefined : ''),
+                  })
+                }
               >
                 <option value="">未指定</option>
                 {data.columns.map((column) => (

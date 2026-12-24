@@ -23,6 +23,7 @@ import { useSessionState } from '../import-review/use-import-review-session-stat
 import { ApiError } from '../../lib/api-client';
 import { AuthContext } from '../auth/auth-context';
 import { ImportReviewProvider } from '../import-review/ImportReviewProvider';
+import { useImportReviewSession } from '../import-review/import-review-context';
 import * as production from '../import-review/production-review-service';
 import {
   INITIAL_SCOPE,
@@ -102,7 +103,16 @@ function Slot() {
   return <div ref={setElement} />;
 }
 
-function setup(realUpload = false) {
+function RejectImportSource() {
+  const session = useImportReviewSession();
+  return (
+    <button type="button" onClick={() => session?.loseAccess(new ApiError(403, 'FORBIDDEN', ''))}>
+      來源回覆失權
+    </button>
+  );
+}
+
+function setup(realUpload = false, withSourceFailure = false) {
   const probe = vi.spyOn(production, 'probeImport').mockResolvedValue('open');
   const real = production.createProductionReviewService(ledger.id);
   const review = vi.fn<ImportReviewService['review']>().mockResolvedValue(view);
@@ -152,6 +162,7 @@ function setup(realUpload = false) {
                 <RightPanelProvider>
                   <PageToolbarSlotProvider>
                     <Slot />
+                    {withSourceFailure && <RejectImportSource />}
                     <RightPanel />
                     {showAssistant && (
                       <AiAssistant ledger={current} activeDraftKey={null} onSelect={() => {}} />
@@ -319,6 +330,40 @@ describe('助手附件', () => {
     }
   });
 
+  it('複查 7：關閉面板會中斷解碼並保留檔案，重開後再讀', async () => {
+    setup();
+    const user = await open();
+    const hold = deferred<void>();
+    const release = vi.fn();
+    const decode = vi.fn().mockReturnValueOnce(hold.promise).mockResolvedValue(undefined);
+    const ImageElement = window.Image;
+    vi.stubGlobal('Image', function () {
+      const element = new ImageElement();
+      return Object.assign(element, { decode, removeAttribute: release });
+    });
+    const png =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lE8AAAAASUVORK5CYII=';
+    const bytes = Uint8Array.from(atob(png), (char) => char.charCodeAt(0));
+    const files = ['關閉前一.png', '關閉前二.png'].map((name) => new File([bytes], name));
+    try {
+      fireEvent.drop(textbox(), { dataTransfer: { files } });
+      await waitFor(() => expect(decode).toHaveBeenCalledTimes(1));
+      await user.click(button('關閉助手'));
+      expect(release).toHaveBeenCalledWith('src');
+      await act(async () => {
+        hold.resolve(undefined);
+        await hold.promise;
+      });
+      expect(decode).toHaveBeenCalledTimes(1);
+      expect(document.querySelector('img[src^="data:"]')).toBeNull();
+      await user.click(button('AI 記帳'));
+      expect(await screen.findByRole('button', { name: '預覽 關閉前二.png' })).toBeVisible();
+      await waitFor(() => expect(decode).toHaveBeenCalledTimes(3));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each(['換帳本', '登出'])('AP-16 %s 釋放預覽連結和附件', async (action) => {
     const { change } = setup();
     const user = await open();
@@ -457,7 +502,12 @@ describe('助手附件', () => {
     await user.click(button('收合'));
     expect(scroll.scrollTop).toBe(90);
     expect(within(table).getAllByRole('row')).toHaveLength(5);
+    const lateRow = button('核對 草稿 39');
+    await user.click(lateRow);
     await user.click(button('展開'));
+    await user.click(button('返回'));
+    expect(lateRow).toHaveFocus();
+    expect(scroll.scrollTop).toBe(138);
     expect(screen.getByRole('checkbox', { name: '選取 草稿 39' })).not.toBeChecked();
     await user.click(button('可入帳 30'));
     expect(await screen.findByText('第 1 頁，共 3 頁')).toBeVisible();
@@ -954,7 +1004,7 @@ describe('T17c 第一輪', () => {
     const delayed = deferred<ReviewView>();
     service.review.mockReturnValueOnce(delayed.promise);
     await user.click(button('續辦 測試批次'));
-    expect(button('查看外傳說明')).toBeDisabled();
+    expect(screen.queryByRole('button', { name: '查看外傳說明' })).toBeNull();
     await act(async () => {
       delayed.resolve(altered);
       await delayed.promise;
@@ -1138,16 +1188,29 @@ describe('T17c 第一輪', () => {
     expect(button('匯入紀錄')).toHaveFocus();
   });
 
-  it('F9 續辦失權會清掉舊視窗，換帳本後才能讀新批', async () => {
-    const { service, change } = setup();
+  it('複查 9：同帳本失權後，舊探測回覆無效，新探測成功才解除', async () => {
+    const { service, probe } = setup(false, true);
     const user = await open();
     attach();
-    await user.click(button('送出'));
-    await user.click(await screen.findByRole('button', { name: '檢查頁面' }));
-    expect(await screen.findByRole('dialog')).toBeVisible();
-    change({ current: { ...ledger, id: 'next' } });
-    expect(screen.queryByRole('dialog')).toBeNull();
+    await user.click(button('關閉助手'));
+    const held = deferred<production.ImportCapability>();
+    probe.mockReturnValueOnce(held.promise);
+    await user.click(button('AI 記帳'));
+    expect(probe).toHaveBeenCalledTimes(2);
+    await user.click(button('來源回覆失權'));
+    expect(screen.queryByText(file.name)).toBeNull();
+    await act(async () => {
+      held.resolve('open');
+      await held.promise;
+    });
+    expect(button('匯入紀錄')).toBeDisabled();
+    expect(button('加入附件')).toBeDisabled();
+    await user.click(button('關閉助手'));
+    await user.click(button('AI 記帳'));
+    expect(probe).toHaveBeenCalledTimes(3);
     await waitFor(() => expect(button('加入附件')).toBeEnabled());
+    expect(button('匯入紀錄')).toBeEnabled();
+    expect(screen.queryByText(file.name)).toBeNull();
     expect(service.apply).not.toHaveBeenCalled();
   });
 });

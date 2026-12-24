@@ -199,7 +199,13 @@ export function DraftEditDialog({
         autoComplete="off"
         onSubmit={(event) => {
           event.preventDefault();
-          onApply({ kind: 'edit', id: row.id, fields });
+          onApply({
+            kind: 'edit',
+            id: row.id,
+            fields: row.staged
+              ? { ...fields, account: row.account, category: row.category }
+              : fields,
+          });
         }}
       >
         <fieldset disabled={state.busy} className={styles.formGrid}>
@@ -208,7 +214,7 @@ export function DraftEditDialog({
             <input
               type="date"
               value={fields.date}
-              onChange={(event) => setFields({ ...fields, date: event.target.value })}
+              onChange={(event) => setFields({ date: event.target.value })}
             />
           </label>
           <label>
@@ -217,7 +223,7 @@ export function DraftEditDialog({
               required
               readOnly={row.staged}
               value={fields.title}
-              onChange={(event) => setFields({ ...fields, title: event.target.value })}
+              onChange={(event) => setFields({ title: event.target.value })}
             />
           </label>
           <label>
@@ -225,7 +231,7 @@ export function DraftEditDialog({
             <input
               inputMode="decimal"
               value={fields.amount}
-              onChange={(event) => setFields({ ...fields, amount: event.target.value })}
+              onChange={(event) => setFields({ amount: event.target.value })}
             />
           </label>
           <label>
@@ -236,7 +242,7 @@ export function DraftEditDialog({
               onChange={(event) => {
                 const direction = event.target.value;
                 if (direction === '支出' || direction === '收入' || direction === '轉帳') {
-                  setFields({ ...fields, direction });
+                  setFields({ direction });
                 }
               }}
             >
@@ -251,7 +257,7 @@ export function DraftEditDialog({
               value={fields.account}
               values={accounts}
               disabled={state.busy}
-              onChange={(account) => setFields({ ...fields, account })}
+              onChange={(account) => setFields({ account })}
             />
           )}
           {!row.staged && (
@@ -260,7 +266,7 @@ export function DraftEditDialog({
               value={fields.category}
               values={categories}
               disabled={state.busy}
-              onChange={(category) => setFields({ ...fields, category })}
+              onChange={(category) => setFields({ category })}
             />
           )}
           {row.settlementCurrency && (
@@ -269,7 +275,7 @@ export function DraftEditDialog({
               <input
                 inputMode="decimal"
                 value={fields.settlement}
-                onChange={(event) => setFields({ ...fields, settlement: event.target.value })}
+                onChange={(event) => setFields({ settlement: event.target.value })}
               />
             </label>
           )}
@@ -280,16 +286,14 @@ export function DraftEditDialog({
                 <input
                   inputMode="decimal"
                   value={fields.statementTotal}
-                  onChange={(event) => setFields({ ...fields, statementTotal: event.target.value })}
+                  onChange={(event) => setFields({ statementTotal: event.target.value })}
                 />
               </label>
               <label>
                 帳單更正原因
                 <input
                   value={fields.statementReason}
-                  onChange={(event) =>
-                    setFields({ ...fields, statementReason: event.target.value })
-                  }
+                  onChange={(event) => setFields({ statementReason: event.target.value })}
                 />
               </label>
             </>
@@ -303,7 +307,7 @@ export function DraftEditDialog({
                 type="checkbox"
                 checked={fields.keepDuplicate}
                 disabled={state.busy}
-                onChange={(event) => setFields({ ...fields, keepDuplicate: event.target.checked })}
+                onChange={(event) => setFields({ keepDuplicate: event.target.checked })}
               />
               我已核對，保留兩筆
             </label>

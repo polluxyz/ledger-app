@@ -5,7 +5,6 @@ import { AuthContext } from '../features/auth/auth-context';
 import { categoriesKey } from '../features/categories/use-categories';
 import { ImportReviewProvider } from '../features/import-review/ImportReviewProvider';
 import { createProductionReviewService } from '../features/import-review/production-review-service';
-import { useImportDesktop } from '../features/import-review/use-import-capability';
 import { ActiveLedgerProvider } from '../features/ledgers/ActiveLedgerProvider';
 import { useActiveLedger } from '../features/ledgers/use-active-ledger';
 import { isLedgerWritable } from '../features/ledgers/use-ledgers';
@@ -53,10 +52,9 @@ export function AppProviders({ children }: { children: ReactNode }) {
 /** 匯入操作與暫存進度依登入身分及帳本隔離。 */
 function AppImportReview({ children }: { children: ReactNode }) {
   const token = useContext(AuthContext)?.token;
-  const desktop = useImportDesktop();
   const { ledger } = useActiveLedger();
   const queryClient = useQueryClient();
-  const ledgerId = desktop && isLedgerWritable(ledger ?? undefined) ? ledger?.id : undefined;
+  const ledgerId = isLedgerWritable(ledger ?? undefined) ? ledger?.id : undefined;
   return (
     <ImportReviewProvider
       identity={ledgerId ? (token ?? '') : ''}

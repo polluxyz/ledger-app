@@ -9,9 +9,10 @@ import { useImportCapability } from '../import-review/use-import-capability';
 export function useAssistantImport(ledger: LedgerSummary, active: boolean) {
   const session = useImportReviewSession();
   const workspace = session?.panel;
-  const { desktop, status, retry } = useImportCapability(
+  const { desktop, status, observed, generation, retry } = useImportCapability(
     active ? ledger : undefined,
     workspace?.rejections,
+    workspace?.getAccessGeneration,
   );
   const canOperate =
     desktop &&
@@ -28,10 +29,10 @@ export function useAssistantImport(ledger: LedgerSummary, active: boolean) {
   const loaded = useRef<{ service: ImportReviewService | undefined; key: string } | null>(null);
   const applyCapability = workspace?.applyCapability;
   useLayoutEffect(() => {
-    if (active && desktop && status) applyCapability?.(status);
-  }, [active, desktop, status, applyCapability]);
+    if (active && observed && generation !== undefined) applyCapability?.(observed, generation);
+  }, [active, observed, generation, applyCapability]);
   const loadResumable = useEffectEvent(() => workspace?.loadResumable());
-  const view = workspace?.view;
+  const view = session?.view;
   const ownerService = session?.service;
   const resumeKey = JSON.stringify([
     ledger.id,
@@ -43,7 +44,7 @@ export function useAssistantImport(ledger: LedgerSummary, active: boolean) {
     view?.documents.every(({ state }) => state === 'ready'),
   ]);
   useEffect(() => {
-    if (!active || (status && status !== 'open')) {
+    if (!active || session?.accessLost || (status && status !== 'open')) {
       loaded.current = null;
     } else if (
       canOperate &&
@@ -53,7 +54,7 @@ export function useAssistantImport(ledger: LedgerSummary, active: boolean) {
       loaded.current = { service: ownerService, key: resumeKey };
       loadResumable();
     }
-  }, [active, canOperate, ownerService, resumeKey, status]);
+  }, [active, canOperate, ownerService, resumeKey, session?.accessLost, status]);
 
   const message =
     status === 'not-open' || (!status && session?.importClosed)
@@ -99,7 +100,7 @@ export function useAssistantImport(ledger: LedgerSummary, active: boolean) {
     message: active && desktop ? message : '',
     label:
       status === 'not-open' || (!status && session?.importClosed) ? '匯入尚未開放' : '加入附件',
-    retry: status === 'unreachable' ? retry : undefined,
+    retry: status === 'unreachable' || session?.accessLost ? retry : undefined,
     resumeOpen,
     toggleResume: () => setResumeLedger(resumeOpen ? null : ledger.id),
     closeResume: () => {

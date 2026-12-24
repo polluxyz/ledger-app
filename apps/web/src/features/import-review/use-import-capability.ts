@@ -29,7 +29,11 @@ export function useImportDesktop() {
 }
 
 /** 帳本或登入憑證改變後，上一個探測結果立即失效。 */
-export function useImportCapability(ledger: LedgerSummary | undefined, rejected = 0) {
+export function useImportCapability(
+  ledger: LedgerSummary | undefined,
+  rejected = 0,
+  getAccessGeneration?: () => number,
+) {
   const token = useContext(AuthContext)?.token ?? null;
   const desktop = useImportDesktop();
   const ledgerId = desktop && token && isLedgerWritable(ledger) ? ledger?.id : undefined;
@@ -42,15 +46,17 @@ export function useImportCapability(ledger: LedgerSummary | undefined, rejected 
   const [result, setResult] = useState<{
     context: NonNullable<typeof context>;
     status: ImportCapability;
+    generation?: number;
   }>();
   useLayoutEffect(() => {
     if (!context) return;
     const request = new AbortController();
+    const generation = getAccessGeneration?.();
     void probeImport(context.ledgerId, request.signal).then((status) => {
-      if (!request.signal.aborted) setResult({ context, status });
+      if (!request.signal.aborted) setResult({ context, status, generation });
     });
     return () => request.abort();
-  }, [context]);
+  }, [context, getAccessGeneration]);
   const status = context
     ? result?.context === context
       ? result.status
@@ -63,6 +69,7 @@ export function useImportCapability(ledger: LedgerSummary | undefined, rejected 
     token,
     status,
     observed: context && result?.context === context ? result.status : undefined,
+    generation: context && result?.context === context ? result.generation : undefined,
     available: status === undefined ? undefined : status === 'open',
     failed: status === 'unreachable',
     retry,

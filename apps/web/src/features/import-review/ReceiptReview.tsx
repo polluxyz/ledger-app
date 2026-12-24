@@ -49,7 +49,7 @@ export function ReceiptReview({
     'assignments',
     draftId ?? version,
     document,
-    () => ({}),
+    () => Object.fromEntries(adjustments.map(({ id, itemId }) => [id, itemId ?? ''])),
   );
   const assigned = adjustments.flatMap(({ id, itemId, kind }) => {
     const chosen = itemId ?? choices[id];
@@ -174,9 +174,7 @@ export function ReceiptReview({
                     aria-label={`${adjustment.title}所屬品項`}
                     value={choices[adjustment.id] ?? ''}
                     disabled={busy}
-                    onChange={(event) =>
-                      setChoices({ ...choices, [adjustment.id]: event.target.value })
-                    }
+                    onChange={(event) => setChoices({ [adjustment.id]: event.target.value })}
                   >
                     <option value="">待核對</option>
                     {items.map(({ id, title, positions }) => (
@@ -273,7 +271,7 @@ export function ReceiptCorrectionDialog({
               inputMode="decimal"
               required
               value={amount}
-              onChange={(event) => setCorrection({ amount: event.target.value, reason })}
+              onChange={(event) => setCorrection({ amount: event.target.value })}
             />
           </label>
           <label>
@@ -281,7 +279,7 @@ export function ReceiptCorrectionDialog({
             <input
               required
               value={reason}
-              onChange={(event) => setCorrection({ amount, reason: event.target.value })}
+              onChange={(event) => setCorrection({ reason: event.target.value })}
             />
           </label>
         </fieldset>

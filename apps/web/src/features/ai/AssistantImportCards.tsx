@@ -43,7 +43,7 @@ export function AssistantImportCards({
   enabled: boolean;
   showResume: boolean;
   onResume: () => void;
-  onReview: () => void;
+  onReview: (batchId: string) => void;
 }) {
   const { busy, panel, dialog } = session;
   const { view, sentNames, resumable } = panel;
@@ -94,7 +94,7 @@ export function AssistantImportCards({
               <Button
                 type="button"
                 variant="secondary"
-                disabled={disabled}
+                disabled={!enabled || busy}
                 onClick={() => {
                   panel.resumePanel(batch.id);
                   onResume();
@@ -139,7 +139,11 @@ export function AssistantImportCards({
                 <p role="status">
                   {view.batchTotals.drafts} 筆草稿，{view.counts.match} 筆待配對。
                 </p>
-                <Button type="button" disabled={disabled} onClick={onReview}>
+                <Button
+                  type="button"
+                  disabled={!enabled || busy}
+                  onClick={() => onReview(view.batch.id)}
+                >
                   開始核對
                 </Button>
               </article>
