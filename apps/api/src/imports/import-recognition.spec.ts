@@ -26,6 +26,9 @@ import {
 import type { ImportTableAssistTransport } from './import-table-assist';
 import { makePdf } from './import-test-pdf.fixture-spec';
 
+// 每日頁數案例會實際處理 99 頁並重啟暫存庫，單獨跑就約 5 秒，須保留等候時間。
+jest.setTimeout(30_000);
+
 type BatchInput = Parameters<OfflineDocumentBatchRecognizer>[0];
 type SuggestInput = Parameters<ImportTableAssistTransport['suggest']>[0];
 const money = { currency: 'TWD', amountMinor: '-125' };
