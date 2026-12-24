@@ -12,7 +12,7 @@
   background: var(--color-fill);
 }
 
-.launcher:not([aria-disabled='true']):not([aria-expanded='true']):hover .glyph {
+.launcher:not([aria-disabled='true']):hover .glyph {
   transform: translateY(-1px);
 }
 

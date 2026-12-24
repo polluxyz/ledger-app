@@ -5,6 +5,7 @@ import {
   type AssistantImportRecord,
   type PanelFormGuard,
   type PanelFormReplacement,
+  type RightPanelState,
 } from './right-panel-context';
 import { useOptionalAiSession } from '../features/ai/ai-session';
 import { confirmDiscardChanges } from '../lib/confirm-discard';
@@ -49,6 +50,8 @@ export function RightPanelProvider({ children }: { children: ReactNode }) {
   const [registrations, setRegistrations] = useState(0);
   const [assistantRegistrations, setAssistantRegistrations] = useState(0);
   const [assistantAt, setAssistantAt] = useState<string | null>(null);
+  const [assistantWidthTransition, setAssistantWidthTransition] =
+    useState<RightPanelState['assistantWidthTransition']>(null);
   const assistantOpening = useRef(false);
   const importRecordHandler = useRef<((target: AssistantImportRecord) => boolean) | null>(null);
   const [foreground, setForeground] = useState<'form' | 'assistant'>('form');
@@ -80,6 +83,7 @@ export function RightPanelProvider({ children }: { children: ReactNode }) {
 
   if (previousLocationKey !== locationKey) {
     setAssistantAt(null);
+    setAssistantWidthTransition(null);
     if (openedAt === previousLocationKey) {
       // 只搬移舊位置的記號，避免蓋掉新位置主動打開的表單。
       setOpenedAt(keepForm && isRegistered ? locationKey : null);
@@ -164,6 +168,7 @@ export function RightPanelProvider({ children }: { children: ReactNode }) {
     rememberTrigger();
     setOpenedAt(locationKey);
     setForeground('form');
+    setAssistantWidthTransition(null);
   }, [canSwitchForm, locationKey, rememberTrigger]);
 
   /*
@@ -188,13 +193,21 @@ export function RightPanelProvider({ children }: { children: ReactNode }) {
     rememberTrigger();
     setOpenedAt(locationKey);
     setForeground('form');
+    setAssistantWidthTransition(null);
     setFocusRequest((count) => count + 1);
   }, [canSwitchForm, locationKey, rememberTrigger]);
 
   const register = useCallback((layer: 'form' | 'assistant') => {
     const setCount = layer === 'assistant' ? setAssistantRegistrations : setRegistrations;
     setCount((count) => count + 1);
-    return () => setCount((count) => count - 1);
+    return () => {
+      setCount((count) => count - 1);
+      // 助手跨斷點卸載時，清除上一次開合的過渡。重新登記時直接就位。
+      if (layer === 'assistant') {
+        assistantOpening.current = false;
+        setAssistantWidthTransition(null);
+      }
+    };
   }, []);
 
   const registerFormGuard = useCallback((guard: PanelFormGuard) => {
@@ -209,7 +222,10 @@ export function RightPanelProvider({ children }: { children: ReactNode }) {
     if (!slotRef.current?.contains(document.activeElement)) {
       assistantTriggerRef.current = document.activeElement;
     }
-    if (!isAssistantOpen) assistantOpening.current = true;
+    if (!isAssistantOpen) {
+      assistantOpening.current = true;
+      setAssistantWidthTransition('opening');
+    }
     setAssistantAt(locationKey);
     setForeground('assistant');
   }, [canSwitchForm, isAssistantOpen, locationKey]);
@@ -220,14 +236,18 @@ export function RightPanelProvider({ children }: { children: ReactNode }) {
     return requested;
   }, []);
 
-  const closeAssistant = useCallback(() => {
-    if (!canSwitchForm()) return;
-    assistantOpening.current = false;
-    setAssistantAt(null);
-    setForeground('form');
-    const trigger = assistantTriggerRef.current;
-    if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus();
-  }, [canSwitchForm]);
+  const closeAssistant = useCallback(
+    ({ animateWidth = false }: { animateWidth?: boolean } = {}) => {
+      if (!canSwitchForm()) return;
+      assistantOpening.current = false;
+      setAssistantAt(null);
+      setAssistantWidthTransition(animateWidth && isAssistantOpen && !isOpen ? 'closing' : null);
+      setForeground('form');
+      const trigger = assistantTriggerRef.current;
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus();
+    },
+    [canSwitchForm, isAssistantOpen, isOpen],
+  );
 
   const openAssistantRecord = useCallback(
     (target: AssistantImportRecord) => {
@@ -248,6 +268,7 @@ export function RightPanelProvider({ children }: { children: ReactNode }) {
   const resumeForm = useCallback(() => {
     if (!canSwitchForm()) return;
     setForeground('form');
+    setAssistantWidthTransition(null);
     setFormReturnRequest((count) => count + 1);
   }, [canSwitchForm]);
 
@@ -257,6 +278,7 @@ export function RightPanelProvider({ children }: { children: ReactNode }) {
       isOpen,
       isAssistantOpen,
       isFormVisible,
+      assistantWidthTransition,
       openAssistant,
       consumeAssistantOpening,
       openAssistantRecord,
@@ -280,6 +302,7 @@ export function RightPanelProvider({ children }: { children: ReactNode }) {
       isOpen,
       isAssistantOpen,
       isFormVisible,
+      assistantWidthTransition,
       openAssistant,
       consumeAssistantOpening,
       openAssistantRecord,

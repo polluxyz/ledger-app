@@ -15,7 +15,8 @@ import styles from './RightPanel.module.css';
  * Tab 會走進看不見的欄位。
  */
 export function RightPanel() {
-  const { isRegistered, isOpen, isAssistantOpen, setSlot } = useRightPanel();
+  const { isRegistered, isOpen, isAssistantOpen, assistantWidthTransition, setSlot } =
+    useRightPanel();
   const visible = isOpen || isAssistantOpen;
   const [assistantWasVisible, setAssistantWasVisible] = useState(false);
   if (visible && assistantWasVisible !== isAssistantOpen) setAssistantWasVisible(isAssistantOpen);
@@ -27,6 +28,7 @@ export function RightPanel() {
       data-open={visible ? '' : undefined}
       data-assistant={isAssistantOpen ? '' : undefined}
       data-assistant-motion={assistantWasVisible ? '' : undefined}
+      data-assistant-width={assistantWidthTransition ?? undefined}
     >
       <div ref={setSlot} className={styles.inner} inert={!visible} />
     </div>

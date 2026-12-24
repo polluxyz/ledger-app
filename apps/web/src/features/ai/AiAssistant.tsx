@@ -45,7 +45,6 @@ import { useVoiceInput } from './use-voice-input';
 import {
   AssistantMotionContext,
   assistantSnapshot,
-  markAssistantWidthTransition,
   useAssistantLauncher,
   useAssistantMotion,
   useAssistantEntrance,
@@ -458,7 +457,6 @@ export function AiAssistant({
   useLayoutEffect(() => {
     const element = root.current;
     if (!active || !element || !consumeAssistantOpening()) return;
-    const clearWidthTransition = markAssistantWidthTransition(element, 'opening');
     const dialogue = element.querySelector('[data-assistant-part="chat"]:not([hidden])');
     const composer = element.querySelector('[data-assistant-part="input"]:not([hidden])');
     const glyph = star.current?.querySelector('[data-assistant-glyph]');
@@ -472,7 +470,6 @@ export function AiAssistant({
     ];
     return () => {
       for (const stop of animations) stop?.();
-      clearWidthTransition?.();
     };
   }, [active, consumeAssistantOpening, motion]);
 
@@ -567,13 +564,11 @@ export function AiAssistant({
     if (!panel.isOpen) {
       const picture = assistantSnapshot(root.current);
       if (picture) {
-        const clearWidthTransition = markAssistantWidthTransition(root.current, 'closing');
         picture.mount();
         const stopParts: (() => void)[] = [];
         stopClosing.current = motion.interact(picture.node, 'close', () => {
           for (const stop of stopParts) stop?.();
           picture.node.remove();
-          clearWidthTransition?.();
           stopClosing.current = undefined;
         });
         if (stopClosing.current) {
@@ -590,7 +585,7 @@ export function AiAssistant({
       attachment.closeResume();
       setTypeKey(null);
     }
-    panel.closeAssistant();
+    panel.closeAssistant({ animateWidth: true });
     star.current?.focus();
   }
 

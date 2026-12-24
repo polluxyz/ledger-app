@@ -39,12 +39,14 @@ export interface RightPanelState {
   isOpen: boolean;
   isAssistantOpen: boolean;
   isFormVisible: boolean;
+  /** 由開合操作設定，讓外欄在同一次提交就有過渡時間。 */
+  assistantWidthTransition: 'opening' | 'closing' | null;
   openAssistant: () => void;
   /** 只交付使用者要求的開啟，右側欄重新掛載時沒有新請求。 */
   consumeAssistantOpening: () => boolean;
   openAssistantRecord: (target: AssistantImportRecord) => void;
   registerAssistantRecord: (handler: (target: AssistantImportRecord) => boolean) => () => void;
-  closeAssistant: () => void;
+  closeAssistant: (options?: { animateWidth?: boolean }) => void;
   resumeForm: () => void;
   formReturnRequest: number;
   canReplaceForm: (replacement?: PanelFormReplacement) => boolean;

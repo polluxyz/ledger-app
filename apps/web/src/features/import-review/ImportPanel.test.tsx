@@ -2610,6 +2610,33 @@ describe('正式桌機匯入', () => {
     const plays = (property: keyof Keyframe, value: string | number) =>
       animate.mock.calls.filter(([frames]) => frames[0]?.[property] === value).length;
 
+    it('M4 在輸入框取得焦點前就啟用外欄過渡，退場途中重開也一樣', async () => {
+      const focusFrames: { open: boolean; width: string | null | undefined }[] = [];
+      const focus = vi.spyOn(HTMLTextAreaElement.prototype, 'focus').mockImplementation(function (
+        this: HTMLTextAreaElement,
+        options?: FocusOptions,
+      ) {
+        const column = this.closest('[data-registered]');
+        focusFrames.push({
+          open: column?.hasAttribute('data-open') ?? false,
+          width: column?.getAttribute('data-assistant-width'),
+        });
+        HTMLElement.prototype.focus.call(this, options);
+      });
+      try {
+        mount();
+        const user = userEvent.setup();
+        await openChat(user);
+        await nextConversationAction(user, '關閉再打開');
+        expect(focusFrames).toEqual([
+          { open: true, width: 'opening' },
+          { open: true, width: 'opening' },
+        ]);
+      } finally {
+        focus.mockRestore();
+      }
+    });
+
     it('M4 重開時播放，跨斷點時不重播 M4、M6、M7', async () => {
       const resize = controlDesktop();
       serveConversationText(1);

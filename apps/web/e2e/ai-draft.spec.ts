@@ -167,14 +167,18 @@ test.describe('AI 文字記帳草稿', () => {
     await page.getByRole('button', { name: /^AI 記帳/ }).press('Enter');
     const text = page.getByRole('textbox', { name: '用一句話記帳' });
     await expect(text).toBeFocused();
-    const firstFrame = await column.evaluate((panel) => ({
-      width: panel.getBoundingClientRect().width,
-      time: panel
+    const firstFrame = await column.evaluate((panel) => {
+      const transition = panel
         .getAnimations()
-        .find((entry) => entry instanceof CSSTransition && entry.transitionProperty === 'width')
-        ?.currentTime,
-    }));
+        .find((entry) => entry instanceof CSSTransition && entry.transitionProperty === 'width');
+      return {
+        width: panel.getBoundingClientRect().width,
+        time: transition?.currentTime,
+        duration: transition?.effect?.getTiming().duration,
+      };
+    });
     expect(firstFrame.time).toBe(0);
+    expect(firstFrame.duration).toBe(240);
     await text.pressSequentially('早');
     await expect(text).toHaveValue('早');
     const caret = await text.evaluate((field: HTMLTextAreaElement) => field.selectionStart);

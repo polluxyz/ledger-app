@@ -10,6 +10,7 @@ function attachStyles(relative: string) {
   );
   style.dataset.testMotion = '';
   document.head.append(style);
+  return style;
 }
 
 /** 用 CSSOM 驗證規則套用後的過渡設定。實際動畫影格由瀏覽器驗證。 */
@@ -55,5 +56,39 @@ describe('AP-21 助手 CSS 過渡', () => {
     expect(getComputedStyle(progress).transition).toContain('--motion-assistant-progress');
     document.documentElement.dataset.motion = 'off';
     expect(getComputedStyle(progress).transition).toBe('none');
+  });
+
+  it('設定關閉時停用外欄的寬度過渡與表單裡層的位移過渡', () => {
+    attachStyles('../../app/RightPanel.module.css');
+    const column = document.createElement('div');
+    const inner = document.createElement('div');
+    column.className = 'column';
+    column.dataset.testMotion = '';
+    inner.className = 'inner';
+    column.append(inner);
+    document.body.append(column);
+    expect(getComputedStyle(column).transition).toContain('width');
+    expect(getComputedStyle(inner).transition).toContain('transform');
+    document.documentElement.dataset.motion = 'off';
+    expect(getComputedStyle(column).transition).toBe('none');
+    expect(getComputedStyle(inner).transition).toBe('none');
+  });
+
+  it('滑過已開啟的助手按鈕時，圖示留在動畫的終點', () => {
+    const style = attachStyles('./AssistantMotion.module.css');
+    // 用屬性模擬 jsdom 沒有實際指標時的滑過選擇器。
+    style.textContent = style.textContent.replaceAll(':hover', '[data-test-hover]');
+    const launcher = document.createElement('button');
+    const glyph = document.createElement('span');
+    launcher.className = 'launcher';
+    launcher.dataset.testMotion = '';
+    launcher.dataset.testHover = '';
+    glyph.className = 'glyph';
+    launcher.append(glyph);
+    document.body.append(launcher);
+    for (const expanded of ['false', 'true']) {
+      launcher.setAttribute('aria-expanded', expanded);
+      expect(getComputedStyle(glyph).transform).toBe('translateY(-1px)');
+    }
   });
 });

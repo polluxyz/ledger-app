@@ -185,19 +185,6 @@ export function useAssistantEntrance<T extends Element>(
   return setNode;
 }
 
-/** 只有面板的開合操作會啟用外欄過渡。穿越斷點時外欄直接就位。 */
-export function markAssistantWidthTransition(
-  source: HTMLElement | null,
-  phase: 'opening' | 'closing',
-) {
-  const column = source?.closest<HTMLElement>('[data-assistant-motion]');
-  if (!column) return;
-  column.dataset.assistantWidth = phase;
-  return () => {
-    if (column.dataset.assistantWidth === phase) delete column.dataset.assistantWidth;
-  };
-}
-
 /** 複製當前畫面供退場使用，移除原先的操作、焦點與朗讀入口。 */
 export function assistantSnapshot(source: HTMLElement | null) {
   if (!source || source.hidden || !isMotionEnabled() || typeof source.animate !== 'function')
