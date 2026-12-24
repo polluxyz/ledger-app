@@ -20,6 +20,8 @@ import {
 describe('Claude 文字連線', () => {
   let directory: string;
   let path: string;
+  const fixtureId = 'a0000000-0000-4000-8000-000000000001';
+  const fakeGrant = JSON.stringify({ version: 1, kind: 'granted', recoveryId: fixtureId }) + '\n';
   const input = (): ClaudeTextRequest => ({
     version: 1,
     deadlineAtMs: Date.now() + 5_000,
@@ -70,7 +72,7 @@ describe('Claude 文字連線', () => {
     socket.on('error', () => undefined);
     socket.once('data', () => {
       socket.once('data', run);
-      socket.write('{"version":1,"kind":"granted"}\n');
+      socket.write(fakeGrant);
     });
   }
 
@@ -78,7 +80,13 @@ describe('Claude 文字連線', () => {
     const grant = once(client, 'data');
     client.write(JSON.stringify({ version: 1, kind: 'claim', deadlineAtMs }) + '\n');
     const [bytes] = (await grant) as [Buffer];
-    expect(JSON.parse(bytes.toString()) as unknown).toEqual({ version: 1, kind: 'granted' });
+    const response = JSON.parse(bytes.toString()) as { recoveryId: unknown };
+    expect(typeof response.recoveryId).toBe('string');
+    expect(response).toEqual({
+      version: 1,
+      kind: 'granted',
+      recoveryId: response.recoveryId,
+    });
   }
 
   it.each([
@@ -113,14 +121,15 @@ describe('Claude 文字連線', () => {
       '回應後還有資料',
       '{"version":1,"kind":"success","usage":{},"durationMs":1,"structuredOutput":{}}\n{}\n',
     ],
-  ])('拒絕%s並標記清理未確認', async (_label, reply) => {
+  ])('拒絕%s並只允許原監督器確認恢復', async (_label, reply) => {
     await withServer(
       (socket) => {
         grantThen(socket, () => socket.end(reply));
       },
       async () => {
         expect(await requestClaudeText(path, input(), new AbortController().signal)).toMatchObject({
-          kind: 'termination_unconfirmed',
+          kind: 'response_lost',
+          recoveryId: fixtureId,
         });
       },
     );
@@ -151,6 +160,23 @@ describe('Claude 文字連線', () => {
       },
     );
     await withServer(createClaudeTextConnectionHandler(process.execPath), async () => {
+      const raw = createConnection(path);
+      try {
+        await once(raw, 'connect');
+        const reply = once(raw, 'data');
+        raw.write(
+          JSON.stringify({
+            version: 1,
+            kind: 'claim',
+            deadlineAtMs: input().deadlineAtMs,
+            recoveryId,
+          }) + '\n',
+        );
+        const [bytes] = (await reply) as [Buffer];
+        expect(JSON.parse(bytes.toString()) as unknown).toEqual({ version: 1, kind: 'rejected' });
+      } finally {
+        raw.destroy();
+      }
       expect(
         await acquireClaudeText(
           path,
@@ -294,7 +320,7 @@ describe('Claude 文字連線', () => {
             });
             controller.abort();
           });
-          socket.write('{"version":1,"kind":"granted"}\n');
+          socket.write(fakeGrant);
         });
       },
       async () => {

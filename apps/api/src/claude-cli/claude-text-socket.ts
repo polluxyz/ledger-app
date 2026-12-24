@@ -19,10 +19,10 @@ const claimSchema = z.strictObject({
   deadlineAtMs: z.int().nonnegative(),
   recoveryId: z.uuid().optional(),
 });
-const grantSchema = z.strictObject({
-  version: z.literal(1),
-  kind: z.enum(['granted', 'rejected']),
-});
+const grantSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ version: z.literal(1), kind: z.literal('granted'), recoveryId: z.uuid() }),
+  z.strictObject({ version: z.literal(1), kind: z.literal('rejected') }),
+]);
 const responseMarginMs = 100;
 const replyCloseMs = 100;
 const maxConnections = 4;
@@ -30,7 +30,13 @@ const maxConnections = 4;
 type SocketResult =
   | ClaudeTextResponse
   | {
-      kind: 'aborted' | 'timeout' | 'termination_unconfirmed';
+      kind: 'aborted' | 'timeout';
+      usage: Record<string, never>;
+      durationMs: number;
+    }
+  | {
+      kind: 'response_lost';
+      recoveryId: string;
       usage: Record<string, never>;
       durationMs: number;
     };
@@ -132,7 +138,7 @@ export function createClaudeTextConnectionHandler(
             return;
           }
           line = new JsonLine(CLAUDE_TEXT_MAX_REQUEST_BYTES);
-          socket.write(jsonLine({ version: 1, kind: 'granted' }));
+          socket.write(jsonLine({ version: 1, kind: 'granted', recoveryId }));
           return;
         }
 
@@ -170,7 +176,8 @@ export function acquireClaudeText(
   signal: AbortSignal,
   recoveryId?: string,
 ): Promise<ClaudeTextSlot<SocketResult> | undefined> {
-  if (signal.aborted || !hasClaudeTextTime(deadlineAtMs - responseMarginMs)) {
+  const hasTime = () => hasClaudeTextTime(deadlineAtMs - responseMarginMs);
+  if (signal.aborted || !hasTime()) {
     return Promise.resolve(undefined);
   }
   return new Promise((grant) => {
@@ -181,7 +188,7 @@ export function acquireClaudeText(
     let line = new JsonLine(256);
     let granted = false;
     let finished = false;
-    let resolveRun: ((result: SocketResult) => void) | undefined;
+    let execution: { resolve: (result: SocketResult) => void; recoveryId: string } | undefined;
     let response: SocketResult | undefined;
 
     const fail = () => {
@@ -190,15 +197,22 @@ export function acquireClaudeText(
       clearTimeout(timer);
       signal.removeEventListener('abort', cancel);
       socket.destroy();
-      if (resolveRun) {
-        resolveRun(response ?? { kind: 'termination_unconfirmed', usage: {}, durationMs: 0 });
+      if (execution) {
+        execution.resolve(
+          response ?? {
+            kind: 'response_lost',
+            recoveryId: execution.recoveryId,
+            usage: {},
+            durationMs: 0,
+          },
+        );
       } else {
         lost.abort();
         grant(undefined);
       }
     };
     const cancel = () => {
-      if (!resolveRun) fail();
+      if (!execution) fail();
       else if (!response) socket.write('\0');
     };
     const timer = setTimeout(fail, Math.max(0, deadlineAtMs - Date.now()));
@@ -217,30 +231,32 @@ export function acquireClaudeText(
         if (!frame) return;
         if (frame.rest.length > 0) return fail();
         if (!granted) {
-          if (grantSchema.parse(frame.value).kind !== 'granted') return fail();
+          const offer = grantSchema.parse(frame.value);
+          if (
+            offer.kind !== 'granted' ||
+            (recoveryId !== undefined && offer.recoveryId !== recoveryId)
+          ) {
+            return fail();
+          }
           granted = true;
           line = new JsonLine(CLAUDE_TEXT_MAX_RESPONSE_BYTES);
           grant({
             signal: slotSignal,
+            hasTime,
             release: fail,
             run: (request) => {
-              if (
-                resolveRun ||
-                finished ||
-                slotSignal.aborted ||
-                !hasClaudeTextTime(deadlineAtMs - responseMarginMs)
-              ) {
+              if (execution || finished || slotSignal.aborted || !hasTime()) {
                 return Promise.resolve({ kind: closedBeforeRun(), usage: {}, durationMs: 0 });
               }
               return new Promise<SocketResult>((resolve) => {
-                resolveRun = resolve;
+                execution = { resolve, recoveryId: offer.recoveryId };
                 socket.write(jsonLine(request));
               });
             },
           });
           return;
         }
-        if (!resolveRun) return fail();
+        if (!execution) return fail();
         response = claudeTextResponseSchema.parse(frame.value);
         // 已收完整回應。任何隨後的 close、error 或取消都沿用同一個結果。
         queueMicrotask(fail);

@@ -19,7 +19,8 @@ export class ClaudeCliLlmProvider implements LLMProvider {
   readonly claudeText: NonNullable<LLMProvider['claudeText']>;
   private readonly runner?: ClaudeTextRunner;
   private readonly socket?: string;
-  private stopped?: { recoveryId: string } | 'termination_unconfirmed';
+  private stopped?:
+    { kind: 'cleanup_failed' | 'response_lost'; recoveryId: string } | 'termination_unconfirmed';
 
   constructor(settings: AiTextSettings) {
     const { connection, allowedUserIds } = settings;
@@ -33,15 +34,22 @@ export class ClaudeCliLlmProvider implements LLMProvider {
   }
 
   private async acquire(context: LlmRequestContext): Promise<LlmReservation | undefined> {
-    if (this.stopped === 'termination_unconfirmed') return undefined;
+    const stopped = this.stopped;
+    if (stopped === 'termination_unconfirmed') return undefined;
     const { deadlineAtMs, signal } = context;
     const slot = this.socket
-      ? await acquireClaudeText(this.socket, deadlineAtMs, signal, this.stopped?.recoveryId)
+      ? await acquireClaudeText(this.socket, deadlineAtMs, signal, stopped?.recoveryId)
       : this.runner?.tryAcquire(deadlineAtMs, signal);
     if (!slot) return undefined;
+    // 等待握手時，另一個請求回報的新停收狀態不能被這個名額清除。
+    if (this.stopped !== stopped) {
+      slot.release();
+      return undefined;
+    }
     this.stopped = undefined;
     return {
       signal: slot.signal,
+      hasTime: () => slot.hasTime(),
       release: () => slot.release(),
       complete: async (request) => {
         const parsed = claudeTextRequestSchema.safeParse({ ...request, version: 1, deadlineAtMs });
@@ -49,11 +57,12 @@ export class ClaudeCliLlmProvider implements LLMProvider {
         const result = await slot.run(parsed.data);
         if (this.socket && result.kind === 'termination_unconfirmed') this.stopped = result.kind;
         if (
-          result.kind === 'cleanup_failed' &&
+          this.stopped !== 'termination_unconfirmed' &&
+          (result.kind === 'cleanup_failed' || result.kind === 'response_lost') &&
           'recoveryId' in result &&
           typeof result.recoveryId === 'string'
         ) {
-          this.stopped = { recoveryId: result.recoveryId };
+          this.stopped = { kind: result.kind, recoveryId: result.recoveryId };
         }
         const usage = toUsage(result.usage);
         switch (result.kind) {

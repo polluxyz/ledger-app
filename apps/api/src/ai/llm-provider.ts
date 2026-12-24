@@ -102,6 +102,7 @@ export interface LlmRequestContext {
 /** 取得後才可扣次數。連線提早消失時， signal 會通知仍在等待的扣次數操作。 */
 export interface LlmReservation {
   readonly signal: AbortSignal;
+  hasTime(): boolean;
   complete(request: LlmRequest): Promise<LlmResponse>;
   release(): void;
 }
@@ -111,7 +112,11 @@ export interface LlmReservation {
  * 結果分類，所以不必另外處理。
  */
 export type LlmProviderErrorKind =
-  'http' | 'network' | 'auth' | Exclude<ClaudeCliFailure, 'refusal' | 'truncated'>;
+  | 'http'
+  | 'network'
+  | 'auth'
+  | 'response_lost'
+  | Exclude<ClaudeCliFailure, 'refusal' | 'truncated'>;
 
 /**
  * provider 呼叫失敗（HTTP 錯誤、逾時、網路錯誤、拿不到 token）。`AiService` 只把這一種錯誤轉成

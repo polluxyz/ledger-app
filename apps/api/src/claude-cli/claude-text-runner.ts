@@ -9,6 +9,7 @@ import {
 
 export interface ClaudeTextSlot<Result = ClaudeCliResult> {
   readonly signal: AbortSignal;
+  hasTime(): boolean;
   run(request: ClaudeTextRequest): Promise<Result>;
   release(): void;
 }
@@ -44,7 +45,8 @@ export class ClaudeTextRunner {
   }
 
   tryAcquire(deadlineAtMs: number, signal: AbortSignal): ClaudeTextSlot | undefined {
-    if (signal.aborted || !hasClaudeTextTime(deadlineAtMs) || !this.canAccept()) return undefined;
+    const hasTime = () => hasClaudeTextTime(deadlineAtMs);
+    if (signal.aborted || !hasTime() || !this.canAccept()) return undefined;
     this.busy = true;
     let started = false;
     let released = false;
@@ -62,10 +64,11 @@ export class ClaudeTextRunner {
     signal.addEventListener('abort', releaseBeforeStart, { once: true });
     return {
       signal,
+      hasTime,
       release: releaseBeforeStart,
       run: async (request) => {
         if (signal.aborted) return { kind: 'aborted', usage: {}, durationMs: 0 };
-        if (!hasClaudeTextTime(deadlineAtMs)) return { kind: 'timeout', usage: {}, durationMs: 0 };
+        if (!hasTime()) return { kind: 'timeout', usage: {}, durationMs: 0 };
         if (started || released) return { kind: 'process_failed', usage: {}, durationMs: 0 };
         started = true;
         clearTimeout(timer);
