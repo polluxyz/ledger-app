@@ -104,6 +104,7 @@ export function ReviewSession({
     post,
     markUndone,
     summarize,
+    openMatching,
     onMoneyWrite,
     closeDialog,
     changeScope,
@@ -228,13 +229,7 @@ export function ReviewSession({
                 ? (document) => setDialog({ kind: 'upload', document, panel: inPanel })
                 : undefined
             }
-            onMatching={() =>
-              run(
-                (signal) => service.matching(request(signal)),
-                (data) => setDialog({ kind: 'matching', data }),
-                inPanel,
-              )
-            }
+            onMatching={() => openMatching(inPanel)}
             onEdit={(row) => setDialog({ kind: 'edit', row })}
             onCorrectReceipt={(draftId, item) =>
               setDialog({ kind: 'correctReceipt', draftId, item })

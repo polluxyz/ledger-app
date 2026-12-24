@@ -5,7 +5,14 @@ import { pruneFields } from './review-form-fields';
 import type { ReviewDocument } from './review-service';
 
 export function useReviewFormFields<T extends object>(
-  form: 'draft' | 'correction' | 'assignments' | 'columns' | 'worksheet',
+  form:
+    | 'draft'
+    | 'correction'
+    | 'assignments'
+    | 'columns'
+    | 'worksheet'
+    | 'matching'
+    | 'matching-selection',
   id: string,
   document: Pick<ReviewDocument, 'id' | 'contentVersion'> | undefined,
   initial: () => T,

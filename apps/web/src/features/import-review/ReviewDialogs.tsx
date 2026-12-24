@@ -1,5 +1,5 @@
 /** 配對、修正與確認前摘要的桌機表單。 */
-import { useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { Dialog } from '../../components/Dialog';
 import { PostingDetails } from './AccountingViews';
 import { useImportReviewSession } from './import-review-context';
@@ -35,9 +35,25 @@ export function MatchingDialog({
   categories: string[];
   onApply: OnApply;
 }) {
-  const [selected, setSelected] = useState(() => new Set(plan.suggestedIds));
-  const [account, setAccount] = useState(plan.account.name);
-  const [category, setCategory] = useState(plan.category);
+  const [{ account, category }, setFields] = useReviewFormFields(
+    'matching',
+    plan.revision,
+    undefined,
+    () => ({
+      account: plan.account.name,
+      category: plan.category,
+    }),
+  );
+  const [choices, setChoices] = useReviewFormFields<Record<string, boolean>>(
+    'matching-selection',
+    plan.revision,
+    undefined,
+    () => {
+      const suggested = new Set(plan.suggestedIds);
+      return Object.fromEntries(plan.candidates.map(({ id }) => [id, suggested.has(id)]));
+    },
+  );
+  const selected = new Set(plan.candidates.filter(({ id }) => choices[id]).map(({ id }) => id));
   const exceptions = plan.candidates.filter((candidate) => candidate.exception !== null);
   const selectedExceptions = exceptions.some((candidate) => selected.has(candidate.id));
   const candidates = [
@@ -59,14 +75,14 @@ export function MatchingDialog({
             label="帳戶"
             value={account}
             values={accounts}
-            onChange={setAccount}
+            onChange={(account) => setFields({ account })}
             disabled={state.busy}
           />
           <Options
             label="分類"
             value={category}
             values={categories}
-            onChange={setCategory}
+            onChange={(category) => setFields({ category })}
             disabled={state.busy}
           />
         </div>
@@ -79,9 +95,7 @@ export function MatchingDialog({
               type="button"
               disabled={state.busy || !selectedExceptions}
               onClick={() =>
-                setSelected(
-                  new Set([...selected].filter((id) => !exceptions.some((row) => row.id === id))),
-                )
+                setChoices(Object.fromEntries(exceptions.map(({ id }) => [id, false])))
               }
             >
               保留 {exceptions.length} 筆例外
@@ -96,10 +110,7 @@ export function MatchingDialog({
                 checked={selected.has(candidate.id)}
                 disabled={state.busy}
                 onChange={(event) => {
-                  const next = new Set(selected);
-                  if (event.target.checked) next.add(candidate.id);
-                  else next.delete(candidate.id);
-                  setSelected(next);
+                  setChoices({ [candidate.id]: event.target.checked });
                 }}
               />
               <span>

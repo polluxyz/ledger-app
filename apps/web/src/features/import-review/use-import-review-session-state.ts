@@ -981,6 +981,7 @@ export function useSessionState({
         if (batchId !== view?.batch.id) continue;
         if (
           (action.kind === 'edit' && form === 'draft' && id === action.id) ||
+          (action.kind === 'match' && (form === 'matching' || form === 'matching-selection')) ||
           (action.kind === 'correctRow' &&
             form === 'correction' &&
             id === JSON.stringify([action.id, action.itemId])) ||
@@ -1024,6 +1025,25 @@ export function useSessionState({
       },
       panel,
       doc,
+    );
+  }
+
+  function openMatching(inPanel: boolean) {
+    run(
+      (signal) => service.matching(request(signal)),
+      (data) => {
+        for (const key of pendingFields.current.keys()) {
+          const [batchId, , , form, revision] = JSON.parse(key) as string[];
+          if (
+            batchId === view?.batch.id &&
+            (form === 'matching' || form === 'matching-selection') &&
+            revision !== data.revision
+          )
+            pendingFields.current.delete(key);
+        }
+        setDialog({ kind: 'matching', data });
+      },
+      inPanel,
     );
   }
 
@@ -1376,6 +1396,7 @@ export function useSessionState({
     runHistory,
     openRecord,
     post,
+    openMatching,
     markUndone,
     summarize,
     onMoneyWrite,
