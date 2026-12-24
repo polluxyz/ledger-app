@@ -43,12 +43,12 @@ import {
 /** 對象與往來紀錄的共同前綴：清單、單一對象、往來紀錄一次失效。 */
 export const COUNTERPARTIES_KEY = ['counterparties'] as const;
 
-const counterpartyListKey = (query: ListCounterpartiesQuery) =>
+export const counterpartyListKey = (query: ListCounterpartiesQuery) =>
   [...COUNTERPARTIES_KEY, 'list', query] as const;
-const counterpartyKey = (id: string) => [...COUNTERPARTIES_KEY, 'detail', id] as const;
+export const counterpartyKey = (id: string) => [...COUNTERPARTIES_KEY, 'detail', id] as const;
 const entriesKey = (id: string, query: ListDebtEntriesQuery) =>
   [...COUNTERPARTIES_KEY, 'entries', id, query] as const;
-const entryPagesKey = (id: string, section: DebtEntrySection) =>
+export const entryPagesKey = (id: string, section: DebtEntrySection) =>
   [...COUNTERPARTIES_KEY, 'entry-pages', id, section] as const;
 
 /** 「載入更多」每次多拿幾筆往來紀錄（3g 決策 155）。 */

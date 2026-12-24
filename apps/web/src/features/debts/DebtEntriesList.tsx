@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { QueryObserverResult } from '@tanstack/react-query';
+import { useQueryClient, type QueryKey, type QueryState } from '@tanstack/react-query';
 import { differenceLabelOf, type DebtEntry, type DebtEntryKind } from '@ledger/shared';
 import { Check, MoreHorizontal } from 'lucide-react';
 import { Button } from '../../components/Button';
@@ -20,10 +20,7 @@ interface DebtEntriesListProps {
   entries: readonly DebtEntry[];
   displayName: string;
   balance: number;
-  undoReads?: {
-    current: UndoReadPair;
-    refresh: () => Promise<UndoReadPair>;
-  };
+  undoReads?: readonly [balance: UndoReadSource, entries: UndoReadSource];
   editable?: boolean;
   /** 可寫入且未封存的帳本；有 `recorded` 的紀錄依自己的帳本決定操作權。 */
   writableLedgerIds?: ReadonlySet<string>;
@@ -33,14 +30,14 @@ interface DebtEntriesListProps {
   avatarLabels?: ReadonlyMap<string, string>;
 }
 
-type UndoReadSource = Pick<QueryObserverResult, 'data' | 'dataUpdatedAt' | 'fetchStatus' | 'error'>;
-type UndoReadPair = readonly [balance: UndoReadSource, entries: UndoReadSource];
+interface UndoReadSource {
+  queryKey: QueryKey;
+  data: unknown;
+}
 
 interface UndoSelection {
   entryId: string;
-  refreshStatus: 'loading' | 'ready' | 'error';
-  refreshError?: unknown;
-  refreshed?: UndoReadPair;
+  readsAtOpen: readonly [balance: number, entries: number];
 }
 
 /**
@@ -64,6 +61,7 @@ export function DebtEntriesList({
   onEditSplit,
   avatarLabels,
 }: DebtEntriesListProps) {
+  const queryClient = useQueryClient();
   const removeEntry = useDeleteDebtEntry();
   const removeSplit = useDeleteSplit();
   const { reset: resetEntryUndo } = removeEntry;
@@ -88,21 +86,37 @@ export function DebtEntriesList({
   );
   const undoPending = removeEntry.isPending || removeSplit.isPending;
   const undoInvalid = undoSelection !== null && !entryToUndo && !undoPending;
-  const currentReads = undoReads?.current;
-  const refreshed = undoSelection?.refreshed;
-  // 請求結束後，父元件也要收到更新的資料才能使用畫面上的餘額與明細。
-  const waitingForRender =
-    refreshed &&
-    currentReads &&
-    (!hasRenderedRead(currentReads[0], refreshed[0]) ||
-      !hasRenderedRead(currentReads[1], refreshed[1]));
-  const undoLoading = Boolean(
-    undoSelection?.refreshStatus === 'loading' ||
-    waitingForRender ||
-    currentReads?.some((read) => read.fetchStatus !== 'idle'),
-  );
-  const undoError = undoSelection?.refreshError ?? currentReads?.find((read) => read.error)?.error;
-  const canConfirmUndo = undoSelection?.refreshStatus === 'ready' && !undoLoading && !undoError;
+
+  function getUndoReadStates() {
+    return (
+      undoReads &&
+      ([
+        queryClient.getQueryState(undoReads[0].queryKey),
+        queryClient.getQueryState(undoReads[1].queryKey),
+      ] as const)
+    );
+  }
+
+  function getUndoReadStatus() {
+    const states = getUndoReadStates();
+    if (!undoReads || !states) {
+      return { loading: false, error: null };
+    }
+    const [balanceRead, entriesRead] = states;
+    const error = balanceRead?.error ?? entriesRead?.error;
+    const counts = undoSelection?.readsAtOpen;
+    const waitingForData =
+      counts &&
+      !error &&
+      (!hasFreshRenderedData(balanceRead, undoReads[0].data, counts[0]) ||
+        !hasFreshRenderedData(entriesRead, undoReads[1].data, counts[1]));
+    return {
+      loading: states.some((state) => state?.fetchStatus !== 'idle') || Boolean(waitingForData),
+      error,
+    };
+  }
+
+  const undoRead = getUndoReadStatus();
 
   useEffect(() => {
     if (undoInvalid) {
@@ -114,30 +128,21 @@ export function DebtEntriesList({
     }
   }, [undoInvalid, resetEntryUndo, resetSplitUndo]);
 
-  async function openUndo(entryId: string) {
+  function openUndo(entryId: string) {
     setUndoDismissed(false);
     if (undoSubmitting.current) {
       return;
     }
 
-    const selection: UndoSelection = {
+    const states = getUndoReadStates();
+    setUndoSelection({
       entryId,
-      refreshStatus: undoReads ? 'loading' : 'ready',
-    };
-    setUndoSelection(selection);
-    if (!undoReads) {
-      return;
+      readsAtOpen: [states?.[0]?.dataUpdateCount ?? 0, states?.[1]?.dataUpdateCount ?? 0],
+    });
+    // 取代較早開始的讀取，讓這次開窗只接受之後成功的回應。
+    for (const { queryKey } of undoReads ?? []) {
+      void queryClient.refetchQueries({ queryKey, exact: true }, { cancelRefetch: true });
     }
-
-    // 每次開窗都用自己的選擇狀態核對回應，避免舊請求解鎖新視窗。
-    let result: UndoSelection;
-    try {
-      const refreshed = await undoReads.refresh();
-      result = { entryId, refreshStatus: 'ready', refreshed };
-    } catch (refreshError) {
-      result = { entryId, refreshStatus: 'error', refreshError };
-    }
-    setUndoSelection((current) => (current === selection ? result : current));
   }
 
   function clearUndo() {
@@ -155,7 +160,8 @@ export function DebtEntriesList({
   }
 
   async function confirmUndo() {
-    if (!entryToUndo || !canConfirmUndo || undoSubmitting.current) {
+    const { loading, error } = getUndoReadStatus();
+    if (!entryToUndo || loading || error || undoSubmitting.current) {
       return;
     }
     undoSubmitting.current = true;
@@ -263,15 +269,18 @@ export function DebtEntriesList({
                 {canActOnEntry(entry) && (
                   <span className={rowStyles.actions}>
                     <EntryMenu
-                      hasEdit={!isAdjustment}
+                      hasEdit={!isAdjustment && !undoRead.error}
                       onEdit={() => {
+                        if (getUndoReadStatus().error) {
+                          return;
+                        }
                         if (entry.splitId !== null) {
                           onEditSplit?.(entry.splitId);
                         } else {
                           setEntryToEdit(entry);
                         }
                       }}
-                      onUndo={() => void openUndo(entry.id)}
+                      onUndo={() => openUndo(entry.id)}
                     />
                   </span>
                 )}
@@ -295,13 +304,13 @@ export function DebtEntriesList({
 
       <UndoConfirmation
         open={undoSelection !== null && !undoDismissed && !undoInvalid}
-        entry={canConfirmUndo ? entryToUndo : undefined}
+        entry={undoRead.loading || undoRead.error ? undefined : entryToUndo}
         balance={balance}
         displayName={displayName}
         avatarLabels={avatarLabels}
         error={removeEntry.error ?? removeSplit.error}
-        readError={undoError}
-        isLoading={undoLoading}
+        readError={undoRead.loading ? undefined : undoRead.error}
+        isLoading={undoRead.loading}
         isPending={undoPending}
         onConfirm={() => void confirmUndo()}
         onCancel={closeUndo}
@@ -315,11 +324,13 @@ export function DebtEntriesList({
   );
 }
 
-function hasRenderedRead(current: UndoReadSource, refreshed: UndoReadSource): boolean {
-  return (
-    current.dataUpdatedAt > refreshed.dataUpdatedAt ||
-    (current.dataUpdatedAt === refreshed.dataUpdatedAt && current.data === refreshed.data)
-  );
+function hasFreshRenderedData(
+  state: QueryState | undefined,
+  renderedData: unknown,
+  countAtOpen: number,
+): boolean {
+  // 快取可能比父元件早更新，預覽要等畫面收到同一份資料才可送出。
+  return state !== undefined && state.dataUpdateCount > countAtOpen && state.data === renderedData;
 }
 
 /**

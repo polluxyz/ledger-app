@@ -15,7 +15,13 @@ import { AnimatedDisclosure } from './AnimatedDisclosure';
 import { DebtEntriesList } from './DebtEntriesList';
 import rowStyles from './DebtRow.module.css';
 import { MiniOweArrow } from './MiniOweArrow';
-import { mergeDebtEntryPages, useCounterparties, useCounterpartyEntryPages } from './use-debts';
+import {
+  counterpartyListKey,
+  entryPagesKey,
+  mergeDebtEntryPages,
+  useCounterparties,
+  useCounterpartyEntryPages,
+} from './use-debts';
 import styles from './DebtHistoryView.module.css';
 
 interface DebtHistoryViewProps {
@@ -23,9 +29,11 @@ interface DebtHistoryViewProps {
   onEditSplit: (splitId: string) => void;
 }
 
+const historyCounterpartyFilter = { hasHistory: true } as const;
+
 /** 借還歷史分成個人往來與共享結清兩段，分組和紀錄範圍都由 API 回應決定。 */
 export function DebtHistoryView({ onEditSplit }: DebtHistoryViewProps) {
-  const counterparties = useCounterparties({ hasHistory: true });
+  const counterparties = useCounterparties(historyCounterpartyFilter);
   const ledgerGroups = useLedgerGroups({ hasSettlements: true });
   const ledgers = useLedgers(true);
   const [expandedPersonId, setExpandedPersonId] = useState<string | null>(null);
@@ -178,14 +186,10 @@ function PersonHistoryDetail({
       <DebtEntriesList
         entries={entries}
         balance={person.balance}
-        undoReads={{
-          current: [balanceQuery, entriesQuery],
-          refresh: () =>
-            Promise.all([
-              balanceQuery.refetch({ throwOnError: true }),
-              entriesQuery.refetch({ throwOnError: true }),
-            ]),
-        }}
+        undoReads={[
+          { queryKey: counterpartyListKey(historyCounterpartyFilter), data: balanceQuery.data },
+          { queryKey: entryPagesKey(person.id, 'history'), data: entriesQuery.data },
+        ]}
         displayName={person.displayName}
         avatarLabels={avatarLabels}
         editable

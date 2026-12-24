@@ -369,6 +369,101 @@ describe('CounterpartyDetail', () => {
     expect(within(reopened).getByRole('button', { name: '撤銷' })).toBeEnabled();
   });
 
+  it('開窗讀取連續被兩次背景重讀取代，最後一輪成功可撤銷', async () => {
+    const user = userEvent.setup();
+    renderDetail(20_000);
+    await screen.findByRole('button', { name: '更多操作' });
+    respondWith(25_000, [{ ...baseEntry, delta: 15_000, note: '最後一輪新版' }]);
+    const respond = fetchMock.getMockImplementation()!;
+    const superseded = [holdResponse(), holdResponse(), holdResponse(), holdResponse()];
+    let reads = 0;
+    fetchMock.mockImplementation((url, init) => {
+      if (/\/counterparties\/cp-1(?:\/entries)?$/.test(new URL(url).pathname)) {
+        const waiting = superseded[reads++];
+        if (waiting) return waiting.promise;
+      }
+      return respond(url, init);
+    });
+
+    const dialog = await openPersonalUndo(user);
+    expect(within(dialog).getByRole('button', { name: '撤銷' })).toBeDisabled();
+    await waitFor(() => expect(reads).toBe(2));
+    act(() => {
+      void queryClient.invalidateQueries({ queryKey: COUNTERPARTIES_KEY });
+    });
+    await waitFor(() => expect(reads).toBe(4));
+    await act(() => queryClient.invalidateQueries({ queryKey: COUNTERPARTIES_KEY }));
+    await waitFor(() => expect(reads).toBe(6));
+    expect(await screen.findByText('最後一輪新版')).toBeInTheDocument();
+    expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument();
+    expect(within(dialog).getByRole('group')).toHaveAccessibleName(/\$250.+\$100/);
+    expect(within(dialog).getByRole('button', { name: '撤銷' })).toBeEnabled();
+  });
+
+  it('開窗讀取回 500 後，兩份背景重讀成功會恢復撤銷預覽', async () => {
+    const user = userEvent.setup();
+    renderDetail(20_000);
+    await screen.findByRole('button', { name: '更多操作' });
+    const respond = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((url, init) =>
+      new URL(url).pathname.endsWith('/entries')
+        ? Promise.resolve(Response.json({ message: '讀取失敗' }, { status: 500 }))
+        : respond(url, init),
+    );
+    const dialog = await openPersonalUndo(user);
+    expect(await within(dialog).findByRole('alert')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: '撤銷' })).toBeDisabled();
+
+    respondWith(25_000, [{ ...baseEntry, delta: 15_000, note: '背景重讀新版' }]);
+    await act(() => queryClient.invalidateQueries({ queryKey: COUNTERPARTIES_KEY }));
+    expect(await screen.findByText('背景重讀新版')).toBeInTheDocument();
+    expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument();
+    expect(within(dialog).getByRole('group')).toHaveAccessibleName(/\$250.+\$100/);
+    expect(within(dialog).getByRole('button', { name: '撤銷' })).toBeEnabled();
+  });
+
+  it('同一毫秒的背景重讀更新金額，確認不會停在載入中', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    try {
+      const user = userEvent.setup();
+      renderDetail(20_000);
+      const dialog = await openPersonalUndo(user);
+      expect(await within(dialog).findByRole('group')).toHaveAccessibleName(/\$200.+\$80/);
+
+      respondWith(25_000, [{ ...baseEntry, delta: 15_000, note: '同一毫秒的新金額' }]);
+      await act(() => queryClient.invalidateQueries({ queryKey: COUNTERPARTIES_KEY }));
+      expect(await screen.findByText('同一毫秒的新金額')).toBeInTheDocument();
+      expect(within(dialog).queryByText('載入中…')).not.toBeInTheDocument();
+      expect(within(dialog).getByRole('group')).toHaveAccessibleName(/\$250.+\$100/);
+      expect(within(dialog).getByRole('button', { name: '撤銷' })).toBeEnabled();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('讀取錯誤時保留已開的修改表單，舊列只能新開撤銷', async () => {
+    const user = userEvent.setup();
+    renderDetail(20_000);
+    await user.click(await screen.findByRole('button', { name: '更多操作' }));
+    await user.click(screen.getByRole('menuitem', { name: '修改' }));
+    const edit = await screen.findByRole('dialog', { name: '修改往來紀錄' });
+    const respond = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((url, init) =>
+      new URL(url).pathname.endsWith('/entries')
+        ? Promise.reject(new TypeError('network'))
+        : respond(url, init),
+    );
+
+    await act(() => queryClient.invalidateQueries({ queryKey: COUNTERPARTIES_KEY }));
+    expect(await screen.findByText(/無法連線到伺服器/)).toBeInTheDocument();
+    expect(edit).toBeInTheDocument();
+    await user.click(within(edit).getByRole('button', { name: '關閉' }));
+    await user.click(screen.getByRole('button', { name: '更多操作' }));
+    const menu = screen.getByRole('menu');
+    expect(within(menu).queryByRole('menuitem', { name: '修改' })).not.toBeInTheDocument();
+    expect(within(menu).getByRole('menuitem', { name: '撤銷' })).toBeEnabled();
+  });
+
   it('個人分頁先收到新餘額時，等明細更新後才開放撤銷', async () => {
     renderDetail(20_000);
     const user = userEvent.setup();

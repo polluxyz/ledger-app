@@ -9,6 +9,8 @@ import { AnimatedDisclosure } from './AnimatedDisclosure';
 import { DebtEntriesList } from './DebtEntriesList';
 import { DebtEntryForm } from './DebtEntryForm';
 import {
+  counterpartyKey,
+  entryPagesKey,
   mergeDebtEntryPages,
   useCounterparty,
   useCounterpartyEntryPages,
@@ -139,14 +141,10 @@ export function CounterpartyDetail({
         <DebtEntriesList
           entries={outstandingEntries}
           balance={person.balance}
-          undoReads={{
-            current: [counterparty, entries],
-            refresh: () =>
-              Promise.all([
-                counterparty.refetch({ throwOnError: true }),
-                entries.refetch({ throwOnError: true }),
-              ]),
-          }}
+          undoReads={[
+            { queryKey: counterpartyKey(counterpartyId), data: counterparty.data },
+            { queryKey: entryPagesKey(counterpartyId, 'outstanding'), data: entries.data },
+          ]}
           editable={mode === 'personal'}
           fallbackEditable={canWrite}
           writableLedgerIds={writableLedgerIds}

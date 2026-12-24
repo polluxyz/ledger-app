@@ -114,35 +114,52 @@ describe('DebtEntriesList', () => {
   it('開窗請求完成後仍等畫面收到兩份新資料才開放撤銷', async () => {
     const original = entry();
     const updated = { ...original, delta: 15_000 };
-    const oldBalance = {
-      data: 20_000,
-      dataUpdatedAt: 1,
-      error: null,
-      fetchStatus: 'idle',
-    } as const;
-    const oldEntries = { ...oldBalance, data: [original] };
-    const freshBalance = { ...oldBalance, data: 25_000 };
-    const freshEntries = { ...oldEntries, data: [updated] };
-    const refresh = vi.fn().mockResolvedValue([freshBalance, freshEntries]);
-    const update = renderUpdatedList({ entries: oldEntries.data, balance: oldBalance.data });
-    update({ undoReads: { current: [oldBalance, oldEntries], refresh } });
+    const balanceKey = ['test-undo-balance'];
+    const entriesKey = ['test-undo-entries'];
+    const readBalance = vi
+      .fn<() => Promise<number>>()
+      .mockResolvedValueOnce(20_000)
+      .mockResolvedValue(25_000);
+    const readEntries = vi
+      .fn<() => Promise<DebtEntry[]>>()
+      .mockResolvedValueOnce([original])
+      .mockResolvedValue([updated]);
+    const oldBalance = await queryClient.fetchQuery({ queryKey: balanceKey, queryFn: readBalance });
+    const oldEntries = await queryClient.fetchQuery({ queryKey: entriesKey, queryFn: readEntries });
+    const update = renderUpdatedList({ entries: oldEntries, balance: oldBalance });
+    update({
+      undoReads: [
+        { queryKey: balanceKey, data: oldBalance },
+        { queryKey: entriesKey, data: oldEntries },
+      ],
+    });
     const dialog = await openUndo(userEvent.setup());
     const submit = within(dialog).getByRole('button', { name: '撤銷' });
-    expect(refresh).toHaveBeenCalledOnce();
+    await waitFor(() => expect(queryClient.getQueryData(entriesKey)).toEqual([updated]));
+    expect(readBalance).toHaveBeenCalledTimes(2);
+    expect(readEntries).toHaveBeenCalledTimes(2);
+    const freshBalance = queryClient.getQueryData<number>(balanceKey)!;
+    const freshEntries = queryClient.getQueryData<DebtEntry[]>(entriesKey)!;
     expect(submit).toBeDisabled();
     expect(within(dialog).queryByRole('group')).not.toBeInTheDocument();
 
     update({
-      balance: freshBalance.data,
-      undoReads: { current: [freshBalance, oldEntries], refresh },
+      balance: freshBalance,
+      undoReads: [
+        { queryKey: balanceKey, data: freshBalance },
+        { queryKey: entriesKey, data: oldEntries },
+      ],
     });
     expect(submit).toBeDisabled();
     expect(within(dialog).queryByRole('group')).not.toBeInTheDocument();
 
     update({
-      entries: freshEntries.data,
-      balance: freshBalance.data,
-      undoReads: { current: [freshBalance, freshEntries], refresh },
+      entries: freshEntries,
+      balance: freshBalance,
+      undoReads: [
+        { queryKey: balanceKey, data: freshBalance },
+        { queryKey: entriesKey, data: freshEntries },
+      ],
     });
     expect(within(dialog).getByRole('group')).toHaveAccessibleName(/\$250.+\$100/);
     expect(submit).toBeEnabled();
