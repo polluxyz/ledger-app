@@ -6,6 +6,48 @@ import { attachmentKind, isPdf, readImage, readTextPreview } from './assistant-f
 import styles from './AssistantPanel.module.css';
 
 const labels = { image: '圖片', pdf: 'PDF', csv: 'CSV', json: 'JSON', excel: 'Excel' };
+type Images = ReadonlyMap<File, string | null>;
+
+/** 縮圖和預覽共用結果，每次只讀取和解碼 1 張。 */
+function imageQueue(notify: (images: Images) => void) {
+  const images = new Map<File, string | null>();
+  let wanted = new Set<File>();
+  let job: { file: File; request: AbortController } | undefined;
+  async function next() {
+    if (job) return;
+    const file = [...wanted].find((item) => !images.has(item));
+    if (!file) return;
+    const request = new AbortController();
+    job = { file, request };
+    try {
+      const src = await readImage(file, request.signal);
+      if (!request.signal.aborted) images.set(file, src);
+    } catch {
+      if (!request.signal.aborted) images.set(file, null);
+    } finally {
+      job = undefined;
+      if (!request.signal.aborted) notify(new Map(images));
+      void next();
+    }
+  }
+  return {
+    update(files: File[]) {
+      wanted = new Set(files.filter((file) => attachmentKind(file) === 'image'));
+      if (job && !wanted.has(job.file)) job.request.abort();
+      let removed = false;
+      for (const file of images.keys()) {
+        if (!wanted.has(file)) removed = images.delete(file);
+      }
+      if (removed) queueMicrotask(() => notify(new Map(images)));
+      queueMicrotask(() => void next());
+    },
+    clear() {
+      wanted.clear();
+      images.clear();
+      job?.request.abort();
+    },
+  };
+}
 
 export function AssistantPendingFiles({
   files,
@@ -17,6 +59,10 @@ export function AssistantPendingFiles({
   onRemove: (index: number) => void;
 }) {
   const [preview, setPreview] = useState<File>();
+  const [images, setImages] = useState<Images>(() => new Map());
+  const [queue] = useState(() => imageQueue(setImages));
+  useEffect(() => () => queue.clear(), [queue]);
+  useEffect(() => queue.update(files), [files, queue]);
   const trigger = useRef<HTMLButtonElement>(null);
   const openFile = preview && files.includes(preview) ? preview : undefined;
   useLayoutEffect(() => {
@@ -33,7 +79,7 @@ export function AssistantPendingFiles({
           const label = (
             <>
               {kind === 'image' ? (
-                <LocalImage file={file} thumbnail />
+                <LocalImage file={file} src={images.get(file)} thumbnail />
               ) : (
                 <FileText size={18} aria-hidden="true" />
               )}
@@ -77,26 +123,28 @@ export function AssistantPendingFiles({
           );
         })}
       </ul>
-      {openFile && <FilePreview file={openFile} onClose={() => setPreview(undefined)} />}
+      {openFile && (
+        <FilePreview
+          file={openFile}
+          image={images.get(openFile)}
+          onClose={() => setPreview(undefined)}
+        />
+      )}
     </>
   );
 }
 
-function LocalImage({ file, thumbnail }: { file: File; thumbnail?: boolean }) {
-  const [src, setSrc] = useState('');
+function LocalImage({
+  file,
+  src,
+  thumbnail,
+}: {
+  file: File;
+  src: string | null | undefined;
+  thumbnail?: boolean;
+}) {
   const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    const request = new AbortController();
-    void readImage(file, request.signal)
-      .then((value) => {
-        if (!request.signal.aborted) setSrc(value);
-      })
-      .catch(() => {
-        if (!request.signal.aborted) setFailed(true);
-      });
-    return () => request.abort();
-  }, [file]);
-  if (failed)
+  if (failed || src === null)
     return thumbnail ? <FileText size={18} aria-hidden="true" /> : <p role="status">無法預覽</p>;
   if (!src)
     return thumbnail ? <FileText size={18} aria-hidden="true" /> : <p role="status">讀取中</p>;
@@ -110,7 +158,15 @@ function LocalImage({ file, thumbnail }: { file: File; thumbnail?: boolean }) {
   );
 }
 
-function FilePreview({ file, onClose }: { file: File; onClose: () => void }) {
+function FilePreview({
+  file,
+  image,
+  onClose,
+}: {
+  file: File;
+  image: string | null | undefined;
+  onClose: () => void;
+}) {
   const kind = attachmentKind(file);
   return (
     <div
@@ -123,7 +179,7 @@ function FilePreview({ file, onClose }: { file: File; onClose: () => void }) {
     >
       <Dialog open title={file.name} className={styles.filePreview} onClose={onClose}>
         {kind === 'image' ? (
-          <LocalImage file={file} />
+          <LocalImage file={file} src={image} />
         ) : kind === 'pdf' ? (
           <PdfPreview file={file} />
         ) : (

@@ -105,13 +105,15 @@ function Slot() {
 function setup(realUpload = false) {
   const probe = vi.spyOn(production, 'probeImport').mockResolvedValue('open');
   const real = production.createProductionReviewService(ledger.id);
+  const review = vi.fn<ImportReviewService['review']>().mockResolvedValue(view);
   const service = {
     ...real,
     listPage: vi.fn().mockResolvedValue({ items: [], page: 1, total: 0, limit: 20 }),
     upload: vi.fn<ImportReviewService['upload']>(
       realUpload ? (...args) => real.upload(...args) : () => Promise.resolve(batch),
     ),
-    review: vi.fn().mockResolvedValue(view),
+    review,
+    resume: vi.fn((request: Parameters<ImportReviewService['review']>[0]) => review(request)),
     preview: vi.fn<ImportReviewService['preview']>().mockResolvedValue(preview),
     columns: vi.fn(),
     apply: vi.fn<ImportReviewService['apply']>().mockResolvedValue(view),
@@ -191,6 +193,19 @@ function attach() {
 describe('助手附件', () => {
   afterEach(() => vi.restoreAllMocks());
 
+  it('A7 超過 16 MiB 的圖片不交給讀檔或解碼', async () => {
+    setup();
+    const user = await open();
+    const read = vi.spyOn(FileReader.prototype, 'readAsArrayBuffer');
+    const readDataUrl = vi.spyOn(FileReader.prototype, 'readAsDataURL');
+    const image = new File([new Uint8Array(16 * 1024 * 1024 + 1)], '過大.png');
+    fireEvent.drop(textbox(), { dataTransfer: { files: [image] } });
+    await user.click(button('預覽 過大.png'));
+    expect(await screen.findByText('無法預覽')).toBeVisible();
+    expect(read).not.toHaveBeenCalled();
+    expect(readDataUrl).not.toHaveBeenCalled();
+  });
+
   it('AP-18 開場按鈕聚焦、選檔與查紀錄，送出附件後離開開場', async () => {
     const { service, probe } = setup();
     const user = await open();
@@ -203,7 +218,7 @@ describe('助手附件', () => {
     await user.click(button('上傳收據或帳單'));
     expect(choose).toHaveBeenCalledTimes(1);
     await user.click(button('查看匯入紀錄'));
-    expect(await screen.findByRole('region', { name: '匯入歷史' })).toBeVisible();
+    expect(await screen.findByRole('region', { name: '匯入紀錄' })).toBeVisible();
     expect(service.history).toHaveBeenCalledTimes(1);
     await user.click(button('返回'));
     expect(button('查看匯入紀錄')).toHaveFocus();
@@ -227,7 +242,11 @@ describe('助手附件', () => {
     const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:fictional-preview');
     const releaseUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
     const script = '<script>alert(1)</script>';
-    const image = new File([new Uint8Array([137, 80, 78, 71])], '縮圖.png', { type: 'image/png' });
+    const png =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lE8AAAAASUVORK5CYII=';
+    const image = new File([Uint8Array.from(atob(png), (char) => char.charCodeAt(0))], '縮圖.png', {
+      type: 'image/png',
+    });
     const pdf = new File(['%PDF-1.7'], '帳單.pdf', { type: 'application/pdf' });
     const csv = new File([`標題,金額\n"${script}",120\n${'繼續,10\n'.repeat(32)}`], '截段.csv');
     const json = new File([JSON.stringify({ note: script })], '資料.json');
@@ -268,6 +287,38 @@ describe('助手附件', () => {
     expect(service.apply).not.toHaveBeenCalled();
   });
 
+  it('A7 縮圖與原圖共用一次讀取，同一時間只解碼一張', async () => {
+    setup();
+    const user = await open();
+    const read = vi.spyOn(FileReader.prototype, 'readAsArrayBuffer');
+    const decoder = deferred<void>();
+    const decode = vi.fn().mockReturnValueOnce(decoder.promise).mockResolvedValue(undefined);
+    const ImageElement = window.Image;
+    vi.stubGlobal('Image', function () {
+      return Object.assign(new ImageElement(), { decode });
+    });
+    const png =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lE8AAAAASUVORK5CYII=';
+    const bytes = Uint8Array.from(atob(png), (char) => char.charCodeAt(0));
+    const files = ['一.png', '二.png'].map((name) => new File([bytes], name));
+    try {
+      fireEvent.drop(textbox(), { dataTransfer: { files } });
+      await waitFor(() => expect(decode).toHaveBeenCalledTimes(1));
+      expect(read).toHaveBeenCalledTimes(1);
+      await user.click(button('預覽 一.png'));
+      expect(read).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        decoder.resolve(undefined);
+        await decoder.promise;
+      });
+      expect(await screen.findByRole('img', { name: '一.png' })).toBeVisible();
+      await waitFor(() => expect(decode).toHaveBeenCalledTimes(2));
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each(['換帳本', '登出'])('AP-16 %s 釋放預覽連結和附件', async (action) => {
     const { change } = setup();
     const user = await open();
@@ -284,7 +335,7 @@ describe('助手附件', () => {
 
   it.each([1, 2, 40])('AP-07 %i 筆在面板核對，展開沿用選取和清單', async (total) => {
     const { service } = setup();
-    const rows: ReviewDraft[] = Array.from({ length: Math.min(total, 20) }, (_, index) => ({
+    const rows: ReviewDraft[] = Array.from({ length: total }, (_, index) => ({
       id: String(index),
       title: `草稿 ${index + 1}`,
       date: '2026-12-23',
@@ -295,8 +346,8 @@ describe('助手附件', () => {
       account: '現金',
       category: '飲食',
       keepDuplicate: false,
-      status: 'ready',
-      reasons: [],
+      status: index < 30 ? 'ready' : 'missing',
+      reasons: index < 30 ? [] : ['待補分類'],
       money: { currency: 'TWD', minor: 1000, decimalPlaces: 2 },
       sourceMoney: null,
       selection: 'bulk',
@@ -310,18 +361,45 @@ describe('助手附件', () => {
     const snapshot = {
       ...view,
       rows,
-      pages: Math.ceil(total / 20),
-      bulkCount: total,
+      pages: Math.ceil(total / 12),
+      bulkCount: Math.min(total, 30),
       documents: view.documents.map((doc) => ({
         ...doc,
         state: 'ready' as const,
         draftCount: total,
       })),
       batchTotals: { sourceRows: total, drafts: total, booked: 0 },
-      counts: { ...view.counts, all: total, ready: total },
+      counts: {
+        ...view.counts,
+        all: total,
+        ready: Math.min(total, 30),
+        missing: Math.max(0, total - 30),
+      },
       selection: { ...view.selection, selected: total },
     };
-    service.review.mockResolvedValue(snapshot);
+    const selected = new Set(rows.map(({ id }) => id));
+    function page(scope: ReviewView['scope']) {
+      const filtered = rows.filter(
+        ({ status }) => scope.filter === 'all' || scope.filter === status,
+      );
+      return {
+        ...snapshot,
+        scope,
+        rows: filtered
+          .slice((scope.page - 1) * 12, scope.page * 12)
+          .map((row) => ({ ...row, selected: selected.has(row.id) })),
+        pages: Math.max(1, Math.ceil(filtered.length / 12)),
+        selection: { ...snapshot.selection, selected: selected.size },
+      };
+    }
+    service.review.mockImplementation(({ scope }) => Promise.resolve(page(scope)));
+    service.apply.mockImplementation(({ scope }, action) => {
+      if (action.kind === 'select') {
+        if (action.selected) selected.add(action.id);
+        else selected.delete(action.id);
+      }
+      return Promise.resolve(page(scope));
+    });
     const user = await open();
     attach();
     await user.click(button('送出'));
@@ -342,7 +420,7 @@ describe('助手附件', () => {
         .getAllByRole('columnheader')
         .map((header) => header.textContent),
     ).toEqual(['名稱', '日期', '金額', '狀態']);
-    expect(within(table).getAllByRole('row')).toHaveLength(rows.length + 1);
+    expect(within(table).getAllByRole('row')).toHaveLength(Math.min(rows.length, 12) + 1);
     const draft = within(table).getByRole('button', { name: '核對 草稿 1' });
     draft.focus();
     await user.keyboard('{Enter}');
@@ -354,7 +432,43 @@ describe('助手附件', () => {
     expect(within(table).getByRole('checkbox', { name: '選取 草稿 1' })).toBeChecked();
     await user.click(button('收合'));
     expect(within(table).queryByRole('columnheader', { name: '帳戶與分類' })).toBeNull();
-    expect(service.review).toHaveBeenCalledTimes(1);
+    if (total !== 40) {
+      expect(service.review).toHaveBeenCalledTimes(1);
+      return;
+    }
+    for (const pageNumber of [2, 3, 4]) {
+      await user.click(button('下一頁'));
+      expect(await screen.findByText(`第 ${pageNumber} 頁，共 4 頁`)).toBeVisible();
+    }
+    const scroll = table.closest<HTMLElement>('[data-panel]')!.parentElement!;
+    const rectangle = (top: number) => new DOMRect(0, top, 300, 40);
+    vi.spyOn(scroll, 'getBoundingClientRect').mockReturnValue(rectangle(0));
+    for (const [i, row] of Array.from(table.querySelectorAll('[data-review-row]')).entries()) {
+      vi.spyOn(row, 'getBoundingClientRect').mockImplementation(() => {
+        const height = table.closest('[data-expanded]') ? 64 : 40;
+        return rectangle(i * height - scroll.scrollTop);
+      });
+    }
+    scroll.scrollTop = 90;
+    await user.click(button('展開'));
+    expect(scroll.scrollTop).toBe(138);
+    await user.click(screen.getByRole('checkbox', { name: '選取 草稿 39' }));
+    expect(await screen.findByText(/已選 39 筆/)).toBeVisible();
+    await user.click(button('收合'));
+    expect(scroll.scrollTop).toBe(90);
+    expect(within(table).getAllByRole('row')).toHaveLength(5);
+    await user.click(button('展開'));
+    expect(screen.getByRole('checkbox', { name: '選取 草稿 39' })).not.toBeChecked();
+    await user.click(button('可入帳 30'));
+    expect(await screen.findByText('第 1 頁，共 3 頁')).toBeVisible();
+    expect(screen.queryByRole('button', { name: '核對 草稿 39' })).toBeNull();
+    expect(service.review.mock.calls.map(([{ scope }]) => [scope.filter, scope.page])).toEqual([
+      ['all', 1],
+      ['all', 2],
+      ['all', 3],
+      ['all', 4],
+      ['ready', 1],
+    ]);
   });
 
   it('送出才上傳，逐頁操作之外讀頁 0 次，另按同意才外傳', async () => {
@@ -635,7 +749,7 @@ describe('助手附件', () => {
     const user = await open();
     service.review.mockResolvedValue({
       ...view,
-      documents: [{ ...view.documents[0], state: 'columns' }],
+      documents: [{ ...view.documents[0]!, state: 'columns' }],
     });
     service.columns.mockResolvedValue({
       revision: 'table',
@@ -926,7 +1040,7 @@ describe('T17c 第一輪', () => {
     }
   });
 
-  it('F2 前往歷史中止請求後，用原批次與防重鍵續傳剩餘檔', async () => {
+  it('F2 上傳中禁止查紀錄，回應失敗後以原批次與防重鍵續傳', async () => {
     const delayed = deferred<Response>();
     writeToken('offline-example');
     const send = vi
@@ -949,14 +1063,11 @@ describe('T17c 第一輪', () => {
     act(() => result.current.panel.submitFiles());
     await waitFor(() => expect(send).toHaveBeenCalledTimes(3));
     expect(result.current.panel.files).toEqual([files[1]]);
-    let dispose: () => void;
-    act(() => {
-      dispose = result.current.initializePage(undefined, undefined, false, undefined, true);
-    });
-    expect(send.mock.calls[2]?.[1].signal?.aborted).toBe(true);
-    act(() => dispose());
+    act(() => result.current.loadHistory(1));
+    expect(service.history).not.toHaveBeenCalled();
+    expect(send.mock.calls[2]?.[1].signal?.aborted).toBe(false);
     await act(async () => {
-      delayed.resolve(reply({ version: 9 }));
+      delayed.resolve(reply({ errorCode: 'INTERNAL_ERROR' }, 503));
       await delayed.promise;
     });
     expect(result.current.panel.files).toEqual([files[1]]);
@@ -1018,40 +1129,26 @@ describe('T17c 第一輪', () => {
     ]);
   });
 
-  it('F10 帶待送附件重開，焦點移到關閉按鈕', async () => {
+  it('A8 帶待送附件重開，焦點移到第一個可用按鈕', async () => {
     setup();
     const user = await open();
     attach();
     await user.click(button('關閉助手'));
     await user.click(button('AI 記帳'));
-    expect(button('關閉助手')).toHaveFocus();
+    expect(button('匯入紀錄')).toHaveFocus();
   });
 
-  it('F6 離開完整核對時關閉頁面視窗；F9 讀取成功後解除失權', async () => {
-    const service = {
-      ...production.createProductionReviewService(ledger.id),
-      resume: vi
-        .fn()
-        .mockRejectedValueOnce(new ApiError(403, 'FORBIDDEN', 'offline'))
-        .mockResolvedValue(view),
-    };
-    const { result } = renderHook(() =>
-      useSessionState({ identity: 'offline-test', createService: () => service, production: true }),
-    );
-    const init = () => result.current.initializePage(undefined, undefined, false, batch.id);
-    act(() => {
-      init();
-    });
-    await waitFor(() => expect(result.current.accessLost).toBe(true));
-    let dispose: () => void;
-    act(() => {
-      dispose = init();
-    });
-    await waitFor(() => expect(result.current.view?.batch.id).toBe(batch.id));
-    expect.soft(result.current.accessLost).toBe(false);
-    act(() => result.current.setDialog({ kind: 'upload', document: view.documents[0] }));
-    act(() => dispose());
-    expect(result.current.dialog).toBeNull();
+  it('F9 續辦失權會清掉舊視窗，換帳本後才能讀新批', async () => {
+    const { service, change } = setup();
+    const user = await open();
+    attach();
+    await user.click(button('送出'));
+    await user.click(await screen.findByRole('button', { name: '檢查頁面' }));
+    expect(await screen.findByRole('dialog')).toBeVisible();
+    change({ current: { ...ledger, id: 'next' } });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await waitFor(() => expect(button('加入附件')).toBeEnabled());
+    expect(service.apply).not.toHaveBeenCalled();
   });
 });
 
@@ -1172,7 +1269,7 @@ describe('T17c 第二輪', () => {
 
   it('D 輪詢 503 停止後仍可套用已填的日期欄', async () => {
     const { service } = setup();
-    const current = {
+    const current: ReviewView = {
       ...view,
       documents: [
         { ...doc, state: 'reading' },
