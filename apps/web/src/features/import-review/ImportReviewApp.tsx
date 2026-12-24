@@ -76,7 +76,7 @@ export function ReviewSession({
     history,
     historyPage,
     record,
-    dialog,
+    dialog: operationDialog,
     setDialog,
     isDialogCurrent,
     inspectedId,
@@ -102,6 +102,7 @@ export function ReviewSession({
     loadHistory,
     openRecord,
     post,
+    discardPosting,
     markUndone,
     summarize,
     openMatching,
@@ -117,6 +118,7 @@ export function ReviewSession({
     openUpload,
     panel: sessionPanel,
   } = useImportReviewSession()!;
+  const dialog = operationDialog ?? (panelScreen === 'review' ? sessionPanel.posting : null);
   const workspace = useRef<HTMLDivElement>(null);
   const inPanel = panelScreen !== undefined;
   const error =
@@ -153,7 +155,7 @@ export function ReviewSession({
   ) : null;
   const dialogProps = { busy, error: errorNotice, onClose: () => closeDialog(inPanel) };
   function applyDialog(action: ReviewAction) {
-    if (isDialogCurrent(dialog)) apply(action, inPanel);
+    if (isDialogCurrent(operationDialog)) apply(action, inPanel);
   }
   const seedExample = service.seedExample?.bind(service);
   const Heading = inPanel ? 'h2' : 'h1';
@@ -442,8 +444,11 @@ export function ReviewSession({
           onResume={() => post(dialog, true, inPanel)}
           onTransaction={onTransaction}
           onRecord={() => {
-            if (dialog.result.confirmationId)
+            if (dialog.result.confirmationId) {
+              // 查看單批紀錄後返回核對，沿用重讀流程，不遮住新的清單。
+              discardPosting(view.batch.id);
               showRecord(view.batch.id, dialog.result.confirmationId);
+            }
           }}
         />
       )}

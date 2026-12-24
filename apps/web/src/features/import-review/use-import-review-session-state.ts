@@ -90,10 +90,12 @@ type ProgressTarget = {
 };
 
 type ProgressRefresh = ProgressTarget & { source: 'panel' | 'poll' };
+type PostedDialog = Extract<ReviewDialog, { kind: 'posted' }>;
 type SelectedBatch = {
   id: string;
   status: 'opening' | 'ready' | 'stale' | 'expired';
   retry?: Omit<ProgressRefresh, 'batchId'> & { error: string };
+  posting?: PostedDialog;
 };
 type HistoryScope = 'history' | 'record';
 type DialogScreen = {
@@ -381,7 +383,13 @@ export function useSessionState({
       if (expiredBatches.current.has(next.batch.id)) return;
       pollFailures.current = 0;
       setSelected((current) =>
-        opening || current?.id === next.batch.id ? { id: next.batch.id, status: 'ready' } : current,
+        opening || current?.id === next.batch.id
+          ? {
+              id: next.batch.id,
+              status: 'ready',
+              posting: current?.id === next.batch.id ? current.posting : undefined,
+            }
+          : current,
       );
       setNeedsRefresh(false);
       setInspectedId((current) => (next.rows.some(({ id }) => id === current) ? current : null));
@@ -616,6 +624,11 @@ export function useSessionState({
     }
     const missing = isMissingBatch(reason);
     if (missing || statusCode === 409) {
+      setSelected((current) =>
+        current?.id === target?.batchId && current?.posting
+          ? { ...current, posting: undefined }
+          : current,
+      );
       setInspectedId(null);
       setDialog(null);
       setChecks({});
@@ -877,7 +890,10 @@ export function useSessionState({
     inPanel = false,
   ) {
     const approval = preview.data.approval;
-    if (!accounting || !approval || !view || !isDialogCurrent(preview)) return;
+    if (!accounting || !approval || !view) return;
+    if (inPanel && preview.kind === 'posted') {
+      if (currentPosting() !== preview) return;
+    } else if (!isDialogCurrent(preview)) return;
     run(
       async (signal) => {
         if (inPanel && preview.kind === 'summary') pendingPosts.current.set(view.batch.id, preview);
@@ -899,10 +915,25 @@ export function useSessionState({
       },
       (result) => {
         onMoneyWrite?.();
-        markReviewStale(view.batch.id);
         setStaleHistory(true);
         setStaleRecord(true);
-        setDialog({ kind: 'posted', data: preview.data, key: preview.key, result });
+        const posted: PostedDialog = {
+          kind: 'posted',
+          data: preview.data,
+          key: preview.key,
+          result,
+        };
+        if (inPanel) {
+          setSelected((current) =>
+            current?.id === view.batch.id
+              ? { ...current, status: 'stale', posting: posted }
+              : current,
+          );
+          setDialog(null);
+        } else {
+          markReviewStale(view.batch.id);
+          setDialog(posted);
+        }
       },
       inPanel,
     );
@@ -920,6 +951,20 @@ export function useSessionState({
     setStaleHistory(true);
     setStaleRecord(true);
     markReviewStale(batchId);
+    discardPosting(batchId);
+  }
+
+  function discardPosting(batchId: string) {
+    setSelected((current) =>
+      current?.id === batchId && current.posting ? { ...current, posting: undefined } : current,
+    );
+  }
+
+  function currentPosting() {
+    const screen = dialogScreen.current;
+    return screen.kind === 'review' && screen.batchId === selected?.id
+      ? selected?.posting
+      : undefined;
   }
 
   function closeDialog(inPanel = false) {
@@ -936,6 +981,10 @@ export function useSessionState({
       return;
     }
     if (dialog?.kind === 'upload') accounting?.discardUpload();
+    if (inPanel && view && currentPosting()) {
+      discardPosting(view.batch.id);
+      changeScope(view.scope, true);
+    }
     if (dialog?.kind === 'posted' && view) changeScope(view.scope, inPanel);
     if (dialog?.kind === 'undone' && record) openRecord(record.batchId, record.data.id);
     if (dialog?.kind !== 'upload' || dialog.document || batches !== null) setError('');
@@ -1218,6 +1267,7 @@ export function useSessionState({
 
   function resumePanel(batchId: string, showSkipped = false) {
     if (importClosed || accessLost || active.current) return false;
+    if (selected?.id === batchId && selected.posting) return true;
     if (!selectBatch(batchId)) return true;
     const target: ProgressTarget = showSkipped
       ? { batchId, scope: { ...INITIAL_SCOPE, filter: 'skipped' } }
@@ -1356,7 +1406,7 @@ export function useSessionState({
       });
   });
   const batchId = selected?.id;
-  const polling = view?.documents.some(isActiveDocument);
+  const polling = !selected?.posting && view?.documents.some(isActiveDocument);
   useEffect(() => {
     if (!batchId || !polling || importClosed || accessLost || refresh) return;
     const interval = setInterval(() => poll(batchId), 2500);
@@ -1412,6 +1462,7 @@ export function useSessionState({
     runHistory,
     openRecord,
     post,
+    discardPosting,
     openMatching,
     markUndone,
     summarize,
@@ -1432,6 +1483,7 @@ export function useSessionState({
         uploadReceipt?.batchId === selected?.id && uploadReceipt ? uploadReceipt.names : [],
       view,
       batchId,
+      posting: selected?.posting,
       // 開啟另一批時畫面可暫時沒有內容，背景清單等新快照抵達後才更新。
       inventoryKey: JSON.stringify([
         snapshot?.batch.id,
