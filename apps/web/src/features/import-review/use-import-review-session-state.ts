@@ -100,6 +100,7 @@ type ProgressRefresh = ProgressTarget & { source: 'page' | 'panel' | 'poll' };
 type ActiveRequest = AbortController & {
   target: () => ProgressTarget | null;
   savingPreview?: PreviewDialog;
+  historyOperation: boolean;
 };
 
 const MAX_POLL_FAILURES = 3;
@@ -317,24 +318,30 @@ export function useSessionState({
     [expireBatch],
   );
 
-  const clearAttachments = useCallback(() => {
-    pendingPosts.current.clear();
-    accounting?.clearSession();
-    pollLoad.current?.abort();
-    resumeLoad.current?.abort();
-    setFiles([]);
-    setUploadReceipt(null);
-    updateProgress(null);
-    setPanelBatch(null);
-    setResumable([]);
-    setResumeFailed(false);
-    setRefresh(null);
-    setChecks({});
-    setSubmittedCopies(new Map());
-    setColumnPreview(null);
-    setDisclosureDoc(null);
-    setDialog(null);
-  }, [accounting, updateProgress]);
+  const clearAttachments = useCallback(
+    (keepHistory = false) => {
+      pendingPosts.current.clear();
+      accounting?.clearSession();
+      pollLoad.current?.abort();
+      resumeLoad.current?.abort();
+      setFiles([]);
+      setUploadReceipt(null);
+      updateProgress(null);
+      setPanelBatch(null);
+      setResumable([]);
+      setResumeFailed(false);
+      setRefresh(null);
+      setChecks({});
+      setSubmittedCopies(new Map());
+      setColumnPreview(null);
+      setDisclosureDoc(null);
+      setInspectedId(null);
+      setDialog((current) =>
+        keepHistory && (current?.kind === 'undo' || current?.kind === 'undone') ? current : null,
+      );
+    },
+    [accounting, updateProgress],
+  );
 
   const loseAccess = useCallback(
     (reason: unknown) => {
@@ -350,7 +357,7 @@ export function useSessionState({
       active.current = null;
       pageLoad.current?.abort();
       setBusy(false);
-      clearAttachments();
+      clearAttachments(closed);
       setNeedsRefresh(false);
       setRefresh(null);
       setImportClosed(closed);
@@ -521,11 +528,18 @@ export function useSessionState({
         status === 'login-required' ||
         status === 'ledger-unavailable'
       ) {
-        active.current?.abort();
-        active.current = null;
+        const keepHistory = status === 'not-open';
+        if (!keepHistory || !active.current?.historyOperation) {
+          active.current?.abort();
+          active.current = null;
+          setBusy(false);
+        }
         pageLoad.current?.abort();
-        setBusy(false);
-        clearAttachments();
+        clearAttachments(keepHistory);
+        if (!keepHistory) {
+          setRecord(null);
+          setHistory(null);
+        }
         setImportClosed(status === 'not-open');
         setAccessLost(status !== 'not-open');
       }
@@ -640,6 +654,7 @@ export function useSessionState({
     recovery?: () => ProgressTarget | null,
     readSource?: ProgressRefresh['source'],
     savingPreview?: PreviewDialog,
+    historyOperation = false,
   ) {
     const target =
       recovery ?? (() => (view ? { batchId: view.batch.id, scope: view.scope } : null));
@@ -654,7 +669,11 @@ export function useSessionState({
     pageLoad.current?.abort();
     pollLoad.current?.abort();
     pollLoad.current = null;
-    const controller = Object.assign(new AbortController(), { target, savingPreview });
+    const controller = Object.assign(new AbortController(), {
+      target,
+      savingPreview,
+      historyOperation,
+    });
     active.current = controller;
     setBusy(true);
     setError('');
@@ -764,9 +783,16 @@ export function useSessionState({
     );
   }
 
+  function runHistory<T>(
+    operation: (signal: AbortSignal) => Promise<T>,
+    accept: (data: T, signal: AbortSignal) => void,
+  ) {
+    run(operation, accept, false, undefined, () => null, undefined, undefined, true);
+  }
+
   function loadHistory(page: number, inPanel = false) {
     if (!accounting) return;
-    run(
+    runHistory(
       (signal) => accounting.history(page, signal),
       (data) => {
         setNeedsRefresh(false);
@@ -780,8 +806,10 @@ export function useSessionState({
   }
 
   function openRecord(batchId: string, confirmationId: string, inPanel = false) {
-    if (!accounting) return;
-    run(
+    if (!accounting || active.current || accessLost) return;
+    if (inPanel && (record?.batchId !== batchId || record.data.id !== confirmationId))
+      setRecord(null);
+    runHistory(
       async (signal) => {
         try {
           return await accounting.record(batchId, confirmationId, signal);
@@ -799,9 +827,6 @@ export function useSessionState({
         if (!inPanel) updateProgress(null);
         setRecord({ batchId, data });
       },
-      inPanel,
-      undefined,
-      () => null,
     );
   }
 
@@ -1249,6 +1274,7 @@ export function useSessionState({
     leave,
     loadBatches,
     loadHistory,
+    runHistory,
     openRecord,
     post,
     summarize,

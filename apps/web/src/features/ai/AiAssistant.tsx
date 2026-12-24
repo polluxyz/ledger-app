@@ -1,9 +1,17 @@
-import { useCallback, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import {
+  useCallback,
+  useEffectEvent,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from 'react';
 import { createPortal } from 'react-dom';
 import { AI_TEXT_MAX_LENGTH, type LedgerSummary } from '@ledger/shared';
 import { ArrowUp, BookOpen, ChevronLeft, Clock3, Sparkles, X } from 'lucide-react';
 import { RightPanelContent } from '../../app/RightPanel';
-import { useRightPanel } from '../../app/right-panel-context';
+import { useRightPanel, type AssistantImportRecord } from '../../app/right-panel-context';
 import { usePageToolbarSlot } from '../../app/PageToolbarSlotContext';
 import { Button } from '../../components/Button';
 import { importIntakeEvents } from '../import-review/import-intake';
@@ -20,7 +28,10 @@ import { useAssistantImport } from './use-assistant-import';
 import { useVoiceInput } from './use-voice-input';
 import styles from './AssistantPanel.module.css';
 
-type ImportScreen = { kind: 'review' | 'history' | 'record' } | { kind: 'transaction'; id: string };
+type ImportScreen =
+  | { kind: 'review' | 'history' }
+  | { kind: 'record'; batchId: string; confirmationId: string }
+  | { kind: 'transaction'; id: string };
 
 /** 桌機星星與對話共用一個助手，切換至表單時由右側欄保留兩層內容。 */
 export function AiAssistant({
@@ -74,9 +85,18 @@ export function AiAssistant({
   const importService = importSession?.service;
   const [navigation, setNavigation] = useState<{
     service: typeof importService;
+    ledgerId: string;
+    fromForm?: boolean;
     screens: { screen: ImportScreen; trigger: HTMLElement | null; scroll: number }[];
   }>();
-  const screens = navigation?.service === importService ? (navigation?.screens ?? []) : [];
+  const owner =
+    navigation?.service === importService && navigation?.ledgerId === ledger.id
+      ? navigation
+      : undefined;
+  if (owner && (!attachment.desktop || !importSession || importSession.accessLost)) {
+    setNavigation(undefined);
+  }
+  const screens = owner?.screens ?? [];
   const screen =
     attachment.desktop && !importSession?.accessLost ? screens.at(-1)?.screen : undefined;
   const importHeading = useRef<HTMLHeadingElement>(null);
@@ -169,6 +189,32 @@ export function AiAssistant({
     if (isAssistantOpen && !canOpen && !saving) closeAssistant();
   }, [isAssistantOpen, closeAssistant, canOpen, saving]);
 
+  const openSource = useEffectEvent((sourceRequest: AssistantImportRecord) => {
+    if (
+      sourceRequest.ledgerId !== ledger.id ||
+      !attachment.desktop ||
+      !importSession?.accounting ||
+      importSession.accessLost ||
+      importSession.active.current
+    )
+      return false;
+    const { batchId, confirmationId } = sourceRequest;
+    importSession.openRecord(batchId, confirmationId, true);
+    setTypeKey(null);
+    setNavigation({
+      service: importService,
+      ledgerId: ledger.id,
+      fromForm: panel.isOpen,
+      screens: [{ screen: { kind: 'record', batchId, confirmationId }, trigger: null, scroll: 0 }],
+    });
+    return true;
+  });
+  const registerAssistantRecord = panel.registerAssistantRecord;
+  useLayoutEffect(
+    () => registerAssistantRecord((target) => openSource(target)),
+    [registerAssistantRecord],
+  );
+
   const { isParsing, text } = session;
   const error = lengthError ?? voice.error ?? session.error;
   const inputDisabled = !writable || isParsing || voice.isActive || hasAttachments;
@@ -227,6 +273,8 @@ export function AiAssistant({
     voice.cancel();
     setNavigation({
       service: importService,
+      ledgerId: ledger.id,
+      fromForm: owner?.fromForm,
       screens: [
         ...screens,
         {
@@ -245,6 +293,12 @@ export function AiAssistant({
     showImport({ kind: 'history' });
   }
 
+  function showRecord(batchId: string, confirmationId: string) {
+    if (!importSession || importSession.active.current) return;
+    importSession.openRecord(batchId, confirmationId, true);
+    if (screen?.kind !== 'record') showImport({ kind: 'record', batchId, confirmationId });
+  }
+
   function backFromImport() {
     if (importSession?.active.current) return;
     if (inspected) {
@@ -255,8 +309,13 @@ export function AiAssistant({
     const current = screens.at(-1);
     if (!current) return;
     restore.current = current;
-    importSession?.setDialog(null);
-    setNavigation({ service: importService, screens: screens.slice(0, -1) });
+    const earlier = screens.slice(0, -1);
+    if (current.screen.kind !== 'transaction') importSession?.setDialog(null);
+    setNavigation(owner && { ...owner, screens: earlier });
+    const previous = earlier.at(-1)?.screen;
+    if (previous?.kind === 'record' && importSession?.record?.data.id !== previous.confirmationId)
+      importSession?.openRecord(previous.batchId, previous.confirmationId, true);
+    if (!earlier.length && owner?.fromForm) panel.resumeForm();
   }
 
   const screenTitle =
@@ -441,7 +500,6 @@ export function AiAssistant({
                 {active && attachment.desktop && importSession && (
                   <AssistantImportCards
                     key={ledger.id}
-                    ledgerId={ledger.id}
                     ledgerName={ledger.name}
                     session={importSession}
                     enabled={attachment.canOperate}
@@ -648,6 +706,7 @@ export function AiAssistant({
                         key={screen.id}
                         ledger={ledger}
                         transactionId={screen.id}
+                        onRecord={showRecord}
                       />
                     ) : (
                       importSession?.accounting && (
@@ -664,10 +723,7 @@ export function AiAssistant({
                             const trigger = document.activeElement;
                             draftTrigger.current = trigger instanceof HTMLElement ? trigger : null;
                           }}
-                          onRecord={(batchId, confirmationId) => {
-                            importSession.openRecord(batchId, confirmationId, true);
-                            if (screen.kind !== 'record') showImport({ kind: 'record' });
-                          }}
+                          onRecord={showRecord}
                           onTransaction={(id) => showImport({ kind: 'transaction', id })}
                         />
                       )

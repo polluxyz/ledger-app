@@ -1,7 +1,6 @@
 /** 匯入卡與同意留在對話。逐頁遮蔽與欄位對應沿用完整視窗。 */
 import { useLayoutEffect, useRef, type MouseEvent } from 'react';
 import { FileText, Sparkles } from 'lucide-react';
-import { Link } from 'react-router-dom';
 import { Button } from '../../components/Button';
 import { ColumnsDialog, FilePreviewDialog, UploadDialog } from '../import-review/DocumentDialogs';
 import { checkedPagesLabel } from '../import-review/checked-pages';
@@ -33,7 +32,6 @@ function failureMessage(document: ReviewDocument) {
 
 export function AssistantImportCards({
   session,
-  ledgerId,
   ledgerName,
   enabled,
   showResume,
@@ -41,12 +39,11 @@ export function AssistantImportCards({
   onReview,
 }: {
   session: Session;
-  ledgerId: string;
   ledgerName: string;
   enabled: boolean;
   showResume: boolean;
   onResume: () => void;
-  onReview?: () => void;
+  onReview: () => void;
 }) {
   const { busy, panel, dialog } = session;
   const { view, sentNames, resumable } = panel;
@@ -77,8 +74,7 @@ export function AssistantImportCards({
   const documents = view?.documents.filter(({ uploadRejected }) => !uploadRejected) ?? [];
   const rejected = view?.documents.filter(({ uploadRejected }) => uploadRejected) ?? [];
   const complete = documents.length > 0 && documents.every(({ state }) => state === 'ready');
-  const target =
-    view && new URLSearchParams({ ledger: ledgerId, batch: view.batch.id, review: '1' });
+  const canReview = view && (complete || view.batchTotals.drafts > 0);
   return (
     <>
       {showResume && (
@@ -137,24 +133,18 @@ export function AssistantImportCards({
         <div className={styles.assist}>
           <Sparkles size={20} className={styles.bot} aria-hidden="true" />
           <div className={styles.messageBody}>
-            {complete ? (
+            {canReview && (
               <article ref={summary} className={styles.card} tabIndex={-1}>
-                <strong>辨識完成</strong>
+                <strong>{complete ? '辨識完成' : '待核對'}</strong>
                 <p role="status">
                   {view.batchTotals.drafts} 筆草稿，{view.counts.match} 筆待配對。
                 </p>
-                {target &&
-                  (onReview ? (
-                    <Button type="button" disabled={disabled} onClick={onReview}>
-                      開始核對
-                    </Button>
-                  ) : (
-                    <Link className={styles.history} to={'/imports?' + target.toString()}>
-                      打開完整核對
-                    </Link>
-                  ))}
+                <Button type="button" disabled={disabled} onClick={onReview}>
+                  開始核對
+                </Button>
               </article>
-            ) : (
+            )}
+            {!complete &&
               documents.map((doc) => (
                 <AttachmentCard
                   key={doc.id}
@@ -163,8 +153,7 @@ export function AssistantImportCards({
                   disabled={disabled}
                   open={open}
                 />
-              ))
-            )}
+              ))}
             {rejected.map((doc) => (
               <article className={styles.card} key={doc.id}>
                 <strong>{doc.name}</strong>

@@ -1,7 +1,8 @@
 /** 一般交易的匯入來源。只有目前帳本及登入身分取得的回應能顯示。 */
-import { useLayoutEffect, useState } from 'react';
+import { useContext, useLayoutEffect, useState } from 'react';
 import type { LedgerSummary } from '@ledger/shared';
 import { Link } from 'react-router-dom';
+import { RightPanelContext } from '../../app/right-panel-context';
 import { sourceLabel } from './import-history-display';
 import type { ImportSource } from './import-accounting';
 import { importSources } from './production-review-service';
@@ -11,9 +12,13 @@ import styles from './ImportReview.module.css';
 export function TransactionImportSources({
   ledger,
   transactionId,
+  onRecord,
+  legacyPage,
 }: {
   ledger: LedgerSummary;
   transactionId: string;
+  onRecord?: (batchId: string, confirmationId: string) => void;
+  legacyPage?: boolean;
 }) {
   const { status, token } = useImportCapability(ledger);
   if ((status !== 'open' && status !== 'not-open') || !token) return null;
@@ -22,11 +27,24 @@ export function TransactionImportSources({
       key={JSON.stringify([token, ledger.id, transactionId])}
       ledgerId={ledger.id}
       transactionId={transactionId}
+      onRecord={onRecord}
+      legacyPage={legacyPage}
     />
   );
 }
 
-function SourceList({ ledgerId, transactionId }: { ledgerId: string; transactionId: string }) {
+function SourceList({
+  ledgerId,
+  transactionId,
+  onRecord,
+  legacyPage,
+}: {
+  ledgerId: string;
+  transactionId: string;
+  onRecord?: (batchId: string, confirmationId: string) => void;
+  legacyPage?: boolean;
+}) {
+  const open = useContext(RightPanelContext)?.openAssistantRecord;
   const [sources, setSources] = useState<ImportSource[]>([]);
   useLayoutEffect(() => {
     const request = new AbortController();
@@ -53,7 +71,20 @@ function SourceList({ ledgerId, transactionId }: { ledgerId: string; transaction
           });
           return (
             <li key={`${batchId}:${source.documentId}:${source.ordinal}`}>
-              {sourceLabel(source)} · <Link to={`/imports?${query}`}>回查匯入紀錄</Link>
+              {sourceLabel(source)} ·{' '}
+              {legacyPage ? (
+                <Link to={`/imports?${query}`}>回查匯入紀錄</Link>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onRecord) onRecord(batchId, confirmationId);
+                    else open?.({ ledgerId, batchId, confirmationId });
+                  }}
+                >
+                  回查匯入紀錄
+                </button>
+              )}
             </li>
           );
         })}

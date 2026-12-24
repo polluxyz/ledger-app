@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { NavigationType, useLocation, useNavigationType } from 'react-router-dom';
 import {
   RightPanelContext,
+  type AssistantImportRecord,
   type PanelFormGuard,
   type PanelFormReplacement,
 } from './right-panel-context';
@@ -47,6 +48,7 @@ export function RightPanelProvider({ children }: { children: ReactNode }) {
   const [registrations, setRegistrations] = useState(0);
   const [assistantRegistrations, setAssistantRegistrations] = useState(0);
   const [assistantAt, setAssistantAt] = useState<string | null>(null);
+  const importRecordHandler = useRef<((target: AssistantImportRecord) => boolean) | null>(null);
   const [foreground, setForeground] = useState<'form' | 'assistant'>('form');
   const [formReturnRequest, setFormReturnRequest] = useState(0);
   const [focusRequest, setFocusRequest] = useState(0);
@@ -217,6 +219,22 @@ export function RightPanelProvider({ children }: { children: ReactNode }) {
     if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus();
   }, [canSwitchForm]);
 
+  const openAssistantRecord = useCallback(
+    (target: AssistantImportRecord) => {
+      if (canSwitchForm() && importRecordHandler.current?.(target)) openAssistant();
+    },
+    [canSwitchForm, openAssistant],
+  );
+  const registerAssistantRecord = useCallback(
+    (handler: (target: AssistantImportRecord) => boolean) => {
+      importRecordHandler.current = handler;
+      return () => {
+        if (importRecordHandler.current === handler) importRecordHandler.current = null;
+      };
+    },
+    [],
+  );
+
   const resumeForm = useCallback(() => {
     if (!canSwitchForm()) return;
     setForeground('form');
@@ -230,6 +248,8 @@ export function RightPanelProvider({ children }: { children: ReactNode }) {
       isAssistantOpen,
       isFormVisible,
       openAssistant,
+      openAssistantRecord,
+      registerAssistantRecord,
       closeAssistant,
       resumeForm,
       formReturnRequest,
@@ -251,6 +271,8 @@ export function RightPanelProvider({ children }: { children: ReactNode }) {
       isAssistantOpen,
       isFormVisible,
       openAssistant,
+      openAssistantRecord,
+      registerAssistantRecord,
       closeAssistant,
       resumeForm,
       formReturnRequest,

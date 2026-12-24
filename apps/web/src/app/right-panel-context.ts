@@ -13,6 +13,12 @@ export interface PanelFormGuard {
   reset: () => void;
 }
 
+export interface AssistantImportRecord {
+  ledgerId: string;
+  batchId: string;
+  confirmationId: string;
+}
+
 /**
  * 右側欄的共用狀態（spec 2i §4.2、plan D21）。
  *
@@ -34,6 +40,8 @@ export interface RightPanelState {
   isAssistantOpen: boolean;
   isFormVisible: boolean;
   openAssistant: () => void;
+  openAssistantRecord: (target: AssistantImportRecord) => void;
+  registerAssistantRecord: (handler: (target: AssistantImportRecord) => boolean) => () => void;
   closeAssistant: () => void;
   resumeForm: () => void;
   formReturnRequest: number;

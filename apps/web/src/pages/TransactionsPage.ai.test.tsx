@@ -120,9 +120,28 @@ function configureApi() {
       if (response instanceof Error) return Promise.reject(response);
       return Promise.resolve(response);
     }
+    if (path.endsWith('/confirmations/record'))
+      return Promise.resolve({ id: 'record', createdAt: '2026-12-23', groups: [] });
     if (path.includes('/import-batches') && importProbe) return importProbe();
     if (path.includes('/import-confirmations'))
       return Promise.resolve({ items: [], page: 1, limit: 20, total: 0 });
+    if (path.endsWith('/import-sources'))
+      return Promise.resolve(
+        importProbe
+          ? [
+              {
+                batchId: 'batch',
+                confirmationId: 'record',
+                source: {
+                  documentId: 'document',
+                  ordinal: 1,
+                  sourceType: 'PDF',
+                  positions: [{ page: 2 }],
+                },
+              },
+            ]
+          : [],
+      );
     if (path.endsWith('/mark') && method === 'PUT' && markWrite) return markWrite();
     if (path === '/debt-entries' && method === 'POST' && debtWrite) return debtWrite();
     if (path.startsWith('/counterparties'))
@@ -1736,6 +1755,32 @@ describe('AI drafts on the transactions page', () => {
       const reload = new Event('beforeunload', { cancelable: true });
       window.dispatchEvent(reload);
       expect(reload.defaultPrevented).toBe(true);
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
+  it('AP-13 從交易來源開啟單批紀錄，原表單的未存金額仍在', async () => {
+    vi.unstubAllGlobals();
+    importProbe = () => Promise.resolve({ items: [], page: 1, limit: 1, total: 0 });
+    listedTransactions = [lunch];
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    try {
+      const user = userEvent.setup();
+      render(<App />);
+      await user.click(await screen.findByText('午餐', {}, WAIT));
+      const amount = editForm().getByLabelText('金額');
+      await user.clear(amount);
+      await user.type(amount, '725');
+      await user.click(await screen.findByText('匯入來源', { selector: 'summary' }, WAIT));
+      await user.click(screen.getByRole('button', { name: '回查匯入紀錄' }));
+      expect(await screen.findByRole('button', { name: '預覽撤銷' }, WAIT)).toBeVisible();
+      expect(window.location.pathname).toBe('/transactions');
+      expect(amount).not.toBeVisible();
+      expect(confirm).not.toHaveBeenCalled();
+      await user.click(screen.getByRole('button', { name: '回到編輯' }));
+      expect(amount).toBeVisible();
+      expect(amount).toHaveValue('725');
     } finally {
       confirm.mockRestore();
     }

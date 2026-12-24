@@ -104,6 +104,7 @@ export function ReviewSession({
     active,
     initializePage,
     run,
+    runHistory,
     enter,
     openBatch,
     leave,
@@ -228,7 +229,7 @@ export function ReviewSession({
             busy={unavailable}
             inspected={activeView.rows.find((row) => row.id === inspectedId)}
             onScope={changeScope}
-            onAction={apply}
+            onAction={(action) => apply(action, inPanel)}
             onInspect={(id) => {
               onInspect?.();
               setInspectedId(id);
@@ -273,7 +274,7 @@ export function ReviewSession({
               busy={unavailable}
               onTransaction={onTransaction}
               onUndo={(groupIds) =>
-                run(
+                runHistory(
                   (signal) =>
                     accounting.undoPreview(
                       activeRecord.batchId,
@@ -285,7 +286,7 @@ export function ReviewSession({
                 )
               }
               onUndoRecord={(id) =>
-                run(
+                runHistory(
                   (signal) => accounting.undoRecord(activeRecord.batchId, id, signal),
                   (result) => setDialog({ kind: 'undone', result }),
                 )
@@ -443,7 +444,7 @@ export function ReviewSession({
           plan={dialog.data}
           accounts={view.accounts}
           categories={view.categories}
-          onApply={apply}
+          onApply={(action) => apply(action, inPanel)}
         />
       )}
       {dialog?.kind === 'edit' && view && (
@@ -452,7 +453,7 @@ export function ReviewSession({
           row={dialog.row}
           accounts={view.accounts}
           categories={view.categories}
-          onApply={apply}
+          onApply={(action) => apply(action, inPanel)}
         />
       )}
       {dialog?.kind === 'correctReceipt' && view && (
@@ -460,7 +461,7 @@ export function ReviewSession({
           {...dialogProps}
           draftId={dialog.draftId}
           item={dialog.item}
-          onApply={apply}
+          onApply={(action) => apply(action, inPanel)}
         />
       )}
       {dialog?.kind === 'summary' && (
@@ -490,7 +491,7 @@ export function ReviewSession({
           {...dialogProps}
           preview={dialog.data}
           onConfirm={() =>
-            run(
+            runHistory(
               (signal) => accounting.undo(record.batchId, dialog.data.approval, dialog.key, signal),
               (result) => {
                 (onMoneyWrite ?? production?.onMoneyWrite)?.();

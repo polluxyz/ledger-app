@@ -32,6 +32,7 @@ export default function ImportedTransactionPage() {
           key={JSON.stringify([token, ledger.id, transactionId])}
           ledger={ledger}
           transactionId={transactionId}
+          legacyPage
         />
       ) : (
         <p role="alert">目前帳本無法查看這筆交易。</p>
@@ -43,9 +44,13 @@ export default function ImportedTransactionPage() {
 export function TransactionDetail({
   ledger,
   transactionId,
+  onRecord,
+  legacyPage,
 }: {
   ledger: LedgerSummary;
   transactionId: string;
+  onRecord?: (batchId: string, confirmationId: string) => void;
+  legacyPage?: boolean;
 }) {
   const [item, setItem] = useState<Transaction>();
   const [error, setError] = useState('');
@@ -76,7 +81,12 @@ export function TransactionDetail({
           {ledger.currency} {formatMoney(item.amount)}
         </dd>
       </dl>
-      <TransactionImportSources ledger={ledger} transactionId={transactionId} />
+      <TransactionImportSources
+        ledger={ledger}
+        transactionId={transactionId}
+        onRecord={onRecord}
+        legacyPage={legacyPage}
+      />
     </section>
   );
 }
