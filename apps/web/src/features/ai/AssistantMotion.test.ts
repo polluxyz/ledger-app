@@ -35,12 +35,12 @@ describe('AP-21 助手 CSS 過渡', () => {
     expect(widthDuration()).toBe('var(--motion-panel)');
     column.dataset.assistantMotion = '';
     column.dataset.open = '';
-    expect(widthDuration()).toBe('0ms');
+    expect(getComputedStyle(column).transition).toBe('none');
     column.dataset.assistantWidth = 'opening';
     expect(widthDuration()).toBe('var(--motion-assistant-open)');
     delete column.dataset.open;
     delete column.dataset.assistantWidth;
-    expect(widthDuration()).toBe('0ms');
+    expect(getComputedStyle(column).transition).toBe('none');
     column.dataset.assistantWidth = 'closing';
     expect(widthDuration()).toBe('var(--motion-assistant-close)');
   });

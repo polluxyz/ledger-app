@@ -124,6 +124,8 @@
   --right-panel-motion: var(--motion-assistant-close);
 }
 
+/* 跨斷點接回助手時，取消表單已啟動的寬度過渡。 */
+.column[data-assistant-motion]:not([data-assistant-width]),
 .column[data-assistant-motion] .inner {
   transition: none;
 }

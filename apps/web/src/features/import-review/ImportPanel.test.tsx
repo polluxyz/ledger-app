@@ -2697,6 +2697,16 @@ describe('正式桌機匯入', () => {
       expect(dotPlays()).toBe(2);
     });
 
+    it('M3 從縮小開始，結尾沿用圖示當下的樣式', async () => {
+      mount();
+      await openChat(userEvent.setup());
+      const frames = animate.mock.calls.find(
+        ([frames]) => frames[0]?.transform === 'scale(.91)',
+      )?.[0];
+      expect(frames?.[0]).toEqual({ offset: 0, transform: 'scale(.91)' });
+      expect(frames?.slice(1).every((frame) => frame.transform === undefined)).toBe(true);
+    });
+
     it('StrictMode 略過探測掛載，草稿進場維持播放且跨斷點不重播', async () => {
       const resize = controlDesktop();
       serveConversationText(1);

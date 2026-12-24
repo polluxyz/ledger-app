@@ -49,7 +49,8 @@ const frames: Record<Entrance | Interaction, Keyframe[]> = {
   hover: [{ transform: 'none' }, { transform: 'translateY(-1px)' }],
   shade: [{ opacity: 1 }, { opacity: 0 }],
   press: [{ transform: 'none' }, { transform: 'scale(.91)' }],
-  opened: [{ transform: 'scale(.91)' }, { transform: 'none' }],
+  // 結尾使用目前的 CSS 樣式，指標仍在按鈕上時會自然接到上移的位置。
+  opened: [{ offset: 0, transform: 'scale(.91)' }],
   dot: [{ opacity: 0 }, { opacity: 1 }],
 };
 
