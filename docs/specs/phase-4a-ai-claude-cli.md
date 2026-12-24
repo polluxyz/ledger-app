@@ -62,7 +62,7 @@
 - 停用重送與換模型：`CLAUDE_CODE_MAX_RETRIES=0`、`CLAUDE_CODE_NO_MODEL_FALLBACK=1`、`CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK=1`、`CLAUDE_CODE_NONSTREAMING_TIMEOUT_RETRIES=0`、`CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1`。
 - 格式錯誤時 CLI 預設共嘗試 5 次。設定 `MAX_STRUCTURED_OUTPUT_RETRIES=1`。官方文件沒有寫明 `0` 與 `1` 的完整效果，所以由 SC-P55 計算真正送出的請求數。
 - JSON 格式沿用 `ai-wire-format.ts`，並以 `anthropic-output-schema.ts` 去掉不支援的限制。筆數與長度仍由後端的 `validateAiDrafts` 檢查。
-- 系統提示用 `--system-prompt-file` 取代 CLI 的預設指示。檔案放在該次的空暫存目錄，只有執行帳號可讀，結束後一起刪除。不放在命令列，因為同一台機器的其他程序看得到命令列，而且 Windows 的命令列約 3 萬字就無法啟動。C0 已確認它可以搭配 `--safe-mode`。CLI 仍會在前面加 1 行自我介紹，並附上 1 段執行環境說明。
+- 系統提示用 `--system-prompt-file` 取代 CLI 的預設指示。檔案放在該次的空暫存目錄，只有執行帳號可讀，結束後一起刪除。檔案被其他程序短暫鎖住時，在同一個期限內重試，先刪提示檔再刪目錄。期限內仍刪不掉就回清理失敗，並停止收件。不放在命令列，因為同一台機器的其他程序看得到命令列，而且 Windows 的命令列約 3 萬字就無法啟動。C0 已確認它可以搭配 `--safe-mode`。CLI 仍會在前面加 1 行自我介紹，並附上 1 段執行環境說明。
 - `--max-turns 1` 可以使用。CLI 回報的 `num_turns` 是 2，因為交出 JSON 也算 1 輪。不能用它判斷重送。
 - 請求失敗時，`result` 的 `subtype` 仍可能是 `success`。成功須同時符合：結束碼為 0、`subtype` 是 `success`、`is_error` 為 false、`structured_output` 是物件、輸入已完整寫入。
 - 額度接近用完時，CLI 回報 `allowed_warning`。這不是額度用完，結果照常使用。
@@ -73,8 +73,8 @@
 - **輸出上限分成 2 種**。逐段輸出時，每段外面約有 280 位元組的包裝，所以不能用同一個上限。
   - 最後的 JSON：文字記帳 256 KiB。
   - 原始輸出總量：1 MiB 加上每個輸出 token 1 KiB。只用來防止程序失控，內容不保留。
-  - 輸出 token 取 `usage` 與 `modelUsage` 兩處的較大值。
-- **登入失敗**。HTTP 401 會以 `api_retry` 事件的 `authentication_failed` 出現，歸類為登入失敗。一般的 429 不當成額度用完。
+  - 輸出 token 取 `usage` 與 `modelUsage` 兩處的較大值。欄位存在但不是合理的非負整數時，視為無效輸出。
+- **登入失敗**。HTTP 401 會以 `api_retry` 事件的 `authentication_failed` 出現，歸類為登入失敗。一般的 429 不當成額度用完。真的 CLI 2.1.356 收到任何 429 都會送出 `rate_limit_event` 的 `rejected`，所以還要看有沒有 `rateLimitType`。有才是額度用完，沒有就是暫時失敗。這條規則只用假伺服器驗證過。
 - **清單大小**。沿用決策 298 (j)，不因清單變長而拒絕。文字服務的請求上限是 1 MiB，只用來保護記憶體。代號列舉會放進命令列的 JSON 格式。格式超過 12 KiB 時省略列舉，代號仍由後端檢查。
 - **除錯輸出**。`NODE_DEBUG` 含 `child_process` 時，Node 會印出命令列與環境變數。這時拒絕啟動 CLI。
 - **例外**：伺服器回 HTTP 400 時，CLI 2.1.356 會送 3 次請求。設定無法關閉。伺服器在產生回答前就拒絕這些請求。餘額不足的 400 只送 1 次。
