@@ -14,6 +14,7 @@ import {
 } from '../features/ledgers/active-ledger-context';
 import { LedgerSwitcher } from '../features/ledgers/LedgerSwitcher';
 import { useActiveLedger } from '../features/ledgers/use-active-ledger';
+import { useRouteLedger } from '../features/ledgers/use-route-ledger';
 import { useCategories } from '../features/categories/use-categories';
 import { CategoryLegendList } from '../features/statistics/charts/CategoryLegendList';
 import { DonutChart } from '../features/statistics/charts/DonutChart';
@@ -66,9 +67,8 @@ export default function StatsPage() {
   const navigate = useNavigate();
   const [direction, setDirection] = useState<Direction>('expense');
 
-  const urlLedgerId = new URLSearchParams(location.search).get('ledger')?.trim() || null;
-  const urlLedger = urlLedgerId ? ledgers.find((item) => item.id === urlLedgerId) : undefined;
-  const selectedLedger = urlLedger ?? ledger;
+  const switchingLedger = useRouteLedger();
+  const selectedLedger = ledger;
 
   const ledgerId = selectedLedger?.id ?? null;
   const shared = selectedLedger?.kind === 'SHARED';
@@ -114,7 +114,7 @@ export default function StatsPage() {
   const customRange =
     customRangeDraft?.periodKey === periodKey ? customRangeDraft.range : periodRange;
   const endMonth = getStatsPeriodEndMonth(state.period);
-  const queryLedgerId = ledgerLoading || (legacyMine && !self) ? null : ledgerId;
+  const queryLedgerId = ledgerLoading || switchingLedger || (legacyMine && !self) ? null : ledgerId;
   const hasFilters = countStatsFilters(state.filters) > 0;
   const statistics = useLedgerStatistics(queryLedgerId, {
     ...periodRange,
@@ -141,13 +141,7 @@ export default function StatsPage() {
   const chartTheme = useChartTheme();
 
   useEffect(() => {
-    if (!ledgerLoading && urlLedger && ledger?.id !== urlLedger.id) {
-      setActiveLedgerId(urlLedger.id);
-    }
-  }, [ledger?.id, ledgerLoading, setActiveLedgerId, urlLedger]);
-
-  useEffect(() => {
-    if (legacyMine && !self) return;
+    if (switchingLedger || (legacyMine && !self)) return;
     let search = canonicalSearch;
     if (ledgerLoading || !selectedLedger) {
       const params = new URLSearchParams(location.search);
@@ -172,6 +166,7 @@ export default function StatsPage() {
     location.search,
     navigate,
     selectedLedger,
+    switchingLedger,
   ]);
 
   function updateUrl(next: StatsUrlState, replace = false) {

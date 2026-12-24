@@ -15,6 +15,7 @@ import { PageHeader } from '../components/PageHeader';
 import { Pagination } from '../components/Pagination';
 import { LedgerSwitcher } from '../features/ledgers/LedgerSwitcher';
 import { useActiveLedger } from '../features/ledgers/use-active-ledger';
+import { useRouteLedger } from '../features/ledgers/use-route-ledger';
 import { useCategories } from '../features/categories/use-categories';
 import { DebtHistoryView } from '../features/debts/DebtHistoryView';
 import { DebtsView } from '../features/debts/DebtsView';
@@ -61,39 +62,8 @@ import styles from './TransactionsPage.module.css';
  * 可以記帳，留一張記不進去的表單只會讓人以為壞了。
  */
 export default function TransactionsPage() {
-  const {
-    ledger,
-    ledgers,
-    setActiveLedgerId,
-    isLoading: ledgerLoading,
-    error: ledgerError,
-  } = useActiveLedger();
-  const location = useLocation();
-  const routeParams = new URLSearchParams(location.search);
-  const requestedLedgerId = routeParams.get('ledger')?.trim();
-  const requestedLedger = requestedLedgerId
-    ? ledgers.find((item) => item.id === requestedLedgerId)
-    : undefined;
-  const [appliedLedgerLocationKey, setAppliedLedgerLocationKey] = useState<string | null>(null);
-  const pendingLedgerLocation = !ledgerLoading && appliedLedgerLocationKey !== location.key;
-  const switchToRouteLedger =
-    pendingLedgerLocation && requestedLedger !== undefined && requestedLedger.id !== ledger?.id;
-
-  useEffect(() => {
-    if (!pendingLedgerLocation) return;
-    if (switchToRouteLedger) {
-      setActiveLedgerId(requestedLedger.id);
-    }
-    // 每次導覽只採用一次網址的帳本，後續由使用者決定。
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setAppliedLedgerLocationKey(location.key);
-  }, [
-    location.key,
-    pendingLedgerLocation,
-    requestedLedger,
-    setActiveLedgerId,
-    switchToRouteLedger,
-  ]);
+  const { ledger, isLoading: ledgerLoading, error: ledgerError } = useActiveLedger();
+  const switchToRouteLedger = useRouteLedger();
 
   if (switchToRouteLedger) {
     return (
