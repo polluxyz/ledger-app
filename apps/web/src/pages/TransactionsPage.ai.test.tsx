@@ -121,6 +121,8 @@ function configureApi() {
       return Promise.resolve(response);
     }
     if (path.includes('/import-batches') && importProbe) return importProbe();
+    if (path.includes('/import-confirmations'))
+      return Promise.resolve({ items: [], page: 1, limit: 20, total: 0 });
     if (path.endsWith('/mark') && method === 'PUT' && markWrite) return markWrite();
     if (path === '/debt-entries' && method === 'POST' && debtWrite) return debtWrite();
     if (path.startsWith('/counterparties'))
@@ -1717,7 +1719,9 @@ describe('AI drafts on the transactions page', () => {
       await user.click(screen.getByRole('button', { name: /^AI 記帳/ }));
       const assistant = screen.getByRole('region', { name: 'AI 記帳助手' });
       if (route === 'imports') {
-        await user.click(within(assistant).getByRole('link', { name: '匯入紀錄' }));
+        await user.click(within(assistant).getByRole('button', { name: '匯入紀錄' }));
+        expect(await within(assistant).findByRole('region', { name: '匯入歷史' })).toBeVisible();
+        expect(amount).not.toBeVisible();
         expect(window.location.pathname).toBe('/transactions');
       } else {
         await user.type(within(assistant).getByRole('textbox'), '早餐 60 現金{Enter}');
@@ -1725,7 +1729,7 @@ describe('AI drafts on the transactions page', () => {
           await within(assistant).findByRole('button', { name: '修改草稿：早餐' }, WAIT),
         );
       }
-      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(confirm).toHaveBeenCalledTimes(route === 'views' ? 1 : 0);
       await user.click(within(assistant).getByRole('button', { name: '回到編輯' }));
       expect(amount).toHaveValue('725');
       expect(amount).toBeVisible();

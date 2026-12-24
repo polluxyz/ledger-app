@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from 'react';
 import { ApiError } from '../../lib/api-client';
+import { createIdempotencyKey } from '../../lib/idempotency-key';
 import { toUserMessage } from '../../lib/error-messages';
 import { discardImportIntake, readImportIntake } from './import-intake';
 import { collectCheckedPage, type CheckedPages } from './checked-pages';
@@ -71,13 +72,13 @@ export type ReviewDialog =
 export interface ProductionSession {
   ledgerId: string;
   ledgerName: string;
-  ledgerControl: ReactNode;
+  ledgerControl?: ReactNode;
   service: ProductionReviewService;
   intakeId?: number;
   importClosed?: boolean;
   historyTarget?: { batchId: string; confirmationId?: string };
   reviewTarget?: string;
-  onMoneyWrite: () => void;
+  onMoneyWrite?: () => void;
 }
 
 export interface SessionOptions {
@@ -170,6 +171,7 @@ export function useSessionState({
   } | null>(null);
   const [disclosureDoc, setDisclosureDoc] = useState<string | null>(null);
   const active = useRef<ActiveRequest | null>(null);
+  const pendingPosts = useRef(new Map<string, Extract<ReviewDialog, { kind: 'summary' }>>());
   const expiredBatches = useRef(new Set<string>());
   const pageLoad = useRef<AbortController | null>(null);
   const pollLoad = useRef<AbortController | null>(null);
@@ -206,6 +208,7 @@ export function useSessionState({
   useLayoutEffect(() => {
     mounted.current = true;
     const expired = expiredBatches.current;
+    const posts = pendingPosts.current;
     return () => {
       mounted.current = false;
       currentView.current = null;
@@ -215,6 +218,7 @@ export function useSessionState({
       active.current?.abort();
       active.current = null;
       expired.clear();
+      posts.clear();
       accounting?.clearSession();
     };
   }, [accounting, service, identity, ledgerId]);
@@ -281,6 +285,7 @@ export function useSessionState({
   const expireBatch = useCallback(
     (batchId: string) => {
       expiredBatches.current.add(batchId);
+      pendingPosts.current.delete(batchId);
       if (active.current?.target()?.batchId === batchId) {
         active.current.abort();
         active.current = null;
@@ -313,6 +318,7 @@ export function useSessionState({
   );
 
   const clearAttachments = useCallback(() => {
+    pendingPosts.current.clear();
     accounting?.clearSession();
     pollLoad.current?.abort();
     resumeLoad.current?.abort();
@@ -758,21 +764,22 @@ export function useSessionState({
     );
   }
 
-  function loadHistory(page: number) {
+  function loadHistory(page: number, inPanel = false) {
     if (!accounting) return;
     run(
       (signal) => accounting.history(page, signal),
       (data) => {
         setNeedsRefresh(false);
         setDialog(null);
-        updateProgress(null);
+        if (!inPanel) updateProgress(null);
+        else setHistoryBatch(undefined);
         setRecord(null);
         setHistory(data);
       },
     );
   }
 
-  function openRecord(batchId: string, confirmationId: string) {
+  function openRecord(batchId: string, confirmationId: string, inPanel = false) {
     if (!accounting) return;
     run(
       async (signal) => {
@@ -789,26 +796,63 @@ export function useSessionState({
       (data) => {
         setNeedsRefresh(false);
         setDialog(null);
-        updateProgress(null);
+        if (!inPanel) updateProgress(null);
         setRecord({ batchId, data });
       },
+      inPanel,
+      undefined,
+      () => null,
     );
   }
 
-  function post(preview: Extract<ReviewDialog, { kind: 'summary' | 'posted' }>, resume: boolean) {
+  function summarize() {
+    const saved = view && pendingPosts.current.get(view.batch.id);
+    if (saved) {
+      setDialog(saved);
+      return;
+    }
+    run(
+      (signal) => service.confirmation(request(signal)),
+      (data) => setDialog({ kind: 'summary', data, key: createIdempotencyKey() }),
+    );
+  }
+
+  function post(
+    preview: Extract<ReviewDialog, { kind: 'summary' | 'posted' }>,
+    resume: boolean,
+    inPanel = false,
+  ) {
     const approval = preview.data.approval;
     if (!accounting || !approval || !view) return;
     run(
-      (signal) => accounting.post(view.batch.id, approval, preview.key, resume, signal),
+      async (signal) => {
+        if (inPanel && preview.kind === 'summary') pendingPosts.current.set(view.batch.id, preview);
+        try {
+          const result = await accounting.post(
+            view.batch.id,
+            approval,
+            preview.key,
+            resume,
+            signal,
+          );
+          pendingPosts.current.delete(view.batch.id);
+          return result;
+        } catch (reason) {
+          if (reason instanceof ApiError && reason.statusCode < 500)
+            pendingPosts.current.delete(view.batch.id);
+          throw reason;
+        }
+      },
       (result) => {
         onMoneyWrite?.();
         setNeedsRefresh(true);
         setDialog({ kind: 'posted', data: preview.data, key: preview.key, result });
       },
+      inPanel,
     );
   }
 
-  function closeDialog() {
+  function closeDialog(inPanel = false) {
     const pending = active.current;
     if (pending) {
       if (pending.savingPreview) {
@@ -823,7 +867,7 @@ export function useSessionState({
     }
     if (dialog?.kind === 'upload') accounting?.discardUpload();
     if (dialog?.kind === 'posted' && view) changeScope(view.scope);
-    if (dialog?.kind === 'undone' && record) openRecord(record.batchId, record.data.id);
+    if (dialog?.kind === 'undone' && record) openRecord(record.batchId, record.data.id, inPanel);
     if (dialog?.kind !== 'upload' || dialog.document || batches !== null) setError('');
     setDialog(null);
   }
@@ -1207,6 +1251,8 @@ export function useSessionState({
     loadHistory,
     openRecord,
     post,
+    summarize,
+    onMoneyWrite,
     closeDialog,
     changeScope,
     request,

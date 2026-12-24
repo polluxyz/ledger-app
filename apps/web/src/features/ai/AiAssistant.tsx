@@ -1,13 +1,14 @@
 import { useCallback, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { AI_TEXT_MAX_LENGTH, type LedgerSummary } from '@ledger/shared';
-import { ArrowUp, BookOpen, Clock3, Sparkles, X } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { ArrowUp, BookOpen, ChevronLeft, Clock3, Sparkles, X } from 'lucide-react';
 import { RightPanelContent } from '../../app/RightPanel';
 import { useRightPanel } from '../../app/right-panel-context';
 import { usePageToolbarSlot } from '../../app/PageToolbarSlotContext';
 import { Button } from '../../components/Button';
 import { importIntakeEvents } from '../import-review/import-intake';
+import { ReviewSession } from '../import-review/ImportReviewApp';
+import { TransactionDetail } from '../import-review/ImportedTransactionPage';
 import { isLedgerWritable, useLedgers } from '../ledgers/use-ledgers';
 import { AiDraftSection } from './AiDraftSection';
 import { AssistantAttachment } from './AssistantAttachment';
@@ -18,6 +19,8 @@ import { useAiSession } from './ai-session';
 import { useAssistantImport } from './use-assistant-import';
 import { useVoiceInput } from './use-voice-input';
 import styles from './AssistantPanel.module.css';
+
+type ImportScreen = { kind: 'review' | 'history' | 'record' } | { kind: 'transaction'; id: string };
 
 /** 桌機星星與對話共用一個助手，切換至表單時由右側欄保留兩層內容。 */
 export function AiAssistant({
@@ -51,6 +54,7 @@ export function AiAssistant({
   const input = useRef<HTMLTextAreaElement>(null);
   const microphone = useRef<HTMLButtonElement>(null);
   const star = useRef<HTMLButtonElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
   const atBottom = useRef(true);
   const returnTo = useRef<{ id: string; trigger?: HTMLElement } | null>(null);
   const voiceFocusPending = useRef(false);
@@ -67,6 +71,20 @@ export function AiAssistant({
   const typeItem = isLedgerWritable(pickingLedger) ? picking : undefined;
   const attachment = useAssistantImport(ledger, active && !typeItem);
   const importSession = attachment.session;
+  const importService = importSession?.service;
+  const [navigation, setNavigation] = useState<{
+    service: typeof importService;
+    screens: { screen: ImportScreen; trigger: HTMLElement | null; scroll: number }[];
+  }>();
+  const screens = navigation?.service === importService ? (navigation?.screens ?? []) : [];
+  const screen =
+    attachment.desktop && !importSession?.accessLost ? screens.at(-1)?.screen : undefined;
+  const importHeading = useRef<HTMLHeadingElement>(null);
+  const importContent = useRef<HTMLDivElement>(null);
+  const restore = useRef<{ trigger: HTMLElement | null; scroll: number } | null>(null);
+  const inspected = screen?.kind === 'review' ? importSession?.inspectedId : null;
+  const draftScroll = useRef(0);
+  const draftTrigger = useRef<HTMLElement | null>(null);
   const hasAttachments = attachment.files.length > 0;
   const requestVoiceFocus = useCallback(() => {
     voiceFocusPending.current = true;
@@ -74,7 +92,7 @@ export function AiAssistant({
 
   const voice = useVoiceInput({
     ledgerId: ledger.id,
-    isVisible: active && writable && !typeItem && !hasAttachments,
+    isVisible: active && writable && !typeItem && !hasAttachments && !screen,
     canStart: active && writable && !session.isParsing && !session.text.trim() && !hasAttachments,
     getTextVersion: session.getTextVersion,
     getIdentitySnapshot: session.getIdentitySnapshot,
@@ -84,7 +102,7 @@ export function AiAssistant({
   });
 
   useLayoutEffect(() => {
-    if (!active || typeItem) return;
+    if (!active || typeItem || screen) return;
     const target = returnTo.current;
     returnTo.current = null;
     if (target) {
@@ -99,8 +117,17 @@ export function AiAssistant({
       if (card) return;
     }
     if (input.current && !input.current.disabled) input.current.focus();
-    else root.current?.querySelector<HTMLElement>('button:not(:disabled)')?.focus();
-  }, [active, typeItem]);
+    else closeButton.current?.focus();
+  }, [active, typeItem, screen]);
+
+  useLayoutEffect(() => {
+    if (!active) return;
+    const previous = restore.current;
+    restore.current = null;
+    if (importContent.current) importContent.current.scrollTop = previous?.scroll ?? 0;
+    if (previous?.trigger?.isConnected) previous.trigger.focus({ preventScroll: true });
+    else if (screen) importHeading.current?.focus({ preventScroll: true });
+  }, [active, screen, inspected]);
 
   useLayoutEffect(() => {
     const field = input.current;
@@ -149,7 +176,7 @@ export function AiAssistant({
     isParsing ||
     Boolean(importSession?.busy || importSession?.dialog);
   const attachmentEvents = importIntakeEvents(
-    active && attachment.desktop && !typeItem
+    active && attachment.desktop && !typeItem && !screen
       ? (files) => attachment.add(files, attachDisabled)
       : undefined,
     false,
@@ -184,13 +211,61 @@ export function AiAssistant({
   }
 
   function close() {
-    if (!panel.canSwitchForm()) return;
+    if (!panel.canSwitchForm() || importSession?.active.current) return;
     voice.cancel();
     attachment.closeResume();
     setTypeKey(null);
     panel.closeAssistant();
     star.current?.focus();
   }
+
+  function showImport(next: ImportScreen) {
+    const trigger = document.activeElement;
+    voice.cancel();
+    setNavigation({
+      service: importService,
+      screens: [
+        ...screens,
+        {
+          screen: next,
+          trigger: trigger instanceof HTMLElement ? trigger : null,
+          scroll: importContent.current?.scrollTop ?? 0,
+        },
+      ],
+    });
+  }
+
+  function showHistory() {
+    if (!importSession?.accounting || importSession.active.current || !panel.canSwitchForm())
+      return;
+    importSession.loadHistory(1, true);
+    showImport({ kind: 'history' });
+  }
+
+  function backFromImport() {
+    if (importSession?.active.current) return;
+    if (inspected) {
+      restore.current = { trigger: draftTrigger.current, scroll: draftScroll.current };
+      importSession?.setInspectedId(null);
+      return;
+    }
+    const current = screens.at(-1);
+    if (!current) return;
+    restore.current = current;
+    importSession?.setDialog(null);
+    setNavigation({ service: importService, screens: screens.slice(0, -1) });
+  }
+
+  const screenTitle =
+    screen?.kind === 'review'
+      ? inspected || importSession?.view?.batchTotals.drafts === 1
+        ? '單筆核對'
+        : '核對清單'
+      : screen?.kind === 'transaction'
+        ? '入帳交易'
+        : screen?.kind === 'record'
+          ? '單批紀錄'
+          : '匯入紀錄';
 
   function accessLabel() {
     if (!canOpen) return 'AI 記帳：只能檢視';
@@ -281,25 +356,27 @@ export function AiAssistant({
             />
           ) : (
             <>
-              <header className={styles.header}>
+              <header className={styles.header} hidden={Boolean(screen)}>
                 <div className={styles.row}>
                   <Sparkles size={24} className={styles.bot} />
                   <h2>AI 記帳助手</h2>
                 </div>
                 <div className={styles.row}>
-                  <Link
+                  <button
+                    type="button"
                     className={styles.history}
-                    to="/imports?history=1"
-                    onClick={(event) => {
-                      if (!panel.canLeavePanel()) event.preventDefault();
-                    }}
+                    onClick={showHistory}
+                    disabled={
+                      !attachment.desktop || !importSession?.accounting || importSession.busy
+                    }
                   >
                     匯入紀錄
-                  </Link>
+                  </button>
                   <button
                     type="button"
                     className={styles.square}
                     aria-label="關閉助手"
+                    ref={closeButton}
                     disabled={saving}
                     onClick={close}
                   >
@@ -307,7 +384,7 @@ export function AiAssistant({
                   </button>
                 </div>
               </header>
-              <div className={`${styles.scope} ${styles.spread}`}>
+              <div className={`${styles.scope} ${styles.spread}`} hidden={Boolean(screen)}>
                 <div className={styles.row}>
                   <BookOpen size={18} aria-hidden="true" />
                   <strong>{ledger.name}</strong>
@@ -337,6 +414,7 @@ export function AiAssistant({
               </div>
               <div
                 ref={chat}
+                hidden={Boolean(screen)}
                 className={styles.chat}
                 aria-label="記帳對話"
                 onScroll={(event) => {
@@ -366,10 +444,14 @@ export function AiAssistant({
                     enabled={attachment.canOperate}
                     showResume={attachment.resumeOpen}
                     onResume={attachment.closeResume}
+                    onReview={() => {
+                      importSession.setInspectedId(null);
+                      showImport({ kind: 'review' });
+                    }}
                   />
                 )}
               </div>
-              <div className={styles.bottom}>
+              <div className={styles.bottom} hidden={Boolean(screen)}>
                 <form
                   className={styles.composer}
                   aria-busy={
@@ -508,6 +590,77 @@ export function AiAssistant({
                   </p>
                 )}
               </div>
+              {screen && (
+                <>
+                  <header className={styles.header}>
+                    <div className={styles.row}>
+                      <button
+                        type="button"
+                        className={styles.square}
+                        aria-label="返回"
+                        disabled={importSession?.busy}
+                        onClick={backFromImport}
+                      >
+                        <ChevronLeft size={20} aria-hidden="true" />
+                      </button>
+                      <h2 tabIndex={-1} ref={importHeading}>
+                        {screenTitle}
+                      </h2>
+                    </div>
+                    <div className={styles.row}>
+                      {panel.isOpen && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          disabled={saving || importSession?.busy}
+                          onClick={panel.resumeForm}
+                        >
+                          回到編輯
+                        </Button>
+                      )}
+                      <button
+                        type="button"
+                        className={styles.square}
+                        aria-label="關閉助手"
+                        disabled={saving || importSession?.busy}
+                        onClick={close}
+                      >
+                        <X size={18} />
+                      </button>
+                    </div>
+                  </header>
+                  <div ref={importContent} className={styles.importContent}>
+                    {screen.kind === 'transaction' ? (
+                      <TransactionDetail
+                        key={screen.id}
+                        ledger={ledger}
+                        transactionId={screen.id}
+                      />
+                    ) : (
+                      importSession?.accounting && (
+                        <ReviewSession
+                          panelScreen={screen.kind}
+                          production={{
+                            ledgerId: ledger.id,
+                            ledgerName: ledger.name,
+                            service: importSession.accounting,
+                          }}
+                          onInspect={() => {
+                            draftScroll.current = importContent.current?.scrollTop ?? 0;
+                            const trigger = document.activeElement;
+                            draftTrigger.current = trigger instanceof HTMLElement ? trigger : null;
+                          }}
+                          onRecord={(batchId, confirmationId) => {
+                            importSession.openRecord(batchId, confirmationId, true);
+                            if (screen.kind !== 'record') showImport({ kind: 'record' });
+                          }}
+                          onTransaction={(id) => showImport({ kind: 'transaction', id })}
+                        />
+                      )
+                    )}
+                  </div>
+                </>
+              )}
             </>
           )}
         </div>

@@ -62,12 +62,20 @@ export function ImportReviewApp({
   );
 }
 
-function ReviewSession({
+export function ReviewSession({
   production,
   showHistory,
+  panelScreen,
+  onRecord,
+  onTransaction,
+  onInspect,
 }: {
   production?: ProductionSession;
   showHistory?: boolean;
+  panelScreen?: 'review' | 'history' | 'record';
+  onRecord?: (batchId: string, confirmationId: string) => void;
+  onTransaction?: (id: string) => void;
+  onInspect?: () => void;
 }) {
   const {
     service,
@@ -101,6 +109,8 @@ function ReviewSession({
     loadHistory,
     openRecord,
     post,
+    summarize,
+    onMoneyWrite,
     closeDialog,
     changeScope,
     request,
@@ -118,17 +128,23 @@ function ReviewSession({
   const ledgerId = production?.ledgerId;
   const closed = Boolean(production?.importClosed || importClosed);
   const reviewTarget = production?.reviewTarget;
+  const inPanel = panelScreen !== undefined;
+  const activeView = !inPanel || panelScreen === 'review' ? view : null;
+  const activeRecord = !inPanel || panelScreen === 'record' ? record : null;
+  const showRecord = onRecord ?? openRecord;
   useLayoutEffect(
     () =>
-      initializePage(
-        targetBatchId,
-        targetConfirmationId,
-        intakeId,
-        ledgerId,
-        closed,
-        reviewTarget,
-        showHistory,
-      ),
+      inPanel
+        ? undefined
+        : initializePage(
+            targetBatchId,
+            targetConfirmationId,
+            intakeId,
+            ledgerId,
+            closed,
+            reviewTarget,
+            showHistory,
+          ),
     [
       initializePage,
       targetBatchId,
@@ -138,6 +154,7 @@ function ReviewSession({
       closed,
       reviewTarget,
       showHistory,
+      inPanel,
     ],
   );
   useLayoutEffect(() => {
@@ -153,54 +170,62 @@ function ReviewSession({
       {error}
     </p>
   ) : null;
-  const dialogProps = { busy, error: errorNotice, onClose: closeDialog };
+  const dialogProps = { busy, error: errorNotice, onClose: () => closeDialog(inPanel) };
   const seedExample = service.seedExample?.bind(service);
   const Heading = production ? 'h2' : 'h1';
   return (
     <div ref={workspace}>
-      <header className={styles.topbar}>
-        <div className={styles.actions}>
-          {!importClosed && (view || history || record) && (
-            <button type="button" onClick={leave} disabled={busy}>
-              <ArrowLeft size={16} aria-hidden="true" /> {view ? '離開審核' : '返回匯入助手'}
-            </button>
-          )}
-          <strong>交易匯入</strong>
-        </div>
-        {production?.ledgerControl ?? <small>桌機離線測試 · 虛構資料</small>}
-      </header>
+      {!inPanel && (
+        <header className={styles.topbar}>
+          <div className={styles.actions}>
+            {!importClosed && (view || history || record) && (
+              <button type="button" onClick={leave} disabled={busy}>
+                <ArrowLeft size={16} aria-hidden="true" /> {view ? '離開審核' : '返回匯入助手'}
+              </button>
+            )}
+            <strong>交易匯入</strong>
+          </div>
+          {production?.ledgerControl ?? <small>桌機離線測試 · 虛構資料</small>}
+        </header>
+      )}
       <section aria-label="匯入工作區" aria-busy={busy}>
         {importClosed && <p role="status">匯入尚未開放</p>}
         {!dialog && errorNotice}
-        {accounting && !accessLost && !dialog && (pageRefresh || needsRefresh || view) && (
-          <div className={styles.content}>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => {
-                if (pageRefresh) retryPageProgress();
-                else if (record) openRecord(record.batchId, record.data.id);
-                else if (view) changeScope(view.scope);
-                else if (history) loadHistory(history.page);
-                else {
-                  setNeedsRefresh(false);
-                  loadBatches(1);
-                }
-              }}
-            >
-              重新讀取進度
-            </button>
-          </div>
-        )}
-        {accessLost ? null : view ? (
+        {accounting &&
+          !accessLost &&
+          !dialog &&
+          (pageRefresh || needsRefresh || (!inPanel && view)) && (
+            <div className={styles.content}>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  if (pageRefresh) retryPageProgress();
+                  else if (activeRecord) showRecord(activeRecord.batchId, activeRecord.data.id);
+                  else if (activeView) changeScope(activeView.scope);
+                  else if (inPanel || history) loadHistory(history?.page ?? 1, inPanel);
+                  else {
+                    setNeedsRefresh(false);
+                    loadBatches(1);
+                  }
+                }}
+              >
+                重新讀取進度
+              </button>
+            </div>
+          )}
+        {accessLost ? null : activeView ? (
           <ReviewWorkspace
-            view={view}
+            view={activeView}
             ledgerName={production?.ledgerName}
             busy={unavailable}
-            inspected={view.rows.find((row) => row.id === inspectedId)}
+            inspected={activeView.rows.find((row) => row.id === inspectedId)}
             onScope={changeScope}
             onAction={apply}
-            onInspect={setInspectedId}
+            onInspect={(id) => {
+              onInspect?.();
+              setInspectedId(id);
+            }}
             onDocument={(doc) => {
               if (doc.state === 'columns') columns(doc);
               else preview(doc, 1);
@@ -224,48 +249,54 @@ function ReviewSession({
             onCorrectReceipt={(draftId, item) =>
               setDialog({ kind: 'correctReceipt', draftId, item })
             }
-            onSummary={() =>
-              run(
-                (signal) => service.confirmation(request(signal)),
-                (data) => setDialog({ kind: 'summary', data, key: createIdempotencyKey() }),
-              )
-            }
+            panel={inPanel}
+            onSummary={summarize}
           />
-        ) : production && accounting && record ? (
+        ) : production && accounting && activeRecord ? (
           <div className={styles.home}>
-            <button type="button" disabled={busy} onClick={() => loadHistory(history?.page ?? 1)}>
-              查看匯入歷史
-            </button>
+            {!inPanel && (
+              <button type="button" disabled={busy} onClick={() => loadHistory(history?.page ?? 1)}>
+                查看匯入歷史
+              </button>
+            )}
             <HistoryDetail
-              record={record.data}
+              record={activeRecord.data}
               ledgerId={production.ledgerId}
               busy={unavailable}
+              onTransaction={onTransaction}
               onUndo={(groupIds) =>
                 run(
                   (signal) =>
-                    accounting.undoPreview(record.batchId, record.data.id, signal, groupIds),
+                    accounting.undoPreview(
+                      activeRecord.batchId,
+                      activeRecord.data.id,
+                      signal,
+                      groupIds,
+                    ),
                   (data) => setDialog({ kind: 'undo', data, key: createIdempotencyKey() }),
                 )
               }
               onUndoRecord={(id) =>
                 run(
-                  (signal) => accounting.undoRecord(record.batchId, id, signal),
+                  (signal) => accounting.undoRecord(activeRecord.batchId, id, signal),
                   (result) => setDialog({ kind: 'undone', result }),
                 )
               }
             />
           </div>
-        ) : history ? (
+        ) : history && (!inPanel || panelScreen === 'history') ? (
           <div className={styles.home}>
             <fieldset disabled={unavailable} className={styles.history}>
               <HistoryList
                 data={history}
                 batchId={historyBatch}
-                onPage={loadHistory}
-                onRecord={({ batchId, confirmationId }) => openRecord(batchId, confirmationId)}
+                onPage={(page) => loadHistory(page, inPanel)}
+                onRecord={({ batchId, confirmationId }) => showRecord(batchId, confirmationId)}
               />
             </fieldset>
           </div>
+        ) : inPanel ? (
+          busy && <p role="status">讀取中。</p>
         ) : importClosed ? (
           accounting &&
           error && (
@@ -428,7 +459,9 @@ function ReviewSession({
         <ConfirmationDialog
           {...dialogProps}
           summary={dialog.data}
-          onConfirm={accounting && dialog.data.approval ? () => post(dialog, false) : undefined}
+          onConfirm={
+            accounting && dialog.data.approval ? () => post(dialog, false, inPanel) : undefined
+          }
         />
       )}
       {dialog?.kind === 'posted' && production && view && (
@@ -436,10 +469,11 @@ function ReviewSession({
           {...dialogProps}
           result={dialog.result}
           ledgerId={production.ledgerId}
-          onResume={() => post(dialog, true)}
+          onResume={() => post(dialog, true, inPanel)}
+          onTransaction={onTransaction}
           onRecord={() => {
             if (dialog.result.confirmationId)
-              openRecord(view.batch.id, dialog.result.confirmationId);
+              showRecord(view.batch.id, dialog.result.confirmationId);
           }}
         />
       )}
@@ -451,7 +485,7 @@ function ReviewSession({
             run(
               (signal) => accounting.undo(record.batchId, dialog.data.approval, dialog.key, signal),
               (result) => {
-                production?.onMoneyWrite();
+                (onMoneyWrite ?? production?.onMoneyWrite)?.();
                 setNeedsRefresh(true);
                 setDialog({ kind: 'undone', result });
               },
@@ -461,7 +495,7 @@ function ReviewSession({
       )}
       {dialog?.kind === 'undone' && <UndoResultDialog {...dialogProps} result={dialog.result} />}
       {dialog?.kind === 'exclusion' && (
-        <Dialog open title="排除原因" className={styles.dialog} onClose={closeDialog}>
+        <Dialog open title="排除原因" className={styles.dialog} onClose={dialogProps.onClose}>
           <div className={styles.dialogBody}>
             <strong>{dialog.doc.name}</strong>
             <p>{dialog.doc.exclusion?.position}</p>

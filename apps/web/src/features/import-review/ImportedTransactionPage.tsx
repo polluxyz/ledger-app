@@ -40,7 +40,7 @@ export default function ImportedTransactionPage() {
   );
 }
 
-function TransactionDetail({
+export function TransactionDetail({
   ledger,
   transactionId,
 }: {

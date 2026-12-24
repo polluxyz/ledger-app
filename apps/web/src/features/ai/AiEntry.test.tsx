@@ -100,6 +100,7 @@ describe('AI entry', () => {
       const service = {
         ...production.createProductionReviewService(ledger.id),
         listPage: vi.fn().mockResolvedValue({ items: [], page: 1, total: 0, limit: 20 }),
+        history: vi.fn().mockResolvedValue({ items: [], page: 1, total: 0, limit: 20 }),
         upload: vi.fn(),
       };
       try {
@@ -136,10 +137,10 @@ describe('AI entry', () => {
           </MemoryRouter>,
         );
         await user.click(screen.getByRole('button', { name: 'AI 記帳' }));
-        expect(screen.getByRole('link', { name: '匯入紀錄' })).toHaveAttribute(
-          'href',
-          '/imports?history=1',
-        );
+        await user.click(screen.getByRole('button', { name: '匯入紀錄' }));
+        expect(await screen.findByRole('region', { name: '匯入歷史' })).toBeVisible();
+        expect(service.history).toHaveBeenCalledWith(1, expect.any(AbortSignal));
+        await user.click(screen.getByRole('button', { name: '返回' }));
         await waitFor(() => expect(screen.getByRole('button', { name: '加入附件' })).toBeEnabled());
         const input = screen.getByRole('textbox', { name: '用一句話記帳' });
         await user.click(input);

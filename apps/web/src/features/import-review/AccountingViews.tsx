@@ -99,12 +99,14 @@ export function HistoryDetail({
   busy,
   onUndo,
   onUndoRecord,
+  onTransaction,
 }: {
   record: ConfirmationDetail;
   ledgerId: string;
   busy: boolean;
   onUndo: (groupIds?: string[]) => void;
   onUndoRecord: (id: string) => void;
+  onTransaction?: (id: string) => void;
 }) {
   return (
     <section className={styles.homeCard} aria-label="匯入紀錄">
@@ -135,9 +137,12 @@ export function HistoryDetail({
                       ({ transactionId }) => transactionId === id,
                     );
                     return transaction && !transaction.deleted ? (
-                      <Link key={id} to={transactionUrl(ledgerId, id)}>
-                        查看交易 {id.slice(0, 8)}
-                      </Link>
+                      <TransactionEntry
+                        key={id}
+                        id={id}
+                        ledgerId={ledgerId}
+                        onTransaction={onTransaction}
+                      />
                     ) : (
                       <span key={id}>交易已無法查看</span>
                     );
@@ -149,6 +154,25 @@ export function HistoryDetail({
         ))}
       </ol>
     </section>
+  );
+}
+
+function TransactionEntry({
+  id,
+  ledgerId,
+  onTransaction,
+}: {
+  id: string;
+  ledgerId: string;
+  onTransaction?: (id: string) => void;
+}) {
+  const label = `查看交易 ${id.slice(0, 8)}`;
+  return onTransaction ? (
+    <button type="button" onClick={() => onTransaction(id)}>
+      {label}
+    </button>
+  ) : (
+    <Link to={transactionUrl(ledgerId, id)}>{label}</Link>
   );
 }
 
@@ -249,11 +273,13 @@ export function PostingResultDialog({
   onClose,
   onResume,
   onRecord,
+  onTransaction,
 }: ResultDialogProps & {
   result: PostingResult;
   ledgerId: string;
   onResume: () => void;
   onRecord: () => void;
+  onTransaction?: (id: string) => void;
 }) {
   const pending = result.groups.some(({ status }) => status === 'PENDING');
   return (
@@ -277,9 +303,12 @@ export function PostingResultDialog({
                   : (postingFailures[group.code] ?? '入帳失敗，請重新核對。')}
               {group.status === 'POSTED' &&
                 group.transactionIds.map((id) => (
-                  <Link key={id} to={transactionUrl(ledgerId, id)}>
-                    查看交易 {id.slice(0, 8)}
-                  </Link>
+                  <TransactionEntry
+                    key={id}
+                    id={id}
+                    ledgerId={ledgerId}
+                    onTransaction={onTransaction}
+                  />
                 ))}
             </li>
           ))}

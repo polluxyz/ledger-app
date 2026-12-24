@@ -459,7 +459,7 @@ describe('助手附件', () => {
     expect(textbox()).toBeEnabled();
     expect(screen.queryByText(file.name)).not.toBeInTheDocument();
     expect(service.upload).toHaveBeenCalledTimes(0);
-    expect(screen.getByRole('link', { name: '匯入紀錄' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '匯入紀錄' })).toBeVisible();
   });
 
   it('欄位檢查只讀取遮蔽樣本，同意後才要求 AI 建議', async () => {
@@ -704,7 +704,7 @@ describe('T17c 第一輪', () => {
       dataTransfer: { files: [file, new File(['fictional'], '拒收檔.pdf')] },
     });
     await user.click(button('送出'));
-    expect(await screen.findByRole('link', { name: '打開完整核對' })).toBeVisible();
+    expect(await screen.findByRole('button', { name: '開始核對' })).toBeVisible();
     await user.click(button('移除 拒收檔.pdf'));
     expect(screen.queryByText('拒收檔.pdf')).toBeNull();
   });
@@ -858,7 +858,7 @@ describe('T17c 第一輪', () => {
     ]);
   });
 
-  it('F10 帶待送附件重開，焦點移到第一個按鈕', async () => {
+  it('F10 帶待送附件重開，焦點移到關閉按鈕', async () => {
     setup();
     const user = await open();
     attach();
@@ -1645,7 +1645,7 @@ describe('R4 寫入組合／面板', () => {
           ['GET', 'fresh'],
         ]);
       } else {
-        await screen.findByRole('link', { name: '打開完整核對' });
+        await screen.findByRole('button', { name: '開始核對' });
         expect(trace.at(-1)).toMatchObject({
           method: 'GET',
           batchId: batch.id,

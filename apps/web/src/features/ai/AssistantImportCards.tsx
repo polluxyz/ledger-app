@@ -38,6 +38,7 @@ export function AssistantImportCards({
   enabled,
   showResume,
   onResume,
+  onReview,
 }: {
   session: Session;
   ledgerId: string;
@@ -45,6 +46,7 @@ export function AssistantImportCards({
   enabled: boolean;
   showResume: boolean;
   onResume: () => void;
+  onReview?: () => void;
 }) {
   const { busy, panel, dialog } = session;
   const { view, sentNames, resumable } = panel;
@@ -141,11 +143,16 @@ export function AssistantImportCards({
                 <p role="status">
                   {view.batchTotals.drafts} 筆草稿，{view.counts.match} 筆待配對。
                 </p>
-                {target && (
-                  <Link className={styles.history} to={'/imports?' + target.toString()}>
-                    打開完整核對
-                  </Link>
-                )}
+                {target &&
+                  (onReview ? (
+                    <Button type="button" disabled={disabled} onClick={onReview}>
+                      開始核對
+                    </Button>
+                  ) : (
+                    <Link className={styles.history} to={'/imports?' + target.toString()}>
+                      打開完整核對
+                    </Link>
+                  ))}
               </article>
             ) : (
               documents.map((doc) => (

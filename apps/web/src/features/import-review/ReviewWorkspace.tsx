@@ -29,6 +29,7 @@ const DOCUMENT_LABELS: Record<ReviewDocument['state'], string> = {
 
 interface WorkspaceProps {
   view: ReviewView;
+  panel?: boolean;
   ledgerName?: string;
   busy: boolean;
   inspected: ReviewDraft | undefined;
@@ -48,9 +49,13 @@ interface WorkspaceProps {
 export function ReviewWorkspace(props: WorkspaceProps) {
   const { view, busy, inspected, onInspect, onMatching, onSummary } = props;
   const { batch, batchTotals, selection } = view;
+  const onlyDraft = props.panel && batchTotals.drafts === 1 && view.rows.length === 1;
+  const row = inspected ?? (onlyDraft ? view.rows[0] : undefined);
   const heading = useRef<HTMLHeadingElement>(null);
   const Heading = props.ledgerName ? 'h2' : 'h1';
-  useEffect(() => heading.current?.focus(), [batch.id]);
+  useEffect(() => {
+    if (!props.panel) heading.current?.focus();
+  }, [batch.id, props.panel]);
   return (
     <>
       <div className={styles.content}>
@@ -83,22 +88,22 @@ export function ReviewWorkspace(props: WorkspaceProps) {
           </div>
         </dl>
         <div className={styles.workspace}>
-          <DraftList {...props} />
-          {inspected ? (
+          {!onlyDraft && (!props.panel || !row) && <DraftList {...props} />}
+          {row && (
             <DraftInspection
-              key={inspected.id}
-              row={inspected}
+              key={row.id}
+              row={row}
+              panel={props.panel}
               version={view.version}
-              documentName={view.documents.find((doc) => doc.id === inspected.documentId)?.name}
+              documentName={view.documents.find((doc) => doc.id === row.documentId)?.name}
               busy={busy}
-              onClose={() => onInspect(null)}
+              onClose={props.panel ? undefined : () => onInspect(null)}
               onEdit={props.onEdit}
               onCorrectReceipt={props.onCorrectReceipt}
               onAction={props.onAction}
             />
-          ) : (
-            <SourceDocuments {...props} />
           )}
+          {(!row || onlyDraft) && <SourceDocuments {...props} />}
         </div>
       </div>
       <section className={styles.footer} aria-label="本次選取">
@@ -395,6 +400,7 @@ function SourceDocuments({
 
 function DraftInspection({
   row,
+  panel,
   version,
   documentName,
   busy,
@@ -404,10 +410,11 @@ function DraftInspection({
   onAction,
 }: {
   row: ReviewDraft;
+  panel?: boolean;
   version: string;
   documentName: string | undefined;
   busy: boolean;
-  onClose: () => void;
+  onClose?: () => void;
   onEdit: (row: ReviewDraft) => void;
   onCorrectReceipt: WorkspaceProps['onCorrectReceipt'];
   onAction: (action: ReviewAction) => void;
@@ -419,9 +426,11 @@ function DraftInspection({
           <h2>
             <ScanLine size={17} aria-hidden="true" /> 逐列核對
           </h2>
-          <button type="button" onClick={onClose}>
-            返回來源文件
-          </button>
+          {onClose && (
+            <button type="button" onClick={onClose}>
+              返回來源文件
+            </button>
+          )}
         </div>
       </div>
       <div className={styles.inspection}>
@@ -430,6 +439,12 @@ function DraftInspection({
         </span>
         <h3>{row.title || <span className={styles.muted}>{row.positions[0]}</span>}</h3>
         <dl className={styles.details}>
+          {panel && (
+            <>
+              <dt>日期</dt>
+              <dd>{row.date || '待補'}</dd>
+            </>
+          )}
           <dt>來源位置</dt>
           <dd>
             {row.positions.map((position) => (
@@ -477,6 +492,20 @@ function DraftInspection({
           </ul>
         )}
         <div className={styles.actions}>
+          {panel && row.selection !== 'none' && (
+            <label>
+              <input
+                type="checkbox"
+                aria-label={`選取 ${row.title || row.positions[0]}`}
+                checked={row.selected}
+                disabled={busy}
+                onChange={(event) =>
+                  onAction({ kind: 'select', id: row.id, selected: event.target.checked })
+                }
+              />
+              選取這筆
+            </label>
+          )}
           {row.canSelectGroup && (
             <button
               type="button"

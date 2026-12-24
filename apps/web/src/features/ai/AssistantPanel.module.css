@@ -7,6 +7,16 @@
   font-size: var(--text-sm);
 }
 
+.panel > [hidden] {
+  display: none;
+}
+
+.importContent {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
 .row,
 .spread,
 .header {
