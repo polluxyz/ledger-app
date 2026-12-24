@@ -8,6 +8,8 @@
 - [ ] **C1 監督核心與文字請求**
   - 驗收：TC-B 的強制結束、TC-C、TC-D、TC-F。
   - 驗證：替身程式測試，Linux 與 Windows 各 1 次。
+  - 進度：監督核心及文字格式已實作。Windows 中斷重複測試 20 次，殘留 0。Linux 待驗。
+  - 本機紀錄：`docs/artifacts/ai-cli/c1-report.md`。
 - [ ] **C2 provider、名單與名額**
   - 驗收：TC-A、TC-B、TC-E、TC-F、TC-G。
   - 驗證：API 單元、API e2e、網頁單元。

@@ -95,3 +95,11 @@ C4 完成後，開發機就不再使用 Vertex。
 | 400（餘額不足）                                               | 1      | 0    |
 
 只測 1 句，不代表正確率或一般速度。這 2 項由 C3 測量。假伺服器使用 API 金鑰登入，與訂閱登入的重送行為可能不同。
+
+### C1（2026-12-24，離線）
+
+- 把登入核對、串流解析、程序終止與清理放進共用核心。文字服務另有第 1 版固定格式。
+- Windows 使用 Job Object 追蹤整棵程序樹。實測確認 Windows 執行檔啟動需要 `SYSTEMROOT`，已列入允許清單。
+- `pnpm lint`、`pnpm typecheck`、`pnpm test` 與 `pnpm format:check` 通過。測試共通過 3,809 項，既有 15 項略過。C1 的 55 項全部通過。
+- Windows 中斷重複測試 20 次，殘留 0。7 項變異檢查都觸發預期失敗，已還原。本機紀錄 `docs/artifacts/ai-cli/c1-report.md` 包含完整指令與 TC 對照。
+- 本機 Debian 沒有 Linux 版 Node 與 pnpm。Linux 替身測試待驗。真實 CLI 呼叫數為 0，登入欄位與假伺服器計數待協調者驗證。
