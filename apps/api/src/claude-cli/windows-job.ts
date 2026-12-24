@@ -5,16 +5,30 @@ import { win32 } from 'node:path';
 
 // 監督程序先等 Job 確認，再通知 Node 啟動器送出。Job 控制程序即使意外退出，關閉控制代碼也會終止整棵樹。
 export const windowsLauncher = `
-process.once('message', (keys) => {
+process.once('message', ({ keys, promptFile, hasInput }) => {
   for (const key of Object.keys(process.env)) {
     if (!keys.includes(key.toUpperCase())) delete process.env[key];
   }
   const { spawn } = require('node:child_process');
   const [file, ...args] = process.argv.slice(1);
-  const child = spawn(file, args, { stdio: 'inherit', windowsHide: true });
-  child.on('error', () => { process.exitCode = 1; });
-  child.on('exit', (code) => { process.exitCode = code ?? 1; });
-  process.disconnect();
+  try {
+    if (promptFile) require('node:fs').writeFileSync(promptFile.path, promptFile.text, { flag: 'wx', mode: 0o600 });
+    const child = spawn(file, args, { stdio: ['pipe', 'inherit', 'inherit'], windowsHide: true });
+    const fail = () => process.exit(1);
+    child.on('error', fail);
+    child.stdin.on('error', () => { if (hasInput) fail(); });
+    process.stdin.on('error', fail);
+    child.on('exit', (code) => {
+      // 也檢查到真正 CLI 的管線。作業系統已緩衝但對方沒讀的少量資料無法辨識。
+      process.stdin.destroy();
+      process.exitCode = hasInput && !child.stdin.writableFinished ? 1 : (code ?? 1);
+    });
+    if (hasInput) process.stdin.pipe(child.stdin);
+    else child.stdin.end();
+    process.disconnect();
+  } catch {
+    process.exit(1);
+  }
 });`;
 
 // 將已停在訊息閘門的啟動器加入 Job。先結束 Job，再查詢作用中程序數，避免只以根程序的退出推定清理完成。
@@ -23,7 +37,10 @@ $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
 using System;
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Threading;
 
 public static class CliJob {
@@ -57,6 +74,15 @@ public static class CliJob {
             using (var root = Process.GetProcessById(pid)) {
                 if (!AssignProcessToJobObject(job, root.Handle)) return 1;
             }
+            // Windows 檔案模式不支援 0600。先保護目錄，讓提示檔建立時即繼承權限。
+            var acl = new DirectorySecurity();
+            acl.SetAccessRuleProtection(true, false);
+            using (var identity = WindowsIdentity.GetCurrent()) {
+                acl.AddAccessRule(new FileSystemAccessRule(identity.User, FileSystemRights.FullControl,
+                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                    PropagationFlags.None, AccessControlType.Allow));
+            }
+            Directory.SetAccessControl(Environment.CurrentDirectory, acl);
             Console.Write("R");
             Console.Out.Flush();
             Console.OpenStandardInput().ReadByte();
@@ -76,7 +102,7 @@ public static class CliJob {
 '@
 `;
 
-export function startWindowsJob(pid: number) {
+export function startWindowsJob(pid: number, cwd: string) {
   const systemRoot = process.env.SystemRoot ?? 'C:\\Windows';
   const command = Buffer.from(jobScript + `\nexit [CliJob]::Run(${pid})`, 'utf16le').toString(
     'base64',
@@ -85,6 +111,7 @@ export function startWindowsJob(pid: number) {
     win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
     ['-NoProfile', '-NonInteractive', '-EncodedCommand', command],
     {
+      cwd,
       env: { SystemRoot: systemRoot, TEMP: tmpdir(), TMP: tmpdir() },
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'ignore'],

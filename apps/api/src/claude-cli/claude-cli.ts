@@ -2,6 +2,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
+import { debuglog } from 'node:util';
 import { z } from 'zod';
 import { runCliProcess } from './cli-process';
 import { CliStream } from './cli-stream';
@@ -76,20 +77,26 @@ function buildEnvironment(input: ClaudeCliInput): NodeJS.ProcessEnv {
   return { ...env, ...fixedEnvironment, CLAUDE_CODE_EFFORT_LEVEL: input.effort };
 }
 
-function parseAuthStatus(data: Buffer[]): ClaudeCliFailure | undefined {
+function parseAuthStatus(
+  data: Buffer[],
+  hasExplicitOAuthToken: boolean,
+): ClaudeCliFailure | undefined {
   try {
     const stdout = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(data));
     // Zod 只投影 4 個欄位。登入輸出與解析錯誤都不穿過監督核心。
     const status = authStatus.safeParse(JSON.parse(stdout) as unknown).data;
     if (!status?.loggedIn) return 'auth_failed';
+    if (status.apiProvider !== 'firstParty') return 'not_subscription';
+    if (status.authMethod === 'claude.ai' && subscriptionTypes.has(status.subscriptionType ?? ''))
+      return undefined;
+    // setup-token 不回訂閱類型。只有呼叫端明示並交給 CLI 的憑證才適用。
     if (
-      status.authMethod !== 'claude.ai' ||
-      status.apiProvider !== 'firstParty' ||
-      !subscriptionTypes.has(status.subscriptionType ?? '')
-    ) {
-      return 'not_subscription';
-    }
-    return undefined;
+      status.authMethod === 'oauth_token' &&
+      hasExplicitOAuthToken &&
+      status.subscriptionType == null
+    )
+      return undefined;
+    return 'not_subscription';
   } catch {
     return 'auth_failed';
   }
@@ -153,7 +160,13 @@ export async function runClaudeCli(input: ClaudeCliInput): Promise<ClaudeCliResu
   const reserve = Math.min(1_000, Math.max(0, budget / 5));
   const stopAt = deadline - reserve;
   const confirmBy = deadline - reserve / 4;
-  const stream = new CliStream(input.model, input.maxOutputTokens);
+  const rawOutputLimit = 1024 * 1024 + 1024 * input.maxOutputTokens;
+  const stream = new CliStream(
+    input.model,
+    input.maxOutputTokens,
+    input.maxOutputBytes,
+    rawOutputLimit,
+  );
   const result = (
     outcome: { kind: ClaudeCliFailure } | { kind: 'success'; structuredOutput: unknown },
   ): ClaudeCliResult => ({
@@ -165,6 +178,8 @@ export async function runClaudeCli(input: ClaudeCliInput): Promise<ClaudeCliResu
   if (!Number.isFinite(deadline) || budget <= 0 || budget > 2_147_483_647)
     return result({ kind: 'timeout' });
   if (input.signal.aborted) return result({ kind: 'aborted' });
+  // Node 的程序除錯會印出傳給子程序的憑證。必須在第一次啟動前擋下。
+  if (debuglog('child_process').enabled) return result({ kind: 'process_failed' });
   if (containsApiCredential(process.env) || containsApiCredential(input.allowedEnv)) {
     return result({ kind: 'not_subscription' });
   }
@@ -173,7 +188,8 @@ export async function runClaudeCli(input: ClaudeCliInput): Promise<ClaudeCliResu
     !Number.isSafeInteger(input.maxOutputBytes) ||
     input.maxOutputBytes <= 0 ||
     !Number.isSafeInteger(input.maxOutputTokens) ||
-    input.maxOutputTokens <= 0
+    input.maxOutputTokens <= 0 ||
+    !Number.isSafeInteger(rawOutputLimit)
   ) {
     return result({ kind: 'process_failed' });
   }
@@ -188,7 +204,7 @@ export async function runClaudeCli(input: ClaudeCliInput): Promise<ClaudeCliResu
       cwd,
       args: ['auth', 'status', '--json'],
       input: '',
-      maxOutputBytes: 32 * 1024,
+      maxRawOutputBytes: 32 * 1024,
       onOutput: (chunk) => {
         data.push(chunk);
         return undefined;
@@ -197,15 +213,17 @@ export async function runClaudeCli(input: ClaudeCliInput): Promise<ClaudeCliResu
     if (auth.stopped === 'process_failed' || auth.stopped === 'output_too_large')
       return 'auth_failed';
     if (auth.stopped) return auth.stopped;
-    const failure = parseAuthStatus(data);
+    const failure = parseAuthStatus(data, Boolean(env.CLAUDE_CODE_OAUTH_TOKEN?.trim()));
     return auth.code === 0 || failure === 'not_subscription' ? failure : 'auth_failed';
   });
   if (authFailure) return result({ kind: authFailure });
 
   const failure = await inEmptyDirectory(deadline, async (cwd) => {
+    const promptFile = { path: join(cwd, 'system-prompt.txt'), text: input.systemPrompt };
     const reply = await runCliProcess({
       ...options,
       cwd,
+      promptFile,
       args: [
         '--safe-mode',
         '--tools',
@@ -217,8 +235,8 @@ export async function runClaudeCli(input: ClaudeCliInput): Promise<ClaudeCliResu
         input.model,
         '--effort',
         input.effort,
-        '--system-prompt',
-        input.systemPrompt,
+        '--system-prompt-file',
+        promptFile.path,
         '-p',
         '--json-schema',
         JSON.stringify(input.jsonSchema),
@@ -231,7 +249,7 @@ export async function runClaudeCli(input: ClaudeCliInput): Promise<ClaudeCliResu
       ],
       input:
         JSON.stringify({ type: 'user', message: { role: 'user', content: input.content } }) + '\n',
-      maxOutputBytes: input.maxOutputBytes,
+      maxRawOutputBytes: rawOutputLimit,
       onOutput: (chunk) => stream.consume(chunk),
     });
     return reply.stopped ?? stream.finish(reply.code);

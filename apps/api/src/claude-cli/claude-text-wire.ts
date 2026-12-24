@@ -1,12 +1,14 @@
 /** API 與文字服務共用的第 1 版請求及回應。模型 JSON 仍由後端檢查草稿及授權。 */
 import { isDeepStrictEqual } from 'node:util';
-import { AI_TEXT_MAX_LENGTH } from '@ledger/shared';
 import { z } from 'zod';
 import { AI_WIRE_JSON_SCHEMA } from '../ai/ai-wire-format';
 import { createAnthropicOutputSchema } from '../ai/anthropic-output-schema';
 import { claudeCliFailures, type ClaudeCliInput } from './claude-cli.types';
 
 const version = z.literal(1);
+const maxRequestBytes = 1024 * 1024;
+const maxUserBytes = 128 * 1024;
+const maxSchemaBytes = 12 * 1024;
 const maxOutputBytes = 256 * 1024;
 const count = z.int().nonnegative();
 const usage = z.strictObject({
@@ -16,48 +18,30 @@ const usage = z.strictObject({
   cacheCreationInputTokens: count.optional(),
 });
 
-export const claudeTextRequestSchema = z.strictObject({
-  version,
-  system: z
-    .string()
-    .min(1)
-    .max(64 * 1024)
-    .refine((value) => Buffer.byteLength(value) <= 64 * 1024 && !value.includes('\0')),
-  user: z.string().min(1).max(AI_TEXT_MAX_LENGTH),
-  // 此協定只接受已知的草稿格式，避免服務接受呼叫端自訂的模型格式。
-  schema: z.custom<Record<string, unknown>>((value) =>
-    isDeepStrictEqual(value, AI_WIRE_JSON_SCHEMA),
-  ),
-  maxOutputTokens: z.int().min(256).max(32_768),
-  codes: z
-    .strictObject({
-      ledgers: z
-        .array(
-          z
-            .string()
-            .max(6)
-            .regex(/^L[1-9]\d*$/),
-        )
-        .max(4_096),
-      categories: z
-        .array(
-          z
-            .string()
-            .max(6)
-            .regex(/^C[1-9]\d*$/),
-        )
-        .max(4_096),
-      accounts: z
-        .array(
-          z
-            .string()
-            .max(6)
-            .regex(/^A[1-9]\d*$/),
-        )
-        .max(4_096),
-    })
-    .optional(),
-});
+export const claudeTextRequestSchema = z
+  .strictObject({
+    version,
+    system: z
+      .string()
+      .refine(
+        (value) =>
+          value !== '' && Buffer.byteLength(value) <= maxRequestBytes && !value.includes('\0'),
+      ),
+    user: z.string().refine((value) => value !== '' && Buffer.byteLength(value) <= maxUserBytes),
+    // 此協定只接受已知的草稿格式，避免服務接受呼叫端自訂的模型格式。
+    schema: z.custom<Record<string, unknown>>((value) =>
+      isDeepStrictEqual(value, AI_WIRE_JSON_SCHEMA),
+    ),
+    maxOutputTokens: z.int().min(256).max(32_768),
+    codes: z
+      .strictObject({
+        ledgers: z.array(z.string().regex(/^L[1-9]\d*$/)),
+        categories: z.array(z.string().regex(/^C[1-9]\d*$/)),
+        accounts: z.array(z.string().regex(/^A[1-9]\d*$/)),
+      })
+      .optional(),
+  })
+  .refine((value) => Buffer.byteLength(JSON.stringify(value)) <= maxRequestBytes);
 
 export const claudeTextResponseSchema = z.discriminatedUnion('kind', [
   z.strictObject({
@@ -66,7 +50,7 @@ export const claudeTextResponseSchema = z.discriminatedUnion('kind', [
     usage,
     durationMs: count,
     structuredOutput: z
-      .json()
+      .record(z.string(), z.json())
       .refine((value) => Buffer.byteLength(JSON.stringify(value)) <= maxOutputBytes),
   }),
   z.strictObject({
@@ -84,12 +68,25 @@ export function toClaudeTextCliInput(
   request: ClaudeTextRequest,
   runtime: Pick<ClaudeCliInput, 'executable' | 'allowedEnv' | 'deadlineAtMs' | 'signal'>,
 ): ClaudeCliInput {
+  const jsonSchema = createAnthropicOutputSchema(request.schema, request.codes);
+  // Windows 啟動時會再跳脫 JSON 內的引號與反斜線。先限制格式大小，為其他參數留空間。
+  if (Buffer.byteLength(JSON.stringify(jsonSchema)) > maxSchemaBytes) {
+    const { properties } = (
+      jsonSchema as {
+        properties: { drafts: { items: { properties: Record<string, unknown> } } };
+      }
+    ).properties.drafts.items;
+    // 固定輸入格式的這 4 欄原本都是可為 null 的字串。清單代號仍由後端核對。
+    for (const field of ['ledger', 'category', 'account', 'toAccount']) {
+      properties[field] = { type: ['string', 'null'] };
+    }
+  }
   return {
     ...runtime,
     model: 'claude-haiku-5-5',
     effort: 'low',
     systemPrompt: request.system,
-    jsonSchema: createAnthropicOutputSchema(request.schema, request.codes),
+    jsonSchema,
     content: [{ type: 'text', text: request.user }],
     maxOutputBytes,
     maxOutputTokens: request.maxOutputTokens,

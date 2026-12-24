@@ -1,12 +1,15 @@
 /** 以 Node 替身驗證 CLI 的固定結果、環境、送出次數與完成時的清理。 */
+import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { runClaudeCli } from './claude-cli';
 import * as processes from './cli-process';
 import type { ClaudeCliInput } from './claude-cli.types';
+import { AI_WIRE_JSON_SCHEMA } from '../ai/ai-wire-format';
+import { claudeTextRequestSchema, toClaudeTextCliInput } from './claude-text-wire';
 
 const secret = 'C1_{機密}"\\路徑 c1-hidden@example.invalid';
 const actualRun = processes.runCliProcess;
@@ -19,9 +22,15 @@ interface Marker {
   cwdEntries?: string[];
   args?: string[];
   env?: string[];
+  fixedEnv?: unknown;
   input?: unknown;
   modelCall?: number;
   descendant?: number;
+  prompt?: string;
+  commandLine?: { seen: boolean; secretVisible: boolean; privatePrompt: boolean };
+  rawBytes?: number;
+  fragments?: number;
+  maxFragmentLength?: number;
 }
 
 let folder: string;
@@ -33,7 +42,7 @@ function input(overrides: Partial<ClaudeCliInput> = {}): ClaudeCliInput {
     model: 'fixture-model-exact',
     effort: 'medium',
     systemPrompt: secret,
-    jsonSchema: { type: 'object', description: secret },
+    jsonSchema: { type: 'object' },
     content: [{ type: 'text', text: secret }],
     deadlineAtMs: Date.now() + 10_000,
     maxOutputBytes: 12_000,
@@ -81,7 +90,7 @@ async function expectRequests(count: number): Promise<Marker[]> {
   );
   for (const entry of events) {
     if (entry.cwd) {
-      expect(entry.cwdEntries).toEqual([]);
+      expect(entry.cwdEntries).toEqual(entry.args?.[0] === 'auth' ? [] : ['system-prompt.txt']);
       expect(existsSync(entry.cwd)).toBe(false);
     }
   }
@@ -141,6 +150,8 @@ describe('Claude CLI 監督', () => {
     const [auth, request, sent] = await expectRequests(1);
     expect(auth?.args).toEqual(['auth', 'status', '--json']);
     expect(request?.cwd).not.toBe(auth?.cwd);
+    const promptPath = request?.args?.[request.args.indexOf('--system-prompt-file') + 1];
+    expect(promptPath && isAbsolute(promptPath)).toBe(true);
     expect(request?.args).toEqual([
       '--safe-mode',
       '--tools',
@@ -152,11 +163,11 @@ describe('Claude CLI 監督', () => {
       'fixture-model-exact',
       '--effort',
       'medium',
-      '--system-prompt',
-      secret,
+      '--system-prompt-file',
+      promptPath,
       '-p',
       '--json-schema',
-      JSON.stringify({ type: 'object', description: secret }),
+      JSON.stringify({ type: 'object' }),
       '--input-format',
       'stream-json',
       '--output-format',
@@ -168,6 +179,140 @@ describe('Claude CLI 監督', () => {
       type: 'user',
       message: { role: 'user', content: input().content },
     });
+  });
+
+  it('明確提供 OAuth 憑證時，接受 firstParty oauth_token 登入', async () => {
+    useFake('oauth');
+    expect(
+      await runClaudeCli(input({ allowedEnv: { CLAUDE_CODE_OAUTH_TOKEN: secret } })),
+    ).toMatchObject({ kind: 'success' });
+    await expectRequests(1);
+  });
+
+  it.each([
+    ['oauth', {}],
+    ['oauth', { CLAUDE_CODE_OAUTH_TOKEN: '' }],
+    ['oauthThirdParty', { CLAUDE_CODE_OAUTH_TOKEN: secret }],
+  ] as const)('拒絕無有效來源的登入 %s（第 %# 種）', async (mode, allowedEnv) => {
+    useFake(mode);
+    expect(await runClaudeCli(input({ allowedEnv }))).toMatchObject({ kind: 'not_subscription' });
+    expect(await expectRequests(0)).toHaveLength(1);
+  });
+
+  it('另一程序讀到完整命令列，但找不到帳本名與句子', async () => {
+    useFake('promptInspect');
+    const systemPrompt = '虛構帳本 C1-FAKE-BOOK\r\n含雙引號"與中文🍜\n';
+    const content = [{ type: 'text', text: '虛構輸入 C1-FAKE-INPUT' }] as const;
+    expect(await runClaudeCli(input({ systemPrompt, content }))).toMatchObject({ kind: 'success' });
+    const events = await marks();
+    const inspection = events.find(({ commandLine }) => commandLine);
+    expect(inspection?.commandLine).toEqual({
+      seen: true,
+      secretVisible: false,
+      privatePrompt: true,
+    });
+    expect(inspection?.prompt).toBe(systemPrompt);
+    await expectRequests(1);
+  });
+
+  it('NODE_DEBUG=child_process 時拒絕啟動且無帳本名稱或憑證', () => {
+    const script = `
+      const fs = require('node:fs');
+      const resolved = JSON.parse(fs.readFileSync(0, 'utf8'));
+      const processes = require(resolved.processesModule);
+      const launch = processes.runCliProcess;
+      processes.runCliProcess = (options) => launch({ ...options,
+        args: [resolved.fakeCli, 'success', resolved.marker, ...options.args] });
+      const { runClaudeCli } = require(resolved.cliModule);
+      void runClaudeCli({ ...resolved.request, deadlineAtMs: Date.now() + 10_000, signal: new AbortController().signal })
+        .then((reply) => process.stdout.write(JSON.stringify(reply)));
+    `;
+    const debugBook = '虛構帳本代號C1';
+    const debug = spawnSync(
+      process.execPath,
+      ['-r', require.resolve('ts-node/register/transpile-only'), '-e', script],
+      {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 12_000,
+        env: {
+          NODE_DEBUG: 'child_process',
+          ...(process.platform === 'win32' ? { SYSTEMROOT: process.env.SystemRoot } : {}),
+        },
+        input: JSON.stringify({
+          processesModule: join(__dirname, 'cli-process.ts'),
+          cliModule: join(__dirname, 'claude-cli.ts'),
+          fakeCli,
+          marker,
+          request: input({
+            systemPrompt: debugBook,
+            allowedEnv: { CLAUDE_CODE_OAUTH_TOKEN: secret },
+          }),
+        }),
+      },
+    );
+    expect(debug.error).toBeUndefined();
+    expect(debug.status).toBe(0);
+    const output = debug.stdout + debug.stderr;
+    expect(output.includes(debugBook)).toBe(false);
+    expect(output.includes('c1-hidden@example.invalid')).toBe(false);
+    expect(JSON.parse(debug.stdout) as unknown).toMatchObject({ kind: 'process_failed' });
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it.each([400, 1_000])('文字清單含 %i 個分類仍可完整送出', async (count) => {
+    useFake('promptInspect');
+    const categories = Array.from({ length: count }, (_, index) => `C${index + 1}`);
+    const system = categories.map((category) => `${category} ${'虛'.repeat(200)}`).join('\n');
+    const request = claudeTextRequestSchema.parse({
+      version: 1,
+      system,
+      user: '虛構句子',
+      schema: AI_WIRE_JSON_SCHEMA,
+      maxOutputTokens: 512,
+      codes: { ledgers: ['L1'], categories, accounts: categories.map((_, i) => `A${i + 1}`) },
+    });
+    expect(await runClaudeCli(toClaudeTextCliInput(request, input()))).toMatchObject({
+      kind: 'success',
+    });
+    const events = await expectRequests(1);
+    expect(events.find(({ prompt }) => prompt)?.prompt === system).toBe(true);
+    const jsonSchema = events[1]?.args?.[events[1].args.indexOf('--json-schema') + 1] ?? '';
+    expect(Buffer.byteLength(jsonSchema)).toBeLessThanOrEqual(12 * 1024);
+    expect(jsonSchema.includes(`"C${count}"`)).toBe(count === 400);
+  });
+
+  it.each([
+    ['fragmentDrafts', 'drafts', 30, 256 * 1024],
+    ['fragmentDocument', 'rows', 160, 2 * 1024 * 1024],
+  ] as const)(
+    '每段 3 字元的 %s 成功回傳 %s 共 %i 筆',
+    async (mode, field, count, maxOutputBytes) => {
+      useFake(mode);
+      const reply = await runClaudeCli(input({ maxOutputBytes, maxOutputTokens: 12_000 }));
+      expect(reply.kind).toBe('success');
+      if (reply.kind !== 'success') return;
+      expect(reply.structuredOutput).toHaveProperty(field);
+      expect((reply.structuredOutput as Record<string, unknown>)[field]).toHaveLength(count);
+      const stats = (await expectRequests(1)).find(({ fragments }) => fragments);
+      expect(stats?.maxFragmentLength).toBe(3);
+      expect(stats?.rawBytes).toBeGreaterThan(maxOutputBytes);
+    },
+  );
+
+  it('子程序未讀入大型輸入便回成功時，回傳程序失敗', async () => {
+    useFake('earlyInput');
+    const content = [{ type: 'text', text: 'x'.repeat(512 * 1024) }] as const;
+    expect(await runClaudeCli(input({ content }))).toMatchObject({ kind: 'process_failed' });
+    await expectRequests(1);
+  });
+
+  it.each([
+    ['modelTokensOnly', 47],
+    ['usageTokensHigher', 46],
+  ] as const)('輸出用量 %s 採 usage 與 modelUsage 的較大值', async (mode, outputTokens) => {
+    useFake(mode);
+    expect(await runClaudeCli(input())).toMatchObject({ kind: 'success', usage: { outputTokens } });
   });
 
   it.each([
@@ -210,6 +355,8 @@ describe('Claude CLI 監督', () => {
     ['truncated', 'truncated'],
     ['refusal', 'refusal'],
     ['retry', 'process_failed'],
+    ['authRetry', 'auth_failed'],
+    ['plain429', 'process_failed'],
     ['secondMessage', 'process_failed'],
     ['limit', 'subscription_limit'],
     ['overage', 'extra_usage'],
@@ -218,6 +365,8 @@ describe('Claude CLI 監督', () => {
     ['bytes', 'output_too_large'],
     ['stdoutBytes', 'output_too_large'],
     ['tokens', 'output_too_large'],
+    ['modelTokens', 'output_too_large'],
+    ['structuredBytes', 'output_too_large'],
     ['malformed', 'invalid_output'],
     ['badUtf8', 'invalid_output'],
     ['serverError', 'process_failed'],
@@ -236,6 +385,9 @@ describe('Claude CLI 監督', () => {
 
   it.each([
     ['resultError', 'process_failed'],
+    ['nonSuccessSubtype', 'process_failed'],
+    ['nullStructured', 'invalid_output'],
+    ['arrayStructured', 'invalid_output'],
     ['formatRetries', 'invalid_output'],
     ['noStructured', 'invalid_output'],
     ['noResult', 'invalid_output'],
@@ -372,6 +524,22 @@ describe('Claude CLI 監督', () => {
       'CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL',
     ].sort();
     for (const entry of events.slice(0, 2)) expect(entry.env?.sort()).toEqual(allowed);
+    for (const entry of events.slice(0, 2)) {
+      expect(entry.fixedEnv).toEqual({
+        CLAUDE_CODE_EFFORT_LEVEL: 'medium',
+        CLAUDE_CODE_MAX_RETRIES: '0',
+        CLAUDE_CODE_NO_MODEL_FALLBACK: '1',
+        CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK: '1',
+        CLAUDE_CODE_NONSTREAMING_TIMEOUT_RETRIES: '0',
+        CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: '1',
+        MAX_STRUCTURED_OUTPUT_RETRIES: '1',
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+        DISABLE_AUTOUPDATER: '1',
+        CLAUDE_CODE_SKIP_PROMPT_HISTORY: '1',
+        ENABLE_TOOL_SEARCH: 'false',
+        CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL: '1',
+      });
+    }
     expect(reply).toMatchObject({ kind: 'invalid_output', usage: {} });
     const exposed = JSON.stringify([reply, log.mock.calls, error.mock.calls, warn.mock.calls]);
     for (const fragment of ['機密', '路徑', 'c1-hidden@', folder, events[0]!.cwd!, events[1]!.cwd!])

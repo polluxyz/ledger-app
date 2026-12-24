@@ -37,7 +37,9 @@ export class CliStream {
   readonly usage: ClaudeCliUsage = {};
   structuredOutput: unknown;
   private readonly decoder = new TextDecoder('utf-8', { fatal: true });
-  private pending = '';
+  private readonly maxLineBytes: number;
+  private pending: string[] = [];
+  private pendingBytes = 0;
   private resultSeen = false;
   private actualModelSeen = false;
   private messageId: string | undefined;
@@ -46,15 +48,26 @@ export class CliStream {
   constructor(
     private readonly model: string,
     private readonly maxOutputTokens: number,
-  ) {}
+    private readonly maxOutputBytes: number,
+    maxRawOutputBytes: number,
+  ) {
+    // 單行可能同時含模型回傳的字串及已解析的 JSON。保留重複轉義與外層欄位的空間。
+    this.maxLineBytes = Math.min(maxRawOutputBytes, 1024 * 1024 + 3 * maxOutputBytes);
+  }
 
   consume(chunk: Buffer): ClaudeCliFailure | undefined {
     try {
-      const lines = (this.pending + this.decoder.decode(chunk, { stream: true })).split('\n');
-      this.pending = lines.pop() ?? '';
-      for (const line of lines) {
-        const failure = this.readLine(line);
+      let offset = 0;
+      while (offset < chunk.length) {
+        const newline = chunk.indexOf(0x0a, offset);
+        const part = chunk.subarray(offset, newline < 0 ? chunk.length : newline);
+        this.pendingBytes += part.length;
+        if (this.pendingBytes > this.maxLineBytes) return 'output_too_large';
+        this.pending.push(this.decoder.decode(part, { stream: true }));
+        if (newline < 0) break;
+        const failure = this.endLine();
         if (failure) return failure;
+        offset = newline + 1;
       }
       return undefined;
     } catch {
@@ -64,7 +77,7 @@ export class CliStream {
 
   finish(code: number | null): ClaudeCliFailure | undefined {
     try {
-      const failure = this.readLine(this.pending + this.decoder.decode());
+      const failure = this.endLine();
       if (failure) return failure;
     } catch {
       return 'invalid_output';
@@ -75,13 +88,23 @@ export class CliStream {
     return undefined;
   }
 
+  private endLine(): ClaudeCliFailure | undefined {
+    this.pending.push(this.decoder.decode());
+    const line = this.pending.join('');
+    this.pending = [];
+    this.pendingBytes = 0;
+    return this.readLine(line);
+  }
+
   private readLine(line: string): ClaudeCliFailure | undefined {
     if (!line.trim()) return undefined;
     const envelope = object(JSON.parse(line) as unknown);
     if (typeof envelope?.type !== 'string') return 'invalid_output';
     const event = envelope.type === 'stream_event' ? object(envelope.event) : envelope;
     if (typeof event?.type !== 'string') return 'invalid_output';
-    if (event.type === 'api_retry' || event.subtype === 'api_retry') return 'process_failed';
+    if (event.type === 'api_retry' || event.subtype === 'api_retry') {
+      return event.error === 'authentication_failed' ? 'auth_failed' : 'process_failed';
+    }
 
     const message = object(event.message);
     const delta = object(event.delta);
@@ -89,6 +112,7 @@ export class CliStream {
     this.readUsage(event.usage, event.type === 'message_delta' || event.type === 'result');
     const reason = stopReason(delta?.stop_reason ?? message?.stop_reason ?? event.stop_reason);
     if (reason) return reason;
+    if (event.type === 'result') return this.readResult(event);
     if ((this.usage.outputTokens ?? 0) > this.maxOutputTokens) return 'output_too_large';
 
     switch (event.type) {
@@ -104,8 +128,6 @@ export class CliStream {
         if (limit?.isUsingOverage === true || limit?.overageInUse === true) return 'extra_usage';
         return limit?.status === 'rejected' ? 'subscription_limit' : undefined;
       }
-      case 'result':
-        return this.readResult(event);
       case 'error':
         return event.error === 'authentication_failed' ? 'auth_failed' : 'process_failed';
       default:
@@ -154,15 +176,20 @@ export class CliStream {
     const modelFailure = this.checkModel(event.model, true);
     if (modelFailure) return modelFailure;
     if (event.modelUsage !== undefined) {
-      const models = Object.keys(object(event.modelUsage) ?? {});
+      const modelUsage = object(event.modelUsage) ?? {};
+      const models = Object.keys(modelUsage);
       if (models.length !== 1 || models[0] !== this.model) return 'model_mismatch';
       this.actualModelSeen = true;
+      this.readUsage({ output_tokens: object(modelUsage[this.model])?.outputTokens }, true);
     }
+    if ((this.usage.outputTokens ?? 0) > this.maxOutputTokens) return 'output_too_large';
     if (event.subtype === 'error_max_structured_output_retries') return 'invalid_output';
-    if (event.is_error === true) return 'process_failed';
-    if (event.is_error !== false || !Object.hasOwn(event, 'structured_output'))
-      return 'invalid_output';
-    this.structuredOutput = event.structured_output;
+    if (event.is_error === true || event.subtype !== 'success') return 'process_failed';
+    const structured = object(event.structured_output);
+    if (event.is_error !== false || !structured) return 'invalid_output';
+    if (Buffer.byteLength(JSON.stringify(structured)) > this.maxOutputBytes)
+      return 'output_too_large';
+    this.structuredOutput = structured;
     return undefined;
   }
 }

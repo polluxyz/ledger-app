@@ -1,6 +1,6 @@
 /** 以單一生命週期監控子程序、輸出及整組程序的退出。 */
 import { spawn, type ChildProcessByStdio } from 'node:child_process';
-import { readFile, readdir } from 'node:fs/promises';
+import { readFile, readdir, writeFile } from 'node:fs/promises';
 import type { Readable, Writable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ClaudeCliFailure } from './claude-cli.types';
@@ -12,10 +12,11 @@ interface ProcessOptions {
   env: NodeJS.ProcessEnv;
   cwd: string;
   input: string;
+  promptFile?: { path: string; text: string };
   signal: AbortSignal;
   stopAt: number;
   confirmBy: number;
-  maxOutputBytes: number;
+  maxRawOutputBytes: number;
   onOutput: (chunk: Buffer) => ClaudeCliFailure | undefined;
 }
 
@@ -69,14 +70,17 @@ async function stopUnixGroup(pid: number, confirmBy: number): Promise<boolean> {
   return false;
 }
 
-export function runCliProcess(options: ProcessOptions): Promise<ProcessResult> {
-  const { executable, args, cwd, env, input, signal, stopAt, confirmBy, onOutput } = options;
-  if (signal.aborted) return Promise.resolve({ code: null, stopped: 'aborted' });
-  if (performance.now() >= stopAt) return Promise.resolve({ code: null, stopped: 'timeout' });
-
+export async function runCliProcess(options: ProcessOptions): Promise<ProcessResult> {
+  const { executable, args, cwd, env, input, promptFile, signal, stopAt, confirmBy, onOutput } =
+    options;
   const windows = process.platform === 'win32';
   let child: ChildProcessByStdio<Writable, Readable, Readable>;
   try {
+    if (!windows && promptFile && !signal.aborted && performance.now() < stopAt) {
+      await writeFile(promptFile.path, promptFile.text, { flag: 'wx', mode: 0o600 });
+    }
+    if (signal.aborted) return { code: null, stopped: 'aborted' };
+    if (performance.now() >= stopAt) return { code: null, stopped: 'timeout' };
     child = windows
       ? (spawn(process.execPath, ['-e', windowsLauncher, '--', executable, ...args], {
           cwd,
@@ -91,7 +95,7 @@ export function runCliProcess(options: ProcessOptions): Promise<ProcessResult> {
           stdio: ['pipe', 'pipe', 'pipe'],
         });
   } catch {
-    return Promise.resolve({ code: null, stopped: 'process_failed' });
+    return { code: null, stopped: 'process_failed' };
   }
   const pid = child.pid;
 
@@ -156,7 +160,7 @@ export function runCliProcess(options: ProcessOptions): Promise<ProcessResult> {
     const observeBytes = (chunk: Buffer): boolean => {
       if (stopped) return false;
       totalBytes += chunk.length;
-      if (totalBytes <= options.maxOutputBytes) return true;
+      if (totalBytes <= options.maxRawOutputBytes) return true;
       stop('output_too_large');
       return false;
     };
@@ -166,10 +170,15 @@ export function runCliProcess(options: ProcessOptions): Promise<ProcessResult> {
       if (failure) stop(failure);
     });
     child.stderr.on('data', observeBytes);
-    // 提前結束時管線也可能報錯。分類採程序與事件的結果，整段 stderr 都不保留。
-    child.stdin.on('error', () => undefined);
+    child.stdin.on('error', () => {
+      if (input.length > 0) stop('process_failed');
+    });
     child.on('error', () => stop('process_failed'));
-    child.on('exit', stopTree);
+    child.on('exit', () => {
+      // 管線只確認資料交給作業系統。對方是否讀完少量緩衝資料無法得知。
+      if (input.length > 0 && !child.stdin.writableFinished) stopped ??= 'process_failed';
+      stopTree();
+    });
     child.on('close', (exitCode) => {
       code = exitCode;
       closed = true;
@@ -179,7 +188,7 @@ export function runCliProcess(options: ProcessOptions): Promise<ProcessResult> {
 
     if (windows && pid !== undefined) {
       try {
-        job = startWindowsJob(pid);
+        job = startWindowsJob(pid, cwd);
         job.stdin.on('error', () => undefined);
         job.stdout.on('data', (chunk: Buffer) => {
           if (stopped || gateSent || chunk.toString() !== 'R') return;
@@ -187,7 +196,7 @@ export function runCliProcess(options: ProcessOptions): Promise<ProcessResult> {
           if (performance.now() >= stopAt) return stop('timeout');
           gateSent = true;
           const keys = Object.keys(env).map((key) => key.toUpperCase());
-          child.send(keys, (error) => {
+          child.send({ keys, promptFile, hasInput: input.length > 0 }, (error) => {
             if (error) stop('process_failed');
             else if (!stopped) child.stdin.end(input);
           });
