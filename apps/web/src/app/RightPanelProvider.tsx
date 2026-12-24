@@ -255,7 +255,6 @@ export function RightPanelProvider({ children }: { children: ReactNode }) {
       formReturnRequest,
       canReplaceForm,
       canSwitchForm,
-      canLeavePanel: canReplaceForm,
       registerFormGuard,
       open,
       close,

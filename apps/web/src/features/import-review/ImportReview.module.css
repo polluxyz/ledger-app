@@ -10,6 +10,11 @@
   overflow-wrap: anywhere;
 }
 
+.transactionDetail {
+  padding: var(--space-lg);
+  overflow-wrap: anywhere;
+}
+
 .app[data-panel] :is(.content, .home, .footerInner) {
   padding-inline: var(--space-md);
 }
@@ -642,20 +647,6 @@
 
 .dropzone svg {
   color: var(--color-accent);
-}
-
-.camera {
-  display: grid;
-  gap: var(--space-sm);
-}
-
-.camera video,
-.camera img {
-  display: block;
-  width: 100%;
-  max-height: 40vh;
-  border-radius: var(--radius);
-  object-fit: contain;
 }
 
 .attachments li {

@@ -16,7 +16,7 @@ import { usePageToolbarSlot } from '../../app/PageToolbarSlotContext';
 import { Button } from '../../components/Button';
 import { importIntakeEvents } from '../import-review/import-intake';
 import { ReviewSession } from '../import-review/ImportReviewApp';
-import { TransactionDetail } from '../import-review/ImportedTransactionPage';
+import { TransactionDetail } from '../import-review/ImportedTransactionDetail';
 import { isLedgerWritable, useLedgers } from '../ledgers/use-ledgers';
 import { AiDraftSection } from './AiDraftSection';
 import { AssistantAttachment } from './AssistantAttachment';
@@ -707,6 +707,7 @@ export function AiAssistant({
                         ledger={ledger}
                         transactionId={screen.id}
                         onRecord={showRecord}
+                        onAccessError={importSession?.loseAccess}
                       />
                     ) : (
                       importSession?.accounting && (
@@ -724,6 +725,17 @@ export function AiAssistant({
                             draftTrigger.current = trigger instanceof HTMLElement ? trigger : null;
                           }}
                           onRecord={showRecord}
+                          onDocument={(doc) => {
+                            setNavigation(undefined);
+                            if (doc.state === 'columns')
+                              importSession.columns(doc, undefined, undefined, true);
+                            else importSession.preview(doc, 1, undefined, true);
+                          }}
+                          onRetryRecord={
+                            screen.kind === 'record'
+                              ? () => showRecord(screen.batchId, screen.confirmationId)
+                              : undefined
+                          }
                           onTransaction={(id) => showImport({ kind: 'transaction', id })}
                         />
                       )

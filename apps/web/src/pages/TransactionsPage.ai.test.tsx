@@ -1760,6 +1760,15 @@ describe('AI drafts on the transactions page', () => {
     }
   });
 
+  it.each([['', 'imports'].join('/'), '/transactions/removed-detail'])(
+    'AP-13 舊匯入或交易明細網址 %s 回首頁',
+    async (path) => {
+      window.history.replaceState(null, '', path);
+      render(<App />);
+      await waitFor(() => expect(window.location.pathname).toBe('/'));
+    },
+  );
+
   it('AP-13 從交易來源開啟單批紀錄，原表單的未存金額仍在', async () => {
     vi.unstubAllGlobals();
     importProbe = () => Promise.resolve({ items: [], page: 1, limit: 1, total: 0 });

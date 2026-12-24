@@ -17,6 +17,7 @@ export function ReceiptReview({
   draftId,
   documentName,
   booked,
+  skipOnly = false,
   busy,
   onAction,
   onCorrect,
@@ -26,12 +27,13 @@ export function ReceiptReview({
   draftId: string | undefined;
   documentName: string | undefined;
   booked: boolean;
+  skipOnly?: boolean;
   busy: boolean;
   onAction: (action: ReviewAction) => void;
   onCorrect: (draftId: string, item: ReceiptSource) => void;
 }) {
   const { paid, items, adjustments, categories } = receipt;
-  const editableId = receipt.canEdit && !booked ? draftId : undefined;
+  const editableId = receipt.canEdit && !booked && !skipOnly ? draftId : undefined;
   const categoriesById = new Map(categories.map(({ id, name }) => [id, name]));
   const [pending, setPending] = useState<{ version: string; items: Record<string, string> }>();
   const choices = pending?.version === version ? pending.items : {};
@@ -68,19 +70,23 @@ export function ReceiptReview({
         <dt>預計入帳</dt>
         <dd>{receipt.plannedEntries} 筆</dd>
       </dl>
-      <div className={styles.filters} role="group" aria-label="收據記法">
-        {modes.map(({ mode, label }) => (
-          <button
-            type="button"
-            key={mode}
-            aria-pressed={receipt.mode === mode}
-            disabled={busy || !editableId || !paid || !assignmentsComplete || receipt.mode === mode}
-            onClick={() => save(mode)}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      {!skipOnly && (
+        <div className={styles.filters} role="group" aria-label="收據記法">
+          {modes.map(({ mode, label }) => (
+            <button
+              type="button"
+              key={mode}
+              aria-pressed={receipt.mode === mode}
+              disabled={
+                busy || !editableId || !paid || !assignmentsComplete || receipt.mode === mode
+              }
+              onClick={() => save(mode)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
       {!draftId && !booked && <p className={styles.warning}>收據草稿待核對，暫時無法更正。</p>}
       {editableId && paid && receipt.mode === null && (
         <p className={styles.muted}>選擇記法後可變更品項分類。</p>

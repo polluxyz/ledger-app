@@ -16,7 +16,7 @@ import { importIntakeEvents } from './import-intake';
 import { ReceiptCorrectionDialog } from './ReceiptReview';
 import { ConfirmationDialog, DraftEditDialog, MatchingDialog } from './ReviewDialogs';
 import { ReviewWorkspace } from './ReviewWorkspace';
-import type { CreateReviewService } from './review-service';
+import type { CreateReviewService, ReviewDocument } from './review-service';
 import { ImportReviewProvider } from './ImportReviewProvider';
 import { useImportReviewSession } from './import-review-context';
 import type { ProductionSession } from './use-import-review-session-state';
@@ -70,6 +70,8 @@ export function ReviewSession({
   onRecord,
   onTransaction,
   onInspect,
+  onDocument,
+  onRetryRecord,
 }: {
   production?: ProductionSession;
   showHistory?: boolean;
@@ -78,6 +80,8 @@ export function ReviewSession({
   onRecord?: (batchId: string, confirmationId: string) => void;
   onTransaction?: (id: string) => void;
   onInspect?: () => void;
+  onDocument?: (doc: ReviewDocument) => void;
+  onRetryRecord?: () => void;
 }) {
   const {
     service,
@@ -123,12 +127,11 @@ export function ReviewSession({
     unavailable,
     canOpenUpload,
     openUpload,
+    panel: sessionPanel,
   } = useImportReviewSession()!;
   const workspace = useRef<HTMLDivElement>(null);
   const targetBatchId = production?.historyTarget?.batchId;
   const targetConfirmationId = production?.historyTarget?.confirmationId;
-  const intakeId = production?.intakeId;
-  const ledgerId = production?.ledgerId;
   const closed = Boolean(production?.importClosed || importClosed);
   const reviewTarget = production?.reviewTarget;
   const inPanel = panelScreen !== undefined;
@@ -142,8 +145,7 @@ export function ReviewSession({
         : initializePage(
             targetBatchId,
             targetConfirmationId,
-            intakeId,
-            ledgerId,
+
             closed,
             reviewTarget,
             showHistory,
@@ -152,8 +154,7 @@ export function ReviewSession({
       initializePage,
       targetBatchId,
       targetConfirmationId,
-      intakeId,
-      ledgerId,
+
       closed,
       reviewTarget,
       showHistory,
@@ -202,14 +203,17 @@ export function ReviewSession({
         {accounting &&
           !accessLost &&
           !dialog &&
-          (pageRefresh || needsRefresh || (!inPanel && view)) && (
+          (pageRefresh || needsRefresh || activeView || (inPanel && error)) && (
             <div className={styles.content}>
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => {
-                  if (pageRefresh) retryPageProgress();
+                  if (inPanel && panelScreen === 'review' && sessionPanel.panelRefresh)
+                    sessionPanel.retryProgress();
+                  else if (pageRefresh) retryPageProgress();
                   else if (activeRecord) showRecord(activeRecord.batchId, activeRecord.data.id);
+                  else if (panelScreen === 'record') onRetryRecord?.();
                   else if (activeView) changeScope(activeView.scope);
                   else if (inPanel || history) loadHistory(history?.page ?? 1, inPanel);
                   else {
@@ -235,7 +239,8 @@ export function ReviewSession({
               setInspectedId(id);
             }}
             onDocument={(doc) => {
-              if (doc.state === 'columns') columns(doc);
+              if (onDocument) onDocument(doc);
+              else if (doc.state === 'columns') columns(doc);
               else preview(doc, 1);
             }}
             onExclusion={(doc) => setDialog({ kind: 'exclusion', doc })}
@@ -270,7 +275,7 @@ export function ReviewSession({
             )}
             <HistoryDetail
               record={activeRecord.data}
-              ledgerId={production.ledgerId}
+
               busy={unavailable}
               onTransaction={onTransaction}
               onUndo={(groupIds) =>
@@ -402,7 +407,7 @@ export function ReviewSession({
           busy={busy || (!dialog.document && !canOpenUpload)}
           ledgerName={production?.ledgerName}
           replacementName={dialog.document?.name}
-          canPhotograph={Boolean(accounting)}
+
           initialFiles={dialog.files}
           onSubmitFiles={(files) => {
             const { document } = dialog;
@@ -477,7 +482,7 @@ export function ReviewSession({
         <PostingResultDialog
           {...dialogProps}
           result={dialog.result}
-          ledgerId={production.ledgerId}
+
           onResume={() => post(dialog, true, inPanel)}
           onTransaction={onTransaction}
           onRecord={() => {

@@ -165,7 +165,7 @@ function harness(entry?: Entry) {
       await vi.advanceTimersByTimeAsync(ms);
     });
   const initPage = (batchId?: string) =>
-    session().initializePage(undefined, undefined, undefined, 'offline-ledger', false, batchId);
+    session().initializePage(undefined, undefined, false, batchId);
   return {
     errors,
     reads,

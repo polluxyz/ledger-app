@@ -1,4 +1,4 @@
-/** 兩個桌機入口共用的附件事件與一次性頁面交接。 */
+/** 匯入附件的拖曳與貼上事件。 */
 type TransferEvent = Pick<Event, 'defaultPrevented' | 'preventDefault' | 'stopPropagation'>;
 type FileDrag = TransferEvent & { dataTransfer: DataTransfer | null };
 type FilePaste = TransferEvent & { clipboardData: DataTransfer | null };
@@ -49,47 +49,4 @@ export function importIntakeEvents(onFiles?: (files: File[]) => void, onlyImages
       take(event, files);
     },
   };
-}
-
-interface ImportIntake {
-  id: number;
-  ledgerId: string;
-  token: string;
-  files: File[];
-  expiry: ReturnType<typeof setTimeout>;
-}
-
-let pending: ImportIntake | undefined;
-let nextId = 0;
-
-export function importIntakeId(state: unknown): number | undefined {
-  if (state && typeof state === 'object' && 'importIntakeId' in state) {
-    const id = state.importIntakeId;
-    if (typeof id === 'number') return id;
-  }
-}
-
-export function discardImportIntake(id: number | undefined): void {
-  if (pending && pending.id === id) {
-    clearTimeout(pending.expiry);
-    pending = undefined;
-  }
-}
-
-export function stageImportIntake(ledgerId: string, token: string, files: File[]) {
-  discardImportIntake(pending?.id);
-  const id = ++nextId;
-  // 瀏覽器的導覽紀錄只拿到編號。檔案留在這個頁面的記憶體，取用後即清除。
-  const expiry = setTimeout(() => discardImportIntake(id), 60_000);
-  pending = { id, ledgerId, token, files, expiry };
-  return { importIntakeId: id };
-}
-
-export function readImportIntake(
-  id: number | undefined,
-  ledgerId: string | undefined,
-  token: string | null,
-): File[] | undefined {
-  if (pending && pending.id === id && pending.ledgerId === ledgerId && pending.token === token)
-    return pending.files;
 }

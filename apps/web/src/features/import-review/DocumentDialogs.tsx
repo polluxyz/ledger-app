@@ -2,7 +2,6 @@
 import { useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 import { FileUp } from 'lucide-react';
 import { Dialog } from '../../components/Dialog';
-import { ImportCamera } from './ImportCamera';
 import { importIntakeEvents } from './import-intake';
 import { useImportReviewSession } from './import-review-context';
 import { showAmount } from './review-amount';
@@ -29,16 +28,12 @@ export function UploadDialog({
   ledgerName,
   replacementName,
   initialFiles,
-  canPhotograph = false,
-  submitLabel,
   onClose,
   onSubmitFiles,
 }: DialogProps & {
   ledgerName?: string;
   replacementName?: string;
   initialFiles?: File[];
-  canPhotograph?: boolean;
-  submitLabel?: string;
   onSubmitFiles: (files: File[]) => void;
 }) {
   const [files, setFiles] = useState<File[]>(initialFiles ?? []);
@@ -83,9 +78,6 @@ export function UploadDialog({
               }}
             />
           </label>
-          {!busy && canPhotograph && !replacementName && (
-            <ImportCamera onPhoto={(file) => addFiles([file])} />
-          )}
           {files.length > 0 && (
             <ul className={styles.attachments}>
               {files.map((file, index) => (
@@ -109,7 +101,7 @@ export function UploadDialog({
               取消
             </button>
             <button type="submit" className={styles.primary} disabled={busy || files.length === 0}>
-              {submitLabel ?? (replacementName ? '補上檔案' : '建立匯入批次')}
+              {replacementName ? '補上檔案' : '建立匯入批次'}
             </button>
           </div>
         </form>

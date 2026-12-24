@@ -50,8 +50,12 @@ interface WorkspaceProps {
 export function ReviewWorkspace(props: WorkspaceProps) {
   const { view, busy, inspected, onInspect, onMatching, onSummary } = props;
   const { batch, batchTotals, selection } = view;
-  const onlyDraft = props.panel && batchTotals.drafts === 1 && view.rows.length === 1;
-  const row = inspected ?? (onlyDraft ? view.rows[0] : undefined);
+  const onlyDraft =
+    props.panel && batchTotals.drafts === 1
+      ? (view.rows.find(({ draftId }) => draftId) ??
+        (view.rows.length === 1 ? view.rows[0] : undefined))
+      : undefined;
+  const row = inspected ?? onlyDraft;
   const heading = useRef<HTMLHeadingElement>(null);
   const Heading = props.ledgerName ? 'h2' : 'h1';
   useEffect(() => {
@@ -89,8 +93,8 @@ export function ReviewWorkspace(props: WorkspaceProps) {
           </div>
         </dl>
         <div className={styles.workspace}>
-          {!onlyDraft && (
-            <div hidden={Boolean(props.panel && row)}>
+          {(!onlyDraft || props.expanded) && (
+            <div hidden={Boolean(props.panel && inspected)}>
               <DraftList {...props} />
             </div>
           )}
@@ -450,6 +454,7 @@ function DraftInspection({
   onCorrectReceipt: WorkspaceProps['onCorrectReceipt'];
   onAction: (action: ReviewAction) => void;
 }) {
+  const duplicateReceipt = panel && row.receipt && row.status === 'duplicate';
   return (
     <section className={styles.card} aria-label="逐列核對">
       <div className={styles.cardHeader}>
@@ -511,6 +516,7 @@ function DraftInspection({
             documentName={documentName}
             booked={row.status === 'booked'}
             busy={busy}
+            skipOnly={Boolean(duplicateReceipt)}
             onAction={onAction}
             onCorrect={onCorrectReceipt}
           />
@@ -523,7 +529,7 @@ function DraftInspection({
           </ul>
         )}
         <div className={styles.actions}>
-          {panel && row.selection !== 'none' && (
+          {panel && !duplicateReceipt && row.selection !== 'none' && (
             <label>
               <input
                 type="checkbox"
@@ -537,7 +543,7 @@ function DraftInspection({
               選取這筆
             </label>
           )}
-          {row.canSelectGroup && (
+          {!duplicateReceipt && row.canSelectGroup && (
             <button
               type="button"
               disabled={busy}
@@ -551,7 +557,7 @@ function DraftInspection({
               修正草稿
             </button>
           )}
-          {row.canReviewIndividually && (
+          {!duplicateReceipt && row.canReviewIndividually && (
             <button
               type="button"
               disabled={busy}

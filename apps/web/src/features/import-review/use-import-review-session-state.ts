@@ -12,7 +12,6 @@ import {
 import { ApiError } from '../../lib/api-client';
 import { createIdempotencyKey } from '../../lib/idempotency-key';
 import { toUserMessage } from '../../lib/error-messages';
-import { discardImportIntake, readImportIntake } from './import-intake';
 import { collectCheckedPage, type CheckedPages } from './checked-pages';
 import {
   ImportBatchUnavailable,
@@ -74,7 +73,6 @@ export interface ProductionSession {
   ledgerName: string;
   ledgerControl?: ReactNode;
   service: ProductionReviewService;
-  intakeId?: number;
   importClosed?: boolean;
   historyTarget?: { batchId: string; confirmationId?: string };
   reviewTarget?: string;
@@ -401,8 +399,6 @@ export function useSessionState({
     (
       targetBatchId: string | undefined,
       targetConfirmationId: string | undefined,
-      intakeId: number | undefined,
-      ledgerId: string | undefined,
       closed: boolean,
       reviewTarget?: string,
       showHistory = false,
@@ -431,9 +427,7 @@ export function useSessionState({
       setNeedsRefresh(false);
       setRefresh(null);
       setHistoryBatch(targetConfirmationId ? undefined : targetBatchId);
-      const files = readImportIntake(intakeId, ledgerId, identity);
-      discardImportIntake(intakeId);
-      setDialog(files ? { kind: 'upload', files } : null);
+      setDialog(null);
       // 直接回查紀錄不依賴暫存，因此停用時仍可讀取。
       const initial =
         accounting && targetBatchId && targetConfirmationId
@@ -509,7 +503,6 @@ export function useSessionState({
     [
       service,
       accounting,
-      identity,
       loseAccess,
       updateProgress,
       acceptSnapshot,
@@ -832,7 +825,16 @@ export function useSessionState({
 
   function summarize() {
     const saved = view && pendingPosts.current.get(view.batch.id);
-    if (saved) {
+    const approval = saved?.data.approval;
+    const current = view?.reviewVersion;
+    if (
+      saved &&
+      approval &&
+      current &&
+      current.version === approval.review.version &&
+      current.filter === approval.review.filter &&
+      current.documentId === approval.review.documentId
+    ) {
       setDialog(saved);
       return;
     }
@@ -1237,7 +1239,7 @@ export function useSessionState({
     };
   }, [panelBatch, polling, importClosed, accessLost, panelRefresh, service]);
 
-  const unavailable = busy || needsRefresh || pageRefresh !== null;
+  const unavailable = busy || needsRefresh || pageRefresh !== null || panelBlocked;
   const canOpenUpload = !importClosed && !unavailable;
   function openUpload(files?: File[]) {
     if (!canOpenUpload || active.current) return;
@@ -1260,6 +1262,7 @@ export function useSessionState({
     error,
     busy,
     accessLost,
+    loseAccess,
     importClosed,
     needsRefresh,
     pageRefresh,

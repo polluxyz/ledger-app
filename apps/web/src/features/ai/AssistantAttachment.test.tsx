@@ -859,15 +859,7 @@ describe('T17c 第一輪', () => {
     expect(result.current.panel.files).toEqual([files[1]]);
     let dispose: () => void;
     act(() => {
-      dispose = result.current.initializePage(
-        undefined,
-        undefined,
-        undefined,
-        ledger.id,
-        false,
-        undefined,
-        true,
-      );
+      dispose = result.current.initializePage(undefined, undefined, false, undefined, true);
     });
     expect(send.mock.calls[2]?.[1].signal?.aborted).toBe(true);
     act(() => dispose());
@@ -954,8 +946,7 @@ describe('T17c 第一輪', () => {
     const { result } = renderHook(() =>
       useSessionState({ identity: 'offline-test', createService: () => service, production: true }),
     );
-    const init = () =>
-      result.current.initializePage(undefined, undefined, undefined, ledger.id, false, batch.id);
+    const init = () => result.current.initializePage(undefined, undefined, false, batch.id);
     act(() => {
       init();
     });

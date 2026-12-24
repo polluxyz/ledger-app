@@ -1,4 +1,4 @@
-/** 組合匯入歷史的來源位置與交易路徑。 */
+/** 顯示匯入歷史的文件類型與來源位置。 */
 import type { SourceRow } from './import-accounting';
 
 export const sourceTypes: Readonly<Record<string, string>> = {
@@ -8,10 +8,6 @@ export const sourceTypes: Readonly<Record<string, string>> = {
   JSON: 'JSON',
   XLSX: 'Excel',
 };
-
-export function transactionUrl(ledgerId: string, transactionId: string) {
-  return `/transactions/${encodeURIComponent(transactionId)}?${new URLSearchParams({ ledger: ledgerId })}`;
-}
 
 export function sourceLabel(source: SourceRow) {
   const positions = source.positions.map(({ page, row, sheet, sheetOrdinal, region }) =>

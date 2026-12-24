@@ -47,7 +47,6 @@ export interface RightPanelState {
   formReturnRequest: number;
   canReplaceForm: (replacement?: PanelFormReplacement) => boolean;
   canSwitchForm: () => boolean;
-  canLeavePanel: () => boolean;
   registerFormGuard: (guard: PanelFormGuard) => () => void;
   open: () => void;
   close: () => void;

@@ -1,18 +1,29 @@
 /** 以離線 HTTP 回應驗證登入路由、確認與失權時的工作區行為。 */
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import type { LedgerSummary } from '@ledger/shared';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
-import { useRef } from 'react';
+import { MemoryRouter, useLocation } from 'react-router-dom';
+import { useLayoutEffect, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthContext } from '../auth/auth-context';
 import { ActiveLedgerContext } from '../ledgers/active-ledger-context';
 import { writeToken, clearToken } from '../../lib/token-storage';
+import { invalidateAfterMoneyWrite } from '../../lib/invalidate-after-money-write';
 import { importRequestTrace, writeFailures } from './import-write-test-cases';
-import ImportPage from './ImportPage';
-import ImportedTransactionPage from './ImportedTransactionPage';
-import { ImportEntry } from './ImportEntry';
+import { RightPanel, RightPanelContent } from '../../app/RightPanel';
+import { RightPanelProvider } from '../../app/RightPanelProvider';
+import { useRightPanel } from '../../app/right-panel-context';
+import { PageToolbarSlotProvider } from '../../app/PageToolbarSlotProvider';
+import { usePageToolbarSlot } from '../../app/PageToolbarSlotContext';
+import { AiAssistant } from '../ai/AiAssistant';
+import { AiSessionProvider } from '../ai/ai-session';
+import { ReviewSession } from './ImportReviewApp';
+import { TransactionDetail } from './ImportedTransactionDetail';
+import { ImportReviewProvider } from './ImportReviewProvider';
+import { useImportReviewSession } from './import-review-context';
+import { useImportCapability, useImportDesktop } from './use-import-capability';
+import { createProductionReviewService } from './production-review-service';
 import {
   INITIAL_SCOPE,
   type ReviewDraft,
@@ -317,16 +328,109 @@ function offlineResponse(url: string, init: RequestInit) {
   throw new Error(`Unexpected request: ${pathname}`);
 }
 
-function EntryHarness({ active }: { active: LedgerSummary }) {
-  const ref = useRef<HTMLDivElement>(null);
+function Slot() {
+  const { setElement } = usePageToolbarSlot();
+  const location = useLocation();
+  return <div ref={setElement} data-testid="location" data-path={location.pathname} />;
+}
+
+/** 核對與入帳測試直接啟動面板工作區，切批時沿用同一個提供者。 */
+function ScenarioPanel({
+  active,
+  initialTarget,
+  nextTarget,
+}: {
+  active: LedgerSummary;
+  initialTarget: string;
+  nextTarget?: string;
+}) {
+  const [target, setTarget] = useState(initialTarget);
+  const [transactionId, setTransactionId] = useState<string>();
+  const { openAssistant } = useRightPanel();
+  const shared = useImportReviewSession();
+  const { desktop, available, status } = useImportCapability(active);
+  const params = new URLSearchParams(target);
+  const batchId = params.get('batch') ?? undefined;
+  const confirmationId = params.get('confirmation') ?? undefined;
+  const reviewTarget = params.get('review') === '1' ? batchId : undefined;
+  useLayoutEffect(() => openAssistant(), [openAssistant]);
   return (
-    <div ref={ref}>
-      <ImportEntry ledger={active} className="entry" dockRef={ref} />
-    </div>
+    <>
+      {nextTarget && (
+        <button type="button" onClick={() => setTarget(nextTarget)}>
+          切換驗收批次
+        </button>
+      )}
+      <RightPanelContent layer="assistant">
+        {transactionId ? (
+          <TransactionDetail
+            ledger={active}
+            transactionId={transactionId}
+            onRecord={(batch, confirmation) => {
+              setTarget(new URLSearchParams({ batch, confirmation }).toString());
+              setTransactionId(undefined);
+            }}
+          />
+        ) : desktop && shared?.accounting && (available || status === 'not-open') ? (
+          <ReviewSession
+            production={{
+              ledgerId: active.id,
+              ledgerName: active.name,
+              ledgerControl: <span>{active.name}</span>,
+              service: shared.accounting,
+              importClosed: status === 'not-open',
+              reviewTarget,
+              historyTarget: batchId && !reviewTarget ? { batchId, confirmationId } : undefined,
+            }}
+            onTransaction={setTransactionId}
+          />
+        ) : !desktop ? (
+          <p role="status">請使用桌機開啟匯入審核。</p>
+        ) : null}
+      </RightPanelContent>
+    </>
   );
 }
 
-function mount(initialPath = '/imports', navigation?: string) {
+function Fixture({
+  active,
+  token,
+  target,
+  nextTarget,
+}: {
+  active: LedgerSummary;
+  token: string | null;
+  target: string;
+  nextTarget?: string;
+}) {
+  const desktop = useImportDesktop();
+  const client = useQueryClient();
+  return (
+    <ImportReviewProvider
+      identity={desktop ? (token ?? '') : ''}
+      ledgerId={active.id}
+      production
+      createService={() => createProductionReviewService(active.id)}
+      onMoneyWrite={() => invalidateAfterMoneyWrite(client)}
+    >
+      <RightPanelProvider>
+        <PageToolbarSlotProvider>
+          <Slot />
+          <RightPanel />
+          {target === '對話' && token ? (
+            <AiSessionProvider>
+              <AiAssistant ledger={active} activeDraftKey={null} onSelect={() => {}} />
+            </AiSessionProvider>
+          ) : (
+            <ScenarioPanel active={active} initialTarget={target} nextTarget={nextTarget} />
+          )}
+        </PageToolbarSlotProvider>
+      </RightPanelProvider>
+    </ImportReviewProvider>
+  );
+}
+
+function mount(initialTarget = '', nextTarget?: string) {
   const client = new QueryClient();
   function element(active = ledger, token: string | null = 'session-a') {
     return (
@@ -340,7 +444,7 @@ function mount(initialPath = '/imports', navigation?: string) {
             logout: vi.fn(),
           }}
         >
-          <MemoryRouter initialEntries={[initialPath]}>
+          <MemoryRouter initialEntries={['/transactions']}>
             <ActiveLedgerContext.Provider
               value={{
                 ledger: active,
@@ -350,12 +454,12 @@ function mount(initialPath = '/imports', navigation?: string) {
                 error: null,
               }}
             >
-              {navigation && <Link to={navigation}>切換驗收批次</Link>}
-              <Routes>
-                <Route path="/" element={<EntryHarness active={active} />} />
-                <Route path="/imports" element={<ImportPage />} />
-                <Route path="/transactions/:transactionId" element={<ImportedTransactionPage />} />
-              </Routes>
+              <Fixture
+                active={active}
+                token={token}
+                target={initialTarget}
+                nextTarget={nextTarget}
+              />
             </ActiveLedgerContext.Provider>
           </MemoryRouter>
         </AuthContext.Provider>
@@ -368,8 +472,6 @@ function mount(initialPath = '/imports', navigation?: string) {
 /** 確認只有使用者點擊會送出寫入，並在切換時丟棄失效的範圍。 */
 describe('正式桌機匯入', () => {
   const serve = vi.fn<(url: string, init: RequestInit) => Promise<Response>>();
-  const camera = vi.fn<MediaDevices['getUserMedia']>();
-  const originalMediaDevices = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices');
   const requestCount = (suffix: string) =>
     serve.mock.calls.filter(([url]) => new URL(url).pathname.endsWith(suffix)).length;
   const openBatch = async (user: ReturnType<typeof userEvent.setup>) => {
@@ -377,7 +479,7 @@ describe('正式桌機匯入', () => {
     await screen.findByRole('heading', { name: batch.title });
   };
 
-  it('A 切換網址後只重讀目前批次', async () => {
+  it('A 切換面板批次後只重讀目前批次', async () => {
     const reads: string[] = [];
     serve.mockImplementation((url, init) => {
       const path = new URL(url).pathname;
@@ -392,13 +494,10 @@ describe('正式桌機匯入', () => {
       }
       return Promise.resolve(offlineResponse(url, init));
     });
-    mount(
-      '/imports?ledger=ledger-a&batch=old&review=1',
-      '/imports?ledger=ledger-a&batch=new&review=1',
-    );
+    mount('batch=old&review=1', 'batch=new&review=1');
     const user = userEvent.setup();
     await screen.findByRole('button', { name: '重新讀取進度' });
-    await user.click(screen.getByRole('link', { name: '切換驗收批次' }));
+    await user.click(screen.getByRole('button', { name: '切換驗收批次' }));
     await screen.findByRole('heading', { name: '目前批次' });
     await user.click(screen.getByRole('button', { name: '重新讀取進度' }));
     await waitFor(() => expect(reads).toEqual(['old', 'new', 'new']));
@@ -458,7 +557,7 @@ describe('正式桌機匯入', () => {
         return Promise.resolve(json({ version: 2 }, 201));
       return Promise.resolve(offlineResponse(url, init));
     });
-    mount('/imports?ledger=ledger-a&batch=batch&review=1');
+    mount('batch=batch&review=1');
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: '補上 待補件 PDF' }));
     fireEvent.change(screen.getByLabelText('選擇附件'), {
@@ -595,10 +694,6 @@ describe('正式桌機匯入', () => {
     clearToken();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
-    camera.mockReset();
-    if (originalMediaDevices)
-      Object.defineProperty(navigator, 'mediaDevices', originalMediaDevices);
-    else Reflect.deleteProperty(navigator, 'mediaDevices');
   });
 
   async function openUpload(user: ReturnType<typeof userEvent.setup>) {
@@ -608,42 +703,44 @@ describe('正式桌機匯入', () => {
     return screen.getByRole('dialog', { name: '上傳交易附件' });
   }
 
-  function stubCamera() {
-    const stop = vi.fn();
-    const stream = { getTracks: () => [{ stop }] } as unknown as MediaStream;
-    Object.defineProperty(navigator, 'mediaDevices', {
-      configurable: true,
-      value: { getUserMedia: camera },
-    });
-    return { stop, stream };
+  async function openChat(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByRole('button', { name: 'AI 記帳' }));
+    const field = await screen.findByRole('textbox', { name: '用一句話記帳' });
+    return field;
   }
 
-  it('停用時右側助手不顯示入口，恢復且切換帳本後重新檢查', async () => {
-    serve.mockResolvedValueOnce(json({}, 404));
-    const { rerender, element } = mount('/');
-    await waitFor(() => expect(requestCount('/import-batches')).toBe(1));
-    expect(screen.queryByRole('link', { name: '交易匯入' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '加入附件' })).not.toBeInTheDocument();
-    expect(
-      fireEvent.paste(document.body, {
-        clipboardData: { files: [new File(['fake'], 'image.png', { type: 'image/png' })] },
-      }),
-    ).toBe(true);
-    rerender(element(second));
-    expect(await screen.findByRole('link', { name: '交易匯入' })).toHaveAttribute(
-      'href',
-      '/imports',
+  it('停用時附件入口不可用，切換帳本後重查，登出銷毀入口', async () => {
+    serve.mockImplementation((url, init) =>
+      Promise.resolve(
+        new URL(url).pathname.endsWith('/ledger-a/import-batches')
+          ? json({ errorCode: 'IMPORT_NOT_OPEN' }, 404)
+          : offlineResponse(url, init),
+      ),
     );
+    const user = userEvent.setup();
+    const { rerender, element } = mount('對話');
+    const input = await openChat(user);
+    const closed = await screen.findByRole('button', { name: '匯入尚未開放' });
+    expect(closed).toBeDisabled();
+    expect(screen.queryByRole('link', { name: '交易匯入' })).toBeNull();
+    fireEvent.paste(input, {
+      clipboardData: { files: [new File(['fake'], 'image.png', { type: 'image/png' })] },
+    });
+    expect(screen.queryByText('image.png')).toBeNull();
+    rerender(element(second));
+    await waitFor(() => expect(screen.getByRole('button', { name: '加入附件' })).toBeEnabled());
     rerender(element(second, null));
-    expect(screen.queryByRole('link', { name: '交易匯入' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '加入附件' })).toBeNull();
   });
 
-  it('窄畫面直接開啟匯入時不探測也不讀取批次', () => {
+  it('AP-15 窄畫面開啟助手時不探測匯入服務', async () => {
     vi.stubGlobal('matchMedia', () => ({ matches: true }));
-    mount();
-    expect(screen.getByRole('status')).toHaveTextContent('請使用桌機開啟匯入審核。');
-    expect(screen.queryByRole('button', { name: '上傳附件' })).not.toBeInTheDocument();
-    expect(serve).not.toHaveBeenCalled();
+    const user = userEvent.setup();
+    mount('對話');
+    expect(await openChat(user)).toBeEnabled();
+    expect(screen.queryByRole('button', { name: '加入附件' })).not.toBeInTheDocument();
+    expect(requestCount('/import-batches')).toBe(0);
+    expect(requestCount('/import-confirmations')).toBe(0);
   });
 
   it('匯入尚未開放時仍可從歷史開啟紀錄與預覽撤銷', async () => {
@@ -680,11 +777,7 @@ describe('正式桌機匯入', () => {
       }
       return Promise.resolve(offlineResponse(url, init));
     });
-    mount(
-      failure === '明細不存在'
-        ? '/imports?ledger=ledger-a&batch=batch&confirmation=missing'
-        : '/imports',
-    );
+    mount(failure === '明細不存在' ? 'batch=batch&confirmation=missing' : '');
     await user.click(await screen.findByRole('button', { name: '查看匯入歷史' }));
     expect(await screen.findByRole('region', { name: '匯入歷史' })).toBeInTheDocument();
   });
@@ -702,61 +795,54 @@ describe('正式桌機匯入', () => {
     expect(screen.queryByRole('button', { name: '查看匯入歷史' })).not.toBeInTheDocument();
   });
 
-  it('助手選檔後交給正式匯入，只在目標帳本保留這次附件', async () => {
+  it('AP-05、PD7 選檔留在原面板，切換帳本後清除同一份檔案', async () => {
     const user = userEvent.setup();
-    const { element, rerender } = mount('/');
-    await user.click(await screen.findByRole('button', { name: '加入附件' }));
-    const assistant = screen.getByRole('dialog', { name: '上傳交易附件' });
-    expect(within(assistant).getByRole('button', { name: '開啟相機' })).toBeInTheDocument();
+    const { element, rerender } = mount('對話');
+    await openChat(user);
+    await waitFor(() => expect(screen.getByRole('button', { name: '加入附件' })).toBeEnabled());
     const image = new File(['fake'], '助手的虛構圖片.png', { type: 'image/png' });
-    await user.upload(within(assistant).getByLabelText('選擇附件'), image);
-    await user.click(within(assistant).getByRole('button', { name: '前往交易匯入' }));
-    const upload = await screen.findByRole('button', { name: '建立匯入批次' });
-    await waitFor(() => expect(upload).toBeEnabled());
-    expect(screen.getByText(image.name)).toBeInTheDocument();
+    await user.upload(document.querySelector<HTMLInputElement>('input[type="file"]')!, image);
+    expect(screen.getByText(image.name)).toBeVisible();
+    expect(screen.queryByRole('button', { name: '開啟相機' })).toBeNull();
     expect(serve.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(0);
 
     rerender(element(second));
-    const nextOpen = await screen.findByRole('button', { name: '上傳附件' });
-    await waitFor(() => expect(nextOpen).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole('button', { name: '加入附件' })).toBeEnabled());
     rerender(element(ledger));
-    const restoredOpen = await screen.findByRole('button', { name: '上傳附件' });
-    await waitFor(() => expect(restoredOpen).toBeEnabled());
-    await user.click(restoredOpen);
-    expect(screen.queryByText(image.name)).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '建立匯入批次' })).toBeDisabled();
+    await waitFor(() => expect(screen.getByRole('button', { name: '加入附件' })).toBeEnabled());
+    expect(screen.queryByText(image.name)).toBeNull();
+    expect(screen.getByRole('button', { name: '送出' })).toBeDisabled();
+    expect(serve.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(0);
   });
 
   it('從匯入入口選檔、拖曳及貼上，僅在操作後把每份附件暫存一次', async () => {
     const user = userEvent.setup();
-    mount();
-    const open = await screen.findByRole('button', { name: '上傳附件' });
-    await waitFor(() => expect(open).toBeEnabled());
-    await user.click(open);
-    const dialog = screen.getByRole('dialog', { name: '上傳交易附件' });
-    const input = within(dialog).getByLabelText('選擇附件');
+    mount('對話');
+    const input = await openChat(user);
+    await waitFor(() => expect(screen.getByRole('button', { name: '加入附件' })).toBeEnabled());
+    const fileInput = document.querySelector<HTMLInputElement>('input[type="file"]')!;
     const bill = new File(['fake bill'], '虛構帳單.pdf', { type: 'application/pdf' });
     const image = new File(['fake image'], '虛構截圖.png', { type: 'image/png' });
     const clipboardImage = new File(['fake clipboard'], 'image.png', { type: 'image/png' });
-    await user.upload(input, bill);
+    await user.upload(fileInput, bill);
     fireEvent.drop(input, { dataTransfer: { files: [image] } });
     const getAsFile = vi.fn(() => clipboardImage);
-    fireEvent.paste(dialog, {
+    fireEvent.paste(input, {
       clipboardData: { files: [clipboardImage], items: [{ kind: 'file', getAsFile }] },
     });
     const unnamed = new File(['fake fallback'], '', { type: 'image/png' });
-    fireEvent.paste(dialog, {
+    fireEvent.paste(input, {
       clipboardData: {
         files: [],
         items: [{ kind: 'file', type: 'image/png', getAsFile: () => unnamed }],
       },
     });
-    expect(within(dialog).getAllByText('image.png')).toHaveLength(1);
+    expect(screen.getAllByText('image.png')).toHaveLength(1);
     expect(getAsFile).not.toHaveBeenCalled();
     expect(serve.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(0);
 
-    await user.click(within(dialog).getByRole('button', { name: '建立匯入批次' }));
-    await screen.findByRole('heading', { name: batch.title });
+    await user.click(screen.getByRole('button', { name: '送出' }));
+    await waitFor(() => expect(requestCount('/documents')).toBe(4));
     const writes = serve.mock.calls.filter(([, init]) => init.method === 'POST');
     expect(writes.map(([url]) => new URL(url).pathname.split('/').at(-1))).toEqual([
       'import-batches',
@@ -772,95 +858,19 @@ describe('正式桌機匯入', () => {
     expect(requestCount('/confirmations')).toBe(0);
   });
 
-  it('切換帳本清除入口尚未暫存的附件', async () => {
+  it('PD7 拖入待送附件後切換帳本，檔案與預備上傳皆清除', async () => {
     const user = userEvent.setup();
-    const { element, rerender } = mount();
-    const firstOpen = await screen.findByRole('button', { name: '上傳附件' });
-    await waitFor(() => expect(firstOpen).toBeEnabled());
+    const { element, rerender } = mount('對話');
+    const input = await openChat(user);
+    await waitFor(() => expect(screen.getByRole('button', { name: '加入附件' })).toBeEnabled());
     const image = new File(['fake'], '第一本的虛構截圖.png', { type: 'image/png' });
-    fireEvent.drop(firstOpen, { dataTransfer: { files: [image] } });
-    expect(screen.getByText(image.name)).toBeInTheDocument();
+    fireEvent.drop(input, { dataTransfer: { files: [image] } });
+    expect(screen.getByText(image.name)).toBeVisible();
     rerender(element(second));
-    const nextOpen = await screen.findByRole('button', { name: '上傳附件' });
-    await waitFor(() => expect(nextOpen).toBeEnabled());
-    await user.click(nextOpen);
-    expect(screen.queryByText(image.name)).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '建立匯入批次' })).toBeDisabled();
+    await waitFor(() => expect(screen.getByRole('button', { name: '加入附件' })).toBeEnabled());
+    expect(screen.queryByText(image.name)).toBeNull();
+    expect(screen.getByRole('button', { name: '送出' })).toBeDisabled();
     expect(serve.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(0);
-  });
-
-  it('點擊後才開相機，先預覽照片，採用後才加入附件', async () => {
-    const user = userEvent.setup();
-    const { stream, stop } = stubCamera();
-    camera.mockResolvedValue(stream);
-    const drawImage = vi.fn();
-    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
-      drawImage,
-    } as unknown as CanvasRenderingContext2D);
-    vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue(
-      'data:image/jpeg;base64,YQ==',
-    );
-    mount();
-    const dialog = await openUpload(user);
-    expect(camera).not.toHaveBeenCalled();
-    await user.click(within(dialog).getByRole('button', { name: '開啟相機' }));
-    const video = dialog.querySelector('video')!;
-    Object.defineProperties(video, {
-      videoWidth: { value: 640 },
-      videoHeight: { value: 480 },
-    });
-    fireEvent.loadedData(video);
-    expect(video.srcObject).toBe(stream);
-    await user.click(within(dialog).getByRole('button', { name: '拍照' }));
-    expect(drawImage).toHaveBeenCalledWith(video, 0, 0, 640, 480);
-    expect(stop).toHaveBeenCalledTimes(1);
-    expect(within(dialog).getByRole('img', { name: '拍攝照片預覽' })).toBeInTheDocument();
-    expect(within(dialog).getByRole('button', { name: '建立匯入批次' })).toBeDisabled();
-    await user.click(within(dialog).getByRole('button', { name: '使用照片' }));
-    expect(within(dialog).getByText(/^拍攝照片.*\.jpg$/)).toBeInTheDocument();
-    expect(within(dialog).getByRole('button', { name: '建立匯入批次' })).toBeEnabled();
-    expect(camera).toHaveBeenCalledExactlyOnceWith({ audio: false, video: true });
-    expect(serve.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(0);
-  });
-
-  it('取消等待後會釋放晚到的相機，拒絕授權後仍可選檔', async () => {
-    const user = userEvent.setup();
-    const { stream, stop } = stubCamera();
-    let allow!: (value: MediaStream) => void;
-    camera.mockReturnValueOnce(
-      new Promise((resolve) => {
-        allow = resolve;
-      }),
-    );
-    camera.mockRejectedValueOnce(new DOMException('denied by test', 'NotAllowedError'));
-    mount();
-    const dialog = await openUpload(user);
-    await user.click(within(dialog).getByRole('button', { name: '開啟相機' }));
-    await user.click(within(dialog).getByRole('button', { name: '取消拍照' }));
-    await act(async () => {
-      allow(stream);
-      await Promise.resolve();
-    });
-    expect(stop).toHaveBeenCalledTimes(1);
-    expect(dialog.querySelector('video')).toBeNull();
-    await user.click(within(dialog).getByRole('button', { name: '開啟相機' }));
-    expect(within(dialog).getByRole('alert')).toHaveTextContent('可改用選擇附件');
-    const image = new File(['fake image'], '備用截圖.png', { type: 'image/png' });
-    await user.upload(within(dialog).getByLabelText('選擇附件'), image);
-    expect(within(dialog).getByText(image.name)).toBeInTheDocument();
-  });
-
-  it('換帳本關閉拍照並釋放相機', async () => {
-    const user = userEvent.setup();
-    const { stream, stop } = stubCamera();
-    camera.mockResolvedValue(stream);
-    const { rerender, element } = mount();
-    const dialog = await openUpload(user);
-    await user.click(within(dialog).getByRole('button', { name: '開啟相機' }));
-    expect(dialog.querySelector('video')).toBeInTheDocument();
-    rerender(element(second));
-    expect(stop).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole('dialog', { name: '上傳交易附件' })).not.toBeInTheDocument();
   });
 
   it('T17 小修：寫入入帳確認時仍無法關閉摘要', async () => {
@@ -920,6 +930,38 @@ describe('正式桌機匯入', () => {
       ...undoApproval,
       confirmed: true,
     });
+  });
+
+  it('AP-08 入帳回應遺失，展開收合與重回面板後沿用防重鍵', async () => {
+    const keys: (string | null)[] = [];
+    serve.mockImplementation((url, init) => {
+      const pathname = new URL(url).pathname;
+      if (pathname.endsWith('/confirmations') && init.method === 'POST') {
+        keys.push(new Headers(init.headers).get('Idempotency-Key'));
+        if (keys.length === 1) return Promise.reject(new Error('回應遺失'));
+      }
+      return Promise.resolve(offlineResponse(url, init));
+    });
+    const user = userEvent.setup();
+    mount('對話');
+    await openChat(user);
+    await user.click(await screen.findByRole('button', { name: '續辦 1 批' }));
+    await user.click(screen.getByRole('button', { name: `續辦 ${batch.title}` }));
+    await user.click(await screen.findByRole('button', { name: '開始核對' }));
+    await user.click(screen.getByRole('button', { name: '查看確認前摘要' }));
+    await user.click(await screen.findByRole('button', { name: '確認入帳' }));
+    await screen.findByRole('alert');
+    await user.click(screen.getByRole('button', { name: '返回審核' }));
+    await user.click(screen.getByRole('button', { name: '展開' }));
+    await user.click(screen.getByRole('button', { name: '收合' }));
+    await user.click(screen.getByRole('button', { name: '返回' }));
+    await user.click(screen.getByRole('button', { name: '開始核對' }));
+    await user.click(screen.getByRole('button', { name: '查看確認前摘要' }));
+    await user.click(screen.getByRole('button', { name: '確認入帳' }));
+    expect(await screen.findByText('已完成 1 / 2 組')).toBeVisible();
+    expect(keys).toEqual([expect.stringMatching(/^[a-f0-9-]{36}$/), keys[0]]);
+    expect(requestCount('/confirmation-previews')).toBe(1);
+    expect(screen.getByTestId('location')).toHaveAttribute('data-path', '/transactions');
   });
 
   it('反覆切換總額、逐項及分類，重讀 1、4、2 筆各 500 元，並更新品項分類', async () => {
@@ -1248,16 +1290,13 @@ describe('正式桌機匯入', () => {
 
   it('從歷史回讀交易，再循來源回查原批次紀錄與分頁', async () => {
     const user = userEvent.setup();
-    mount('/imports?ledger=ledger-a&batch=batch&confirmation=record');
-    await user.click(await screen.findByRole('link', { name: /查看交易/ }));
+    mount('batch=batch&confirmation=record');
+    await user.click(await screen.findByRole('button', { name: /查看交易/ }));
     expect(await screen.findByRole('heading', { name: '虛構交易' })).toBeInTheDocument();
     await user.click(await screen.findByText('匯入來源', { selector: 'summary' }));
     expect(screen.getByText(/第 2 頁 · 第 4 列/)).toBeInTheDocument();
-    const backlink = screen.getByRole('link', { name: '回查匯入紀錄' });
-    expect(backlink).toHaveAttribute(
-      'href',
-      '/imports?ledger=ledger-a&batch=batch&confirmation=record',
-    );
+    const backlink = screen.getByRole('button', { name: '回查匯入紀錄' });
+    expect(screen.getByTestId('location')).toHaveAttribute('data-path', '/transactions');
     await user.click(backlink);
     expect(await screen.findByRole('region', { name: '匯入紀錄' })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '查看匯入歷史' }));
@@ -1362,7 +1401,7 @@ describe('正式桌機匯入', () => {
 
   it('R4-4 撤銷確認回 404 後不能用舊預覽重送', async () => {
     const user = userEvent.setup();
-    mount('/imports?ledger=ledger-a&batch=batch&confirmation=record');
+    mount('batch=batch&confirmation=record');
     await user.click(await screen.findByRole('button', { name: '預覽撤銷' }));
     serve.mockResolvedValueOnce(json({ errorCode: 'NOT_FOUND' }, 404));
     await user.click(screen.getByRole('button', { name: '確認撤銷' }));
@@ -1375,7 +1414,7 @@ describe('正式桌機匯入', () => {
     expect(requestCount('/undos')).toBe(1);
   });
 
-  it('R4-5 新網址待回應時舊清單不可操作', async () => {
+  it('R4-5 切換面板批次期間舊清單不可操作', async () => {
     const user = userEvent.setup();
     let resolve!: (response: Response) => void;
     const delayed = new Promise<Response>((done) => {
@@ -1386,18 +1425,18 @@ describe('正式桌機匯入', () => {
         ? delayed
         : Promise.resolve(offlineResponse(url, init)),
     );
-    mount('/imports', '/imports?ledger=ledger-a&batch=new&review=1');
+    mount('', 'batch=new&review=1');
     await screen.findByRole('button', { name: '續辦 匯入批次 batch' });
-    await user.click(screen.getByRole('link', { name: '切換驗收批次' }));
+    await user.click(screen.getByRole('button', { name: '切換驗收批次' }));
     await waitFor(() => expect(requestCount('/new/reviews')).toBe(1));
     expect(screen.queryByRole('button', { name: '續辦 匯入批次 batch' })).toBeNull();
     const req = serve.mock.calls.find(([url]) => url.includes('/new/reviews'));
     expect(req?.[1].signal?.aborted).toBe(false);
     await act(async () => {
-      resolve(json({ ...view, batch: { ...batch, id: 'new', title: '新網址批次' } }));
+      resolve(json({ ...view, batch: { ...batch, id: 'new', title: '新選批次' } }));
       await delayed;
     });
-    await screen.findByRole('heading', { name: '新網址批次' });
+    await screen.findByRole('heading', { name: '新選批次' });
     expect(requestCount('/batch/reviews')).toBe(0);
   });
   it('R5-1 完整核對收到補件 409 後先作廢舊的重試', async () => {
@@ -1445,7 +1484,7 @@ describe('正式桌機匯入', () => {
     expect(requestCount('/batch/reviews')).toBe(2);
   });
 
-  it.each([200, 404])('R5-3 網址重開已失效批次時重新確認一次（%i）', async (status) => {
+  it.each([200, 404])('R5-3 面板重開已失效批次時重新確認一次（%i）', async (status) => {
     const user = userEvent.setup();
     let reads = 0;
     serve.mockImplementation((url, init) => {
@@ -1457,10 +1496,10 @@ describe('正式桌機匯入', () => {
       }
       return Promise.resolve(offlineResponse(url, init));
     });
-    mount('/imports', '/imports?ledger=ledger-a&batch=batch&review=1');
+    mount('', 'batch=batch&review=1');
     await user.click(await screen.findByRole('button', { name: /續辦 匯入批次/ }));
     await screen.findByRole('alert');
-    await user.click(screen.getByRole('link', { name: '切換驗收批次' }));
+    await user.click(screen.getByRole('button', { name: '切換驗收批次' }));
     await waitFor(() =>
       expect(screen.getByRole('region', { name: '匯入工作區' })).toHaveAttribute(
         'aria-busy',
@@ -1484,7 +1523,7 @@ describe('正式桌機匯入', () => {
 
   it('R5-3 完整核對遇 410 後取消上傳仍顯示原因及下一步', async () => {
     const user = userEvent.setup();
-    mount('/imports?ledger=ledger-a&batch=batch&review=1');
+    mount('batch=batch&review=1');
     await user.click(await screen.findByRole('button', { name: '查看確認前摘要' }));
     serve.mockResolvedValueOnce(json({ errorCode: 'NOT_FOUND' }, 410));
     await user.click(screen.getByRole('button', { name: '確認入帳' }));
@@ -1550,13 +1589,7 @@ describe('正式桌機匯入', () => {
             return Promise.resolve(json({ errorCode: 'NOT_FOUND' }, 404));
           return Promise.resolve(offlineResponse(url, init));
         });
-        mount(
-          undo
-            ? '/imports?ledger=ledger-a&batch=batch&confirmation=record'
-            : upload
-              ? '/imports'
-              : '/imports?ledger=ledger-a&batch=batch&review=1',
-        );
+        mount(undo ? 'batch=batch&confirmation=record' : upload ? '' : 'batch=batch&review=1');
         if (upload) {
           const dialog = await openUpload(user);
           await user.upload(within(dialog).getByLabelText('選擇附件'), file);

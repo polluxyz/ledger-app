@@ -1,6 +1,5 @@
 /** 正式入帳及撤銷的摘要、逐組結果與來源連結。 */
 import type { ReactNode } from 'react';
-import { Link } from 'react-router-dom';
 import { Dialog } from '../../components/Dialog';
 import { Pagination } from '../../components/Pagination';
 import { formatDate } from '../../lib/format';
@@ -13,7 +12,7 @@ import type {
   UndoPreview,
   UndoResult,
 } from './import-accounting';
-import { sourceLabel, sourceTypes, transactionUrl } from './import-history-display';
+import { sourceLabel, sourceTypes } from './import-history-display';
 import { showAmount } from './review-amount';
 import styles from './ImportReview.module.css';
 
@@ -95,14 +94,12 @@ export function HistoryList({
 
 export function HistoryDetail({
   record,
-  ledgerId,
   busy,
   onUndo,
   onUndoRecord,
   onTransaction,
 }: {
   record: ConfirmationDetail;
-  ledgerId: string;
   busy: boolean;
   onUndo: (groupIds?: string[]) => void;
   onUndoRecord: (id: string) => void;
@@ -137,12 +134,7 @@ export function HistoryDetail({
                       ({ transactionId }) => transactionId === id,
                     );
                     return transaction && !transaction.deleted ? (
-                      <TransactionEntry
-                        key={id}
-                        id={id}
-                        ledgerId={ledgerId}
-                        onTransaction={onTransaction}
-                      />
+                      <TransactionEntry key={id} id={id} onTransaction={onTransaction} />
                     ) : (
                       <span key={id}>交易已無法查看</span>
                     );
@@ -159,20 +151,16 @@ export function HistoryDetail({
 
 function TransactionEntry({
   id,
-  ledgerId,
   onTransaction,
 }: {
   id: string;
-  ledgerId: string;
   onTransaction?: (id: string) => void;
 }) {
   const label = `查看交易 ${id.slice(0, 8)}`;
-  return onTransaction ? (
-    <button type="button" onClick={() => onTransaction(id)}>
+  return (
+    <button type="button" disabled={!onTransaction} onClick={() => onTransaction?.(id)}>
       {label}
     </button>
-  ) : (
-    <Link to={transactionUrl(ledgerId, id)}>{label}</Link>
   );
 }
 
@@ -267,7 +255,6 @@ interface ResultDialogProps {
 
 export function PostingResultDialog({
   result,
-  ledgerId,
   busy,
   error,
   onClose,
@@ -276,7 +263,6 @@ export function PostingResultDialog({
   onTransaction,
 }: ResultDialogProps & {
   result: PostingResult;
-  ledgerId: string;
   onResume: () => void;
   onRecord: () => void;
   onTransaction?: (id: string) => void;
@@ -303,12 +289,7 @@ export function PostingResultDialog({
                   : (postingFailures[group.code] ?? '入帳失敗，請重新核對。')}
               {group.status === 'POSTED' &&
                 group.transactionIds.map((id) => (
-                  <TransactionEntry
-                    key={id}
-                    id={id}
-                    ledgerId={ledgerId}
-                    onTransaction={onTransaction}
-                  />
+                  <TransactionEntry key={id} id={id} onTransaction={onTransaction} />
                 ))}
             </li>
           ))}

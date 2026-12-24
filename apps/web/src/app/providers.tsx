@@ -50,7 +50,7 @@ export function AppProviders({ children }: { children: ReactNode }) {
   );
 }
 
-/** 共用同一份匯入操作，離開完整核對頁時也保留帳本層級的狀態。 */
+/** 匯入操作與暫存進度依登入身分及帳本隔離。 */
 function AppImportReview({ children }: { children: ReactNode }) {
   const token = useContext(AuthContext)?.token;
   const desktop = useImportDesktop();
