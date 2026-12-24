@@ -15,7 +15,7 @@ import { AnimatedDisclosure } from './AnimatedDisclosure';
 import { DebtEntriesList } from './DebtEntriesList';
 import rowStyles from './DebtRow.module.css';
 import { MiniOweArrow } from './MiniOweArrow';
-import { useCounterparties, useCounterpartyEntryPages } from './use-debts';
+import { mergeDebtEntryPages, useCounterparties, useCounterpartyEntryPages } from './use-debts';
 import styles from './DebtHistoryView.module.css';
 
 interface DebtHistoryViewProps {
@@ -97,9 +97,7 @@ export function DebtHistoryView({ onEditSplit }: DebtHistoryViewProps) {
                   <AnimatedDisclosure id={detailsId} open={expanded}>
                     <PersonHistoryDetail
                       person={person}
-                      balanceUnavailable={
-                        counterparties.fetchStatus !== 'idle' || counterparties.isError
-                      }
+                      balanceQuery={counterparties}
                       avatarLabels={avatarLabels}
                       writableLedgerIds={writableLedgerIds}
                       onEditSplit={onEditSplit}
@@ -151,13 +149,13 @@ export function DebtHistoryView({ onEditSplit }: DebtHistoryViewProps) {
 
 function PersonHistoryDetail({
   person,
-  balanceUnavailable,
+  balanceQuery,
   avatarLabels,
   writableLedgerIds,
   onEditSplit,
 }: {
   person: Counterparty;
-  balanceUnavailable: boolean;
+  balanceQuery: ReturnType<typeof useCounterparties>;
   avatarLabels: ReadonlyMap<string, string>;
   writableLedgerIds: ReadonlySet<string>;
   onEditSplit: (splitId: string) => void;
@@ -167,7 +165,8 @@ function PersonHistoryDetail({
   if (entriesQuery.isLoading) {
     return <p className={styles.status}>載入中…</p>;
   }
-  const entries = entriesQuery.data?.pages.flatMap((page) => page.items) ?? [];
+  const entries = mergeDebtEntryPages(entriesQuery.data?.pages ?? []);
+  const undoReading = balanceQuery.fetchStatus !== 'idle' || entriesQuery.fetchStatus !== 'idle';
 
   return (
     <div className={styles.personHistoryDetail}>
@@ -179,10 +178,14 @@ function PersonHistoryDetail({
       <DebtEntriesList
         entries={entries}
         balance={person.balance}
-        undoDataUnavailable={
-          balanceUnavailable || entriesQuery.fetchStatus !== 'idle' || entriesQuery.isError
-        }
-        hideRows={entriesQuery.isError}
+        undoReads={{
+          current: [balanceQuery, entriesQuery],
+          refresh: () =>
+            Promise.all([
+              balanceQuery.refetch({ throwOnError: true }),
+              entriesQuery.refetch({ throwOnError: true }),
+            ]),
+        }}
         displayName={person.displayName}
         avatarLabels={avatarLabels}
         editable
@@ -194,8 +197,8 @@ function PersonHistoryDetail({
           <Button
             type="button"
             variant="secondary"
-            disabled={entriesQuery.isFetchingNextPage}
-            onClick={() => void entriesQuery.fetchNextPage()}
+            disabled={undoReading}
+            onClick={() => void entriesQuery.fetchNextPage({ cancelRefetch: false })}
           >
             {entriesQuery.isFetchingNextPage ? '載入中…' : '載入更多'}
           </Button>

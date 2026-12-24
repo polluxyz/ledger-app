@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { QueryObserverResult } from '@tanstack/react-query';
 import { differenceLabelOf, type DebtEntry, type DebtEntryKind } from '@ledger/shared';
 import { Check, MoreHorizontal } from 'lucide-react';
 import { Button } from '../../components/Button';
@@ -19,8 +20,10 @@ interface DebtEntriesListProps {
   entries: readonly DebtEntry[];
   displayName: string;
   balance: number;
-  undoDataUnavailable?: boolean;
-  hideRows?: boolean;
+  undoReads?: {
+    current: UndoReadPair;
+    refresh: () => Promise<UndoReadPair>;
+  };
   editable?: boolean;
   /** 可寫入且未封存的帳本；有 `recorded` 的紀錄依自己的帳本決定操作權。 */
   writableLedgerIds?: ReadonlySet<string>;
@@ -28,6 +31,16 @@ interface DebtEntriesListProps {
   fallbackEditable?: boolean;
   onEditSplit?: (splitId: string) => void;
   avatarLabels?: ReadonlyMap<string, string>;
+}
+
+type UndoReadSource = Pick<QueryObserverResult, 'data' | 'dataUpdatedAt' | 'fetchStatus' | 'error'>;
+type UndoReadPair = readonly [balance: UndoReadSource, entries: UndoReadSource];
+
+interface UndoSelection {
+  entryId: string;
+  refreshStatus: 'loading' | 'ready' | 'error';
+  refreshError?: unknown;
+  refreshed?: UndoReadPair;
 }
 
 /**
@@ -44,8 +57,7 @@ export function DebtEntriesList({
   entries,
   displayName,
   balance,
-  undoDataUnavailable = false,
-  hideRows = false,
+  undoReads,
   editable = true,
   writableLedgerIds,
   fallbackEditable = editable,
@@ -56,7 +68,8 @@ export function DebtEntriesList({
   const removeSplit = useDeleteSplit();
   const { reset: resetEntryUndo } = removeEntry;
   const { reset: resetSplitUndo } = removeSplit;
-  const [undoEntryId, setUndoEntryId] = useState<string | null>(null);
+  const [undoSelection, setUndoSelection] = useState<UndoSelection | null>(null);
+  const [undoDismissed, setUndoDismissed] = useState(false);
   const [entryToEdit, setEntryToEdit] = useState<DebtEntry | null>(null);
   const undoSubmitting = useRef(false);
 
@@ -70,28 +83,79 @@ export function DebtEntriesList({
     );
   }
 
-  const entryToUndo = entries.find((entry) => entry.id === undoEntryId && canActOnEntry(entry));
+  const entryToUndo = entries.find(
+    (entry) => entry.id === undoSelection?.entryId && canActOnEntry(entry),
+  );
   const undoPending = removeEntry.isPending || removeSplit.isPending;
-  const undoInvalid = undoEntryId !== null && !entryToUndo && !undoPending;
+  const undoInvalid = undoSelection !== null && !entryToUndo && !undoPending;
+  const currentReads = undoReads?.current;
+  const refreshed = undoSelection?.refreshed;
+  // 請求結束後，父元件也要收到更新的資料才能使用畫面上的餘額與明細。
+  const waitingForRender =
+    refreshed &&
+    currentReads &&
+    (!hasRenderedRead(currentReads[0], refreshed[0]) ||
+      !hasRenderedRead(currentReads[1], refreshed[1]));
+  const undoLoading = Boolean(
+    undoSelection?.refreshStatus === 'loading' ||
+    waitingForRender ||
+    currentReads?.some((read) => read.fetchStatus !== 'idle'),
+  );
+  const undoError = undoSelection?.refreshError ?? currentReads?.find((read) => read.error)?.error;
+  const canConfirmUndo = undoSelection?.refreshStatus === 'ready' && !undoLoading && !undoError;
 
   useEffect(() => {
     if (undoInvalid) {
       // 清掉原本的選擇，避免紀錄或權限恢復時重新開窗。
       // eslint-disable-next-line react-hooks/set-state-in-effect
-      setUndoEntryId(null);
+      setUndoSelection(null);
       resetEntryUndo();
       resetSplitUndo();
     }
   }, [undoInvalid, resetEntryUndo, resetSplitUndo]);
 
-  function closeUndo() {
-    setUndoEntryId(null);
+  async function openUndo(entryId: string) {
+    setUndoDismissed(false);
+    if (undoSubmitting.current) {
+      return;
+    }
+
+    const selection: UndoSelection = {
+      entryId,
+      refreshStatus: undoReads ? 'loading' : 'ready',
+    };
+    setUndoSelection(selection);
+    if (!undoReads) {
+      return;
+    }
+
+    // 每次開窗都用自己的選擇狀態核對回應，避免舊請求解鎖新視窗。
+    let result: UndoSelection;
+    try {
+      const refreshed = await undoReads.refresh();
+      result = { entryId, refreshStatus: 'ready', refreshed };
+    } catch (refreshError) {
+      result = { entryId, refreshStatus: 'error', refreshError };
+    }
+    setUndoSelection((current) => (current === selection ? result : current));
+  }
+
+  function clearUndo() {
+    setUndoSelection(null);
     resetEntryUndo();
     resetSplitUndo();
   }
 
+  function closeUndo() {
+    if (undoSubmitting.current) {
+      setUndoDismissed(true);
+    } else {
+      clearUndo();
+    }
+  }
+
   async function confirmUndo() {
-    if (!entryToUndo || undoDataUnavailable || undoSubmitting.current) {
+    if (!entryToUndo || !canConfirmUndo || undoSubmitting.current) {
       return;
     }
     undoSubmitting.current = true;
@@ -101,9 +165,9 @@ export function DebtEntriesList({
       } else {
         await removeSplit.mutateAsync(entryToUndo.splitId);
       }
-      closeUndo();
+      clearUndo();
     } catch {
-      // 請求失敗由原本的視窗顯示錯誤，讓使用者重試。
+      setUndoDismissed(false);
     } finally {
       undoSubmitting.current = false;
     }
@@ -111,7 +175,7 @@ export function DebtEntriesList({
 
   return (
     <>
-      <ul className={styles.entryList} hidden={hideRows || entries.length === 0}>
+      <ul className={styles.entryList} hidden={entries.length === 0}>
         {entries.map((entry) => {
           const isAdjustment = ADJUSTMENT_KINDS.has(entry.kind);
           const isUnrecorded =
@@ -207,11 +271,7 @@ export function DebtEntriesList({
                           setEntryToEdit(entry);
                         }
                       }}
-                      onUndo={() => {
-                        if (!undoSubmitting.current) {
-                          setUndoEntryId(entry.id);
-                        }
-                      }}
+                      onUndo={() => void openUndo(entry.id)}
                     />
                   </span>
                 )}
@@ -234,12 +294,14 @@ export function DebtEntriesList({
       </ul>
 
       <UndoConfirmation
-        open={undoEntryId !== null && !undoInvalid}
-        entry={undoDataUnavailable ? undefined : entryToUndo}
+        open={undoSelection !== null && !undoDismissed && !undoInvalid}
+        entry={canConfirmUndo ? entryToUndo : undefined}
         balance={balance}
         displayName={displayName}
         avatarLabels={avatarLabels}
         error={removeEntry.error ?? removeSplit.error}
+        readError={undoError}
+        isLoading={undoLoading}
         isPending={undoPending}
         onConfirm={() => void confirmUndo()}
         onCancel={closeUndo}
@@ -250,6 +312,13 @@ export function DebtEntriesList({
         onClose={() => setEntryToEdit(null)}
       />
     </>
+  );
+}
+
+function hasRenderedRead(current: UndoReadSource, refreshed: UndoReadSource): boolean {
+  return (
+    current.dataUpdatedAt > refreshed.dataUpdatedAt ||
+    (current.dataUpdatedAt === refreshed.dataUpdatedAt && current.data === refreshed.data)
   );
 }
 
@@ -264,6 +333,8 @@ function UndoConfirmation({
   displayName,
   avatarLabels,
   error,
+  readError,
+  isLoading,
   isPending,
   onConfirm,
   onCancel,
@@ -274,6 +345,8 @@ function UndoConfirmation({
   displayName: string;
   avatarLabels?: ReadonlyMap<string, string>;
   error: unknown;
+  readError: unknown;
+  isLoading: boolean;
   isPending: boolean;
   onConfirm: () => void;
   onCancel: () => void;
@@ -285,6 +358,8 @@ function UndoConfirmation({
     <Dialog open={open} title="撤銷這筆？" onClose={onCancel}>
       <div className={styles.confirmContent}>
         <FormError error={error} />
+        <FormError error={readError} />
+        {isLoading && <p>載入中…</p>}
         {entry && (
           <div
             className={styles.undoPreview}

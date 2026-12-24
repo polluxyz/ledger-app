@@ -8,7 +8,12 @@ import { getAvatarLabels } from '../../lib/avatar-labels';
 import { AnimatedDisclosure } from './AnimatedDisclosure';
 import { DebtEntriesList } from './DebtEntriesList';
 import { DebtEntryForm } from './DebtEntryForm';
-import { useCounterparty, useCounterpartyEntryPages, useForgiveCounterparty } from './use-debts';
+import {
+  mergeDebtEntryPages,
+  useCounterparty,
+  useCounterpartyEntryPages,
+  useForgiveCounterparty,
+} from './use-debts';
 import { LedgerSourceList } from './LedgerSourceList';
 import { isLedgerWritable, useLedgers } from '../ledgers/use-ledgers';
 import styles from './CounterpartyDetail.module.css';
@@ -48,12 +53,14 @@ export function CounterpartyDetail({
   );
 
   const [forgiveKey, setForgiveKey] = useState<string | null>(null);
+  const [forgiveDismissed, setForgiveDismissed] = useState(false);
   const [entryFormOpen, setEntryFormOpen] = useState(false);
   const forgiveSubmitting = useRef(false);
   const person = counterparty.data;
   const canWrite = mode === 'personal' && isLedgerWritable(ledger);
   const canForgive = canWrite && person !== undefined && person.balance > 0;
   const balanceUnavailable = counterparty.fetchStatus !== 'idle' || counterparty.isError;
+  const undoReading = counterparty.fetchStatus !== 'idle' || entries.fetchStatus !== 'idle';
   const forgiveInvalid = forgiveKey !== null && !canForgive && !forgive.isPending;
 
   useEffect(() => {
@@ -65,9 +72,17 @@ export function CounterpartyDetail({
     }
   }, [forgiveInvalid, resetForgive]);
 
-  function closeForgive() {
+  function clearForgive() {
     setForgiveKey(null);
     resetForgive();
+  }
+
+  function closeForgive() {
+    if (forgiveSubmitting.current) {
+      setForgiveDismissed(true);
+    } else {
+      clearForgive();
+    }
   }
 
   async function confirmForgive() {
@@ -81,9 +96,10 @@ export function CounterpartyDetail({
         ledgerId: ledger.id,
         idempotencyKey: forgiveKey,
       });
-      closeForgive();
+      clearForgive();
     } catch {
       // 保留這次的鍵，讓重試延續同一次免除操作。
+      setForgiveDismissed(false);
     } finally {
       forgiveSubmitting.current = false;
     }
@@ -98,7 +114,7 @@ export function CounterpartyDetail({
 
   const { ledgerParts } = person;
   const entryFormId = `counterparty-entry-form-${counterpartyId}`;
-  const outstandingEntries = entries.data?.pages.flatMap((page) => page.items) ?? [];
+  const outstandingEntries = mergeDebtEntryPages(entries.data?.pages ?? []);
   const computedLabels = getAvatarLabels([
     '我',
     person.displayName,
@@ -123,10 +139,14 @@ export function CounterpartyDetail({
         <DebtEntriesList
           entries={outstandingEntries}
           balance={person.balance}
-          undoDataUnavailable={
-            balanceUnavailable || entries.fetchStatus !== 'idle' || entries.isError
-          }
-          hideRows={counterparty.isError || entries.isError}
+          undoReads={{
+            current: [counterparty, entries],
+            refresh: () =>
+              Promise.all([
+                counterparty.refetch({ throwOnError: true }),
+                entries.refetch({ throwOnError: true }),
+              ]),
+          }}
           editable={mode === 'personal'}
           fallbackEditable={canWrite}
           writableLedgerIds={writableLedgerIds}
@@ -139,8 +159,8 @@ export function CounterpartyDetail({
             <Button
               type="button"
               variant="secondary"
-              disabled={entries.isFetchingNextPage}
-              onClick={() => void entries.fetchNextPage()}
+              disabled={undoReading}
+              onClick={() => void entries.fetchNextPage({ cancelRefetch: false })}
             >
               {entries.isFetchingNextPage ? '載入中…' : '載入更多'}
             </Button>
@@ -171,11 +191,12 @@ export function CounterpartyDetail({
           >
             記一筆
           </Button>
-          {canForgive && (
+          {(canForgive || forgive.isPending) && (
             <Button
               type="button"
               variant="secondary"
               onClick={() => {
+                setForgiveDismissed(false);
                 if (!forgiveSubmitting.current) {
                   setForgiveKey(createIdempotencyKey());
                 }
@@ -203,7 +224,11 @@ export function CounterpartyDetail({
         </AnimatedDisclosure>
       )}
 
-      <Dialog open={forgiveKey !== null && !forgiveInvalid} title="免除剩餘" onClose={closeForgive}>
+      <Dialog
+        open={forgiveKey !== null && !forgiveDismissed && !forgiveInvalid}
+        title="免除剩餘"
+        onClose={closeForgive}
+      >
         <div className={styles.entries}>
           <FormError error={forgive.error} />
           <div className={styles.actions}>
