@@ -68,11 +68,7 @@ export default function StatsPage() {
   const navigate = useNavigate();
   const [direction, setDirection] = useState<Direction>('expense');
 
-  const {
-    switching: switchingLedger,
-    waitingForRequestedLedger,
-    replacingMissingLedger,
-  } = useRouteLedger();
+  const { settling, waitingForRequestedLedger } = useRouteLedger();
   const selectedLedger = ledger;
 
   const ledgerId = selectedLedger?.id ?? null;
@@ -119,14 +115,7 @@ export default function StatsPage() {
   const customRange =
     customRangeDraft?.periodKey === periodKey ? customRangeDraft.range : periodRange;
   const endMonth = getStatsPeriodEndMonth(state.period);
-  const queryLedgerId =
-    ledgerLoading ||
-    switchingLedger ||
-    waitingForRequestedLedger ||
-    replacingMissingLedger ||
-    (legacyMine && !self)
-      ? null
-      : ledgerId;
+  const queryLedgerId = ledgerLoading || settling || (legacyMine && !self) ? null : ledgerId;
   const hasFilters = countStatsFilters(state.filters) > 0;
   const statistics = useLedgerStatistics(queryLedgerId, {
     ...periodRange,
@@ -153,13 +142,7 @@ export default function StatsPage() {
   const chartTheme = useChartTheme();
 
   useEffect(() => {
-    if (
-      switchingLedger ||
-      waitingForRequestedLedger ||
-      replacingMissingLedger ||
-      (legacyMine && !self)
-    )
-      return;
+    if (settling || (legacyMine && !self)) return;
     let search = canonicalSearch;
     if (ledgerLoading || !selectedLedger) {
       const params = new URLSearchParams(location.search);
@@ -184,9 +167,7 @@ export default function StatsPage() {
     location.search,
     navigate,
     selectedLedger,
-    switchingLedger,
-    waitingForRequestedLedger,
-    replacingMissingLedger,
+    settling,
   ]);
 
   function updateUrl(next: StatsUrlState, replace = false) {
@@ -252,12 +233,8 @@ export default function StatsPage() {
     [ledgerError, ledgerLoading, ledgers, selectedLedger, setSwitcherLedger],
   );
 
-  if (
-    ledgerLoading ||
-    switchingLedger ||
-    replacingMissingLedger ||
-    (waitingForRequestedLedger && !ledgerError)
-  ) {
+  const showLedgerError = ledgerError && (!selectedLedger || waitingForRequestedLedger);
+  if (ledgerLoading || (settling && !showLedgerError)) {
     return (
       <PageContent>
         <PageHeader title="統計" />
@@ -267,7 +244,7 @@ export default function StatsPage() {
       </PageContent>
     );
   }
-  if (ledgerError && (!selectedLedger || waitingForRequestedLedger)) {
+  if (showLedgerError) {
     return (
       <PageContent>
         <PageHeader title="統計" />

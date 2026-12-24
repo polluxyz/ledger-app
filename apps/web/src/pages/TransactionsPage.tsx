@@ -57,43 +57,36 @@ import styles from './TransactionsPage.module.css';
  * 用 key 讓 React 整個重建那棵子樹，比自己在 effect 裡把每個 state 歸零可靠——
  * 漏掉一個的症狀是「切到只有 3 筆的帳本卻停在第 5 頁」，畫面一片空白而看不出原因。
  *
- * 帳本還沒好的三種狀態（載入中／失敗／一本都沒有）走下面那條路。那時**不渲染**
- * `TransactionWorkbench`，右側欄沒有頁面登記，寬度自然是 0——沒有帳本就沒有地方
- * 可以記帳，留一張記不進去的表單只會讓人以為壞了。
+ * 仍有作用中帳本時保留交易表單。等網址帳本判定完成再恢復操作。
  */
 export default function TransactionsPage() {
   const { ledger, isLoading: ledgerLoading, error: ledgerError, retryLedgers } = useActiveLedger();
-  const { switching, waitingForRequestedLedger, replacingMissingLedger } = useRouteLedger();
-
-  if (switching || replacingMissingLedger) {
-    return (
-      <PageContent>
-        <PageHeader title="交易" />
-        <p className={styles.note} role="status">
-          載入中…
-        </p>
-      </PageContent>
-    );
-  }
-
-  if (ledger && !waitingForRequestedLedger) {
-    return <LedgerTransactions key={ledger.id} ledger={ledger} />;
-  }
+  const { settling, waitingForRequestedLedger } = useRouteLedger();
+  const error = !ledger || waitingForRequestedLedger ? ledgerError : null;
 
   return (
-    <PageContent>
-      <PageHeader title="交易" />
-      {(ledgerLoading || (waitingForRequestedLedger && !ledgerError)) && (
-        <p className={styles.note}>載入中…</p>
+    <>
+      {ledger && <LedgerTransactions key={ledger.id} ledger={ledger} paused={settling} />}
+      {(!ledger || settling) && (
+        <PageContent>
+          <PageHeader title="交易" />
+          {error ? (
+            <>
+              <FormError error={error} />
+              {retryLedgers && <Button onClick={retryLedgers}>重試帳本清單</Button>}
+            </>
+          ) : ledgerLoading || settling ? (
+            <p className={styles.note} role="status">
+              載入中…
+            </p>
+          ) : (
+            <section className={styles.card}>
+              <p className={styles.note}>找不到任何帳本。</p>
+            </section>
+          )}
+        </PageContent>
       )}
-      {ledgerError && <FormError error={ledgerError} />}
-      {ledgerError && retryLedgers && <Button onClick={retryLedgers}>重試帳本清單</Button>}
-      {!ledgerLoading && !waitingForRequestedLedger && !ledgerError && (
-        <section className={styles.card}>
-          <p className={styles.note}>找不到任何帳本。</p>
-        </section>
-      )}
-    </PageContent>
+    </>
   );
 }
 
@@ -114,7 +107,7 @@ type DebtsTab = 'overview' | 'personal' | 'shared' | 'history';
  *
  * 交易列表負責選取，編輯面板負責儲存與刪除；這一層只協調右側欄的目標與開合。
  */
-function LedgerTransactions({ ledger }: { ledger: LedgerSummary }) {
+function LedgerTransactions({ ledger, paused }: { ledger: LedgerSummary; paused: boolean }) {
   const { close, isOpen, isFormVisible, open, requestFocus, canReplaceForm, canSwitchForm } =
     useRightPanel();
   const narrow = useHomeViewportIsNarrow();
@@ -132,7 +125,8 @@ function LedgerTransactions({ ledger }: { ledger: LedgerSummary }) {
   const routeState: unknown = location.state;
   const routeFilters = getRouteFilters(location.search);
   const [appliedImportLocationKey, setAppliedImportLocationKey] = useState<string | null>(null);
-  const pendingImport = routeFilters !== null && appliedImportLocationKey !== location.key;
+  const pendingImport =
+    !paused && routeFilters !== null && appliedImportLocationKey !== location.key;
   const routeCategoryId = pendingImport ? routeFilters.categoryId : null;
   const routeCategories = useCategories(routeCategoryId ? ledger.id : null);
   const routeCategoryResolved =
@@ -168,7 +162,7 @@ function LedgerTransactions({ ledger }: { ledger: LedgerSummary }) {
     requestedView === 'debts' && requestedTab === 'shared' ? settleIntent : null;
 
   const transactions = useTransactions(
-    pendingImport ? null : ledger.id,
+    paused || pendingImport ? null : ledger.id,
     toListQuery(filters, page),
   );
   const transactionPage = transactions.data;
@@ -192,6 +186,7 @@ function LedgerTransactions({ ledger }: { ledger: LedgerSummary }) {
 
   // 舊的結清網址與一次性指示都進共享分頁；未指定子分頁時補上預設總覽。
   useEffect(() => {
+    if (paused) return;
     if (routeToShared) {
       if (requestedView !== 'debts' || requestedTab !== 'shared') {
         setSearchParams({ view: 'debts', tab: 'shared' }, { replace: true, state: routeState });
@@ -207,7 +202,7 @@ function LedgerTransactions({ ledger }: { ledger: LedgerSummary }) {
     ) {
       setSearchParams({ view: 'debts', tab: 'overview' }, { replace: true, state: routeState });
     }
-  }, [requestedTab, requestedView, routeState, routeToShared, setSearchParams]);
+  }, [paused, requestedTab, requestedView, routeState, routeToShared, setSearchParams]);
 
   /** 切換檢視寫回網址；「明細」時清掉參數，回到乾淨的 /transactions。 */
   function switchView(next: TransactionsView) {
@@ -359,18 +354,27 @@ function LedgerTransactions({ ledger }: { ledger: LedgerSummary }) {
           : null;
 
   return (
-    <>
-      {narrow ? (
-        <AiEntry ledger={ledger} isVisible={view === 'details'} />
-      ) : (
-        view === 'details' && (
-          <AiAssistant
-            ledger={ledger}
-            activeDraftKey={activeDraftKey}
-            onSelect={startEditingDraft}
-          />
-        )
-      )}
+    <div
+      hidden={paused}
+      inert={paused}
+      onSubmitCapture={(event) => {
+        if (!paused) return;
+        event.preventDefault();
+        event.stopPropagation();
+      }}
+    >
+      {!paused &&
+        (narrow ? (
+          <AiEntry ledger={ledger} isVisible={view === 'details'} />
+        ) : (
+          view === 'details' && (
+            <AiAssistant
+              ledger={ledger}
+              activeDraftKey={activeDraftKey}
+              onSelect={startEditingDraft}
+            />
+          )
+        ))}
       <PageContent>
         <PageHeader title="交易" />
 
@@ -537,8 +541,9 @@ function LedgerTransactions({ ledger }: { ledger: LedgerSummary }) {
         onDraftSavingChange={aiSession.markDraftSaving}
         onDraftReview={aiSession.updateReviewedDraft}
         protectForm
+        paused={paused}
       />
-    </>
+    </div>
   );
 }
 

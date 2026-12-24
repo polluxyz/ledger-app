@@ -68,6 +68,7 @@ export interface TransactionWorkbenchProps {
   onDraftSavingChange?: (key: string, saving: boolean) => boolean | void;
   onDraftReview?: (key: string, draft: TransactionDraft, note: string) => boolean;
   protectForm?: boolean;
+  paused?: boolean;
   /** @deprecated 相容舊的 onEditDone prop */
   onEditDone?: () => void;
 }
@@ -96,6 +97,7 @@ export function TransactionWorkbench({
   onDraftSavingChange,
   onDraftReview,
   protectForm = false,
+  paused = false,
   onEditDone,
 }: TransactionWorkbenchProps) {
   const {
@@ -201,11 +203,12 @@ export function TransactionWorkbench({
           key={formVersion}
           ref={formRoot}
           className={draftReview ? styles.review : undefined}
+          inert={paused}
           onFocusCapture={(event) => {
             lastFormFocus.current = event.target;
           }}
         >
-          <fieldset className={styles.controls} disabled={saving}>
+          <fieldset className={styles.controls} disabled={paused || saving}>
             {activeTarget.kind === 'draft' && draftReview && draftLedger && (
               <AssistantDraftEditor
                 key={activeTarget.item.key}

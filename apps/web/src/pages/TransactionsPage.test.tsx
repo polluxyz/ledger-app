@@ -1,9 +1,11 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { focusManager } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
 import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Split } from '@ledger/shared';
 import App from '../App';
+import * as importReviewContext from '../features/import-review/import-review-context';
 
 /**
  * 交易頁（spec 2i SC-34.2）：2h 首頁的交易表格整組搬過來。
@@ -146,6 +148,102 @@ describe('Transactions page', () => {
   });
 
   const WAIT = { timeout: 5000 };
+
+  it.each(['不存在', '更新中', '失敗後重試', '取消切換'] as const)(
+    '第 6 次複查：瀏覽器返回遇到 %s 時保留未存交易',
+    async (state) => {
+      const user = userEvent.setup();
+      const second = { ...ledger, id: 'ledger-2', name: '第二本帳本' };
+      const redirect = `/transactions?ledger=${second.id}`;
+      window.history.pushState({ usr: null, key: 'prior-ledger', idx: 1 }, '', redirect);
+      window.history.pushState({ usr: null, key: 'draft-ledger', idx: 2 }, '', '/transactions');
+
+      const cancel = vi.fn(() => false);
+      const guard =
+        state === '取消切換'
+          ? vi.spyOn(importReviewContext, 'useConfirmImportDiscard').mockReturnValue(cancel)
+          : undefined;
+      const base = fetchMock.getMockImplementation() as (
+        url: string,
+        init?: RequestInit,
+      ) => Promise<Response>;
+      let resumeUpdate!: (response: Response) => void;
+      const pending = new Promise<Response>((resolve) => {
+        resumeUpdate = resolve;
+      });
+      const write = vi.fn(() => Promise.resolve(Response.json(lunch, { status: 201 })));
+      const update = vi.fn(() => pending);
+      let updating = false;
+      fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+        const path = new URL(url, window.location.origin).pathname;
+        if (path.endsWith('/transactions') && init?.method === 'POST') return write();
+        if (path.endsWith('/ledgers') && state === '取消切換')
+          return Promise.resolve(Response.json([ledger, second]));
+        if (path.endsWith('/ledgers') && updating) return update();
+        return base(url, init);
+      });
+
+      try {
+        render(<App />);
+        const open = () => user.click(screen.getByRole('button', { name: '新增交易' }));
+        await screen.findByRole('button', { name: '新增交易' });
+        await open();
+        const amount = within(screen.getByRole('group', { name: '新增一筆交易' })).getByLabelText(
+          '金額',
+        );
+        await user.type(amount, '1234');
+        const form = amount.closest('form');
+        if (!form) throw new Error('金額欄應屬於新增交易表單');
+
+        if (state === '更新中' || state === '失敗後重試') {
+          updating = true;
+          act(() => {
+            focusManager.setFocused(false);
+            focusManager.setFocused(true);
+          });
+          await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+        }
+        window.history.back();
+        if (updating) {
+          await waitFor(() => expect(window.location.search).toBe(`?ledger=${second.id}`));
+          expect(screen.queryByRole('button', { name: '新增交易' })).toBeNull();
+          expect.soft(amount).toBeInTheDocument();
+          expect.soft(amount.closest('[inert]')).toBeInTheDocument();
+          expect(amount).toBeDisabled();
+          await user.keyboard('{Enter}');
+          fireEvent.submit(form);
+          expect(write).not.toHaveBeenCalled();
+          updating = false;
+          await act(async () => {
+            resumeUpdate(
+              state === '失敗後重試'
+                ? Response.json({ errorCode: 'NOT_FOUND' }, { status: 404 })
+                : Response.json([ledger]),
+            );
+            await pending;
+          });
+          if (state === '失敗後重試') {
+            const retry = await screen.findByRole('button', { name: '重試帳本清單' });
+            expect(window.location.search).toBe(`?ledger=${second.id}`);
+            expect(screen.queryByRole('button', { name: '新增交易' })).toBeNull();
+            await user.click(retry);
+          }
+        }
+        await waitFor(() => expect(window.location.search).toBe(`?ledger=${ledger.id}`));
+        await open();
+        const reopened = within(screen.getByRole('group', { name: '新增一筆交易' })).getByLabelText(
+          '金額',
+        );
+        expect(reopened).toHaveValue('1234');
+        expect(reopened).toBe(amount);
+        expect(cancel).toHaveBeenCalledTimes(state === '取消切換' ? 1 : 0);
+        expect(write).not.toHaveBeenCalled();
+      } finally {
+        guard?.mockRestore();
+        focusManager.setFocused(undefined);
+      }
+    },
+  );
 
   function parseRequestBody(options: RequestInit): unknown {
     if (typeof options.body !== 'string') {

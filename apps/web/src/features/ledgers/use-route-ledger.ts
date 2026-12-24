@@ -9,7 +9,7 @@ export function useRouteLedger() {
   const navigate = useNavigate();
   const { ledger, ledgers, isLoading, isFetching, error, setActiveLedgerId } = useActiveLedger();
   const confirmDiscard = useConfirmImportDiscard();
-  const requestedId = new URLSearchParams(location.search).get('ledger')?.trim();
+  const requestedId = new URLSearchParams(location.search).get('ledger')?.trim() || undefined;
   const requested = ledgers.find(({ id }) => id === requestedId);
   const [handledKey, setHandledKey] = useState<string | null>(null);
   const promptedKey = useRef<string | null>(null);
@@ -50,5 +50,8 @@ export function useRouteLedger() {
     navigate,
   ]);
 
-  return { switching, waitingForRequestedLedger, replacingMissingLedger };
+  return {
+    settling: switching || waitingForRequestedLedger || replacingMissingLedger,
+    waitingForRequestedLedger,
+  };
 }

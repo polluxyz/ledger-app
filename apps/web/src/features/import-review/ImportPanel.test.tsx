@@ -452,7 +452,10 @@ describe('正式桌機匯入', () => {
 
   it.each(
     ['/transactions', '/stats'].flatMap((pagePath) =>
-      (['有快取', '待重讀', '不存在'] as const).map((state) => ({ pagePath, state })),
+      (['有快取', '待重讀', '不存在', '空值', '空白'] as const).map((state) => ({
+        pagePath,
+        state,
+      })),
     ),
   )('第 5 次複查 1：$pagePath 帳本清單 $state', async ({ pagePath, state }) => {
     const user = userEvent.setup();
@@ -489,6 +492,8 @@ describe('正式桌機匯入', () => {
         </ActiveLedgerContext.Provider>
       );
     }
+    const unspecified = state === '空值' || state === '空白';
+    const ledgerParam = state === '空值' ? '' : state === '空白' ? '%20+' : second.id;
     render(
       <StrictMode>
         <QueryClientProvider
@@ -503,7 +508,7 @@ describe('正式桌機匯入', () => {
               logout: vi.fn(),
             }}
           >
-            <MemoryRouter initialEntries={[`${pagePath}?ledger=${second.id}`]}>
+            <MemoryRouter initialEntries={[`${pagePath}?ledger=${ledgerParam}`]}>
               <RoutedLedger />
             </MemoryRouter>
           </AuthContext.Provider>
@@ -516,9 +521,9 @@ describe('正式桌機匯入', () => {
       expect(screen.getByRole('alert')).toBeVisible();
       await user.click(screen.getByRole('button', { name: '重試帳本清單' }));
     }
-    const expected = state === '不存在' ? ledger : second;
+    const expected = state === '不存在' || unspecified ? ledger : second;
     expect(screen.getByTestId('active-ledger')).toHaveTextContent(expected.id);
-    expect(screen.getByTestId('route-ledger')).toHaveTextContent(expected.id);
+    if (!unspecified) expect(screen.getByTestId('route-ledger')).toHaveTextContent(expected.id);
     expect(screen.queryByRole('alert')).toBeNull();
     if (pagePath === '/transactions') {
       expect(screen.getByRole('button', { name: '新增交易' })).toBeEnabled();
