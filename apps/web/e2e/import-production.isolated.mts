@@ -352,7 +352,8 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
     await expect(historySection).toBeVisible();
     await page.getByRole('button', { name: '返回', exact: true }).click();
     expect(await harness.downgrade()).toEqual({ status: 'VIEWER' });
-    if (await historyButton.isEnabled()) await historyButton.click();
+    // 背景偵測也可能先收到失權。原生按鈕會在同一次操作檢查是否已停用。
+    await historyButton.evaluate((button: HTMLButtonElement) => button.click());
     await expect(
       page.getByRole('status').filter({ hasText: '目前無法操作這本帳本的匯入' }),
     ).toBeVisible();

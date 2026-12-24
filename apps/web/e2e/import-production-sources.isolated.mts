@@ -196,9 +196,22 @@ test('桌機逐筆核對 7 類來源，辨識排隊時仍可記帳', async ({ pa
       await page.locator('input[type="file"]').setInputFiles(harness.sourceFiles[sample.file]!);
       await expect(page.getByRole('button', { name: `移除 ${sample.file}` })).toBeVisible();
       const created = observe(page, '/import-batches');
+      const createdId = created.then(
+        async (response) => ((await response.json()) as { id: string }).id,
+      );
       // 上傳回應會等檔案解碼。PDF 解碼本身最多可用 30 秒。
       const uploaded = observe(page, '/documents', 'POST', 35_000);
-      const opened = observe(page, '/reviews', 'GET', 40_000);
+      const opened = page.waitForResponse(
+        async (response) => {
+          const path = new URL(response.url()).pathname;
+          return (
+            response.request().method() === 'GET' &&
+            path.endsWith('/reviews') &&
+            path === `${new URL(batches).pathname}/${await createdId}/reviews`
+          );
+        },
+        { timeout: 40_000 },
+      );
       const reads: Response[] = [];
       const observeRead = (response: Response) => {
         if (
@@ -211,40 +224,33 @@ test('桌機逐筆核對 7 類來源，辨識排隊時仍可記帳', async ({ pa
       await page.getByRole('button', { name: '送出', exact: true }).click();
       const response = await created;
       expect(response.status()).toBe(201);
-      batchIds.set(sample.file, ((await response.json()) as { id: string }).id);
+      batchIds.set(sample.file, await createdId);
       const document = await uploaded;
       expect(document.status(), `${sample.file} 上傳狀態`).toBe(201);
       const review = await opened;
       const sentName = page.getByText(sample.file, { exact: true });
       if (review.status() === 409) {
+        const conflictCodes = ['IMPORT_SNAPSHOT_CHANGED', 'IMPORT_VERSION_CONFLICT'];
         const { errorCode } = (await review.json()) as { errorCode: string };
-        expect(['IMPORT_SNAPSHOT_CHANGED', 'IMPORT_VERSION_CONFLICT']).toContain(errorCode);
+        expect(conflictCodes).toContain(errorCode);
         uploadConflicts.push({ file: sample.file, errorCode });
-        if (errorCode === 'IMPORT_SNAPSHOT_CHANGED') {
-          const attempts = () =>
-            reads.filter(
-              (response) =>
-                new URL(response.url()).pathname ===
-                new URL(batchUrl(sample.file) + '/reviews').pathname,
-            );
-          await expect
-            .poll(
-              () =>
-                attempts().some((attempt) => attempt.status() === 200) || attempts().length === 3,
-            )
-            .toBe(true);
-          const responses = attempts();
-          for (const attempt of responses.filter((item) => item.status() !== 200)) {
-            expect(attempt.status()).toBe(409);
-            expect(await attempt.json()).toMatchObject({ errorCode: 'IMPORT_SNAPSHOT_CHANGED' });
-          }
-          if (!responses.some((attempt) => attempt.status() === 200)) {
-            await expect(
-              page.getByRole('status').filter({ hasText: '無法讀取最新匯入進度' }),
-            ).toBeVisible();
-            await refresh.click();
-          }
-        } else {
+        // 兩種版本衝突都可能由原請求自動恢復，耗盡才提供手動重讀。
+        const attempts = () => reads.filter((response) => response.url() === review.url());
+        await expect
+          .poll(
+            () => attempts().some((attempt) => attempt.status() === 200) || attempts().length === 3,
+          )
+          .toBe(true);
+        const responses = attempts();
+        expect(responses.length).toBeLessThanOrEqual(3);
+        expect(responses[0]).toBe(review);
+        const recovered = responses.findIndex((attempt) => attempt.status() === 200);
+        for (const attempt of responses.slice(0, recovered === -1 ? undefined : recovered)) {
+          expect(attempt.status()).toBe(409);
+          const conflict = (await attempt.json()) as { errorCode: string };
+          expect(conflictCodes).toContain(conflict.errorCode);
+        }
+        if (recovered === -1) {
           await expect(
             page.getByRole('status').filter({ hasText: '無法讀取最新匯入進度' }),
           ).toBeVisible();
