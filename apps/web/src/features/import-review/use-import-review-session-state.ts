@@ -14,6 +14,13 @@ import { createIdempotencyKey } from '../../lib/idempotency-key';
 import { toUserMessage } from '../../lib/error-messages';
 import { collectCheckedPage, type CheckedPages } from './checked-pages';
 import {
+  assignmentDefaults,
+  columnFormId,
+  draftDefaults,
+  reconcileSavedFields,
+  worksheetDefaults,
+} from './review-form-fields';
+import {
   ImportBatchUnavailable,
   ImportProgressError,
   readAfterWrite,
@@ -189,7 +196,7 @@ export function useSessionState({
   const active = useRef<ActiveRequest | null>(null);
   const dialogScreen = useRef<DialogScreen>({ kind: 'local' });
   const pendingPosts = useRef(new Map<string, Extract<ReviewDialog, { kind: 'summary' }>>());
-  const pendingFields = useRef(new Map<string, { value: unknown }>());
+  const pendingFields = useRef(new Map<string, { value: object }>());
   const expiredBatches = useRef(new Set<string>());
   const pageLoad = useRef<AbortController | null>(null);
   const pollLoad = useRef<AbortController | null>(null);
@@ -291,20 +298,34 @@ export function useSessionState({
         const versions = new Map(
           next.documents.map(({ id, contentVersion }) => [id, contentVersion]),
         );
+        const rows = new Map(next.rows.map((row) => [row.id, row]));
+        const receipts = new Map(next.rows.map((row) => [row.draftId ?? row.id, row.receipt]));
         for (const key of pendingFields.current.keys()) {
-          const [batchId, documentId, version] = JSON.parse(key) as [
+          const [batchId, documentId, version, form, id] = JSON.parse(key) as [
             string,
             string | null,
             number | null,
             string,
             string,
           ];
+          if (batchId !== next.batch.id) continue;
           if (
-            batchId === next.batch.id &&
             documentId &&
             (!versions.has(documentId) || (versions.get(documentId) ?? null) !== version)
-          )
+          ) {
             pendingFields.current.delete(key);
+            continue;
+          }
+          const row = rows.get(id);
+          const receipt = receipts.get(id);
+          if (form === 'draft' && row)
+            reconcileSavedFields(pendingFields.current, key, draftDefaults(row));
+          if (form === 'assignments' && receipt)
+            reconcileSavedFields(
+              pendingFields.current,
+              key,
+              assignmentDefaults(receipt.adjustments),
+            );
         }
       }
       if (!previous || !next || previous.batch.id !== next.batch.id) return;
@@ -1060,6 +1081,17 @@ export function useSessionState({
       (data) => {
         const version = data.reviewVersion;
         if (version && view) updateProgress({ ...view, version });
+        const prefix = [view?.batch.id, doc.id, doc.contentVersion];
+        reconcileSavedFields(
+          pendingFields.current,
+          JSON.stringify([...prefix, 'columns', columnFormId(data)]),
+          data.fields,
+        );
+        reconcileSavedFields(
+          pendingFields.current,
+          JSON.stringify([...prefix, 'worksheet', '']),
+          worksheetDefaults(data),
+        );
         if (panel) {
           setColumnPreview({ doc, data });
           setDisclosureDoc(null);

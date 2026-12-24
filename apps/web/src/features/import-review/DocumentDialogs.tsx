@@ -5,6 +5,7 @@ import { Dialog } from '../../components/Dialog';
 import { importIntakeEvents } from './import-intake';
 import { useImportReviewSession } from './import-review-context';
 import { showAmount } from './review-amount';
+import { columnFormId, worksheetDefaults } from './review-form-fields';
 import { useReviewFormFields } from './use-review-form-fields';
 import {
   COLUMN_LABELS,
@@ -451,15 +452,14 @@ export function ColumnsDialog({
 }) {
   const [fields, setFields] = useReviewFormFields<ColumnFields>(
     'columns',
-    JSON.stringify([data.sheet, data.headerRow, data.columns]),
+    columnFormId(data),
     doc,
     () => data.fields,
   );
   const [accepted, setAccepted] = useState(false);
-  const [{ sheet, headerRow }, setWorksheet] = useReviewFormFields('worksheet', '', doc, () => ({
-    sheet: data.sheet ?? '',
-    headerRow: data.headerRow ?? 1,
-  }));
+  const [{ sheet, headerRow }, setWorksheet] = useReviewFormFields('worksheet', '', doc, () =>
+    worksheetDefaults(data),
+  );
   const disclosure = data.disclosure;
   const canSuggest = production
     ? data.canSuggest === true && Boolean(disclosure)

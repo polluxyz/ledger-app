@@ -1,6 +1,7 @@
 /** 保留同批與同一文件版本內尚未送出的欄位。 */
 import { useState } from 'react';
 import { useImportReviewSession } from './import-review-context';
+import { pruneFields } from './review-form-fields';
 import type { ReviewDocument } from './review-service';
 
 export function useReviewFormFields<T extends object>(
@@ -14,17 +15,14 @@ export function useReviewFormFields<T extends object>(
   const cache = session?.accounting && batch ? session.pendingFields : undefined;
   const key = JSON.stringify([batch, document?.id, document?.contentVersion, form, id]);
   const [local, setLocal] = useState<{ key: string; value: Partial<T> }>();
-  const saved = cache?.get(key) as { value: Partial<T> } | undefined;
-  const changes = cache ? saved?.value : local?.key === key ? local.value : undefined;
+  const saved = cache?.get(key);
   const defaults = initial();
+  const edits = cache ? saved?.value : local?.key === key ? local.value : undefined;
+  const changes = edits && pruneFields(edits, defaults);
   return [
     { ...defaults, ...changes },
     (patch: Partial<T>) => {
-      const next: Partial<T> = { ...changes };
-      for (const field of Object.keys(patch) as (keyof T)[]) {
-        if (Object.is(patch[field], defaults[field])) delete next[field];
-        else next[field] = patch[field];
-      }
+      const next = pruneFields({ ...changes, ...patch }, defaults);
       if (Object.keys(next).length) cache?.set(key, { value: next });
       else cache?.delete(key);
       // 暫存放在帳本的共享狀態，欄位仍需在這個視窗立即重繪。

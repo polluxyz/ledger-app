@@ -4,6 +4,7 @@ import { Dialog } from '../../components/Dialog';
 import { PostingDetails } from './AccountingViews';
 import { useImportReviewSession } from './import-review-context';
 import { showAmount } from './review-amount';
+import { draftDefaults } from './review-form-fields';
 import { useReviewFormFields } from './use-review-form-fields';
 import type {
   ConfirmationPreview,
@@ -179,18 +180,9 @@ export function DraftEditDialog({
   const document = useImportReviewSession()?.view?.documents.find(
     ({ id }) => id === row.documentId,
   );
-  const [fields, setFields] = useReviewFormFields<DraftFields>('draft', row.id, document, () => ({
-    title: row.title,
-    date: row.date,
-    amount: row.amount,
-    direction: row.direction,
-    account: row.account,
-    category: row.category,
-    keepDuplicate: row.keepDuplicate,
-    settlement: row.settlement ?? '',
-    statementTotal: '',
-    statementReason: '',
-  }));
+  const [fields, setFields] = useReviewFormFields<DraftFields>('draft', row.id, document, () =>
+    draftDefaults(row),
+  );
   const currency = row.money?.currency ?? row.sourceMoney?.currency;
   return (
     <Dialog open title="修正草稿" className={styles.dialog} onClose={state.onClose}>

@@ -11,6 +11,7 @@ import type {
   ReviewReceipt,
 } from './review-service';
 import { useReviewFormFields } from './use-review-form-fields';
+import { assignmentDefaults } from './review-form-fields';
 import styles from './ImportReview.module.css';
 
 const modes: { mode: ReceiptMode; label: string }[] = [
@@ -49,7 +50,7 @@ export function ReceiptReview({
     'assignments',
     draftId ?? version,
     document,
-    () => Object.fromEntries(adjustments.map(({ id, itemId }) => [id, itemId ?? ''])),
+    () => assignmentDefaults(adjustments),
   );
   const assigned = adjustments.flatMap(({ id, itemId, kind }) => {
     const chosen = itemId ?? choices[id];
