@@ -14,6 +14,8 @@ import type { Prisma } from '../src/generated/prisma/client';
 import type { ImportPostingService, PostingApproval } from '../src/imports/import-posting.service';
 import type { ImportUndoService } from '../src/imports/import-undo.service';
 import { IMPORT_RELEASE_CONFIRMATION, manageImportPermit } from '../src/imports/import-boot-permit';
+import { ImportIntakeService } from '../src/imports/import-intake.service';
+import { sourceUnit } from '../src/imports/import-review-session-digest';
 import { initializeGenerationMarker } from '../src/imports/import-staging-disk';
 import { ImportAccountingFixture } from './import-accounting.fixture';
 
@@ -595,6 +597,45 @@ describe('S5c1 正式匯入帳務 API', () => {
     const key = randomUUID();
     const posted = await post(batch, approval, key);
     const history = `${route}/confirmations/${posted.confirmationId}`;
+    const intake = new ImportIntakeService(fixture.staging, fixture.prisma, {
+      staging: { root: '', generation: '', clock: () => fixture.now },
+    });
+    const reviews = { filter: 'booked', documentId: '', page: 1 } as const;
+    const bookedReview = await intake.review(batch.scope, reviews);
+    expect(bookedReview).toMatchObject({
+      counts: { booked: 1, ready: 0 },
+      batchTotals: { booked: 1 },
+      rows: [{ status: 'booked', selection: 'none' }],
+    });
+    for (const actor of [editor, outsider])
+      await expect(
+        intake.review({ ...batch.scope, uploaderId: actor.userId }, reviews),
+      ).rejects.toMatchObject({ errorCode: 'NOT_FOUND' });
+    const editorBatch = await fixture.prepare(editor.userId, 1);
+    const all = { ...reviews, filter: 'all' } as const;
+    expect(await intake.review(editorBatch.scope, all)).toMatchObject({
+      counts: { booked: 0, ready: 1 },
+      batchTotals: { booked: 0 },
+    });
+    const personal = await fixture.prisma.ledger.findFirstOrThrow({
+      where: { kind: 'PERSONAL', members: { some: { userId: uploader.userId } } },
+    });
+    const personalBatch = await fixture.prepare(uploader.userId, 1, personal.id);
+    const target = await intake.review(personalBatch.scope, all);
+    const documentId = target.rows[0]!.documentId;
+    // 來源鍵只有文件識別碼與列號。另一帳本即使有相同鍵，也不能標記這列。
+    await fixture.prisma.importSourceClaim.create({
+      data: {
+        ledgerId: batch.scope.ledgerId,
+        batchId: batch.scope.batchId,
+        groupId: posted.groups[0]!.groupId,
+        sourceUnitId: sourceUnit({ documentId, ordinal: 1 }),
+      },
+    });
+    expect(await intake.review(personalBatch.scope, all)).toMatchObject({
+      counts: { booked: 0, ready: 1 },
+      batchTotals: { booked: 0 },
+    });
     await read(history, editor).expect(404);
     await read(`${ledgerPath}/import-confirmations`, editor).expect(200, {
       page: 1,

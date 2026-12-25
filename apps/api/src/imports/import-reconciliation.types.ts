@@ -111,6 +111,10 @@ export interface TransferSelection {
 }
 
 export interface ReconciliationOptions {
+  /** 正式庫已占用且未撤銷的來源識別碼。 */
+  postedSourceUnits?: ReadonlySet<string>;
+  /** 正式庫已占用且已撤銷的來源識別碼。同樣不得重新入帳。 */
+  undoneSourceUnits?: ReadonlySet<string>;
   details?: Readonly<Record<string, ReconciliationDetail>>;
   corrections?: Readonly<Record<string, DraftValues>>;
   controls?: Readonly<Record<string, readonly StatementControl[]>>;
@@ -132,7 +136,8 @@ export type ReviewStatus =
   | 'NEEDS_MATCH'
   | 'RECONCILIATION_ISSUE'
   | 'SKIPPED'
-  | 'POSTED';
+  | 'POSTED'
+  | 'UNDONE';
 
 export interface DuplicateCandidate {
   origin: 'SAME_DOCUMENT' | 'SAME_BATCH' | ReconciliationReference['origin'];

@@ -20,6 +20,7 @@ import {
   batchWhere,
   connectGroup,
   formalGroups,
+  formalSourceClaims,
   groupEvidence,
   hasPostedReceiptSource,
   lockPostingAccess,
@@ -142,10 +143,20 @@ export class ImportPostingService {
       StagedReviewSessionInputs,
       'readCatalog' | 'readLedgerCurrency' | 'references' | 'hasPostedReceiptSource'
     >,
+    resumingConfirmationId?: string,
   ) {
     return createStagedReviewSession(this.staging, {
       clock: this.options.clock,
       hints: this.options.hints,
+      readSourceClaims: async (scope) => {
+        const claims = await formalSourceClaims(this.prisma, scope);
+        // 同鍵續辦重驗原核可範圍，可略過這次請求已完成的組。撤銷及其他請求仍會使版本失效。
+        return resumingConfirmationId
+          ? claims.filter(
+              ({ confirmationId, undone }) => undone || confirmationId !== resumingConfirmationId,
+            )
+          : claims;
+      },
       canEdit: async (scope) => {
         await assertLedgerWritable(this.prisma, scope.uploaderId, scope.ledgerId);
         return true;
@@ -160,7 +171,7 @@ export class ImportPostingService {
     rows: readonly import('./import-reconciliation.types').RowPointer[],
   ) {
     await this.assertOwner(actorId, scope);
-    const claims = await this.prisma.importSourceClaim.findMany({ where: batchWhere(scope) });
+    const claims = await formalSourceClaims(this.prisma, scope);
     const posted = new Set(claims.map(({ sourceUnitId }) => sourceUnitId));
     return rows.filter((row) => !posted.has(sourceUnit(row)));
   }
@@ -253,7 +264,11 @@ export class ImportPostingService {
         if (this.replayOnly(current, command)) return this.syncOutcome(scope, command, current);
         await this.options.interrupt?.('afterLock');
         await assertLedgerWritable(this.prisma, scope.uploaderId, scope.ledgerId);
-        const { selection, groups } = await this.prepare(scope, command.review);
+        const { selection, groups } = await this.prepare(
+          scope,
+          command.review,
+          current.confirmationId,
+        );
         const requested = new Set(command.groupIds);
         const claimed = new Set(
           (
@@ -323,19 +338,22 @@ export class ImportPostingService {
     if (!(await ownerOfFormalBatch(this.prisma, scope))) await this.staging.batch(scope);
   }
 
-  private async prepare(scope: BatchScope, review: ReviewVersion) {
+  private async prepare(scope: BatchScope, review: ReviewVersion, resumingConfirmationId?: string) {
     const currency = await this.ledgerCurrency(scope);
     const catalog = await postingCatalog(this.prisma, scope);
     let rows: Awaited<ReturnType<typeof postingReferences>>['rows'] = [];
-    const session = this.createReview({
-      readCatalog: () => catalog,
-      readLedgerCurrency: () => currency,
-      references: async (requested, drafts) => {
-        const history = await postingReferences(this.prisma, requested, currency, drafts);
-        rows = history.rows;
-        return history.references;
+    const session = this.createReview(
+      {
+        readCatalog: () => catalog,
+        readLedgerCurrency: () => currency,
+        references: async (requested, drafts) => {
+          const history = await postingReferences(this.prisma, requested, currency, drafts);
+          rows = history.rows;
+          return history.references;
+        },
       },
-    });
+      resumingConfirmationId,
+    );
     try {
       const selection = await session.postingSelection(scope, review);
       const groups = postingGroups(selection).map((group) => ({

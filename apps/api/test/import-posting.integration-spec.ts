@@ -17,6 +17,7 @@ import {
 import { createStagedReviewSession } from '../src/imports/import-review-staging';
 import { reviewRowView } from '../src/imports/import-review-view';
 import { ImportReviewViewService } from '../src/imports/import-review-view.service';
+import { ImportUndoService } from '../src/imports/import-undo.service';
 import { convertImportTable, readLocalImportTable } from '../src/imports/import-table';
 import { applyImportTableAssistMapping } from '../src/imports/import-table-assist-mapping';
 import { readImportXlsx } from '../src/imports/import-xlsx';
@@ -42,6 +43,441 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
 
   afterEach(async () => {
     await fixture?.close();
+  });
+
+  it('分次入帳刷新同頁、各篩選及版本，重送與並行都不重記', async () => {
+    const first = await fixture.prepare(2, { selected: 1 });
+    const { scope, uploaderId } = fixture;
+    const session = fixture.posting.reviewSession();
+    const views = new ImportReviewViewService(fixture.stage(), session, () => false);
+    const page = { filter: 'all', page: 1, documentId: '' } as const;
+    const before = await views.view(scope, page);
+    const key = randomUUID();
+    const concurrent = await Promise.all([
+      fixture.confirm(first, key),
+      fixture.confirm(first, randomUUID()),
+    ]);
+    expect(concurrent.map(({ groups }) => groups[0]?.status)).toEqual(['POSTED', 'POSTED']);
+    expect(await fixture.counts()).toMatchObject({ transactions: 1, claims: 1 });
+    const partial = await views.view(scope, page);
+    expect(partial.batchTotals).toMatchObject({ sourceRows: 3, drafts: 2, booked: 1 });
+    expect(partial.batch.pending).toBe(1);
+    expect(partial.version).not.toBe(before.version);
+    await expect(session.summary(scope, first.review)).rejects.toMatchObject({
+      errorCode: 'IMPORT_SNAPSHOT_CHANGED',
+    });
+    const booked = await session.preview(scope, { filter: 'POSTED' });
+    expect(booked.rows).toEqual([
+      expect.objectContaining({
+        ordinal: 1,
+        statuses: ['POSTED'],
+        drafts: [expect.objectContaining({ status: 'POSTED' })],
+        selectable: { explicit: false, allFiltered: false },
+        selected: false,
+      }),
+    ]);
+    await expect(
+      session.select(scope, {
+        filter: 'POSTED',
+        version: booked.version,
+        mode: 'EXPLICIT',
+        rows: fixture.selectedRows.slice(0, 1),
+      }),
+    ).rejects.toMatchObject({ errorCode: 'IMPORT_REVIEW_SELECTION_INVALID' });
+    const second = await fixture.selectRemaining();
+    expect(second.summary.counts).toMatchObject({
+      drafts: 1,
+      plannedEntries: 1,
+      remainingDrafts: 0,
+    });
+    await fixture.confirm(second);
+    await expect(fixture.confirm(second, randomUUID())).resolves.toMatchObject({
+      groups: [{ status: 'POSTED' }],
+    });
+    await expect(fixture.confirm(first, key)).resolves.toMatchObject({
+      groups: [{ status: 'POSTED' }],
+    });
+    expect(await fixture.counts()).toMatchObject({ transactions: 2, claims: 2 });
+    const complete = await views.view(scope, page);
+    const counts = {
+      ready: 0,
+      missing: 0,
+      duplicate: 0,
+      match: 0,
+      issue: 0,
+      skipped: 1,
+      booked: 2,
+    };
+    expect(complete.counts).toMatchObject(counts);
+    expect(complete.batchTotals.booked).toBe(2);
+    expect(complete.batch.pending).toBe(0);
+    expect(complete.version).not.toBe(partial.version);
+    for (const filter of Object.keys(counts) as (keyof typeof counts)[]) {
+      const filtered = await views.view(scope, { ...page, filter });
+      expect(filtered.rows).toHaveLength(counts[filter]);
+      expect(filtered.counts).toEqual(complete.counts);
+      expect(filtered.batchTotals).toEqual(complete.batchTotals);
+    }
+    await fixture.prisma.ledgerMember.create({
+      data: { ledgerId: fixture.otherLedgerId, userId: uploaderId, role: 'EDITOR' },
+    });
+    await expect(
+      views.view({ ...scope, ledgerId: fixture.otherLedgerId }, page),
+    ).rejects.toMatchObject({ errorCode: 'NOT_FOUND' });
+    await expect(
+      views.view({ ...scope, uploaderId: fixture.strangerId }, page),
+    ).rejects.toMatchObject({ errorCode: 'NOT_FOUND' });
+    await fixture.newBatch();
+    await fixture.prepare(1, { proposals: true });
+    expect((await views.view(fixture.scope, page)).batchTotals.booked).toBe(0);
+  }, 30_000);
+
+  it('暫存同步失敗後仍依正式結果顯示已入帳', async () => {
+    const preview = await fixture.prepare(1);
+    const sync = jest
+      .spyOn(fixture.stage(), 'syncPostingProgress')
+      .mockRejectedValueOnce(
+        new AppException(503, 'IMPORT_STORAGE_UNAVAILABLE', '虛構暫存同步失敗'),
+      );
+    expect((await fixture.confirm(preview)).progressSynced).toBe(false);
+    expect(sync).toHaveBeenCalledTimes(1);
+    expect(await fixture.progress()).toEqual([]);
+    const session = fixture.posting.reviewSession();
+    expect((await session.preview(fixture.scope, { filter: 'POSTED' })).statusCounts.POSTED).toBe(
+      1,
+    );
+  });
+
+  it.each([false, true])('轉帳兩端都已入帳，連結既有交易為 %s', async (existing) => {
+    const { preview } = await fixture.prepareTransfer(existing);
+    expect(preview.summary.counts.linkOnly).toBe(existing ? 1 : 0);
+    await fixture.confirm(preview);
+    const session = fixture.posting.reviewSession();
+    const booked = await session.preview(fixture.scope, { filter: 'POSTED' });
+    expect(booked.rows.map(({ ordinal }) => ordinal)).toEqual([1, 2]);
+    expect(booked.rows.flatMap(({ drafts }) => drafts.map(({ status }) => status))).toEqual([
+      'POSTED',
+      'POSTED',
+    ]);
+    expect(await fixture.counts()).toMatchObject({ transactions: 1, claims: 2 });
+  });
+
+  it('重新讀取部分及整批撤銷會更新版本與收據來源列，正式防重仍保留', async () => {
+    const { preview } = await fixture.prepareReceipt('ITEMS');
+    const first = await fixture.confirm(preview);
+    const account = await fixture.createAccount('另一個虛構帳戶');
+    const category = await fixture.createCategory('另一個虛構分類');
+    const transactions = [postingSource(1, -123), postingSource(2, -456)];
+    const otherDocument = await fixture.publish({
+      page: 1,
+      rows: [...transactions, postingSource(3, -579, 'subtotal')],
+      drafts: transactions.map(({ ordinal, amountMinor }) => ({
+        date: '2026-01-02',
+        currency: 'TWD',
+        amountMinor,
+        rowOrdinals: [ordinal],
+        issueCodes: [],
+        candidateGroups: [fixture.match(account.id), fixture.categoryMatch(category.id)],
+      })),
+    });
+    await fixture.control(otherDocument, 3);
+    const second = await fixture.confirm(
+      await fixture.pick([{ documentId: otherDocument, ordinal: 1 }]),
+    );
+    const pending = await fixture.pick([{ documentId: otherDocument, ordinal: 2 }]);
+    const { scope, uploaderId } = fixture;
+    const undo = new ImportUndoService(fixture.prisma);
+    const session = fixture.posting.reviewSession();
+    const filter = { filter: 'POSTED' } as const;
+    const before = await session.preview(scope, filter);
+    async function undoConfirmation(confirmationId: string) {
+      const { approval } = await undo.preview(uploaderId, scope, confirmationId);
+      await undo.execute(uploaderId, scope, { ...approval, key: randomUUID(), confirmed: true });
+    }
+    await undoConfirmation(first.confirmationId!);
+    const partial = await session.preview(scope, filter);
+    expect(partial.version).not.toBe(before.version);
+    expect(before.total).toBe(7);
+    const receiptRows = before.rows.filter(({ documentId }) => documentId !== otherDocument);
+    expect(receiptRows).toHaveLength(6);
+    for (const row of receiptRows) {
+      expect(row).toMatchObject({
+        status: 'POSTED',
+        selectable: { explicit: false, allFiltered: false },
+        drafts: [{ status: 'POSTED' }],
+      });
+      expect(row.issues).not.toContain('RECEIPT_GROUP_REVIEW_REQUIRED');
+    }
+    expect(partial.rows.map(({ documentId }) => documentId)).toEqual([otherDocument]);
+    await expect(fixture.confirm(pending)).rejects.toMatchObject({
+      errorCode: 'IMPORT_SNAPSHOT_CHANGED',
+    });
+    await undoConfirmation(second.confirmationId!);
+    const after = await session.preview(scope, filter);
+    expect(after.version).not.toBe(partial.version);
+    expect(after.total).toBe(0);
+    expect(await fixture.progress()).toHaveLength(2);
+    await expect(fixture.confirm(preview)).resolves.toMatchObject({
+      groups: [{ status: 'POSTED', transactionIds: [] }],
+    });
+    expect(await fixture.counts()).toMatchObject({ transactions: 5, claims: 7 });
+  }, 30_000);
+
+  describe('撤銷後的來源列只列為已撤銷', () => {
+    async function undoConfirmation(confirmationId: string) {
+      const undo = new ImportUndoService(fixture.prisma);
+      const { uploaderId, scope } = fixture;
+      const { approval } = await undo.preview(uploaderId, scope, confirmationId);
+      await undo.execute(uploaderId, scope, { ...approval, key: randomUUID(), confirmed: true });
+    }
+
+    function desktop() {
+      const session = fixture.posting.reviewSession();
+      return {
+        session,
+        views: new ImportReviewViewService(fixture.stage(), session, () => false),
+      };
+    }
+
+    const liveTransactions = () =>
+      fixture.prisma.transaction.count({
+        where: { ledgerId: fixture.ledgerId, deletedAt: null },
+      });
+    const page = { filter: 'all', page: 1, documentId: '' } as const;
+
+    it('整批撤銷後不可選取或修改，舊版本確認不產生交易', async () => {
+      const preview = await fixture.prepare(2);
+      const posted = await fixture.confirm(preview);
+      const { scope, uploaderId } = fixture;
+      const { session, views } = desktop();
+      const booked = await session.preview(scope, { filter: 'ALL' });
+      await undoConfirmation(posted.confirmationId!);
+
+      const after = await session.preview(scope, { filter: 'ALL' });
+      const undoneRows = after.rows.filter(({ ordinal }) => ordinal <= 2);
+      expect(undoneRows).toHaveLength(2);
+      for (const row of undoneRows)
+        expect(row).toMatchObject({
+          status: 'UNDONE',
+          statuses: ['UNDONE'],
+          drafts: [{ status: 'UNDONE' }],
+          selectable: { explicit: false, allFiltered: false },
+          selected: false,
+        });
+      expect(after.statusCounts).toMatchObject({ UNDONE: 2, POSTED: 0 });
+      expect(after.filterCounts).toMatchObject({ UNDONE: 2, POSTED: 0 });
+      expect(after.bulkCount).toBe(0);
+      expect(after.selection.counts).toMatchObject({ drafts: 0, remainingDrafts: 0 });
+      expect((await session.preview(scope, { filter: 'UNDONE' })).total).toBe(2);
+
+      const view = await views.view(scope, page);
+      expect(view.batch.pending).toBe(0);
+      expect(view.batchTotals).toMatchObject({ booked: 0, undone: 2 });
+      expect(view.counts).toMatchObject({ undone: 2, booked: 0 });
+      const [first] = view.rows;
+      expect(first).toMatchObject({
+        status: 'undone',
+        selection: 'none',
+        canEdit: false,
+        canSkip: false,
+      });
+      expect((await views.view(scope, { ...page, filter: 'undone' })).rows).toHaveLength(2);
+
+      for (const action of [
+        { kind: 'skip', id: first!.id, skipped: true },
+        { kind: 'reviewIndividually', id: first!.id },
+      ] as const)
+        await expect(views.apply(scope, page, view.version, action)).rejects.toMatchObject({
+          errorCode: 'VALIDATION_FAILED',
+        });
+      await expect(
+        session.select(scope, {
+          filter: 'ALL',
+          version: after.version,
+          mode: 'EXPLICIT',
+          rows: fixture.selectedRows,
+        }),
+      ).rejects.toMatchObject({ errorCode: 'IMPORT_REVIEW_SELECTION_INVALID' });
+      await expect(
+        fixture.posting.preview(uploaderId, scope, { filter: 'ALL', version: booked.version }),
+      ).rejects.toMatchObject({ errorCode: 'IMPORT_SNAPSHOT_CHANGED' });
+      await expect(fixture.confirm(preview, randomUUID())).resolves.toMatchObject({
+        groups: [
+          { status: 'POSTED', transactionIds: [] },
+          { status: 'POSTED', transactionIds: [] },
+        ],
+      });
+      expect(await liveTransactions()).toBe(0);
+    });
+
+    it('部分撤銷分別計數，舊確認被拒，其他帳本與使用者的批次不變', async () => {
+      const first = await fixture.confirm(await fixture.prepare(3, { selected: 1 }));
+      await fixture.confirm(await fixture.pick([fixture.selectedRows[1]!]));
+      const pending = await fixture.pick([fixture.selectedRows[2]!]);
+      const own = fixture.scope;
+      const foreign: (typeof own)[] = [];
+      for (const ledgerId of [fixture.otherLedgerId, fixture.ledgerId]) {
+        const owner = { ledgerId, uploaderId: fixture.strangerId };
+        const { id } = (await fixture
+          .stage()
+          .mutate({ action: 'create', scope: owner }, randomUUID())) as { id: string };
+        fixture.scope = { ...owner, batchId: id };
+        await fixture.publish({
+          page: 1,
+          rows: [postingSource(1, -7), postingSource(2, -7, 'subtotal')],
+          drafts: [
+            {
+              date: '2026-02-01',
+              currency: 'TWD',
+              amountMinor: '-7',
+              rowOrdinals: [1],
+              issueCodes: [],
+            },
+          ],
+        });
+        foreign.push(fixture.scope);
+      }
+      fixture.scope = own;
+      const { session, views } = desktop();
+      const readForeign = () =>
+        Promise.all(foreign.map((scope) => session.preview(scope, { filter: 'ALL' })));
+      const foreignBefore = await readForeign();
+
+      await undoConfirmation(first.confirmationId!);
+
+      await expect(fixture.confirm(pending)).rejects.toMatchObject({
+        errorCode: 'IMPORT_SNAPSHOT_CHANGED',
+      });
+      const after = await session.preview(own, { filter: 'ALL' });
+      expect(after.rows.slice(0, 3).map(({ status }) => status)).toEqual([
+        'UNDONE',
+        'POSTED',
+        'READY',
+      ]);
+      expect(after.statusCounts).toMatchObject({ UNDONE: 1, POSTED: 1 });
+      const view = await views.view(own, page);
+      expect(view.batch.pending).toBe(1);
+      expect(view.batchTotals).toMatchObject({ booked: 1, undone: 1 });
+      const foreignAfter = await readForeign();
+      expect(foreignAfter.map(({ version }) => version)).toEqual(
+        foreignBefore.map(({ version }) => version),
+      );
+      for (const { statusCounts } of foreignAfter) expect(statusCounts.UNDONE).toBe(0);
+      await fixture.confirm(await fixture.pick([fixture.selectedRows[2]!]));
+      expect(await liveTransactions()).toBe(2);
+    });
+
+    it('重新上傳同一份檔案可再入帳已撤銷列，仍有效的交易標為疑似重複', async () => {
+      const first = await fixture.confirm(await fixture.prepare(3, { selected: 1 }));
+      await fixture.confirm(await fixture.pick([fixture.selectedRows[1]!]));
+      await undoConfirmation(first.confirmationId!);
+      const prior = await fixture.prisma.transaction.findFirstOrThrow({
+        where: { ledgerId: fixture.ledgerId, deletedAt: null },
+      });
+      const old = fixture.scope;
+
+      await fixture.newBatch();
+      const amounts = [-100, -101, -102];
+      const documentId = await fixture.publish({
+        page: 1,
+        rows: [
+          ...amounts.map((amount, index) => postingSource(index + 1, amount)),
+          postingSource(4, -303, 'subtotal'),
+        ],
+        drafts: amounts.map((amount, index) => ({
+          date: `2026-01-0${index + 1}`,
+          currency: 'TWD',
+          amountMinor: String(amount),
+          rowOrdinals: [index + 1],
+          issueCodes: [],
+          candidateGroups: [
+            fixture.match(prior.accountId!),
+            fixture.categoryMatch(prior.categoryId!),
+          ],
+        })),
+      });
+      await fixture.control(documentId, 4);
+      const { session } = desktop();
+      const current = await session.preview(fixture.scope, { filter: 'ALL' });
+      expect(current.rows.slice(0, 3).map(({ status }) => status)).toEqual([
+        'READY',
+        'DUPLICATE',
+        'READY',
+      ]);
+      expect(current.rows[0]!.duplicates).toEqual([]);
+      expect(current.rows[1]!.duplicates).toEqual([
+        expect.objectContaining({ id: prior.id, origin: 'EXISTING' }),
+      ]);
+      expect(current.rows[1]!.selectable).toEqual({ explicit: false, allFiltered: false });
+      expect(current.selectedRows).toEqual([]);
+
+      const ready = { filter: 'READY' } as const;
+      const { version } = await session.preview(fixture.scope, ready);
+      await session.select(fixture.scope, { ...ready, version, mode: 'ALL_FILTERED' });
+      const selected = await session.preview(fixture.scope, ready);
+      expect(selected.selection.counts).toMatchObject({
+        drafts: 2,
+        plannedEntries: 2,
+        remainingDrafts: 1,
+      });
+      const approval = await fixture.posting.preview(fixture.uploaderId, fixture.scope, {
+        ...ready,
+        version: selected.version,
+      });
+      const reposted = await fixture.confirm(approval);
+      expect(
+        reposted.groups.flatMap((group) => (group.status === 'POSTED' ? group.transactionIds : [])),
+      ).toHaveLength(2);
+      expect(await liveTransactions()).toBe(3);
+      const before = await session.preview(old, { filter: 'UNDONE' });
+      expect(before.rows.map(({ ordinal }) => ordinal)).toEqual([1]);
+    });
+
+    it('撤銷的列不讓同批其他列提示重複，既有保留兩筆決定仍有效', async () => {
+      const first = await fixture.confirm(await fixture.prepare(2, { selected: 1, equal: true }));
+      await undoConfirmation(first.confirmationId!);
+      const { session } = desktop();
+      const after = await session.preview(fixture.scope, { filter: 'ALL' });
+      expect(after.rows.slice(0, 2).map(({ status }) => status)).toEqual(['UNDONE', 'READY']);
+      expect(after.rows[1]!.duplicates).toEqual([]);
+      expect(after.decisionConflicts).toEqual([]);
+      await fixture.confirm(await fixture.pick([fixture.selectedRows[1]!]));
+      expect(await liveTransactions()).toBe(1);
+    });
+
+    it('收據拆帳撤銷後整張列為已撤銷且不可修改', async () => {
+      const { preview, documentId, receipt } = await fixture.prepareReceipt('ITEMS');
+      const posted = await fixture.confirm(preview);
+      await undoConfirmation(posted.confirmationId!);
+      const { session, views } = desktop();
+      const after = await session.preview(fixture.scope, { filter: 'ALL' });
+      expect(after.rows.map(({ status }) => status)).toEqual(Array(6).fill('UNDONE'));
+      expect(after.receipts.get(documentId)).toMatchObject({ canEdit: false, plannedEntries: 0 });
+      expect(after.receipts.get(documentId)!.issues).toContain('收據已撤銷');
+      expect(after.receipts.get(documentId)!.issues).not.toContain('收據已入帳');
+      expect((await views.view(fixture.scope, page)).batch.pending).toBe(0);
+      await expect(
+        session.setDecision(fixture.scope, {
+          filter: 'ALL',
+          version: after.version,
+          decision: { documentId, kind: 'RECEIPT', receipt },
+        }),
+      ).rejects.toMatchObject({ errorCode: 'IMPORT_SOURCE_ALREADY_POSTED' });
+    });
+
+    it('轉帳撤銷後兩側列都是已撤銷', async () => {
+      const { preview } = await fixture.prepareTransfer(false);
+      const posted = await fixture.confirm(preview);
+      await undoConfirmation(posted.confirmationId!);
+      const { session, views } = desktop();
+      const after = await session.preview(fixture.scope, { filter: 'ALL' });
+      expect(after.rows.slice(0, 2).map(({ status }) => status)).toEqual(['UNDONE', 'UNDONE']);
+      for (const row of after.rows.slice(0, 2))
+        expect(row.selectable).toEqual({ explicit: false, allFiltered: false });
+      expect(after.statusCounts.UNDONE).toBe(2);
+      expect((await views.view(fixture.scope, page)).batch.pending).toBe(0);
+      expect(await liveTransactions()).toBe(0);
+    });
   });
 
   // 先用真實讀表及暫存準備 3 種來源，再一起核對及入帳。
@@ -572,6 +1008,11 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
       });
       expect((await session.preview(fixture.scope, { filter: 'ALL' })).version).toBe(version);
       await expect(fixture.pick(sources)).rejects.toMatchObject({
+        errorCode: 'IMPORT_REVIEW_SELECTION_INVALID',
+      });
+      await expect(
+        fixture.posting.preview(fixture.uploaderId, fixture.scope, preview.review),
+      ).rejects.toMatchObject({
         errorCode: 'IMPORT_SNAPSHOT_CHANGED',
       });
       await expect(fixture.confirm(preview, key)).resolves.toEqual(posted);

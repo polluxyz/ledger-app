@@ -109,6 +109,13 @@ export function prepareSelection(
   const byRow = new Map(
     allGroups.flatMap((group) => group.rows.map((row) => [reviewRowKey(row), group] as const)),
   );
+  const postedDraftIds = new Set(
+    review.rows.flatMap(({ drafts }) =>
+      drafts
+        .filter(({ status }) => ['POSTED', 'IMPORTED', 'UNDONE'].includes(status ?? ''))
+        .map(({ id }) => id),
+    ),
+  );
 
   function choose(command: ReviewSelection): Group[] {
     if (command.mode === 'ALL_FILTERED')
@@ -201,7 +208,7 @@ export function prepareSelection(
         drafts: draftIds.size,
         plannedEntries: entries.length,
         linkOnly: links.length,
-        remainingDrafts: review.counts.drafts - draftIds.size,
+        remainingDrafts: review.counts.drafts - postedDraftIds.size - draftIds.size,
       },
       totals: reconciliationTotals(entries),
       settlementTotals: reconciliationTotals(
@@ -213,5 +220,5 @@ export function prepareSelection(
     };
   }
 
-  return { choose, restore, view, summarize };
+  return { choose, restore, view, summarize, postedDraftIds };
 }
