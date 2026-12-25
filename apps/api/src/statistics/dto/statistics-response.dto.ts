@@ -1,7 +1,9 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import type {
   CategoryIcon,
   LedgerStatistics,
+  StatisticsEntries,
+  StatisticsEntry,
   StatisticsGroup,
   StatisticsGroupKind,
   StatisticsPerson,
@@ -20,6 +22,66 @@ export class StatisticsTotalsDto implements StatisticsTotals {
 
   @ApiProperty({ type: 'integer' })
   net!: number;
+}
+
+/** 兩個口徑套用同一組條件，包含尚未翻到的交易。 */
+class StatisticsEntriesTotalsDto {
+  @ApiProperty({ type: StatisticsTotalsDto })
+  ledger!: StatisticsTotals;
+
+  @ApiProperty({ type: StatisticsTotalsDto })
+  mine!: StatisticsTotals;
+}
+
+/** 明細只公開分類的編號與名稱。 */
+class StatisticsEntryCategoryDto {
+  @ApiProperty({ format: 'uuid' })
+  id!: string;
+
+  @ApiProperty()
+  name!: string;
+}
+
+/** 每筆明細只包含交易清單可公開的內容。 */
+class StatisticsEntryDto implements StatisticsEntry {
+  @ApiProperty({ type: String, format: 'date', description: '台灣曆日。' })
+  date!: string;
+
+  @ApiProperty({ type: String, nullable: true })
+  title!: StatisticsEntry['title'];
+
+  @ApiProperty({ type: StatisticsEntryCategoryDto, nullable: true })
+  category!: StatisticsEntry['category'];
+
+  @ApiProperty({ enum: ['CATEGORY', 'DIFFERENCE', 'BAD_DEBT', 'DEBT_FORGIVEN', 'UNCATEGORIZED'] })
+  groupKind!: StatisticsEntry['groupKind'];
+
+  @ApiProperty({ enum: ['EXPENSE', 'INCOME'] })
+  direction!: StatisticsEntry['direction'];
+
+  @ApiProperty({ type: 'integer', minimum: 1 })
+  amount!: number;
+
+  @ApiPropertyOptional({ format: 'uuid', description: '只有可點開的交易才有編號。' })
+  transactionId?: string;
+}
+
+/** 摘要與明細頁面皆取自同一份資料。 */
+export class StatisticsEntriesResponseDto implements StatisticsEntries {
+  @ApiProperty({ type: StatisticsEntriesTotalsDto })
+  totals!: StatisticsEntriesTotalsDto;
+
+  @ApiProperty({ type: 'integer', minimum: 0 })
+  count!: number;
+
+  @ApiProperty({ type: [StatisticsEntryDto] })
+  entries!: StatisticsEntry[];
+
+  @ApiProperty({ type: 'integer', nullable: true, minimum: 0 })
+  nextOffset!: number | null;
+
+  @ApiProperty({ type: String, pattern: '^[0-9a-f]{64}$' })
+  version!: string;
 }
 
 /** 只有真正的分類回傳此物件；固定分組不附任何往來或對象資料。 */

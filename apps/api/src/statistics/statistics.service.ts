@@ -1,18 +1,23 @@
 import {
   BadRequestException,
+  HttpStatus,
   Injectable,
   InternalServerErrorException,
   NotFoundException,
 } from '@nestjs/common';
+import { ErrorCode } from '@ledger/shared';
 import type {
   CategoryIcon,
   LedgerStatistics,
+  StatisticsEntries,
   StatisticsGroup,
   StatisticsPerspective,
   StatisticsTrend,
 } from '@ledger/shared';
+import { AppException } from '../common/exceptions/app.exception';
 import { Prisma } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import type { GetStatisticsEntriesDto } from './dto/get-statistics-entries.dto';
 import {
   GetLedgerStatisticsDto,
   GetStatisticsTrendDto,
@@ -20,6 +25,7 @@ import {
   StatisticsFiltersDto,
 } from './dto/get-statistics.dto';
 import { allocatePercentageBps } from './percentage-bps';
+import { statisticsEntriesSql, type StatisticsEntriesRow } from './statistics-entries-sql';
 import {
   safeStatisticsInteger,
   statisticsGroupsSql,
@@ -105,6 +111,62 @@ export class StatisticsService {
                 income: safeStatisticsInteger(row.income),
                 expense: safeStatisticsInteger(row.expense),
               })) ?? null,
+          };
+        },
+        { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+      ),
+    );
+  }
+
+  async getEntries(
+    userId: string,
+    ledgerId: string,
+    query: GetStatisticsEntriesDto,
+  ): Promise<StatisticsEntries> {
+    const period = this.validatePeriod(() => taipeiDatePeriod(query.from, query.to));
+    return this.withSafeAmounts(() =>
+      this.prisma.$transaction(
+        async (tx) => {
+          const ledger = await this.requireMembership(tx, userId, ledgerId);
+          if ((query.offset === undefined) !== (query.version === undefined)) {
+            throw new BadRequestException([INVALID_STATISTICS_FILTER]);
+          }
+          await this.validateFilters(tx, userId, ledgerId, ledger.kind, query);
+          const [row] = await tx.$queryRaw<[StatisticsEntriesRow]>(
+            statisticsEntriesSql({ ledgerId, userId, ...period }, query),
+          );
+          if (query.version !== undefined && query.version !== row.version) {
+            throw new AppException(
+              HttpStatus.CONFLICT,
+              ErrorCode.STATISTICS_ENTRIES_CHANGED,
+              '統計明細已更新，請重新載入。',
+            );
+          }
+          const count = safeStatisticsInteger(row.count);
+          const nextOffset = (query.offset ?? 0) + row.entries.length;
+          return {
+            totals: {
+              ledger: statisticsTotalsFromRow({
+                income: row.ledgerIncome,
+                expense: row.ledgerExpense,
+              }),
+              mine: statisticsTotalsFromRow({ income: row.mineIncome, expense: row.mineExpense }),
+            },
+            count,
+            entries: row.entries.map((entry) => ({
+              date: entry.date,
+              title: entry.title,
+              category:
+                entry.groupKind === 'CATEGORY'
+                  ? { id: entry.categoryId!, name: entry.categoryName! }
+                  : null,
+              groupKind: entry.groupKind,
+              direction: entry.direction,
+              amount: safeStatisticsInteger(BigInt(entry.amount)),
+              ...(entry.transactionId === null ? {} : { transactionId: entry.transactionId }),
+            })),
+            nextOffset: nextOffset < count ? nextOffset : null,
+            version: row.version,
           };
         },
         { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
