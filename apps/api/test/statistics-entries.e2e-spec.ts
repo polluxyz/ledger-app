@@ -63,7 +63,7 @@ describe('Statistics entries (e2e)', () => {
     return { income, expense, net: income - expense };
   }
 
-  it('AT-04: 對照兩個口徑的總額，包含分類、未分類和方向條件', async () => {
+  it('SC-P66: 對照兩個口徑的總額，包含分類、未分類和方向條件', async () => {
     const { homeLedgerId, dailyLedgerId, categories, me } = examples;
     await createStatisticsAttributionShapes(app, prisma, examples);
     for (const [ledgerId, categoryId] of [
@@ -109,7 +109,7 @@ describe('Statistics entries (e2e)', () => {
     }
   });
 
-  it('AT-04: 台灣曾實施夏令時間的日期仍按固定 UTC+08:00 顯示', async () => {
+  it('SC-P66: 台灣曾實施夏令時間的日期仍按固定 UTC+08:00 顯示', async () => {
     const { dailyLedgerId, me, categories } = examples;
     await createStatisticsTransaction(prisma, {
       ledgerId: dailyLedgerId,
@@ -127,7 +127,7 @@ describe('Statistics entries (e2e)', () => {
     expect(page.entries.map((entry) => entry.date)).toEqual([day]);
   });
 
-  it('AT-04: 只查收入時，兩種口徑的支出為零且筆數只算收入', async () => {
+  it('SC-P66: 只查收入時，兩種口徑的支出為零且筆數只算收入', async () => {
     const all = await readPage();
     expect(all.totals.ledger.expense).toBeGreaterThan(0);
     expect(all.totals.mine.expense).toBeGreaterThan(0);
@@ -140,7 +140,7 @@ describe('Statistics entries (e2e)', () => {
     expect(income.entries.map((entry) => entry.direction)).toEqual(['INCOME']);
   });
 
-  it('AT-05: 分類條件只換順序時，版本與分頁結果相同', async () => {
+  it('SC-P67: 分類條件只換順序時，版本與分頁結果相同', async () => {
     const { dinner, daily } = examples.categories;
     const first = await readPage({ categoryIds: [dinner, daily] });
     expect(first.count).toBe(2);
@@ -149,7 +149,7 @@ describe('Statistics entries (e2e)', () => {
     expect(reordered).toEqual(first);
   });
 
-  it.each([0, 5, 6])('AT-05: %d 筆且同一天時依編號跨頁，以分帳份額加總', async (count) => {
+  it.each([0, 5, 6])('SC-P67: %d 筆且同一天時依編號跨頁，以分帳份額加總', async (count) => {
     const { homeLedgerId, me, mePersonId, meiPersonId } = examples;
     const ids: string[] = [];
     for (let index = 0; index < count; index++) {
@@ -205,7 +205,7 @@ describe('Statistics entries (e2e)', () => {
     }
   });
 
-  it('AT-05: 先按台灣曆日再按編號分頁，改日期後拒絕舊版本', async () => {
+  it('SC-P67: 先按台灣曆日再按編號分頁，改日期後拒絕舊版本', async () => {
     const { homeLedgerId, me, categories } = examples;
     const olderId = '00000000-0000-4000-8000-000000000001';
     const firstId = '00000000-0000-4000-8000-000000000002';
@@ -252,7 +252,7 @@ describe('Statistics entries (e2e)', () => {
   });
 
   it.each(['add', 'delete', 'amount', 'title', 'category name', 'shares'] as const)(
-    'AT-05: 修改後續頁的資料（%s）後回 409',
+    'SC-P67: 修改後續頁的資料（%s）後回 409',
     async (change) => {
       const { homeLedgerId, me, categories } = examples;
       const split = await prisma.ledgerSplit.findFirstOrThrow({
@@ -316,7 +316,7 @@ describe('Statistics entries (e2e)', () => {
     },
   );
 
-  it('AT-06: 其他成員回應只含公開欄位，差額對任何人都無交易編號', async () => {
+  it('SC-P68: 其他成員回應只含公開欄位，差額對任何人都無交易編號', async () => {
     const { homeLedgerId, me, mei } = examples;
     await createStatisticsAttributionShapes(app, prisma, examples);
     const { transactions } = await readStatisticsReference(prisma, homeLedgerId);
@@ -398,7 +398,7 @@ describe('Statistics entries (e2e)', () => {
     }
   });
 
-  it('AT-07: 檢視者與封存帳本可讀，退出及非成員被拒絕', async () => {
+  it('SC-P69: 檢視者與封存帳本可讀，退出及非成員被拒絕', async () => {
     const { homeLedgerId, dailyLedgerId, me } = examples;
     const outsider = await person(app, 'entries-outsider@example.com', '非成員');
     const viewer = await person(app, 'entries-viewer@example.com', '檢視者');
@@ -425,7 +425,7 @@ describe('Statistics entries (e2e)', () => {
     expect((await readPage({}, homeLedgerId, me.token)).count).toBeGreaterThan(0);
   });
 
-  it('AT-07: 即使同為空結果，版本也只適用相同帳本、口徑及條件', async () => {
+  it('SC-P69: 即使同為空結果，版本也只適用相同帳本、口徑及條件', async () => {
     const otherLedger = await createSharedLedger(app, examples.me.token, '另一個帳本');
     const period = { from: '2026-09-01', to: '2026-09-30' };
     const first = await readPage(period);
