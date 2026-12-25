@@ -25,7 +25,27 @@ import { AI_WIRE_JSON_SCHEMA } from './ai-wire-format';
 import { CLAUDE_TEXT_TIMEOUT_MS } from '../claude-cli/claude-text-wire';
 import { aiUnavailable } from './ai-request-context';
 
-/** 先授權才讀清單與呼叫模型，只回草稿；使用者確認仍走既有交易 API。 */
+/** 1 次模型呼叫的內容，以及如何把回應變成端點自己的結果。 */
+export interface AiCallPlan<T> {
+  catalog: AiCatalog;
+  user: string;
+  schema: Record<string, unknown>;
+  /** 拒答或截斷時的結果。 */
+  empty: T;
+  interpret(content: unknown): {
+    result: T;
+    outcome: 'success' | 'invalid' | 'empty';
+    drafts: number;
+  };
+  /** 附在用量日誌的種類代號；不可帶句子、名稱、條件或金額。 */
+  label?(result: T): string;
+}
+
+/**
+ * 先授權才讀清單與呼叫模型，只回草稿；使用者確認仍走既有交易 API。
+ *
+ * 期限、名額、扣次數、用量紀錄與錯誤轉換也給助手判斷端點共用，2 個端點只差清單與檢查。
+ */
 @Injectable()
 export class AiService {
   private readonly usageLogger = new Logger('AiUsage');
@@ -38,12 +58,22 @@ export class AiService {
     @Inject(AI_QUOTA_LIMITS) private readonly limits: AiQuotaLimits,
   ) {}
 
-  async parseTransaction(
+  parseTransaction(
     userId: string,
     dto: ParseTransactionRequest,
     context?: LlmRequestContext,
   ): Promise<ParseTransactionResponse> {
-    if (!this.provider.claudeText) return this.parse(userId, dto);
+    return this.withDeadline(context, (active, clientSignal) =>
+      this.parse(userId, dto, active, clientSignal),
+    );
+  }
+
+  /** 訂閱服務有整段期限；其他 provider 直接執行。 */
+  async withDeadline<T>(
+    context: LlmRequestContext | undefined,
+    work: (active?: LlmRequestContext, clientSignal?: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    if (!this.provider.claudeText) return work();
     const deadlineAtMs = context?.deadlineAtMs ?? Date.now() + CLAUDE_TEXT_TIMEOUT_MS;
     const deadline = new AbortController();
     const signal = context ? AbortSignal.any([context.signal, deadline.signal]) : deadline.signal;
@@ -59,10 +89,7 @@ export class AiService {
     });
     try {
       // HTTP 可以先回逾時，實際工作仍持有名額，直到監督器回報清理結果。
-      return await Promise.race([
-        this.parse(userId, dto, { signal, deadlineAtMs }, context?.signal),
-        timeout,
-      ]);
+      return await Promise.race([work({ signal, deadlineAtMs }, context?.signal), timeout]);
     } finally {
       clearTimeout(timer);
     }
@@ -75,14 +102,7 @@ export class AiService {
     clientSignal?: AbortSignal,
   ): Promise<ParseTransactionResponse> {
     await requireLedgerAccess(this.prisma, userId, dto.ledgerId, 'EDITOR', false);
-    const claudeText = this.provider.claudeText;
-    if (!this.provider.descriptor.configured || (claudeText && !claudeText.allows(userId))) {
-      throw new AppException(
-        HttpStatus.SERVICE_UNAVAILABLE,
-        ErrorCode.AI_NOT_CONFIGURED,
-        'AI is not configured.',
-      );
-    }
+    this.requireAvailable(userId);
     if (context) this.requireActive(context);
     const catalog = await loadAiCatalog(
       this.prisma,
@@ -91,20 +111,79 @@ export class AiService {
       dto.today,
       dto.requestedType,
     );
-    const defaults = new Map(
+    const defaults = await this.loadDefaults(
+      userId,
+      [...catalog.ledgers.values()].map((ledger) => ledger.id),
+    );
+    return this.run<ParseTransactionResponse>(
+      userId,
+      {
+        catalog,
+        user: dto.text.trim(),
+        schema: AI_WIRE_JSON_SCHEMA,
+        empty: { drafts: [] },
+        interpret: (content) => {
+          const result = validateAiDrafts(content, catalog, defaults, dto.today, dto.requestedType);
+          const drafts = result.drafts.length;
+          const outcome =
+            !content ||
+            typeof content !== 'object' ||
+            !('drafts' in content) ||
+            !Array.isArray(content.drafts)
+              ? 'invalid'
+              : drafts === 0
+                ? 'empty'
+                : 'success';
+          return { result, outcome, drafts };
+        },
+      },
+      context,
+      clientSignal,
+    );
+  }
+
+  /** 沒有 AI 可用時，在讀清單與扣次數之前就擋下。 */
+  requireAvailable(userId: string): void {
+    const claudeText = this.provider.claudeText;
+    if (!this.provider.descriptor.configured || (claudeText && !claudeText.allows(userId))) {
+      throw new AppException(
+        HttpStatus.SERVICE_UNAVAILABLE,
+        ErrorCode.AI_NOT_CONFIGURED,
+        'AI is not configured.',
+      );
+    }
+  }
+
+  requireActive(context: LlmRequestContext): void {
+    if (context.signal.aborted || Date.now() >= context.deadlineAtMs) throw aiUnavailable();
+  }
+
+  /** 每本帳本最近一次用的帳戶，作為沒提帳戶時的預設值。 */
+  async loadDefaults(userId: string, ledgerIds: string[]): Promise<Map<string, string | null>> {
+    return new Map(
       await Promise.all(
-        [...catalog.ledgers.values()].map(async (ledger) => {
-          const result = await this.users.getRecordDefaults(userId, ledger.id);
-          return [ledger.id, result.accountId] as const;
+        ledgerIds.map(async (ledgerId) => {
+          const result = await this.users.getRecordDefaults(userId, ledgerId);
+          return [ledgerId, result.accountId] as const;
         }),
       ),
     );
-    if (!context || !claudeText) return this.complete(userId, dto, catalog, defaults);
+  }
+
+  /** 訂閱服務先取得名額才扣次數；忙碌時不扣。 */
+  async run<T>(
+    userId: string,
+    plan: AiCallPlan<T>,
+    context?: LlmRequestContext,
+    clientSignal?: AbortSignal,
+  ): Promise<T> {
+    const claudeText = this.provider.claudeText;
+    if (!context || !claudeText) return this.complete(userId, plan);
     this.requireActive(context);
     const slot = await claudeText.acquire(context);
     if (!slot) throw aiUnavailable();
     try {
-      const result = await this.complete(userId, dto, catalog, defaults, {
+      const result = await this.complete(userId, plan, {
         context: { ...context, signal: slot.signal },
         slot,
         clientSignal,
@@ -116,21 +195,15 @@ export class AiService {
     }
   }
 
-  private requireActive(context: LlmRequestContext): void {
-    if (context.signal.aborted || Date.now() >= context.deadlineAtMs) throw aiUnavailable();
-  }
-
-  private async complete(
+  private async complete<T>(
     userId: string,
-    dto: ParseTransactionRequest,
-    catalog: AiCatalog,
-    defaults: Parameters<typeof validateAiDrafts>[2],
+    plan: AiCallPlan<T>,
     claude?: { context: LlmRequestContext; slot: LlmReservation; clientSignal?: AbortSignal },
-  ): Promise<ParseTransactionResponse> {
-    const user = dto.text.trim();
+  ): Promise<T> {
+    const { catalog, user } = plan;
     const promptBytes =
       Buffer.byteLength(catalog.system) +
-      Buffer.byteLength(JSON.stringify(AI_WIRE_JSON_SCHEMA)) +
+      Buffer.byteLength(JSON.stringify(plan.schema)) +
       Buffer.byteLength(user);
     const counts = `ledgers=${catalog.ledgers.size} categories=${catalog.categories.size} accounts=${catalog.accounts.size} promptBytes=${promptBytes}`;
     const identity = `provider=${this.provider.descriptor.provider} model=${this.provider.descriptor.model ?? 'none'}`;
@@ -164,12 +237,13 @@ export class AiService {
     let timings: LlmTimings | undefined;
     let outcome = 'internal';
     let drafts = 0;
+    let label: string | undefined;
     let httpStatus: number | null = null;
     try {
       const request = {
         system: catalog.system,
         user,
-        schema: AI_WIRE_JSON_SCHEMA,
+        schema: plan.schema,
         maxOutputTokens: this.limits.maxOutputTokens,
         codes: {
           ledgers: [...catalog.ledgers.keys()],
@@ -188,33 +262,15 @@ export class AiService {
       timings = response.timings;
       // 使用者離線後仍記錄已收到的用量，最後由下方的紀錄標記為中斷。
       if (claude?.clientSignal?.aborted) throw aiUnavailable();
-      if (response.refused) {
-        outcome = 'refusal';
-        return { drafts: [] };
+      if (response.refused || response.truncated) {
+        outcome = response.refused ? 'refusal' : 'truncated';
+        label = plan.label?.(plan.empty);
+        return plan.empty;
       }
-      if (response.truncated) {
-        outcome = 'truncated';
-        return { drafts: [] };
-      }
-      const result = validateAiDrafts(
-        response.content,
-        catalog,
-        defaults,
-        dto.today,
-        dto.requestedType,
-      );
-      drafts = result.drafts.length;
-      const content = response.content;
-      outcome =
-        !content ||
-        typeof content !== 'object' ||
-        !('drafts' in content) ||
-        !Array.isArray(content.drafts)
-          ? 'invalid'
-          : drafts === 0
-            ? 'empty'
-            : 'success';
-      return result;
+      const interpreted = plan.interpret(response.content);
+      ({ outcome, drafts } = interpreted);
+      label = plan.label?.(interpreted.result);
+      return interpreted.result;
     } catch (error: unknown) {
       if (!(error instanceof LlmProviderError)) throw error;
       outcome = error.kind;
@@ -234,9 +290,10 @@ export class AiService {
       if (claude?.clientSignal?.aborted) {
         outcome = 'aborted';
         drafts = 0;
+        label = undefined;
       }
       this.usageLogger.log(
-        `outcome=${outcome} ${identity} durationMs=${durationMs} promptTokens=${usage?.promptTokens ?? 'unknown'} completionTokens=${usage?.completionTokens ?? 'unknown'} drafts=${drafts} ${counts}${httpStatus === null ? '' : ` httpStatus=${httpStatus}`} tokenMs=${timings?.tokenMs ?? 'unknown'} headersMs=${timings?.headersMs ?? 'unknown'} bodyMs=${timings?.bodyMs ?? 'unknown'} reasoningTokens=${usage?.reasoningTokens ?? 'unknown'}`,
+        `outcome=${outcome} ${identity} durationMs=${durationMs} promptTokens=${usage?.promptTokens ?? 'unknown'} completionTokens=${usage?.completionTokens ?? 'unknown'} drafts=${drafts} ${counts}${httpStatus === null ? '' : ` httpStatus=${httpStatus}`} tokenMs=${timings?.tokenMs ?? 'unknown'} headersMs=${timings?.headersMs ?? 'unknown'} bodyMs=${timings?.bodyMs ?? 'unknown'} reasoningTokens=${usage?.reasoningTokens ?? 'unknown'}${label ? ` kind=${label}` : ''}`,
       );
     }
   }
