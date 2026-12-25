@@ -70,7 +70,10 @@ export class ClaudeCliLlmProvider implements LLMProvider {
             return { content: result.structuredOutput, truncated: false, usage };
           case 'refusal':
             return { content: null, truncated: false, refused: true, usage };
+          // 監督器已停掉超過上限的請求。對使用者等同截斷，回 0 筆草稿（決策 297 (c)）。
+          // 登入檢查的輸出過大已在監督器轉成 auth_failed，不會走到這裡。
           case 'truncated':
+          case 'output_too_large':
             return { content: null, truncated: true, usage };
           default:
             throw new LlmProviderError(result.kind, null, result.durationMs, undefined, usage);

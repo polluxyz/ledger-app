@@ -30,7 +30,7 @@ describe('validateEnv', () => {
   it.each([
     ['AI_PARSE_DAILY_LIMIT_PER_USER', 50, 10000, 0],
     ['AI_DAILY_LIMIT_GLOBAL', 500, 1000000, 0],
-    ['AI_PARSE_MAX_OUTPUT_TOKENS', 2048, 32768, 256],
+    ['AI_PARSE_MAX_OUTPUT_TOKENS', 4096, 32768, 256],
   ] as const)('SC-P23.4: validates %s boundaries and blank defaults', (key, fallback, max, min) => {
     for (const blank of [undefined, '', '  ']) {
       expect(validateEnv({ ...base, [key]: blank })[key]).toBe(fallback);

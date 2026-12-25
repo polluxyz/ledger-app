@@ -537,6 +537,7 @@ describe('Claude CLI 文字解析 (e2e)', () => {
       ['limit', 503, 'AI_SUBSCRIPTION_LIMIT'],
       ['plainRejected429', 503, 'AI_UNAVAILABLE'],
       ['authMissing', 503, 'AI_UNAVAILABLE'],
+      ['authHuge', 503, 'AI_UNAVAILABLE'],
       ['refusal', 200, null],
       ['truncated', 200, null],
     ] as const;
@@ -550,6 +551,28 @@ describe('Claude CLI 文字解析 (e2e)', () => {
     expect((await usage()).calls - before).toBe(cases.length + 1);
     await assertClean(await marks(marker));
   }, 25_000);
+
+  it.each(['direct', 'socket'] as const)(
+    '%s：預設上限容許 2,100 個輸出 token，超過 4,096 回 0 筆草稿並照記用量',
+    async (kind) => {
+      const target = await transport(kind);
+      const before = await usage();
+      mode = 'textDraftLong';
+      const within = await parse(target).expect(200);
+      expect(within.body).toMatchObject({ drafts: [{ amount: 4200 }] });
+      mode = 'textOverLimit';
+      const over = await parse(target).expect(200);
+      expect(over.body).toEqual({ drafts: [] });
+      mode = 'textDraft';
+      const next = await parse(target).expect(200);
+      expect(next.body).toMatchObject({ drafts: [{ amount: 4200 }] });
+      const after = await usage();
+      expect(after.calls - before.calls).toBe(3);
+      expect(after.output - before.output).toBe(2_100n + 4_097n + 46n);
+      await assertClean(await marks(marker));
+    },
+    25_000,
+  );
 
   it.each(['direct', 'socket'] as const)(
     '%s：暫停後只剩本次的空目錄，確認移除才恢復收件',
