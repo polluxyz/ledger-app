@@ -690,6 +690,38 @@ describe('S5c1 正式匯入帳務 API', () => {
     await read(history, revoked).expect(401);
   });
 
+  it('匯入 JSON 上限為 1 MiB，其他請求仍為 100 KiB，權限通過後才解析', async () => {
+    const batch = await fixture.prepare(uploader.userId, 1);
+    const route = `${batchPath(batch)}/confirmation-previews`;
+    const general = `${ledgerPath}/transactions`;
+    const importLimit = 1024 * 1024;
+    const defaultLimit = 100 * 1024;
+    // JSON 尾端可接空白，藉此把請求補到指定的位元組數。
+    const sized = (body: object, bytes: number) => JSON.stringify(body).padEnd(bytes, ' ');
+    const json = (path: string, body: string, actor = uploader) =>
+      write(path, actor).type('json').send(body);
+
+    await json(route, sized(batch.review, importLimit - 1)).expect(200);
+    await json(route, sized(batch.review, importLimit)).expect(200);
+    await json(route, sized(batch.review, importLimit + 1)).expect(413);
+    await write(route)
+      .type('form')
+      .send(`filter=${'A'.repeat(defaultLimit)}`)
+      .expect(413);
+
+    // 空物件會在欄位驗證回 400，代表解析器已接受內容。
+    await json(general, sized({}, defaultLimit)).expect(400);
+    // 一般端點目前把解析器的超量錯誤回成 500。這裡只確認超量仍被拒絕。
+    const oversized = await json(general, sized({}, defaultLimit + 1));
+    expect([413, 500]).toContain(oversized.status);
+
+    // 壞掉的 JSON 一經解析就回 400。守衛先拒絕時回 401 或 404，代表沒有解析。
+    // 用小內容，避免伺服器提早回應時中斷仍在傳送的大請求。
+    await json(route, '{').expect(400);
+    await fixture.http().post(route).type('json').send('{').expect(401);
+    await json(route, '{', outsider).expect(404);
+  });
+
   it('嚴格驗證欄位和防重鍵，拒絕舊版入帳及撤銷', async () => {
     const batch = await fixture.prepare(uploader.userId, 1);
     const route = batchPath(batch);

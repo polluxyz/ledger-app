@@ -2,16 +2,20 @@
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { MAX_AMOUNT_CENTS, TEMPORARY_ACCOUNT_NAME } from '@ledger/shared';
+import { AccountsService } from '../src/accounts/accounts.service';
 import { CategoriesService } from '../src/categories/categories.service';
 import { ImportReconciliationService } from '../src/imports/import-reconciliation.service';
 import type { ReconciliationDetail } from '../src/imports/import-reconciliation.types';
 import { IdempotencyService } from '../src/idempotency/idempotency.service';
+import type { ImportPostingService, PostingApproval } from '../src/imports/import-posting.service';
+import type { ImportUndoService } from '../src/imports/import-undo.service';
 import type { RowPointer } from '../src/imports/import-reconciliation.types';
 import type { ReviewDecision, SessionReviewRow } from '../src/imports/import-review-session.types';
 import type { DraftInput, ImportPage, SourceRow } from '../src/imports/import-staging.types';
 import { LedgerPeopleService } from '../src/ledger-people/ledger-people.service';
 import { StatisticsService } from '../src/statistics/statistics.service';
 import { TransactionsService } from '../src/transactions/transactions.service';
+import { ImportAccountingFixture } from './import-accounting.fixture';
 import {
   independentAnswers,
   recognitionPages,
@@ -824,6 +828,75 @@ describe('T13c 正式入帳驗收', () => {
     expect(await fixture.balances()).toEqual([-1_500_000, 1_500_000]);
     expect(await statistics()).toEqual(before);
   });
+});
+
+// 經正式登入與 HTTP 路由走完整批上限。請求大小限制只在這一層出現。
+describe('整批 1,999 筆經 HTTP 入帳與撤銷', () => {
+  let fixture: ImportAccountingFixture | undefined;
+
+  afterEach(async () => {
+    await fixture?.close();
+    fixture = undefined;
+  });
+
+  it('1,999 筆加 1 列小計可一次入帳並撤銷，餘額回到入帳前', async () => {
+    const current = (fixture = new ImportAccountingFixture());
+    await current.start();
+    const { userId, token } = await current.login();
+    const { prisma, ledgerId } = current;
+    await prisma.ledger.create({
+      data: { id: ledgerId, name: '虛構整批帳本', members: { create: { userId, role: 'OWNER' } } },
+    });
+    const count = 1_999;
+    const { scope, review } = await current.prepare(userId, count);
+    const route = `/api/ledgers/${ledgerId}/import-batches/${scope.batchId}`;
+    const post = (path: string, body: object, status: number, key?: string) =>
+      current
+        .http()
+        .post(`${route}/${path}`)
+        .auth(token, { type: 'bearer' })
+        .set(key ? { 'Idempotency-Key': key } : {})
+        .send(body)
+        .expect(status);
+    const accounts = await prisma.account.findMany({
+      where: { userId, name: `虛構現金 ${scope.batchId}` },
+    });
+    const balance = async () => {
+      const { balances } = await new AccountsService(prisma).calculateBalances(accounts);
+      return [...balances.values()];
+    };
+    const active = () => prisma.transaction.count({ where: { ledgerId, deletedAt: null } });
+    expect(await balance()).toEqual([0]);
+
+    const { approval } = (await post('confirmation-previews', review, 200)).body as {
+      approval: PostingApproval;
+    };
+    expect(approval.groupIds).toHaveLength(count);
+    const posted = (
+      await post('confirmations', { ...approval, confirmed: true }, 201, randomUUID())
+    ).body as Awaited<ReturnType<ImportPostingService['confirm']>>;
+    expect(posted.groups.filter(({ status }) => status === 'POSTED')).toHaveLength(count);
+    expect(await active()).toBe(count);
+    // 各筆金額依序為 1 至 1,999 元，以分表示。
+    expect(await balance()).toEqual([(-count * (count + 1) * 100) / 2]);
+
+    const undoPreview = (
+      await post(
+        'undo-previews',
+        { confirmationId: posted.confirmationId, groupIds: approval.groupIds },
+        200,
+      )
+    ).body as Awaited<ReturnType<ImportUndoService['preview']>>;
+    const command = { ...undoPreview.approval, confirmed: true };
+    // 確認此案例確實超過一般端點的 100 KiB。
+    expect(Buffer.byteLength(JSON.stringify(command))).toBeGreaterThan(300 * 1024);
+    const undone = (await post('undos', command, 201, randomUUID())).body as Awaited<
+      ReturnType<ImportUndoService['execute']>
+    >;
+    expect(undone.groups).toHaveLength(count);
+    expect(await active()).toBe(0);
+    expect(await balance()).toEqual([0]);
+  }, 900_000);
 });
 
 function expenseDraft(
