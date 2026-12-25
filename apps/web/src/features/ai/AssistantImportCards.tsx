@@ -8,6 +8,7 @@ import { checkedPagesLabel } from '../import-review/checked-pages';
 import type { useImportReviewSession } from '../import-review/import-review-context';
 import type { DocumentPreview, ReviewDocument } from '../import-review/review-service';
 import { useAssistantEntrance } from './assistant-motion';
+import { AssistantThinkingIcon } from './AssistantTwinkle';
 import motion from './AssistantMotion.module.css';
 import styles from './AssistantPanel.module.css';
 
@@ -306,7 +307,7 @@ function AttachmentCard({
     <article ref={entrance} className={styles.card} tabIndex={-1}>
       <div className={styles.row}>
         {reading ? (
-          <Icon name="assistant" size={20} className={`${styles.bot} ${motion.waiting}`} />
+          <AssistantThinkingIcon size={20} className={styles.bot} />
         ) : (
           <FileText size={18} aria-hidden="true" />
         )}

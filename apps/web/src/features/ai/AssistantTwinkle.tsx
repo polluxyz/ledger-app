@@ -1,7 +1,8 @@
+import { Icon } from '../../components/Icon';
 import styles from './AssistantMotion.module.css';
 
 /**
- * 助手按鈕開啟時，十字與小圓的其他形狀。放在助手圖示的 `<Icon>` 裡使用。
+ * 助手按鈕開啟或助手思考時，十字與小圓的其他形狀。放在助手圖示的 `<Icon>` 裡使用。
  *
  * 兩邊在同一瞬間換形狀，由小點逐格長成星芒再縮回，看起來像星星在閃。形狀預設隱藏，
  * 由 `AssistantMotion.module.css` 依格切換。設定關閉動畫時只剩原本的十字與小圓。
@@ -38,5 +39,24 @@ export function AssistantTwinkle() {
         />
       </g>
     </>
+  );
+}
+
+interface AssistantThinkingIconProps {
+  /** 像素。 */
+  size: number;
+  className?: string;
+}
+
+/** 助手處理中或辨識中使用的閃爍頭像。與上方列按鈕共用同一組閃爍影格。 */
+export function AssistantThinkingIcon({ size, className }: AssistantThinkingIconProps) {
+  return (
+    <Icon
+      name="assistant"
+      size={size}
+      className={className ? `${className} ${styles.thinking}` : styles.thinking}
+    >
+      <AssistantTwinkle />
+    </Icon>
   );
 }
