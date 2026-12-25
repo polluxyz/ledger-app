@@ -20,8 +20,9 @@ describe('interpretAssistantTurn', () => {
     { id: 'old', name: '去年墾丁', writable: false, archived: true },
     { id: 'home-a', name: '家庭', writable: true, archived: false },
     { id: 'home-b', name: ' 家庭 ', writable: true, archived: false },
+    { id: 'english', name: 'Trip Fund', writable: true, archived: false },
   ];
-  // 代號依清單順序：L1 日常、L2 旅行基金、L3 公司、L4 去年墾丁、L5/L6 家庭。
+  // 代號依清單順序：L1 日常、L2 旅行基金、L3 公司、L4 去年墾丁、L5/L6 家庭、L7 Trip Fund。
   const categories = [
     { id: 'food', name: '餐飲', ledgerId: 'daily', type: 'EXPENSE' },
     { id: 'salary', name: '薪資', ledgerId: 'daily', type: 'INCOME' },
@@ -223,6 +224,13 @@ describe('interpretAssistantTurn', () => {
       expect(run({ kind: 'FOLLOW_UP', ledger: 'L2' }, { previous })).toEqual(unclear);
     });
 
+    it('上一個查詢是別的帳本時沿用那本，只換期間（決策 568）', () => {
+      const other: AssistantQuery = { ...previous, ledgerId: 'trip', categoryIds: ['transit'] };
+      expect(
+        run({ kind: 'FOLLOW_UP', from: '2040-02', to: '2040-02' }, { previous: other }),
+      ).toEqual({ kind: 'QUERY', ...other, from: '2040-02-01', to: '2040-02-29' });
+    });
+
     it('沒有上一個查詢 → UNCLEAR', () => {
       expect(run({ kind: 'FOLLOW_UP', from: '2040-02', to: '2040-02' })).toEqual(unclear);
     });
@@ -230,7 +238,6 @@ describe('interpretAssistantTurn', () => {
     it.each([
       ['分類已不存在', { ...previous, categoryIds: ['gone'] }],
       ['分類在別本帳本', { ...previous, categoryIds: ['transit'] }],
-      ['帳本和目前帳本不同', { ...previous, ledgerId: 'trip', categoryIds: [] }],
       ['帳本不在清單', { ...previous, ledgerId: 'someone-else', categoryIds: [] }],
     ])('%s 時整份條件丟掉', (_name, dropped) => {
       expect(run({ kind: 'FOLLOW_UP' }, { previous: dropped })).toEqual(unclear);
@@ -267,6 +274,21 @@ describe('interpretAssistantTurn', () => {
         kind: 'NOT_FOUND',
         target: 'CATEGORY',
         term: '露營',
+      });
+    });
+
+    it.each([
+      ['旅行基金', '旅行基金花多少'],
+      ['旅行 基金', '旅行 基金花多少'],
+      ['家庭', '家庭花多少'],
+      ['tripfund', 'tripfund 花多少'],
+    ])('NOT_FOUND 的帳本詞「%s」其實存在 → UNCLEAR', (term, sentence) => {
+      expect(run({ kind: 'NOT_FOUND', code: 'LEDGER', term }, { sentence })).toEqual(unclear);
+      // 分類可能只是目前帳本沒有，所以照常回報。
+      expect(run({ kind: 'NOT_FOUND', code: 'CATEGORY', term }, { sentence })).toEqual({
+        kind: 'NOT_FOUND',
+        target: 'CATEGORY',
+        term,
       });
     });
 

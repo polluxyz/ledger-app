@@ -51,14 +51,16 @@ const INSTRUCTIONS = [
   DATA_NOT_INSTRUCTION_RULE,
 ];
 
-/** 上一個查詢只有在帳本仍是本次帳本、分類仍屬於它時才沿用。 */
+/**
+ * 上一個查詢只有在帳本仍可存取、分類仍屬於它時才沿用（決策 566）。
+ * 它可以是別的帳本（決策 568）；切換帳本後不接續由前端不帶條件達成。
+ */
 function usablePrevious(
   previous: AssistantQuery | undefined,
   ledgers: AssistantLedger[],
   categories: CatalogCategory[],
-  currentLedgerId: string,
 ): AssistantQuery | undefined {
-  if (!previous || previous.ledgerId !== currentLedgerId) return undefined;
+  if (!previous) return undefined;
   if (!ledgers.some((ledger) => ledger.id === previous.ledgerId)) return undefined;
   const owned = new Set(
     categories.filter((row) => row.ledgerId === previous.ledgerId).map((row) => row.id),
@@ -80,7 +82,7 @@ export function buildAssistantCatalog(
   const accountMap = new Map(accounts.map((row, index) => [`A${index + 1}`, row]));
   const ledgerCodes = new Map([...ledgerMap].map(([code, row]) => [row.id, code]));
   const categoryCodes = new Map([...categoryMap].map(([code, row]) => [row.id, code]));
-  const previous = usablePrevious(previousQuery, ledgers, categories, currentLedgerId);
+  const previous = usablePrevious(previousQuery, ledgers, categories);
   const data = {
     ledgers: [...ledgerMap].map(([code, row]) => ({
       code,

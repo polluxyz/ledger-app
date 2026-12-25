@@ -80,6 +80,9 @@ function withoutNulls(value: Record<string, unknown>): Record<string, unknown> {
 
 const ledgerKey = (name: string) => name.trim().toLowerCase();
 
+/** 比對「找不到的詞」用：模型或語音可能在名稱中間多放空白。 */
+const compactName = (name: string) => name.replace(/\s+/g, '').toLowerCase();
+
 /**
  * 同名帳本由程式判斷（決策 568）。模型只能挑到其中 1 個代號，無法代表使用者的意思，
  * 所以只有目前帳本也叫這個名字時才採用，否則請使用者切換。
@@ -296,6 +299,15 @@ export function interpretAssistantTurn(
         : invalid;
     case 'NOT_FOUND': {
       const term = typeof values.term === 'string' ? values.term.trim() : '';
+      // 帳本其實存在時，不能告訴使用者找不到。分類不比對：可能只是目前帳本沒有。
+      if (
+        values.code === 'LEDGER' &&
+        [...catalog.ledgers.values()].some(
+          (ledger) => compactName(ledger.name) === compactName(term),
+        )
+      ) {
+        return invalid;
+      }
       // 只回使用者自己打過的詞，模型無法藉這個欄位放進任何文字。
       return oneOf(AI_NOT_FOUND_TARGETS, values.code) &&
         term !== '' &&

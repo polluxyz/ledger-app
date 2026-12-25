@@ -400,7 +400,6 @@ describe('AI assistant turns (e2e)', () => {
       const otherCategory = (await categoriesOf(privateId, carol))[0]!.id;
       for (const previousQuery of [
         query({ ledgerId: privateId }),
-        query({ ledgerId: tripId }),
         query({ categoryIds: [otherCategory] }),
       ]) {
         complete.mockClear();
@@ -453,6 +452,36 @@ describe('AI assistant turns (e2e)', () => {
         from: '2040-02-01',
         to: '2040-02-29',
       });
+    });
+
+    it('上一個查詢是別的帳本時接著查那本', async () => {
+      const previousQuery = query({ ledgerId: tripId });
+      expect(bodyOf(await turn('那上個月呢', { previousQuery }).expect(200))).toEqual({
+        kind: 'QUERY',
+        ...previousQuery,
+        from: '2040-02-01',
+        to: '2040-02-29',
+      });
+      const data = dataOf(complete.mock.calls[0]![0]);
+      const trip = data.ledgers.find((row) => row.name === '旅行基金')!.code;
+      expect(data.previousQuery).toMatchObject({ ledger: trip });
+    });
+
+    it('上一個查詢的帳本已退出時丟掉，編號與名稱都不外送', async () => {
+      await addMember(privateId, carol, bob, 'EDITOR');
+      await request(httpServer(app))
+        .post(`/api/ledgers/${privateId}/leave`)
+        .set(auth(bob.token))
+        .send({ targetLedgerId: null, excludedItemIds: [] })
+        .expect(204);
+      const previousQuery = query({ ledgerId: privateId });
+      expect(bodyOf(await turn('那上個月呢', { previousQuery }).expect(200))).toEqual({
+        kind: 'UNCLEAR',
+      });
+      const sent = JSON.stringify(complete.mock.calls[0]![0]);
+      expect(dataOf(complete.mock.calls[0]![0])).not.toHaveProperty('previousQuery');
+      expect(sent).not.toContain(privateId);
+      expect(sent).not.toContain('Carol 私帳');
     });
 
     it.each([

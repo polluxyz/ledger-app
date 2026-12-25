@@ -77,6 +77,25 @@ describe('buildAssistantCatalog', () => {
     expect(system).not.toContain(gone);
   });
 
+  it('上一個查詢是另一本可存取的帳本時照樣送出，帳本換成它的代號', () => {
+    const { system, previous: kept } = build({
+      ...previous,
+      ledgerId: ids.viewer,
+      categoryIds: [],
+    });
+    expect(kept?.ledgerId).toBe(ids.viewer);
+    expect(dataOf(system)).toMatchObject({ currentLedger: 'L1', previousQuery: { ledger: 'L2' } });
+    expect(system).not.toContain(ids.viewer);
+  });
+
+  it('上一個查詢的帳本已不能存取時整份丟掉', () => {
+    const lost = '66666666-6666-4666-8666-666666666666';
+    const { system, previous: kept } = build({ ...previous, ledgerId: lost, categoryIds: [] });
+    expect(kept).toBeUndefined();
+    expect(dataOf(system)).not.toHaveProperty('previousQuery');
+    expect(system).not.toContain(lost);
+  });
+
   it('指示要求記帳時省略沒提的欄位，沿用舊的草稿規則', () => {
     const { system } = build();
     expect(system).toContain('金額 amountYuan 用元的字串');
