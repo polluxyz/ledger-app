@@ -104,6 +104,7 @@ describe('正式匯入暫存及審核', () => {
   let auth: { Authorization: string };
   let secondAuth: typeof auth;
   const prisma = {
+    $queryRaw: () => [],
     authSession: { findUnique: ({ where }: { where: { id: string } }) => sessions.get(where.id) },
     ledgerMember: {
       findUnique: ({

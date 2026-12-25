@@ -30,6 +30,7 @@ export const importReviewFilters: readonly ReviewFilter[] = [
   'RECONCILIATION_ISSUE',
   'SKIPPED',
   'POSTED',
+  'UNDONE',
 ];
 export const importDigestPattern = '^[a-f0-9]{64}$';
 const digest = new RegExp(importDigestPattern);

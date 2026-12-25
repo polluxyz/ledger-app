@@ -115,6 +115,7 @@ function buildReview(batch: FixtureBatch, scope: ReviewScope): ReviewView {
     issue: 0,
     skipped: 0,
     booked: 0,
+    undone: 0,
   };
   for (const row of byDocument) counts[row.status] += 1;
   const filtered = byDocument.filter(
@@ -147,6 +148,7 @@ function buildReview(batch: FixtureBatch, scope: ReviewScope): ReviewView {
       sourceRows: drafts.length + batch.documents.filter((doc) => doc.exclusion !== null).length,
       drafts: drafts.length,
       booked,
+      undone: 0,
     },
     counts,
     rows: filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE),

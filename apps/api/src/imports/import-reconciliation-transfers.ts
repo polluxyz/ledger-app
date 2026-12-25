@@ -2,7 +2,7 @@
 import type { DraftValues } from './import-staging.types';
 import { absolute, money } from './import-reconciliation-amounts';
 import { duplicateDetails, reconciliationDates } from './import-reconciliation-candidates';
-import { posted, selectedMatchId } from './import-reconciliation-drafts';
+import { posted, selectedMatchId, undone } from './import-reconciliation-drafts';
 import type {
   CheckedDraft,
   DuplicateCandidate,
@@ -45,7 +45,7 @@ function sharesDate(left: DraftValues, right: DraftValues): boolean {
 }
 
 function participates(draft: CheckedDraft): boolean {
-  return draft.decision !== 'SKIP' || posted(draft);
+  return !undone(draft) && (draft.decision !== 'SKIP' || posted(draft));
 }
 
 /** 只把對得上的一端當成重複線索。缺少另一端時仍不能配對。 */

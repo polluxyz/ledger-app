@@ -463,7 +463,7 @@ function DraftInspection({
             version={version}
             draftId={row.draftId}
             documentName={documentName}
-            booked={row.status === 'booked'}
+            booked={row.status === 'booked' || row.status === 'undone'}
             busy={busy}
             onAction={onAction}
             onCorrect={onCorrectReceipt}

@@ -343,6 +343,27 @@ export async function recheckCandidates(
     throw matchConflict();
 }
 
+/** 同一句查詢讀取占用及撤銷，並限制帳本、批次與上傳者。 */
+export async function formalSourceClaims(tx: Client, scope: BatchScope) {
+  return tx.$queryRaw<
+    {
+      sourceUnitId: string;
+      confirmationId: string;
+      undone: boolean;
+    }[]
+  >`
+    SELECT c."sourceUnitId", g."confirmationId", u.id IS NOT NULL AS undone
+    FROM "ImportSourceClaim" c
+    JOIN "ImportConfirmationGroup" g
+      USING ("ledgerId", "batchId", "groupId")
+    LEFT JOIN "ImportUndo" u
+      USING ("ledgerId", "batchId", "groupId")
+    JOIN "ImportBatch" b ON (b."ledgerId", b.id) = (c."ledgerId", c."batchId")
+    WHERE c."ledgerId" = ${scope.ledgerId} AND c."batchId" = ${scope.batchId}
+      AND b."uploaderId" = ${scope.uploaderId}
+    ORDER BY c."sourceUnitId"`;
+}
+
 export async function formalGroups(tx: Client, scope: BatchScope, ids: string[]) {
   const groups = await tx.importConfirmationGroup.findMany({
     where: {

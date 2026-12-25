@@ -8,7 +8,7 @@ import { reviewSnapshotConflict } from './import-reconciliation.service';
 import type { EntryPreview, MoneyAmount, RowPointer } from './import-reconciliation.types';
 import type { ImportReviewSession } from './import-review-session';
 import { reviewRowKey } from './import-review-session-decisions';
-import { reviewDigest } from './import-review-session-digest';
+import { sourceUnit } from './import-review-session-digest';
 import type { SessionSelectionSummary } from './import-review-session.types';
 import type { SourcePosition, SourceType } from './import-staging.types';
 
@@ -134,10 +134,7 @@ function postingEntry(entry: EntryPreview, currency: string): PostingEntry {
   };
 }
 
-// 來源占用以暫存來源列為單位。草稿重編組及收據拆分不會換鍵。
-export function sourceUnit(row: RowPointer): string {
-  return reviewDigest([row.documentId, row.ordinal]);
-}
+export { sourceUnit } from './import-review-session-digest';
 
 function formalPosition(position: SourcePosition, index: number, sourceType: SourceType) {
   const ordinal = index + 1;
