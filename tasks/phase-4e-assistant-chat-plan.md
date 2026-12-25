@@ -104,3 +104,12 @@
   7. `AiAssistant.tsx` 移除多餘的 `canOpen = true` 與不可達分支。
   8. `e2e/import-production.isolated.mts` 更新為「記帳或查詢」與 `/api/ai/assistant-turns`（保留全部草稿與 0 筆交易斷言）。
 - **備註**：`stats.spec.ts:514` 偶發失敗不在本次範圍，未修改。55432 專庫維持開啟，未停止或刪除。
+
+### S3 修正 2 紀錄（2026-12-25）
+
+- **修正**：
+  1. `AssistantQueryCard.tsx` 新增選填 `onInitialSettled`，首次讀取完成（成功或失敗）後在 `useLayoutEffect` 通知一次。`AssistantTurnCards.tsx` 與 `AiDraftList.tsx` 加上 `data-turn-id` 與轉傳回呼。`AiAssistant.tsx` 在使用者停在底部且該輪仍為最新一輪時捲動到該輪：整張放得下時顯示整張，放不下時從使用者句子開始顯示並確認金額在可見範圍內；等待期間往上捲、較舊卡片更新與「顯示更多」皆不捲動。
+  2. `e2e/assistant-chat.spec.ts` 新增連問 3 句查詢卡可見範圍、等待時往上捲不強制捲動與按「顯示更多」捲動位置不變的測試；截圖測試改在調整視窗寬度與主題後等待有限動畫結束再拍（解決 `1440-light-query.png` 右側被切掉的問題）。
+  3. `AiAssistant.tsx` 移除 `const active = isAssistantOpen;` 別名，改用解構重新命名並將決策 567 註解移到 `writable` 判斷處；`AssistantPanel.module.css` 移除已無人使用的 `.tooltip` 與 `.launcher:is(:hover, :focus-visible) .tooltip`（`AiEntry.tsx` 使用的是 `AiEntry.module.css` 自己的 `.tooltip`）。
+- **重現證據**：新測試在 `9a85e80a` 上於第 2 張查詢卡（「那上個月呢」）失敗：`amountBottom` 為 `743`，超過對話區底端 `735.5`。
+- **未驗證**：螢幕報讀人工確認（SC-P79）、S4 真實模型呼叫（SC-P80）、其他非 AI 端對端測試本次未重跑。

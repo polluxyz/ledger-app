@@ -46,6 +46,7 @@ export function AssistantTurnReply({
   entryActionResult,
   onQueryChange,
   onOpenTransaction,
+  onQuerySettled,
   onPanelAction,
 }: {
   turn: AssistantTurnRecord;
@@ -56,6 +57,7 @@ export function AssistantTurnReply({
   entryActionResult?: boolean;
   onQueryChange: (turnId: number, query: AssistantQuery) => void;
   onOpenTransaction: (target: QueryTransactionTarget, trigger: HTMLElement | null) => void;
+  onQuerySettled?: (turnId: number) => void;
   onPanelAction: (target: 'input' | 'file' | 'history' | 'help') => void;
 }) {
   const { response } = turn;
@@ -86,6 +88,7 @@ export function AssistantTurnReply({
           ledgers={ledgers}
           onQueryChange={(next) => onQueryChange(turn.id, next)}
           onOpenTransaction={onOpenTransaction}
+          onInitialSettled={() => onQuerySettled?.(turn.id)}
         />
       );
       break;

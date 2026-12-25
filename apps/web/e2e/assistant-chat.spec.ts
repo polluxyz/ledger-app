@@ -267,6 +267,100 @@ test.describe('對話式助手面板（4e S3）', () => {
     await expect(assistant.getByText('這段期間沒有紀錄')).toBeVisible();
   });
 
+  test('連問 3 句查詢卡載入後金額完整可見；等待時往上捲與顯示更多不搶捲動', async ({
+    signedInPage: page,
+    userA,
+    request,
+  }) => {
+    await seedChatCatalog(request, userA.token);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.reload();
+    await openDashboard(page);
+    await page.getByRole('button', { name: 'AI 記帳', exact: true }).click();
+
+    const assistant = page.getByRole('region', { name: 'AI 記帳助手' });
+    const chatArea = assistant.getByLabel('記帳對話');
+    const input = assistant.getByRole('textbox', { name: '記帳或查詢' });
+
+    const expectLatestAmountVisible = async (index: number, expectedAmount: string) => {
+      const card = assistant.getByRole('region', { name: '查詢結果' }).nth(index);
+      const amount = card.getByTestId('query-primary-expense');
+      await expect(amount).toHaveText(expectedAmount);
+      // 等待捲動位置套用完成後再量測，不使用固定延遲。
+      await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => done())));
+      const bounds = await page.evaluate(
+        ({ chatEl, amountEl }) => {
+          const chatRect = chatEl.getBoundingClientRect();
+          const amountRect = amountEl.getBoundingClientRect();
+          return {
+            chatTop: chatRect.top,
+            chatBottom: chatRect.bottom,
+            amountTop: amountRect.top,
+            amountBottom: amountRect.bottom,
+          };
+        },
+        {
+          chatEl: await chatArea.elementHandle(),
+          amountEl: await amount.elementHandle(),
+        },
+      );
+      expect(bounds.amountTop).toBeGreaterThanOrEqual(bounds.chatTop);
+      expect(bounds.amountBottom).toBeLessThanOrEqual(bounds.chatBottom);
+    };
+
+    await input.fill('這個月吃飯花多少');
+    await input.press('Enter');
+    await expectLatestAmountVisible(0, '$2,100');
+
+    await input.fill('那上個月呢');
+    await input.press('Enter');
+    await expectLatestAmountVisible(1, '$250');
+
+    await input.fill('這個月花多少');
+    await input.press('Enter');
+    await expectLatestAmountVisible(2, '$2,100');
+
+    // 最新卡片按「顯示更多」不應強制改變捲動位置。
+    const thirdCard = assistant.getByRole('region', { name: '查詢結果' }).nth(2);
+    const moreButton = thirdCard.getByRole('button', { name: '顯示更多' });
+    await moreButton.scrollIntoViewIfNeeded();
+    const scrollBeforeMore = await chatArea.evaluate((el) => el.scrollTop);
+    await moreButton.click();
+    await expect(thirdCard.getByRole('button', { name: /本月餐飲/ })).toHaveCount(6);
+    const scrollAfterMore = await chatArea.evaluate((el) => el.scrollTop);
+    expect(Math.abs(scrollAfterMore - scrollBeforeMore)).toBeLessThanOrEqual(1);
+
+    // 等待期間往上捲，資料回來後不可強制捲動回去。
+    let releaseEntries!: () => void;
+    const entriesGate = new Promise<void>((resolveGate) => {
+      releaseEntries = resolveGate;
+    });
+    let delayEntries = true;
+    await page.route('**/statistics/entries?*', async (route) => {
+      if (delayEntries) await entriesGate;
+      await route.continue();
+    });
+    try {
+      await input.fill('這個月吃飯花多少');
+      await input.press('Enter');
+      const fourthCard = assistant.getByRole('region', { name: '查詢結果' }).nth(3);
+      await expect(fourthCard.getByText('載入中…')).toBeVisible();
+      await chatArea.evaluate((el) => {
+        el.scrollTop = 0;
+        el.dispatchEvent(new Event('scroll'));
+      });
+      await expect.poll(() => chatArea.evaluate((el) => el.scrollTop)).toBe(0);
+      delayEntries = false;
+      releaseEntries();
+      await expect(fourthCard.getByTestId('query-primary-expense')).toHaveText('$2,100');
+      await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => done())));
+      expect(await chatArea.evaluate((el) => el.scrollTop)).toBe(0);
+    } finally {
+      delayEntries = false;
+      releaseEntries();
+    }
+  });
+
   test('擷取 1024／1440 淺深色截圖（查詢卡、明細、說明清單、錯誤）', async ({
     signedInPage: page,
     userA,
@@ -292,20 +386,42 @@ test.describe('對話式助手面板（4e S3）', () => {
       }, theme);
     };
 
+    const waitForLayout = async () => {
+      await page.evaluate(async () => {
+        await new Promise<void>((done) => requestAnimationFrame(() => done()));
+        const animations = document.getAnimations().filter((animation) => {
+          const iterations = animation.effect?.getTiming().iterations;
+          return typeof iterations === 'number' && Number.isFinite(iterations);
+        });
+        await Promise.allSettled(animations.map((animation) => animation.finished));
+        await new Promise<void>((done) => requestAnimationFrame(() => done()));
+      });
+    };
+
     for (const width of [1024, 1440]) {
       await page.setViewportSize({ width, height: 900 });
+      await waitForLayout();
       for (const theme of ['light', 'dark'] as const) {
         await setTheme(theme);
-        await page.screenshot({ path: resolve(targetDir, `${width}-${theme}-query.png`) });
+        await waitForLayout();
+        await page.screenshot({
+          path: resolve(targetDir, `${width}-${theme}-query.png`),
+          animations: 'disabled',
+        });
       }
     }
 
     await page.setViewportSize({ width: 1440, height: 900 });
+    await waitForLayout();
     await assistant.getByRole('button', { name: /本月餐飲 6/ }).click();
     await expect(assistant.getByRole('region', { name: '交易明細' })).toBeVisible();
     for (const theme of ['light', 'dark'] as const) {
       await setTheme(theme);
-      await page.screenshot({ path: resolve(targetDir, `1440-${theme}-detail.png`) });
+      await waitForLayout();
+      await page.screenshot({
+        path: resolve(targetDir, `1440-${theme}-detail.png`),
+        animations: 'disabled',
+      });
     }
     await assistant.getByRole('button', { name: '返回' }).click();
 
@@ -313,7 +429,11 @@ test.describe('對話式助手面板（4e S3）', () => {
     await expect(assistant.getByRole('heading', { name: '可以做什麼' })).toBeVisible();
     for (const theme of ['light', 'dark'] as const) {
       await setTheme(theme);
-      await page.screenshot({ path: resolve(targetDir, `1440-${theme}-help.png`) });
+      await waitForLayout();
+      await page.screenshot({
+        path: resolve(targetDir, `1440-${theme}-help.png`),
+        animations: 'disabled',
+      });
     }
     await assistant.getByRole('button', { name: '返回' }).click();
 
@@ -328,7 +448,11 @@ test.describe('對話式助手面板（4e S3）', () => {
     await expect(assistant.getByText('AI 記帳還沒啟用。')).toBeVisible();
     for (const theme of ['light', 'dark'] as const) {
       await setTheme(theme);
-      await page.screenshot({ path: resolve(targetDir, `1440-${theme}-error.png`) });
+      await waitForLayout();
+      await page.screenshot({
+        path: resolve(targetDir, `1440-${theme}-error.png`),
+        animations: 'disabled',
+      });
     }
   });
 });

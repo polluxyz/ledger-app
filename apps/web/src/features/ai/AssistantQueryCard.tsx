@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import type {
   AssistantQuery,
@@ -90,11 +90,14 @@ export function AssistantQueryCard({
   ledgers,
   onQueryChange,
   onOpenTransaction,
+  onInitialSettled,
 }: {
   query: AssistantQuery;
   ledgers: readonly LedgerSummary[];
   onQueryChange: (next: AssistantQuery) => void;
   onOpenTransaction: (target: QueryTransactionTarget, trigger: HTMLElement | null) => void;
+  /** 首次讀取完成（成功或失敗）後通知外層捲動一次，後續改條件與顯示更多不再呼叫。 */
+  onInitialSettled?: () => void;
 }) {
   const idPrefix = useId();
   const ledger = ledgers.find((entry) => entry.id === query.ledgerId);
@@ -161,6 +164,7 @@ export function AssistantQueryCard({
 
   const abortRef = useRef<AbortController | null>(null);
   const requestSeqRef = useRef(0);
+  const reportedInitialRef = useRef(false);
   const signature = queryKey(query);
 
   // 條件變更當下立刻隱藏舊金額、舊列與舊錯誤，避免顯示與目前條件不符的資料。
@@ -172,6 +176,12 @@ export function AssistantQueryCard({
   const error = isCurrent ? result.error : null;
   const loadMoreError = isCurrent ? result.loadMoreError : null;
   const changedNotice = isCurrent ? result.changedNotice : false;
+
+  useLayoutEffect(() => {
+    if (reportedInitialRef.current || !isCurrent || loading) return;
+    reportedInitialRef.current = true;
+    onInitialSettled?.();
+  }, [isCurrent, loading, onInitialSettled]);
 
   const fetchInitial = useCallback(
     async (

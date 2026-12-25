@@ -152,13 +152,12 @@ export function AiAssistant({
 }) {
   const panel = useRightPanel();
   const { token } = useAuth();
-  const { isAssistantOpen } = panel;
+  const { isAssistantOpen: active } = panel;
   const session = useAiSession();
   const saving = session.isConfirmingAll || session.busyKeys.size > 0;
   const { element } = usePageToolbarSlot();
-  const writable = isLedgerWritable(ledger);
   // 決策 567：檢視者與已封存帳本可開啟面板查詢，不可寫的帳本隱藏附件與記帳操作。
-  const active = isAssistantOpen;
+  const writable = isLedgerWritable(ledger);
   const hasQueryTurn = session.turns.some((turn) => turn.response.kind === 'QUERY');
   const ledgers = useLedgers(true, session.drafts.length > 0 || hasQueryTurn);
   const motion = useAssistantMotion(session.assistantMotionHistory);
@@ -590,6 +589,45 @@ export function AiAssistant({
     submitFocusPending.current = false;
     atBottom.current = true;
   }
+
+  const scrollQueryTurnIntoView = useEffectEvent((turnId: number) => {
+    const container = chat.current;
+    if (!active || screen || currentOverlay || typeItem || !atBottom.current || !container) return;
+    const latestTurnId = session.turns.at(-1)?.id ?? -1;
+    const latestMessageId = session.messages.at(-1)?.id ?? -1;
+    if (turnId < latestTurnId || turnId < latestMessageId) return;
+    const turnEl = container.querySelector<HTMLElement>(`[data-turn-id="${turnId}"]`);
+    if (!turnEl) return;
+    const chatRect = container.getBoundingClientRect();
+    const turnRect = turnEl.getBoundingClientRect();
+    if (turnRect.height <= chatRect.height) {
+      if (turnRect.bottom > chatRect.bottom) {
+        container.scrollTop += turnRect.bottom - chatRect.bottom;
+      }
+      return;
+    }
+    // 卡片超過對話區高度時從使用者句子開始顯示，若金額仍被切到再微調到金額完整可見。
+    container.scrollTop += turnRect.top - chatRect.top;
+    const amountEl = turnEl.querySelector<HTMLElement>('[data-testid^="query-primary-"]');
+    if (!amountEl) return;
+    const updatedChatRect = container.getBoundingClientRect();
+    const amountRect = amountEl.getBoundingClientRect();
+    if (amountRect.bottom > updatedChatRect.bottom) {
+      container.scrollTop += amountRect.bottom - updatedChatRect.bottom + 8;
+    }
+  });
+  const [settledQueryTurn, setSettledQueryTurn] = useState<{ turnId: number; seq: number } | null>(
+    null,
+  );
+  const settledQuerySeq = useRef(0);
+  const handleQuerySettled = useCallback((turnId: number) => {
+    settledQuerySeq.current += 1;
+    setSettledQueryTurn({ turnId, seq: settledQuerySeq.current });
+  }, []);
+  useLayoutEffect(() => {
+    if (!settledQueryTurn) return;
+    scrollQueryTurnIntoView(settledQueryTurn.turnId);
+  }, [settledQueryTurn]);
 
   function openHelp() {
     const trigger = document.activeElement;
@@ -1041,6 +1079,7 @@ export function AiAssistant({
                         entryActionResult={entryActionResults[turn.id]}
                         onQueryChange={session.updateTurnQuery}
                         onOpenTransaction={openQueryTransaction}
+                        onQuerySettled={handleQuerySettled}
                         onPanelAction={handlePanelAction}
                       />
                     ),

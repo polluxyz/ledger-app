@@ -478,7 +478,11 @@ export function AiDraftList({
             })
             .map((entry) =>
               entry.kind === 'extra' ? (
-                <div className={chat.turn} key={`turn-${entry.turn.id}`}>
+                <div
+                  className={chat.turn}
+                  key={`turn-${entry.turn.id}`}
+                  data-turn-id={entry.turn.id}
+                >
                   <MessageBubble message={{ id: entry.turn.id, text: entry.turn.text }} />
                   {entry.turn.render()}
                 </div>
