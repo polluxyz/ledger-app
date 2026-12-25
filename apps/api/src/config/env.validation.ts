@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { parseDurationToMs } from './duration';
 import { readImportSettings, type ImportSettings } from './import-env';
+import { readAiTextSettings, type AiTextSettings } from './ai-text-env';
 
 /**
  * API 啟動所需環境變數的 schema。在啟動時驗證一次，讓缺漏／不合法的值「早死」
@@ -34,7 +35,14 @@ const envSchema = z.object({
     (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
     z.string().trim().min(1).default('localhost'),
   ),
-  LLM_PROVIDER: z.enum(['glm', 'fake', 'vertex', 'vertex-anthropic']).default('fake'),
+  LLM_PROVIDER: z.preprocess(
+    blankAsUndefined,
+    z
+      .enum(['glm', 'fake', 'vertex', 'vertex-anthropic', 'claude-cli'])
+      .optional()
+      // ConfigService 只在值為 undefined 時回頭讀原始環境。
+      .transform((value) => value ?? null),
+  ),
   VERTEX_PROJECT_ID: z.preprocess(
     blankAsUndefined,
     z
@@ -92,7 +100,10 @@ const envSchema = z.object({
     .refine((origins) => origins.length > 0, 'CORS_ORIGIN must list at least one origin'),
 });
 
-export type Env = z.infer<typeof envSchema> & { importSettings: ImportSettings };
+export type Env = z.infer<typeof envSchema> & {
+  importSettings: ImportSettings;
+  aiTextSettings: AiTextSettings | null;
+};
 
 /** 空白等同未設定；非空的 project / location 不 trim，避免接受格式錯誤的網址片段。 */
 function blankAsUndefined(value: unknown): unknown {
@@ -121,5 +132,9 @@ export function validateEnv(config: Record<string, unknown>): Env {
     throw new Error(`Invalid environment variables:\n${issues}`);
   }
 
-  return { ...result.data, importSettings: readImportSettings(config) };
+  return {
+    ...result.data,
+    importSettings: readImportSettings(config),
+    aiTextSettings: readAiTextSettings(config),
+  };
 }

@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { ComponentProps } from 'react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DebtEntry } from '@ledger/shared';
@@ -85,6 +86,161 @@ describe('DebtEntriesList', () => {
     await user.click(within(row).getByRole('button', { name: '更多操作' }));
     return within(row).getByRole('menu');
   }
+
+  function renderUpdatedList(
+    props: Pick<ComponentProps<typeof DebtEntriesList>, 'entries' | 'balance'>,
+  ) {
+    const view = (overrides: Partial<ComponentProps<typeof DebtEntriesList>> = {}) => (
+      <QueryClientProvider client={queryClient}>
+        <DebtEntriesList
+          displayName="小明"
+          writableLedgerIds={new Set(['ledger-1'])}
+          {...props}
+          {...overrides}
+        />
+      </QueryClientProvider>
+    );
+    const { rerender } = render(view());
+    return (overrides?: Partial<ComponentProps<typeof DebtEntriesList>>) =>
+      rerender(view(overrides));
+  }
+
+  async function openUndo(user: ReturnType<typeof userEvent.setup>) {
+    const menu = await openMenu(screen.getByRole('listitem'), user);
+    await user.click(within(menu).getByRole('menuitem', { name: '撤銷' }));
+    return screen.getByRole('dialog', { name: '撤銷這筆？' });
+  }
+
+  it('開窗請求完成後仍等畫面收到兩份新資料才開放撤銷', async () => {
+    const original = entry();
+    const updated = { ...original, delta: 15_000 };
+    const balanceKey = ['test-undo-balance'];
+    const entriesKey = ['test-undo-entries'];
+    const readBalance = vi
+      .fn<() => Promise<number>>()
+      .mockResolvedValueOnce(20_000)
+      .mockResolvedValue(25_000);
+    const readEntries = vi
+      .fn<() => Promise<DebtEntry[]>>()
+      .mockResolvedValueOnce([original])
+      .mockResolvedValue([updated]);
+    const oldBalance = await queryClient.fetchQuery({ queryKey: balanceKey, queryFn: readBalance });
+    const oldEntries = await queryClient.fetchQuery({ queryKey: entriesKey, queryFn: readEntries });
+    const update = renderUpdatedList({ entries: oldEntries, balance: oldBalance });
+    update({
+      undoReads: [
+        { queryKey: balanceKey, data: oldBalance },
+        { queryKey: entriesKey, data: oldEntries },
+      ],
+    });
+    const dialog = await openUndo(userEvent.setup());
+    const submit = within(dialog).getByRole('button', { name: '撤銷' });
+    await waitFor(() => expect(queryClient.getQueryData(entriesKey)).toEqual([updated]));
+    expect(readBalance).toHaveBeenCalledTimes(2);
+    expect(readEntries).toHaveBeenCalledTimes(2);
+    const freshBalance = queryClient.getQueryData<number>(balanceKey)!;
+    const freshEntries = queryClient.getQueryData<DebtEntry[]>(entriesKey)!;
+    expect(submit).toBeDisabled();
+    expect(within(dialog).queryByRole('group')).not.toBeInTheDocument();
+
+    update({
+      balance: freshBalance,
+      undoReads: [
+        { queryKey: balanceKey, data: freshBalance },
+        { queryKey: entriesKey, data: oldEntries },
+      ],
+    });
+    expect(submit).toBeDisabled();
+    expect(within(dialog).queryByRole('group')).not.toBeInTheDocument();
+
+    update({
+      entries: freshEntries,
+      balance: freshBalance,
+      undoReads: [
+        { queryKey: balanceKey, data: freshBalance },
+        { queryKey: entriesKey, data: freshEntries },
+      ],
+    });
+    expect(within(dialog).getByRole('group')).toHaveAccessibleName(/\$250.+\$100/);
+    expect(submit).toBeEnabled();
+  });
+
+  it.each([
+    ['一般往來', null],
+    ['分帳', 'split-1'],
+  ])('%s預覽使用更新後的紀錄金額與餘額', async (_kind, splitId) => {
+    const original = entry({ splitId });
+    const update = renderUpdatedList({ entries: [original], balance: 20_000 });
+    const dialog = await openUndo(userEvent.setup());
+    expect(within(dialog).getByRole('group', { name: /\$200.+\$80/ })).toBeInTheDocument();
+
+    update({ entries: [{ ...original, delta: 15_000 }], balance: 25_000 });
+
+    expect(within(dialog).getByRole('group', { name: /\$250.+\$100/ })).toBeInTheDocument();
+  });
+
+  it.each([
+    ['紀錄消失', { entries: [] }],
+    ['整個檢視改為唯讀', { editable: false }],
+    ['分帳改為綁定差額', { entries: [entry({ splitId: 'split-1', settlesEntryId: 'repay-1' })] }],
+  ] satisfies [string, Partial<ComponentProps<typeof DebtEntriesList>>][])(
+    '%s後關閉預覽，恢復資料時不重開',
+    async (_reason, overrides) => {
+      const update = renderUpdatedList({
+        entries: [entry({ splitId: 'split-1' })],
+        balance: 20_000,
+      });
+      const user = userEvent.setup();
+      const dialog = await openUndo(user);
+      const submit = within(dialog).getByRole('button', { name: '撤銷' });
+
+      update(overrides);
+      await user.click(submit);
+
+      expect(dialog).not.toBeInTheDocument();
+      update();
+      expect(screen.queryByRole('dialog', { name: '撤銷這筆？' })).not.toBeInTheDocument();
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['一般往來', null],
+    ['分帳', 'split-1'],
+  ])('%s撤銷等待回應時保留視窗，失敗可重試', async (_kind, splitId) => {
+    let failRequest!: (error: unknown) => void;
+    const result = new Promise<Response>((_resolve, reject) => {
+      failRequest = reject;
+    });
+    mockDelete();
+    fetchMock.mockImplementationOnce(() => result);
+    const original = entry({ splitId });
+    const update = renderUpdatedList({ entries: [original], balance: 20_000 });
+    const user = userEvent.setup();
+    const dialog = await openUndo(user);
+    const submit = within(dialog).getByRole('button', { name: '撤銷' });
+    act(() => {
+      fireEvent.click(submit);
+      fireEvent.click(submit);
+    });
+    const pending = await within(dialog).findByRole('button', { name: '處理中…' });
+
+    update({ entries: [] });
+    expect(dialog).toBeInTheDocument();
+    expect(pending).toBeDisabled();
+    await user.click(pending);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    update({ entries: [{ ...original, delta: 14_000 }] });
+    await act(async () => {
+      failRequest(new TypeError('network'));
+      await result.catch(() => undefined);
+    });
+    expect(await within(dialog).findByText(/無法連線到伺服器/)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: '撤銷' }));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
 
   it('wires owe arrows from the flow direction and keeps adjustments on the check icon', () => {
     renderList([

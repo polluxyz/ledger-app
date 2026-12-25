@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useQueryClient, type QueryKey, type QueryState } from '@tanstack/react-query';
 import { differenceLabelOf, type DebtEntry, type DebtEntryKind } from '@ledger/shared';
 import { Check, MoreHorizontal } from 'lucide-react';
 import { Button } from '../../components/Button';
@@ -19,6 +20,7 @@ interface DebtEntriesListProps {
   entries: readonly DebtEntry[];
   displayName: string;
   balance: number;
+  undoReads?: readonly [balance: UndoReadSource, entries: UndoReadSource];
   editable?: boolean;
   /** 可寫入且未封存的帳本；有 `recorded` 的紀錄依自己的帳本決定操作權。 */
   writableLedgerIds?: ReadonlySet<string>;
@@ -26,6 +28,16 @@ interface DebtEntriesListProps {
   fallbackEditable?: boolean;
   onEditSplit?: (splitId: string) => void;
   avatarLabels?: ReadonlyMap<string, string>;
+}
+
+interface UndoReadSource {
+  queryKey: QueryKey;
+  data: unknown;
+}
+
+interface UndoSelection {
+  entryId: string;
+  readsAtOpen: readonly [balance: number, entries: number];
 }
 
 /**
@@ -42,54 +54,138 @@ export function DebtEntriesList({
   entries,
   displayName,
   balance,
+  undoReads,
   editable = true,
   writableLedgerIds,
   fallbackEditable = editable,
   onEditSplit,
   avatarLabels,
 }: DebtEntriesListProps) {
+  const queryClient = useQueryClient();
   const removeEntry = useDeleteDebtEntry();
   const removeSplit = useDeleteSplit();
-  const [entryToUndo, setEntryToUndo] = useState<DebtEntry | null>(null);
+  const { reset: resetEntryUndo } = removeEntry;
+  const { reset: resetSplitUndo } = removeSplit;
+  const [undoSelection, setUndoSelection] = useState<UndoSelection | null>(null);
+  const [undoDismissed, setUndoDismissed] = useState(false);
   const [entryToEdit, setEntryToEdit] = useState<DebtEntry | null>(null);
-  const [splitToUndo, setSplitToUndo] = useState<DebtEntry | null>(null);
+  const undoSubmitting = useRef(false);
 
-  function closeEntryUndo() {
-    setEntryToUndo(null);
-    removeEntry.reset();
+  function canActOnEntry(entry: DebtEntry): boolean {
+    return (
+      editable &&
+      entry.settlesEntryId === null &&
+      (entry.recorded === null
+        ? fallbackEditable
+        : (writableLedgerIds?.has(entry.recorded.ledgerId) ?? fallbackEditable))
+    );
   }
 
-  function confirmEntryUndo() {
-    if (!entryToUndo) {
+  const entryToUndo = entries.find(
+    (entry) => entry.id === undoSelection?.entryId && canActOnEntry(entry),
+  );
+  const undoPending = removeEntry.isPending || removeSplit.isPending;
+  const undoInvalid = undoSelection !== null && !entryToUndo && !undoPending;
+
+  function getUndoReadStates() {
+    return (
+      undoReads &&
+      ([
+        queryClient.getQueryState(undoReads[0].queryKey),
+        queryClient.getQueryState(undoReads[1].queryKey),
+      ] as const)
+    );
+  }
+
+  function getUndoReadStatus() {
+    const states = getUndoReadStates();
+    if (!undoReads || !states) {
+      return { loading: false, error: null };
+    }
+    const [balanceRead, entriesRead] = states;
+    const error = balanceRead?.error ?? entriesRead?.error;
+    const counts = undoSelection?.readsAtOpen;
+    const waitingForData =
+      counts &&
+      !error &&
+      (!hasFreshRenderedData(balanceRead, undoReads[0].data, counts[0]) ||
+        !hasFreshRenderedData(entriesRead, undoReads[1].data, counts[1]));
+    return {
+      loading: states.some((state) => state?.fetchStatus !== 'idle') || Boolean(waitingForData),
+      error,
+    };
+  }
+
+  const undoRead = getUndoReadStatus();
+
+  useEffect(() => {
+    if (undoInvalid) {
+      // 清掉原本的選擇，避免紀錄或權限恢復時重新開窗。
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setUndoSelection(null);
+      resetEntryUndo();
+      resetSplitUndo();
+    }
+  }, [undoInvalid, resetEntryUndo, resetSplitUndo]);
+
+  function openUndo(entryId: string) {
+    setUndoDismissed(false);
+    if (undoSubmitting.current) {
       return;
     }
-    removeEntry.mutate(entryToUndo.id, { onSuccess: closeEntryUndo });
+
+    const states = getUndoReadStates();
+    setUndoSelection({
+      entryId,
+      readsAtOpen: [states?.[0]?.dataUpdateCount ?? 0, states?.[1]?.dataUpdateCount ?? 0],
+    });
+    // 取代較早開始的讀取，讓這次開窗只接受之後成功的回應。
+    for (const { queryKey } of undoReads ?? []) {
+      void queryClient.refetchQueries({ queryKey, exact: true }, { cancelRefetch: true });
+    }
   }
 
-  function closeSplitUndo() {
-    setSplitToUndo(null);
-    removeSplit.reset();
+  function clearUndo() {
+    setUndoSelection(null);
+    resetEntryUndo();
+    resetSplitUndo();
   }
 
-  function confirmSplitUndo() {
-    if (!splitToUndo?.splitId) {
+  function closeUndo() {
+    if (undoSubmitting.current) {
+      setUndoDismissed(true);
+    } else {
+      clearUndo();
+    }
+  }
+
+  async function confirmUndo() {
+    const { loading, error } = getUndoReadStatus();
+    if (!entryToUndo || loading || error || undoSubmitting.current) {
       return;
     }
-    removeSplit.mutate(splitToUndo.splitId, { onSuccess: closeSplitUndo });
+    undoSubmitting.current = true;
+    try {
+      if (entryToUndo.splitId === null) {
+        await removeEntry.mutateAsync(entryToUndo.id);
+      } else {
+        await removeSplit.mutateAsync(entryToUndo.splitId);
+      }
+      clearUndo();
+    } catch {
+      setUndoDismissed(false);
+    } finally {
+      undoSubmitting.current = false;
+    }
   }
 
   return (
     <>
-      <ul className={styles.entryList}>
+      <ul className={styles.entryList} hidden={entries.length === 0}>
         {entries.map((entry) => {
           const isAdjustment = ADJUSTMENT_KINDS.has(entry.kind);
           const isUnrecorded =
             entry.transactionId === null && !isAdjustment && entry.kind !== 'LEDGER_CARRY_OVER';
-          const canEditEntry =
-            editable &&
-            (entry.recorded === null
-              ? fallbackEditable
-              : (writableLedgerIds?.has(entry.recorded.ledgerId) ?? fallbackEditable));
           const flow = getDebtEntryFlow(entry, displayName);
           const from = flow.direction === 'iOweThem' ? '我' : displayName;
           const to = flow.direction === 'iOweThem' ? displayName : '我';
@@ -170,24 +266,21 @@ export function DebtEntriesList({
                 <span className={rowStyles.amount}>
                   <span className={rowStyles.amountText}>{formatMoney(Math.abs(entry.delta))}</span>
                 </span>
-                {canEditEntry && entry.settlesEntryId === null && (
+                {canActOnEntry(entry) && (
                   <span className={rowStyles.actions}>
                     <EntryMenu
-                      hasEdit={!isAdjustment}
+                      hasEdit={!isAdjustment && !undoRead.error}
                       onEdit={() => {
+                        if (getUndoReadStatus().error) {
+                          return;
+                        }
                         if (entry.splitId !== null) {
                           onEditSplit?.(entry.splitId);
                         } else {
                           setEntryToEdit(entry);
                         }
                       }}
-                      onUndo={() => {
-                        if (entry.splitId !== null) {
-                          setSplitToUndo(entry);
-                        } else {
-                          setEntryToUndo(entry);
-                        }
-                      }}
+                      onUndo={() => openUndo(entry.id)}
                     />
                   </span>
                 )}
@@ -210,26 +303,17 @@ export function DebtEntriesList({
       </ul>
 
       <UndoConfirmation
-        entry={entryToUndo}
-        undoDelta={entryToUndo === null ? 0 : undoDeltaOf(entryToUndo)}
+        open={undoSelection !== null && !undoDismissed && !undoInvalid}
+        entry={undoRead.loading || undoRead.error ? undefined : entryToUndo}
         balance={balance}
         displayName={displayName}
         avatarLabels={avatarLabels}
-        error={removeEntry.error}
-        isPending={removeEntry.isPending}
-        onConfirm={confirmEntryUndo}
-        onCancel={closeEntryUndo}
-      />
-      <UndoConfirmation
-        entry={splitToUndo}
-        undoDelta={splitToUndo?.delta ?? 0}
-        balance={balance}
-        displayName={displayName}
-        avatarLabels={avatarLabels}
-        error={removeSplit.error}
-        isPending={removeSplit.isPending}
-        onConfirm={confirmSplitUndo}
-        onCancel={closeSplitUndo}
+        error={removeEntry.error ?? removeSplit.error}
+        readError={undoRead.loading ? undefined : undoRead.error}
+        isLoading={undoRead.loading}
+        isPending={undoPending}
+        onConfirm={() => void confirmUndo()}
+        onCancel={closeUndo}
       />
       <DebtEntryEditDialog
         entry={entryToEdit}
@@ -240,11 +324,13 @@ export function DebtEntriesList({
   );
 }
 
-/**
- * 撤銷這筆會讓往來餘額少掉多少（畫面試算用）。3h 分支只影響帳戶，不影響往來餘額。
- */
-function undoDeltaOf(entry: DebtEntry): number {
-  return entry.delta;
+function hasFreshRenderedData(
+  state: QueryState | undefined,
+  renderedData: unknown,
+  countAtOpen: number,
+): boolean {
+  // 快取可能比父元件早更新，預覽要等畫面收到同一份資料才可送出。
+  return state !== undefined && state.dataUpdateCount > countAtOpen && state.data === renderedData;
 }
 
 /**
@@ -252,36 +338,45 @@ function undoDeltaOf(entry: DebtEntry): number {
  * 這只是畫面試算；送出後的個人往來餘額仍以伺服器回應為準。
  */
 function UndoConfirmation({
+  open,
   entry,
-  undoDelta,
   balance,
   displayName,
   avatarLabels,
   error,
+  readError,
+  isLoading,
   isPending,
   onConfirm,
   onCancel,
 }: {
-  entry: DebtEntry | null;
-  /** 撤銷後往來餘額減少的量：這筆的 `delta`。 */
-  undoDelta: number;
+  open: boolean;
+  entry: DebtEntry | undefined;
   balance: number;
   displayName: string;
   avatarLabels?: ReadonlyMap<string, string>;
   error: unknown;
+  readError: unknown;
+  isLoading: boolean;
   isPending: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
-  const after = entry === null ? balance : balance - undoDelta;
-  const description = entry === null ? '' : describeUndo(balance, after, displayName);
+  // 3h 分支只影響帳戶，往來餘額只需減去這筆紀錄的金額。
+  const after = balance - (entry?.delta ?? 0);
 
   return (
-    <Dialog open={entry !== null} title="撤銷這筆？" onClose={onCancel}>
-      {entry && (
-        <div className={styles.confirmContent}>
-          <FormError error={error} />
-          <div className={styles.undoPreview} role="group" aria-label={description}>
+    <Dialog open={open} title="撤銷這筆？" onClose={onCancel}>
+      <div className={styles.confirmContent}>
+        <FormError error={error} />
+        <FormError error={readError} />
+        {isLoading && <p>載入中…</p>}
+        {entry && (
+          <div
+            className={styles.undoPreview}
+            role="group"
+            aria-label={describeUndo(balance, after, displayName)}
+          >
             <div className={styles.previewRow} aria-hidden="true">
               <BalancePreview
                 balance={balance}
@@ -296,22 +391,22 @@ function UndoConfirmation({
               />
             </div>
           </div>
-          {entry.sync === 'SYNCED' && <p className={styles.syncNotice}>對方會收到通知</p>}
-          <div className={styles.dialogActions}>
-            <Button type="button" variant="secondary" disabled={isPending} onClick={onCancel}>
-              取消
-            </Button>
-            <Button
-              type="button"
-              className={confirmStyles.danger}
-              disabled={isPending}
-              onClick={onConfirm}
-            >
-              {isPending ? '處理中…' : '撤銷'}
-            </Button>
-          </div>
+        )}
+        {entry?.sync === 'SYNCED' && <p className={styles.syncNotice}>對方會收到通知</p>}
+        <div className={styles.dialogActions}>
+          <Button type="button" variant="secondary" disabled={isPending} onClick={onCancel}>
+            取消
+          </Button>
+          <Button
+            type="button"
+            className={confirmStyles.danger}
+            disabled={isPending || !entry}
+            onClick={onConfirm}
+          >
+            {isPending ? '處理中…' : '撤銷'}
+          </Button>
         </div>
-      )}
+      </div>
     </Dialog>
   );
 }
