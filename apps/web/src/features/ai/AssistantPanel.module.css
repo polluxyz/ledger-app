@@ -136,23 +136,6 @@
   color: var(--color-danger);
 }
 
-.tooltip {
-  position: absolute;
-  inset: calc(100% + var(--space-xs)) 0 auto auto;
-  z-index: 2;
-  display: none;
-  padding: var(--space-xs) var(--space-sm);
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius);
-  color: var(--color-text);
-  white-space: nowrap;
-}
-
-.launcher:is(:hover, :focus-visible) .tooltip {
-  display: block;
-}
-
 .scope {
   padding: 0.5625rem 1.25rem;
   border-bottom: 1px solid var(--color-border);

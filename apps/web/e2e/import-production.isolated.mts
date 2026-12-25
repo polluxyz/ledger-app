@@ -1,7 +1,7 @@
 /** 以真登入及真 HTTP 驗收桌機匯入、正式帳務和停用。 */
 import { randomUUID } from 'node:crypto';
 import { expect, test, type FileChooser, type Page, type Response } from '@playwright/test';
-import type { ParseTransactionResponse } from '@ledger/shared';
+import type { AssistantTurnResponse } from '@ledger/shared';
 import type {
   ImportSource,
   PostingApproval,
@@ -133,7 +133,7 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
       buffer: Buffer.from(harness.receipt, 'base64'),
     });
     await expect(page.getByText('虛構收據.png', { exact: true })).toBeVisible();
-    await expect(page.getByLabel('用一句話記帳')).toBeDisabled();
+    await expect(page.getByLabel('記帳或查詢')).toBeDisabled();
     expect(uploadWrites).toHaveLength(0);
     await page.getByRole('button', { name: '送出', exact: true }).focus();
     await page.keyboard.press('Enter');
@@ -401,8 +401,8 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
     expect(await harness.textState()).toEqual({ textParses: 0, transactions: 0 });
     const sentence = '刷卡 120 午餐';
     const personalLedgerId = harness.actors[1]!.personalLedgerId;
-    await page.getByLabel('用一句話記帳').fill(sentence);
-    const parsing = observe(page, '/api/ai/parse-transaction');
+    await page.getByLabel('記帳或查詢').fill(sentence);
+    const parsing = observe(page, '/api/ai/assistant-turns');
     await page.getByRole('button', { name: '送出', exact: true }).click();
     const parsed = await parsing;
     expect(parsed.status()).toBe(200);
@@ -410,7 +410,10 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
       text: sentence,
       ledgerId: personalLedgerId,
     });
-    const { drafts } = (await parsed.json()) as ParseTransactionResponse;
+    const turn = (await parsed.json()) as AssistantTurnResponse;
+    expect(turn.kind).toBe('DRAFTS');
+    if (turn.kind !== 'DRAFTS') throw new Error(`Expected DRAFTS turn, got ${turn.kind}`);
+    const { drafts } = turn;
     expect(drafts).toHaveLength(1);
     expect(drafts[0]).toMatchObject({
       ledgerId: personalLedgerId,

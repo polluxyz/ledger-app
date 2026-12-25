@@ -73,7 +73,7 @@ test.describe('AI 記帳圖示入口', () => {
     const history = page.getByRole('region', { name: '匯入紀錄' });
     await expect(history).toContainText('1 筆關聯交易');
     await page.getByRole('button', { name: '返回', exact: true }).click();
-    const input = page.getByRole('textbox', { name: '用一句話記帳' });
+    const input = page.getByRole('textbox', { name: '記帳或查詢' });
     await input.fill('早餐 60 現金');
     await expect(input).toBeEnabled();
     await expect(page.getByRole('button', { name: '送出', exact: true })).toBeEnabled();
@@ -91,9 +91,10 @@ test.describe('AI 記帳圖示入口', () => {
       userA.token,
     );
     const titles = ['防重一', '防重二', '防重三'];
-    await page.route('**/ai/parse-transaction', (route) =>
+    await page.route('**/ai/assistant-turns', (route) =>
       route.fulfill({
         json: {
+          kind: 'DRAFTS',
           drafts: titles.map((title) => ({
             ledgerId: personal.id,
             type: 'EXPENSE',
@@ -107,6 +108,8 @@ test.describe('AI 記帳圖示入口', () => {
             accountCandidateIds: [],
             toAccountCandidateIds: [],
           })),
+          hasOtherRequest: false,
+          skippedReadOnlyCount: 0,
         },
       }),
     );
@@ -234,7 +237,11 @@ test.describe('AI 記帳圖示入口', () => {
         await route.fulfill({ json: [] });
         return;
       }
-      if (route.request().method() === 'POST' && url.pathname.endsWith('/ai/parse-transaction')) {
+      if (
+        route.request().method() === 'POST' &&
+        (url.pathname.endsWith('/ai/parse-transaction') ||
+          url.pathname.endsWith('/ai/assistant-turns'))
+      ) {
         parseRequests += 1;
       }
       await route.continue();
@@ -251,7 +258,7 @@ test.describe('AI 記帳圖示入口', () => {
     request,
   }) => {
     await createPersonalAiCatalog(request, userA.token);
-    await page.route('**/ai/parse-transaction', (route) =>
+    await page.route('**/ai/assistant-turns', (route) =>
       route.fulfill({
         status: 503,
         contentType: 'application/json',
@@ -268,7 +275,7 @@ test.describe('AI 記帳圖示入口', () => {
     const toggle = page.getByRole('button', { name: 'AI 記帳', exact: true });
     const collapsedHeight = await toolbarHeight(toggle);
     await toggle.click();
-    const input = page.getByRole('textbox', { name: '用一句話記帳' });
+    const input = page.getByRole('textbox', { name: '記帳或查詢' });
     await expect(input).toBeFocused();
     const expandedHeight = await toolbarHeight(toggle);
     expect(expandedHeight).toBe(collapsedHeight);
@@ -309,27 +316,21 @@ test.describe('AI 記帳圖示入口', () => {
       role: 'VIEWER',
     });
     let parseRequests = 0;
-    await page.route('**/ai/parse-transaction', async (route) => {
+    await page.route('**/ai/assistant-turns', async (route) => {
       parseRequests += 1;
       await route.continue();
     });
     await page.reload();
     await switchLedger(page, shared.name);
 
-    const viewerEntry = page.getByRole('button', { name: 'AI 記帳：只能檢視', exact: true });
-    await expect(viewerEntry).toHaveAttribute('aria-disabled', 'true');
-    await page.evaluate(() => {
-      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-    });
-    for (let index = 0; index < 40; index += 1) {
-      await page.keyboard.press('Tab');
-      if (await viewerEntry.evaluate((element) => document.activeElement === element)) break;
-    }
-    await expect(viewerEntry).toBeFocused();
-    await expect(page.getByRole('tooltip', { name: '只能檢視' })).toBeVisible();
-    await viewerEntry.evaluate((element) => (element as HTMLButtonElement).click());
-    await expect(page.getByRole('textbox', { name: '用一句話記帳' })).toHaveCount(0);
+    const viewerEntry = page.getByRole('button', { name: 'AI 記帳', exact: true });
+    await expect(viewerEntry).toBeEnabled();
+    await viewerEntry.click();
+    const viewerInput = page.getByRole('textbox', { name: '查詢帳本' });
+    await expect(viewerInput).toHaveAttribute('placeholder', '問這個月花多少');
+    await expect(page.getByRole('button', { name: /加入附件|匯入尚未開放|記一筆/ })).toHaveCount(0);
     expect(parseRequests).toBe(0);
+    await page.getByRole('button', { name: '關閉助手', exact: true }).click();
 
     await page
       .getByRole('navigation', { name: '主要導覽' })
@@ -493,7 +494,7 @@ test.describe('AI 記帳圖示入口', () => {
       releaseParse = resolve;
     });
     let parseRequests = 0;
-    await page.route('**/ai/parse-transaction', async (route) => {
+    await page.route('**/ai/assistant-turns', async (route) => {
       parseRequests += 1;
       await parseGate;
       await route.continue();
@@ -560,10 +561,10 @@ test.describe('AI 記帳圖示入口', () => {
     });
     let parseRequests = 0;
     page.on('request', (request) => {
-      if (request.url().endsWith('/ai/parse-transaction')) parseRequests += 1;
+      if (request.url().endsWith('/ai/assistant-turns')) parseRequests += 1;
     });
     await page.route(
-      '**/ai/parse-transaction',
+      '**/ai/assistant-turns',
       async (route) => {
         await parseGate;
         // 只有漏掉取消時才會送出先前停住的請求。
@@ -577,9 +578,9 @@ test.describe('AI 記帳圖示入口', () => {
       await openTransactions(page);
       await submitFromCurrentPage(page, TWO_MEALS_TEXT);
       await expect.poll(() => parseRequests).toBe(1);
-      await expect(page.getByRole('textbox', { name: '用一句話記帳' })).toBeDisabled();
+      await expect(page.getByRole('textbox', { name: '記帳或查詢' })).toBeDisabled();
       const aborted = page.waitForEvent('requestfailed', {
-        predicate: (request) => request.url().endsWith('/ai/parse-transaction'),
+        predicate: (request) => request.url().endsWith('/ai/assistant-turns'),
       });
 
       await switchLedger(page, otherLedger.name);
@@ -588,7 +589,7 @@ test.describe('AI 記帳圖示入口', () => {
       await switchLedger(page, personal.name);
       await openDashboard(page);
       await openAssistant(page);
-      const input = page.getByRole('textbox', { name: '用一句話記帳' });
+      const input = page.getByRole('textbox', { name: '記帳或查詢' });
       await expect(input).toBeEnabled();
       await expect(input).toHaveValue('');
 
@@ -624,7 +625,7 @@ test.describe('AI 記帳圖示入口', () => {
       releaseParse = resolve;
     });
     let parseRequests = 0;
-    await page.route('**/ai/parse-transaction', async (route) => {
+    await page.route('**/ai/assistant-turns', async (route) => {
       parseRequests += 1;
       await parseGate;
       if (!route.request().failure()) await route.continue();
@@ -635,7 +636,7 @@ test.describe('AI 記帳圖示入口', () => {
       await openDashboard(page);
       await submitFromCurrentPage(page, TWO_MEALS_TEXT);
       const parseAbort = page.waitForEvent('requestfailed', {
-        predicate: (request) => request.url().endsWith('/ai/parse-transaction'),
+        predicate: (request) => request.url().endsWith('/ai/assistant-turns'),
       });
       await expect.poll(() => parseRequests).toBe(1);
 
@@ -856,7 +857,7 @@ async function createPersonalAiCatalog(
 
 async function submitFromCurrentPage(page: import('@playwright/test').Page, text: string) {
   await openAssistant(page);
-  await page.getByRole('textbox', { name: '用一句話記帳' }).fill(text);
+  await page.getByRole('textbox', { name: '記帳或查詢' }).fill(text);
   await page.getByRole('button', { name: '送出', exact: true }).click();
 }
 

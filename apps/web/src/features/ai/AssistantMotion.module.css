@@ -20,15 +20,80 @@
   transform: scale(0.91);
 }
 
-.dot {
-  position: absolute;
-  inset-block-end: 3px;
-  inset-inline-start: calc(50% - 2.5px);
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: currentColor;
-  pointer-events: none;
+.twinkle > * {
+  opacity: 0;
+}
+
+/* 面板開著時，十字與小圓在同一瞬間逐格換形狀，不淡入淡出，也沒有空白的一格。
+   順序：原形、中、滿、中、原形、小點。滿與小點停 300 毫秒，其餘各 180 毫秒。 */
+.launcher[aria-expanded='true'] [data-spark] {
+  animation: twinkle-base var(--motion-assistant-twinkle) step-end infinite;
+}
+
+.launcher[aria-expanded='true'] [data-twinkle='mid'] {
+  animation: twinkle-mid var(--motion-assistant-twinkle) step-end infinite;
+}
+
+.launcher[aria-expanded='true'] [data-twinkle='full'] {
+  animation: twinkle-full var(--motion-assistant-twinkle) step-end infinite;
+}
+
+.launcher[aria-expanded='true'] [data-twinkle='dot'] {
+  animation: twinkle-dot var(--motion-assistant-twinkle) step-end infinite;
+}
+
+:global(:root[data-motion='off']) .launcher :is([data-spark], [data-twinkle]) {
+  animation: none;
+}
+
+@keyframes twinkle-base {
+  0%,
+  63.6% {
+    opacity: 1;
+  }
+
+  13.6%,
+  77.3%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes twinkle-mid {
+  13.6%,
+  50% {
+    opacity: 1;
+  }
+
+  0%,
+  27.3%,
+  63.6%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes twinkle-full {
+  27.3% {
+    opacity: 1;
+  }
+
+  0%,
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes twinkle-dot {
+  77.3%,
+  100% {
+    opacity: 1;
+  }
+
+  0% {
+    opacity: 0;
+  }
 }
 
 .shade {

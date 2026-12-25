@@ -142,7 +142,7 @@ describe('AI entry', () => {
         expect(service.history).toHaveBeenCalledWith(1, expect.any(AbortSignal));
         await user.click(screen.getByRole('button', { name: '返回' }));
         await waitFor(() => expect(screen.getByRole('button', { name: '加入附件' })).toBeEnabled());
-        const input = screen.getByRole('textbox', { name: '用一句話記帳' });
+        const input = screen.getByRole('textbox', { name: '記帳或查詢' });
         await user.click(input);
         await user.paste('早餐 60 現金');
         expect(input).toHaveValue('早餐 60 現金');

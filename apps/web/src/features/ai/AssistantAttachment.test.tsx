@@ -37,6 +37,11 @@ import { AiAssistant } from './AiAssistant';
 import { AiSessionProvider } from './ai-session';
 import { installFakeSpeechRecognition } from './test-support/fake-speech-recognition';
 
+// 使用者資料與匯入無關。不替換時，失敗後的自動重試會混進請求紀錄。
+vi.mock('../auth/use-current-user', () => ({
+  useCurrentUser: () => ({ data: { id: 'fictional-user' } }),
+}));
+
 const ledger: LedgerSummary = {
   id: 'daily',
   name: '測試帳本',
@@ -196,7 +201,7 @@ function setup(realUpload = false, withSourceFailure = false) {
 }
 
 const button = (name: string) => screen.getByRole('button', { name });
-const textbox = () => screen.getByRole('textbox', { name: '用一句話記帳' });
+const textbox = () => screen.getByRole('textbox', { name: '記帳或查詢' });
 const file = new File(['fictional'], '虛構帳單.pdf', { type: 'application/pdf' });
 
 async function open() {

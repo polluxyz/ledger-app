@@ -116,7 +116,11 @@ function watchAiRequests(page: import('@playwright/test').Page) {
   let transactionPosts = 0;
   page.on('request', (request) => {
     const url = new URL(request.url());
-    if (request.method() === 'POST' && url.pathname.endsWith('/api/ai/parse-transaction')) {
+    if (
+      request.method() === 'POST' &&
+      (url.pathname.endsWith('/api/ai/parse-transaction') ||
+        url.pathname.endsWith('/api/ai/assistant-turns'))
+    ) {
       parseRequests += 1;
     }
     if (request.method() === 'POST' && /\/api\/ledgers\/[^/]+\/transactions$/.test(url.pathname)) {
@@ -148,7 +152,7 @@ test.describe('AI voice entry', () => {
     await expect(page.getByRole('status').filter({ hasText: '聆聽中…' })).toHaveText('聆聽中…');
     await page.evaluate((text) => window.__voiceTestControl?.emitResult(0, text), VOICE_TEXT);
 
-    const input = page.getByRole('textbox', { name: '用一句話記帳' });
+    const input = page.getByRole('textbox', { name: '記帳或查詢' });
     await expect(input).toHaveValue(VOICE_TEXT);
     expect(requests.parseRequests()).toBe(0);
 
@@ -179,7 +183,7 @@ test.describe('AI voice entry', () => {
     await microphone.click();
     await page.evaluate((text) => window.__voiceTestControl?.emitResult(0, text), VOICE_TEXT);
 
-    await expect(page.getByRole('textbox', { name: '用一句話記帳' })).toHaveValue('');
+    await expect(page.getByRole('textbox', { name: '記帳或查詢' })).toHaveValue('');
     expect(requests.parseRequests()).toBe(0);
   });
 

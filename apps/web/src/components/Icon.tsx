@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { ICON_PATHS, type IconName } from './icon-paths';
 
 interface IconProps {
@@ -5,6 +6,8 @@ interface IconProps {
   /** 像素，預設 16。 */
   size?: number;
   className?: string;
+  /** 疊在同一張畫布上的額外 SVG 圖形，例如助手圖示的閃爍形狀。 */
+  children?: ReactNode;
 }
 
 /**
@@ -15,7 +18,7 @@ interface IconProps {
  * **圖示一律是裝飾。** `aria-hidden`，螢幕閱讀器與 e2e 讀的是旁邊的文字或按鈕的
  * `aria-label`——只放圖示、不給名稱的按鈕是無障礙的洞，也會讓 e2e 找不到它。
  */
-export function Icon({ name, size = 16, className }: IconProps) {
+export function Icon({ name, size = 16, className, children }: IconProps) {
   return (
     <svg
       className={className}
@@ -31,6 +34,7 @@ export function Icon({ name, size = 16, className }: IconProps) {
       focusable="false"
     >
       {ICON_PATHS[name]}
+      {children}
     </svg>
   );
 }

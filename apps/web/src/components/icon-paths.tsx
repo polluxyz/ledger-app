@@ -95,7 +95,15 @@ export const ICON_PATHS = {
   arrowUpRight: <path d="M7 17 17 7M7 7h10v10" />,
   arrowDownLeft: <path d="M17 7 7 17M7 7v10h10" />,
   equal: <path d="M5 8h14M5 16h14" />,
-  assistant: <path d="M12 3.5 14.4 9.6 20.5 12l-6.1 2.4L12 20.5l-2.4-6.1L3.5 12l6.1-2.4z" />,
+  /* 助手。大四角星加右上十字與左下小圓，沿用面板最初的 Lucide Sparkles 圖形（ISC 授權）。
+   * `data-spark` 讓助手按鈕閃爍時能藏起十字與小圓，換成其他形狀。 */
+  assistant: (
+    <>
+      <path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z" />
+      <path data-spark="cross" d="M20 2v4M22 4h-4" />
+      <circle data-spark="ring" cx="4" cy="20" r="2" />
+    </>
+  ),
   menu: <path d="M4 7h16M4 12h16M4 17h16" />,
   calendar: (
     <>

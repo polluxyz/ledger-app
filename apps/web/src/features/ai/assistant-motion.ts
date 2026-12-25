@@ -24,8 +24,7 @@ type Interaction =
   | 'hover'
   | 'shade'
   | 'press'
-  | 'opened'
-  | 'dot';
+  | 'opened';
 
 const reveal = (transform: string): Keyframe[] => [
   { opacity: 0, transform },
@@ -51,7 +50,6 @@ const frames: Record<Entrance | Interaction, Keyframe[]> = {
   press: [{ transform: 'none' }, { transform: 'scale(.91)' }],
   // 結尾使用目前的 CSS 樣式，指標仍在按鈕上時會自然接到上移的位置。
   opened: [{ offset: 0, transform: 'scale(.91)' }],
-  dot: [{ opacity: 0 }, { opacity: 1 }],
 };
 
 /** 只留項目識別值。桌機入口卸載時，對話仍在同一個工作階段。 */

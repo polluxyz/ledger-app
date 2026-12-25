@@ -34,8 +34,12 @@ import { TransactionDetail } from '../import-review/ImportedTransactionDetail';
 import { isLedgerWritable, useLedgers } from '../ledgers/use-ledgers';
 import { AiDraftSection } from './AiDraftSection';
 import { AssistantAttachment } from './AssistantAttachment';
+import { AssistantHelpList } from './AssistantHelpList';
 import { AssistantImportCards } from './AssistantImportCards';
 import { AssistantPendingFiles } from './AssistantPendingFiles';
+import type { QueryTransactionTarget } from './AssistantQueryCard';
+import { AssistantQueryEntryDetail } from './AssistantQueryEntryDetail';
+import { AssistantTurnReply } from './AssistantTurnCards';
 import { AssistantTypePicker } from './AssistantTypePicker';
 import { VoiceGlyph } from './VoiceGlyph';
 import { useAiSession } from './ai-session';
@@ -50,7 +54,9 @@ import {
   useAssistantEntrance,
 } from './assistant-motion';
 import { AssistantCheck } from './AssistantCheck';
+import chatStyles from './AssistantChat.module.css';
 import motionStyles from './AssistantMotion.module.css';
+import { AssistantTwinkle } from './AssistantTwinkle';
 import styles from './AssistantPanel.module.css';
 
 function CompletionAction({ id, children }: { id: string; children: React.ReactNode }) {
@@ -63,6 +69,16 @@ type ImportScreen =
   | { kind: 'history' }
   | { kind: 'record'; batchId: string; confirmationId: string }
   | { kind: 'transaction'; id: string };
+
+type PanelOverlay =
+  | { kind: 'help'; ledgerId: string; trigger: HTMLElement | null; scroll: number }
+  | {
+      kind: 'queryTransaction';
+      ledgerId: string;
+      target: QueryTransactionTarget;
+      trigger: HTMLElement | null;
+      scroll: number;
+    };
 
 type ReviewScrollAnchor = { row?: string; offset: number; scroll: number };
 
@@ -137,21 +153,14 @@ export function AiAssistant({
 }) {
   const panel = useRightPanel();
   const { token } = useAuth();
-  const { isAssistantOpen, closeAssistant } = panel;
+  const { isAssistantOpen: active } = panel;
   const session = useAiSession();
   const saving = session.isConfirmingAll || session.busyKeys.size > 0;
   const { element } = usePageToolbarSlot();
-  const ledgers = useLedgers(true, session.drafts.length > 0);
+  // 決策 567：檢視者與已封存帳本可開啟面板查詢，不可寫的帳本隱藏附件與記帳操作。
   const writable = isLedgerWritable(ledger);
-  const canOpen =
-    writable ||
-    (!ledgers.error &&
-      session.drafts.some(
-        ({ draft }) =>
-          draft.ledgerId !== ledger.id &&
-          isLedgerWritable(ledgers.data?.find((entry) => entry.id === draft.ledgerId)),
-      ));
-  const active = isAssistantOpen && canOpen;
+  const hasQueryTurn = session.turns.some((turn) => turn.response.kind === 'QUERY');
+  const ledgers = useLedgers(true, session.drafts.length > 0 || hasQueryTurn);
   const motion = useAssistantMotion(session.assistantMotionHistory);
   const id = useId();
   const root = useRef<HTMLDivElement>(null);
@@ -164,6 +173,15 @@ export function AiAssistant({
   const launcherHandlers = useAssistantLauncher(motion, star);
   const closeButton = useRef<HTMLButtonElement>(null);
   const atBottom = useRef(true);
+  // 記錄程式主動捲動後的目標位置，避免隨後的非同步 onScroll 誤判成使用者往上捲。
+  const programmaticScrollTop = useRef<number | null>(null);
+  function applyScrollTop(container: HTMLElement, nextScrollTop: number) {
+    const previous = container.scrollTop;
+    container.scrollTop = nextScrollTop;
+    if (Math.abs(container.scrollTop - previous) > 0.5) {
+      programmaticScrollTop.current = container.scrollTop;
+    }
+  }
   const returnTo = useRef<{ id: string; trigger?: HTMLElement } | null>(null);
   const voiceFocusPending = useRef(false);
   const submitFocusPending = useRef(false);
@@ -173,6 +191,19 @@ export function AiAssistant({
   const [confirmReset, setConfirmReset] = useState<{ ledgerId: string; open: boolean } | null>(
     null,
   );
+  const [panelOverlay, setPanelOverlay] = useState<PanelOverlay | null>(null);
+  const [entryActionResults, setEntryActionResults] = useState<Record<number, boolean>>({});
+  const overlayHeading = useRef<HTMLHeadingElement>(null);
+  const overlayRestore = useRef<{
+    trigger: HTMLElement | null;
+    scroll: number;
+    rowKey?: string;
+  } | null>(null);
+  const handledEntryActionId = useRef<number | null>(null);
+  const currentOverlay = panelOverlay && panelOverlay.ledgerId === ledger.id ? panelOverlay : null;
+  if (panelOverlay && panelOverlay.ledgerId !== ledger.id) {
+    setPanelOverlay(null);
+  }
   const picking = session.drafts.find((item) => item.key === typeKey);
   const pickingLedger =
     picking &&
@@ -258,7 +289,20 @@ export function AiAssistant({
   });
 
   useLayoutEffect(() => {
-    if (!active || typeItem || screen) return;
+    if (!active || typeItem || screen || currentOverlay) return;
+    const overlayBack = overlayRestore.current;
+    if (overlayBack) {
+      overlayRestore.current = null;
+      if (chat.current) applyScrollTop(chat.current, overlayBack.scroll);
+      const byRow = overlayBack.rowKey
+        ? root.current?.querySelector<HTMLElement>(`[data-query-entry="${overlayBack.rowKey}"]`)
+        : null;
+      const trigger = overlayBack.trigger?.isConnected ? overlayBack.trigger : byRow;
+      if (trigger && !trigger.matches(':disabled')) {
+        trigger.focus({ preventScroll: true });
+        return;
+      }
+    }
     const target = returnTo.current;
     returnTo.current = null;
     if (target) {
@@ -274,7 +318,12 @@ export function AiAssistant({
     }
     if (input.current && !input.current.disabled) input.current.focus();
     else root.current?.querySelector<HTMLButtonElement>('header button:not(:disabled)')?.focus();
-  }, [active, typeItem, screen]);
+  }, [active, typeItem, screen, currentOverlay]);
+
+  useLayoutEffect(() => {
+    if (!active || !currentOverlay) return;
+    overlayHeading.current?.focus({ preventScroll: true });
+  }, [active, currentOverlay]);
 
   useLayoutEffect(() => {
     if (!active) {
@@ -331,11 +380,12 @@ export function AiAssistant({
   }, [session.text, voice.status]);
 
   useLayoutEffect(() => {
-    if (atBottom.current && chat.current) chat.current.scrollTop = chat.current.scrollHeight;
+    if (atBottom.current && chat.current) applyScrollTop(chat.current, chat.current.scrollHeight);
   }, [
     active,
     session.drafts,
     session.history,
+    session.turns,
     session.isParsing,
     typeItem,
     attachment.workspace?.view,
@@ -354,10 +404,6 @@ export function AiAssistant({
       !session.error && atBottom.current && item ? document.getElementById(item.key) : null;
     (card ?? input.current)?.focus({ preventScroll: true });
   }, [active, session.drafts, session.error, session.isParsing, session.messages]);
-
-  useLayoutEffect(() => {
-    if (isAssistantOpen && !canOpen && !saving) closeAssistant();
-  }, [isAssistantOpen, closeAssistant, canOpen, saving]);
 
   const openSource = useEffectEvent((sourceRequest: AssistantImportRecord) => {
     if (
@@ -387,14 +433,14 @@ export function AiAssistant({
 
   const { isParsing, text } = session;
   const error = lengthError ?? voice.error ?? session.error;
-  const inputDisabled = !writable || isParsing || voice.isActive || hasAttachments;
+  const inputDisabled = isParsing || voice.isActive || hasAttachments;
   const attachDisabled =
     !writable ||
     voice.isActive ||
     saving ||
     isParsing ||
     Boolean(importSession?.busy || importSession?.dialog);
-  const canAttach = attachment.canOperate && !attachDisabled;
+  const canAttach = writable && attachment.canOperate && !attachDisabled;
   const canReadHistory =
     attachment.desktop &&
     Boolean(importSession?.accounting) &&
@@ -409,6 +455,7 @@ export function AiAssistant({
     [...(importBatches?.values() ?? [])].some((batch) => !batch.settled || batch.uncertain);
   const hasConversation =
     session.messages.length > 0 ||
+    session.turns.length > 0 ||
     session.isParsing ||
     Boolean(
       importBatches?.size || attachment.workspace?.view || attachment.workspace?.sentNames.length,
@@ -419,6 +466,52 @@ export function AiAssistant({
     isParsing ||
     session.drafts.some(isDraftRetyping) ||
     Boolean(importSession?.busy);
+  const status = { idle: '', preparing: '準備中…', listening: '聆聽中…', recognizing: '辨識中…' }[
+    voice.status
+  ];
+  const importOpen = attachment.canOperate && !importSession?.importClosed;
+
+  useLayoutEffect(() => {
+    if (!active || screen || currentOverlay || typeItem) return;
+    const latestTurn = session.turns.at(-1);
+    if (
+      !latestTurn ||
+      latestTurn.response.kind !== 'ENTRY_ACTION' ||
+      handledEntryActionId.current === latestTurn.id
+    ) {
+      return;
+    }
+    handledEntryActionId.current = latestTurn.id;
+    const container = root.current;
+    const action = latestTurn.response.action;
+    let target: HTMLElement | null = null;
+    if (container) {
+      const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).filter(
+        (button) => !button.disabled && button.closest('[hidden]') === null,
+      );
+      if (action === 'CONFIRM') {
+        target =
+          buttons.find((button) => button.textContent?.trim() === '全部確認') ??
+          buttons.find((button) => button.getAttribute('aria-label')?.startsWith('確認入帳：')) ??
+          null;
+      } else if (action === 'UNDO') {
+        target =
+          buttons.find((button) => button.textContent?.trim() === '預覽撤銷') ??
+          buttons.find((button) => button.textContent?.trim() === '匯入紀錄') ??
+          null;
+      } else if (action === 'DELETE') {
+        target =
+          buttons.find((button) => button.getAttribute('aria-label')?.startsWith('移除草稿：')) ??
+          null;
+      }
+    }
+    const found = target !== null;
+    setEntryActionResults((current) => ({ ...current, [latestTurn.id]: found }));
+    if (target) {
+      target.scrollIntoView?.({ block: 'nearest' });
+      target.focus({ preventScroll: true });
+    }
+  }, [active, screen, currentOverlay, typeItem, session.turns]);
   if (confirmReset && (!active || confirmReset.ledgerId !== ledger.id)) setConfirmReset(null);
   else if (confirmReset?.open && !hasUnfinishedContent)
     setConfirmReset({ ledgerId: ledger.id, open: false });
@@ -431,9 +524,6 @@ export function AiAssistant({
   }, [resetAutoClosed]);
   const welcome = !hasConversation && !attachment.resumeOpen;
   const resumeCount = attachment.canOperate ? (attachment.workspace?.resumable.length ?? 0) : 0;
-  const status = { idle: '', preparing: '準備中…', listening: '聆聽中…', recognizing: '辨識中…' }[
-    voice.status
-  ];
   const count = session.drafts.length;
   const { conversationNumber } = session;
   const resetPicture = useRef<ReturnType<typeof assistantSnapshot>>(undefined);
@@ -460,13 +550,11 @@ export function AiAssistant({
     const dialogue = element.querySelector('[data-assistant-part="chat"]:not([hidden])');
     const composer = element.querySelector('[data-assistant-part="input"]:not([hidden])');
     const glyph = star.current?.querySelector('[data-assistant-glyph]');
-    const dot = star.current?.querySelector('[data-assistant-dot]');
     const animations = [
       motion.interact(element, 'open'),
       dialogue ? motion.interact(dialogue, 'chat') : undefined,
       composer ? motion.interact(composer, 'input') : undefined,
       glyph ? motion.interact(glyph, 'opened') : undefined,
-      dot ? motion.interact(dot, 'dot') : undefined,
     ];
     return () => {
       for (const stop of animations) stop?.();
@@ -496,14 +584,110 @@ export function AiAssistant({
     session.resetConversation();
     attachment.resetConversation();
     setConfirmReset(null);
+    setPanelOverlay(null);
+    setEntryActionResults({});
     setNavigation(undefined);
     setExpandedFor(undefined);
     setTypeKey(null);
     setLengthError(null);
     setTypeAnnouncement('');
     returnTo.current = null;
+    overlayRestore.current = null;
+    handledEntryActionId.current = null;
     submitFocusPending.current = false;
     atBottom.current = true;
+    programmaticScrollTop.current = null;
+  }
+
+  const scrollQueryTurnIntoView = useEffectEvent((turnId: number) => {
+    const container = chat.current;
+    if (!active || screen || currentOverlay || typeItem || !atBottom.current || !container) return;
+    const latestTurnId = session.turns.at(-1)?.id ?? -1;
+    const latestMessageId = session.messages.at(-1)?.id ?? -1;
+    if (turnId < latestTurnId || turnId < latestMessageId) return;
+    const turnEl = container.querySelector<HTMLElement>(`[data-turn-id="${turnId}"]`);
+    if (!turnEl) return;
+    const chatRect = container.getBoundingClientRect();
+    const turnRect = turnEl.getBoundingClientRect();
+    if (turnRect.height <= chatRect.height) {
+      if (turnRect.bottom > chatRect.bottom) {
+        applyScrollTop(container, container.scrollTop + turnRect.bottom - chatRect.bottom);
+      }
+      return;
+    }
+    // 卡片超過對話區高度時從使用者句子開始顯示，若金額仍被切到再微調到金額完整可見。
+    applyScrollTop(container, container.scrollTop + turnRect.top - chatRect.top);
+    const amountEl = turnEl.querySelector<HTMLElement>('[data-testid^="query-primary-"]');
+    if (!amountEl) return;
+    const updatedChatRect = container.getBoundingClientRect();
+    const amountRect = amountEl.getBoundingClientRect();
+    if (amountRect.bottom > updatedChatRect.bottom) {
+      applyScrollTop(
+        container,
+        container.scrollTop + amountRect.bottom - updatedChatRect.bottom + 8,
+      );
+    }
+  });
+  const [settledQueryTurn, setSettledQueryTurn] = useState<{ turnId: number; seq: number } | null>(
+    null,
+  );
+  const settledQuerySeq = useRef(0);
+  const handleQuerySettled = useCallback((turnId: number) => {
+    settledQuerySeq.current += 1;
+    setSettledQueryTurn({ turnId, seq: settledQuerySeq.current });
+  }, []);
+  useLayoutEffect(() => {
+    if (!settledQueryTurn) return;
+    scrollQueryTurnIntoView(settledQueryTurn.turnId);
+  }, [settledQueryTurn]);
+
+  function openHelp() {
+    const trigger = document.activeElement;
+    setPanelOverlay({
+      kind: 'help',
+      ledgerId: ledger.id,
+      trigger: trigger instanceof HTMLElement ? trigger : null,
+      scroll: chat.current?.scrollTop ?? 0,
+    });
+  }
+
+  function openQueryTransaction(target: QueryTransactionTarget, trigger: HTMLElement | null) {
+    setPanelOverlay({
+      kind: 'queryTransaction',
+      ledgerId: ledger.id,
+      target,
+      trigger,
+      scroll: chat.current?.scrollTop ?? 0,
+    });
+  }
+
+  function closeOverlay() {
+    if (!currentOverlay) return;
+    overlayRestore.current = {
+      trigger: currentOverlay.trigger,
+      scroll: currentOverlay.scroll,
+      rowKey: currentOverlay.kind === 'queryTransaction' ? currentOverlay.target.rowKey : undefined,
+    };
+    setPanelOverlay(null);
+  }
+
+  function handlePanelAction(target: 'input' | 'file' | 'history' | 'help') {
+    if (target === 'help') {
+      openHelp();
+      return;
+    }
+    if (currentOverlay) setPanelOverlay(null);
+    if (target === 'input') {
+      if (writable) window.setTimeout(() => input.current?.focus(), 0);
+      return;
+    }
+    if (target === 'file') {
+      if (canAttach) filePicker.current?.click();
+      return;
+    }
+    if (target === 'history') {
+      showHistory();
+    }
   }
 
   function resetToWelcome() {
@@ -522,14 +706,17 @@ export function AiAssistant({
   }
 
   function addFiles(files: File[]) {
+    if (!writable) return;
     attachment.add(files, attachDisabled, () => {
-      if (completed) resetToWelcome();
+      if (completed || (!hasUnfinishedContent && hasConversation)) resetToWelcome();
     });
   }
 
   function attachmentEvents() {
     return importIntakeEvents(
-      active && attachment.desktop && !typeItem && !screen ? addFiles : undefined,
+      active && writable && attachment.desktop && !typeItem && !screen && !currentOverlay
+        ? addFiles
+        : undefined,
       false,
     );
   }
@@ -537,7 +724,10 @@ export function AiAssistant({
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (hasAttachments) {
-      if (attachment.canOperate && !attachDisabled) attachment.workspace?.submitFiles();
+      if (attachment.canOperate && !attachDisabled) {
+        atBottom.current = true;
+        attachment.workspace?.submitFiles();
+      }
       return;
     }
     if (inputDisabled || !text.trim()) return;
@@ -546,11 +736,15 @@ export function AiAssistant({
       return;
     }
     if (completed) clearConversation();
+    // 送出新句子代表使用者要看新內容，恢復跟隨；若等待中再往上捲，仍由 onScroll 解除。
+    atBottom.current = true;
     setLengthError(null);
     setTypeAnnouncement('');
     voice.clearError();
     submitFocusPending.current = true;
-    void session.parse(text, ledger.id);
+    void session.sendTurn(text, ledger.id, {
+      canStartNewConversation: !hasUnfinishedContent,
+    });
   }
 
   function rememberCard(key: string) {
@@ -685,7 +879,6 @@ export function AiAssistant({
           : '匯入紀錄';
 
   function accessLabel() {
-    if (!canOpen) return 'AI 記帳：只能檢視';
     if (!active && count > 0) return `AI 記帳，${count} 筆草稿`;
     return 'AI 記帳';
   }
@@ -704,21 +897,20 @@ export function AiAssistant({
             aria-label={accessLabel()}
             aria-expanded={active}
             aria-controls={id}
-            aria-describedby={!canOpen ? `${id}-tooltip` : undefined}
-            aria-disabled={!canOpen || saving || undefined}
+            aria-disabled={saving || undefined}
             data-error={Boolean(error)}
             {...launcherHandlers}
             onClick={() => {
-              if (!canOpen) return;
               if (active) close();
               else panel.openAssistant();
             }}
           >
             <span data-assistant-shade className={motionStyles.shade} aria-hidden="true" />
             <span data-assistant-glyph className={motionStyles.glyph}>
-              <Icon name="assistant" size={21} />
+              <Icon name="assistant" size={21}>
+                {active && <AssistantTwinkle />}
+              </Icon>
             </span>
-            {active && <span data-assistant-dot className={motionStyles.dot} aria-hidden="true" />}
             {!active && (error || count > 0) && (
               <span
                 className={styles.launcherBadge}
@@ -728,18 +920,13 @@ export function AiAssistant({
                 {count || '!'}
               </span>
             )}
-            {!canOpen && (
-              <span id={`${id}-tooltip`} role="tooltip" className={styles.tooltip}>
-                只能檢視
-              </span>
-            )}
           </button>,
           element,
         )}
       <span className={styles.visuallyHidden} role="status" aria-live="polite">
         {error
           ? [error, draftNotice].filter(Boolean).join(' ')
-          : status || (isParsing ? '整理文字中…' : typeAnnouncement || draftNotice)}
+          : status || (isParsing ? '處理中' : typeAnnouncement || draftNotice)}
       </span>
       <RightPanelContent layer="assistant" expanded={expanded}>
         <div
@@ -773,9 +960,14 @@ export function AiAssistant({
             }
           }}
           onKeyDown={(event) => {
-            if (event.key !== 'Escape' || event.defaultPrevented || !typeItem) return;
-            event.preventDefault();
-            setTypeKey(null);
+            if (event.key !== 'Escape' || event.defaultPrevented) return;
+            if (typeItem) {
+              event.preventDefault();
+              setTypeKey(null);
+            } else if (currentOverlay) {
+              event.preventDefault();
+              closeOverlay();
+            }
           }}
         >
           {typeItem ? (
@@ -796,7 +988,7 @@ export function AiAssistant({
             />
           ) : (
             <>
-              <header className={styles.header} hidden={Boolean(screen)}>
+              <header className={styles.header} hidden={Boolean(screen || currentOverlay)}>
                 <div className={styles.row}>
                   <Icon name="assistant" size={24} className={styles.bot} />
                   <h2>AI 記帳助手</h2>
@@ -832,7 +1024,10 @@ export function AiAssistant({
                   </button>
                 </div>
               </header>
-              <div className={`${styles.scope} ${styles.spread}`} hidden={Boolean(screen)}>
+              <div
+                className={`${styles.scope} ${styles.spread}`}
+                hidden={Boolean(screen || currentOverlay)}
+              >
                 <div className={styles.row}>
                   <BookOpen size={18} aria-hidden="true" />
                   <strong>{ledger.name}</strong>
@@ -862,19 +1057,24 @@ export function AiAssistant({
               </div>
               <div
                 ref={chat}
-                hidden={Boolean(screen)}
+                hidden={Boolean(screen || currentOverlay)}
                 className={styles.chat}
                 data-assistant-part="chat"
                 aria-label="記帳對話"
                 onScroll={(event) => {
                   const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
+                  if (programmaticScrollTop.current !== null) {
+                    const expected = programmaticScrollTop.current;
+                    programmaticScrollTop.current = null;
+                    if (Math.abs(scrollTop - expected) <= 2) return;
+                  }
                   atBottom.current = scrollHeight - scrollTop - clientHeight < 48;
                 }}
               >
                 {welcome && (
                   <div className={styles.welcome} ref={welcomeHeading}>
                     <Icon name="assistant" size={38} className={styles.bot} />
-                    <h3>你好，今天想記下什麼？</h3>
+                    <h3>{writable ? '你好，今天想記下什麼？' : '你好，想查什麼？'}</h3>
                   </div>
                 )}
                 <AiDraftSection
@@ -889,8 +1089,26 @@ export function AiAssistant({
                     setTypeKey(item.key);
                   }}
                   onFillRetyped={() => setTypeAnnouncement('已重新檢整，請核對新草稿。')}
+                  extraTurns={session.turns.map((turn) => ({
+                    id: turn.id,
+                    text: turn.text,
+                    render: () => (
+                      <AssistantTurnReply
+                        turn={turn}
+                        ledgers={ledgers.data ?? [ledger]}
+                        writable={writable}
+                        canAttach={canAttach}
+                        canReadHistory={canReadHistory}
+                        entryActionResult={entryActionResults[turn.id]}
+                        onQueryChange={session.updateTurnQuery}
+                        onOpenTransaction={openQueryTransaction}
+                        onQuerySettled={handleQuerySettled}
+                        onPanelAction={handlePanelAction}
+                      />
+                    ),
+                  }))}
                 />
-                {active && !screen && attachment.desktop && importSession && (
+                {active && !screen && !currentOverlay && attachment.desktop && importSession && (
                   <AssistantImportCards
                     key={ledger.id}
                     ledgerName={ledger.name}
@@ -902,14 +1120,19 @@ export function AiAssistant({
                   />
                 )}
                 {active && isParsing && (
-                  <div className={styles.assist} aria-hidden="true">
+                  <div className={styles.assist}>
                     <Icon
                       name="assistant"
                       size={21}
                       className={`${styles.bot} ${motionStyles.waiting}`}
                     />
                     <div className={styles.messageBody}>
-                      <div className={styles.card}>整理文字中…</div>
+                      <div className={`${styles.card} ${chatStyles.waitingRow}`}>
+                        <span>處理中</span>
+                        <Button type="button" variant="secondary" onClick={session.cancelTurn}>
+                          取消
+                        </Button>
+                      </div>
                     </div>
                   </div>
                 )}
@@ -944,25 +1167,33 @@ export function AiAssistant({
                   </section>
                 )}
               </div>
-              <div className={styles.bottom} hidden={Boolean(screen)} data-assistant-part="input">
+              <div
+                className={styles.bottom}
+                hidden={Boolean(screen || currentOverlay)}
+                data-assistant-part="input"
+              >
                 {welcome && (
                   <div className={styles.quickActions}>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      disabled={inputDisabled}
-                      onClick={() => input.current?.focus()}
-                    >
-                      <PenLine size={16} aria-hidden="true" /> 記一筆
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      disabled={!canAttach}
-                      onClick={() => filePicker.current?.click()}
-                    >
-                      <Paperclip size={16} aria-hidden="true" /> 上傳收據或帳單
-                    </Button>
+                    {writable && (
+                      <>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          disabled={inputDisabled}
+                          onClick={() => input.current?.focus()}
+                        >
+                          <PenLine size={16} aria-hidden="true" /> 記一筆
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          disabled={!canAttach}
+                          onClick={() => filePicker.current?.click()}
+                        >
+                          <Paperclip size={16} aria-hidden="true" /> 上傳收據或帳單
+                        </Button>
+                      </>
+                    )}
                     <Button
                       type="button"
                       variant="secondary"
@@ -1003,14 +1234,8 @@ export function AiAssistant({
                     ref={input}
                     rows={2}
                     maxLength={AI_TEXT_MAX_LENGTH}
-                    aria-label="用一句話記帳"
-                    placeholder={
-                      writable
-                        ? attachment.desktop
-                          ? '輸入一筆交易，或附上文件…'
-                          : '輸入一筆交易…'
-                        : '只能檢視'
-                    }
+                    aria-label={writable ? '記帳或查詢' : '查詢帳本'}
+                    placeholder={writable ? '記一筆，或問這個月花多少' : '問這個月花多少'}
                     disabled={inputDisabled}
                     value={text}
                     onChange={(event) => {
@@ -1026,19 +1251,22 @@ export function AiAssistant({
                     }}
                   />
                   <div className={styles.spread}>
-                    {active && attachment.desktop ? (
-                      <AssistantAttachment
-                        key={ledger.id}
-                        enabled={canAttach}
-                        label={attachment.label}
-                        input={filePicker}
-                        onFiles={addFiles}
-                      />
-                    ) : (
-                      <span />
-                    )}
+                    <div className={chatStyles.composerTools}>
+                      {writable && active && attachment.desktop && (
+                        <AssistantAttachment
+                          key={ledger.id}
+                          enabled={canAttach}
+                          label={attachment.label}
+                          input={filePicker}
+                          onFiles={addFiles}
+                        />
+                      )}
+                      <button type="button" className={chatStyles.helpTrigger} onClick={openHelp}>
+                        可以做什麼
+                      </button>
+                    </div>
                     <div className={styles.row}>
-                      {voice.isSupported && (
+                      {writable && voice.isSupported && (
                         <button
                           type="button"
                           ref={microphone}
@@ -1088,12 +1316,12 @@ export function AiAssistant({
                     </div>
                   </div>
                 </form>
-                {(attachment.message || importSession?.error) && attachment.desktop && (
+                {(attachment.message || importSession?.error) && writable && attachment.desktop && (
                   <p className={styles.notice} role="status" aria-live="polite">
                     {importSession?.error || attachment.message}
                   </p>
                 )}
-                {attachment.retry && attachment.desktop && (
+                {attachment.retry && writable && attachment.desktop && (
                   <Button type="button" variant="secondary" onClick={attachment.retry}>
                     重試
                   </Button>
@@ -1104,6 +1332,55 @@ export function AiAssistant({
                   </p>
                 )}
               </div>
+              {currentOverlay && (
+                <>
+                  <header className={styles.header}>
+                    <div className={styles.row}>
+                      <button
+                        type="button"
+                        className={styles.square}
+                        aria-label="返回"
+                        onClick={closeOverlay}
+                      >
+                        <ChevronLeft size={20} aria-hidden="true" />
+                      </button>
+                      <h2 tabIndex={-1} ref={overlayHeading}>
+                        {currentOverlay.kind === 'help' ? '可以做什麼' : '交易明細'}
+                      </h2>
+                    </div>
+                    <div className={styles.row}>
+                      <button
+                        type="button"
+                        className={styles.square}
+                        aria-label="關閉助手"
+                        disabled={saving}
+                        onClick={close}
+                      >
+                        <X size={18} />
+                      </button>
+                    </div>
+                  </header>
+                  <div className={styles.importContent} data-assistant-part="chat">
+                    {currentOverlay.kind === 'help' ? (
+                      <AssistantHelpList
+                        importOpen={importOpen}
+                        writable={writable}
+                        canAttach={canAttach}
+                        canReadHistory={canReadHistory}
+                        onPanelAction={handlePanelAction}
+                      />
+                    ) : (
+                      <AssistantQueryEntryDetail
+                        currency={
+                          ledgers.data?.find((entry) => entry.id === currentOverlay.target.ledgerId)
+                            ?.currency ?? ledger.currency
+                        }
+                        target={currentOverlay.target}
+                      />
+                    )}
+                  </div>
+                </>
+              )}
               {screen && (
                 <>
                   <header className={styles.header}>

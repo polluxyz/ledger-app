@@ -1,8 +1,10 @@
+import type { ReactNode } from 'react';
 import { useRightPanel } from '../../app/right-panel-context';
 import { useLedgers } from '../ledgers/use-ledgers';
-import { AiDraftList } from './AiDraftList';
+import { AiDraftList, type AssistantExtraTurn } from './AiDraftList';
 import { useAiSession } from './ai-session';
 import { canConfirmDraft, draftLedgerBlockReason, type AiDraftItem } from './ai-draft-item';
+import { AssistantDraftNotices } from './AssistantTurnCards';
 
 interface AiDraftSectionProps {
   currentLedgerId: string;
@@ -10,6 +12,7 @@ interface AiDraftSectionProps {
   onSelect: (key: string) => void;
   onSwitch?: (item: AiDraftItem) => void;
   onFillRetyped?: () => void;
+  extraTurns?: readonly AssistantExtraTurn[];
 }
 
 /** 兩頁共用同一份草稿清單，並以草稿自己的帳本決定能否編輯與寫入。 */
@@ -19,6 +22,7 @@ export function AiDraftSection({
   onSelect,
   onSwitch,
   onFillRetyped,
+  extraTurns,
 }: AiDraftSectionProps) {
   const session = useAiSession();
   const ledgers = useLedgers(true, session.drafts.length > 0);
@@ -29,7 +33,8 @@ export function AiDraftSection({
     onSwitch &&
     !session.isParsing &&
     session.messages.length === 0 &&
-    session.drafts.length === 0
+    session.drafts.length === 0 &&
+    !(extraTurns && extraTurns.length > 0)
   )
     return null;
 
@@ -103,6 +108,24 @@ export function AiDraftSection({
                 session.pendingMessageId === null
                   ? undefined
                   : { id: session.pendingMessageId, text: session.text },
+              extraTurns,
+              messageNotices: new Map<number, ReactNode>(
+                session.messages
+                  .filter(
+                    (message) =>
+                      message.hasOtherRequest ||
+                      (message.skippedReadOnlyCount !== undefined &&
+                        message.skippedReadOnlyCount > 0),
+                  )
+                  .map((message) => [
+                    message.id,
+                    <AssistantDraftNotices
+                      key={message.id}
+                      hasOtherRequest={message.hasOtherRequest}
+                      skippedReadOnlyCount={message.skippedReadOnlyCount}
+                    />,
+                  ]),
+              ),
             }
           : undefined
       }
