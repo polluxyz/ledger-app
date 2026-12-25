@@ -116,11 +116,7 @@
   --motion-assistant-hover: 140ms;
   --motion-assistant-press: 120ms;
   --motion-assistant-opened: 180ms;
-  --motion-assistant-star: 360ms;
-  --motion-assistant-cross: 240ms;
-  --motion-assistant-cross-delay: 160ms;
-  --motion-assistant-ring: 240ms;
-  --motion-assistant-ring-delay: 260ms;
+  --motion-assistant-twinkle: 1800ms;
   --motion-assistant-open: 240ms;
   --motion-assistant-chat: 185ms;
   --motion-assistant-chat-delay: 35ms;
@@ -184,11 +180,7 @@
   --motion-assistant-hover: 0ms;
   --motion-assistant-press: 0ms;
   --motion-assistant-opened: 0ms;
-  --motion-assistant-star: 0ms;
-  --motion-assistant-cross: 0ms;
-  --motion-assistant-cross-delay: 0ms;
-  --motion-assistant-ring: 0ms;
-  --motion-assistant-ring-delay: 0ms;
+  --motion-assistant-twinkle: 0ms;
   --motion-assistant-open: 0ms;
   --motion-assistant-chat: 0ms;
   --motion-assistant-chat-delay: 0ms;

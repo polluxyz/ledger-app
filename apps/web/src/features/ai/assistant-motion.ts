@@ -24,21 +24,13 @@ type Interaction =
   | 'hover'
   | 'shade'
   | 'press'
-  | 'opened'
-  | 'star'
-  | 'cross'
-  | 'ring';
+  | 'opened';
 
 const reveal = (transform: string): Keyframe[] => [
   { opacity: 0, transform },
   { opacity: 1, transform: 'none' },
 ];
 const check: Keyframe[] = [{ strokeDashoffset: 1 }, { strokeDashoffset: 0 }];
-const pop: Keyframe[] = [
-  { opacity: 0, transform: 'scale(0)' },
-  { opacity: 1, transform: 'scale(1.35)', offset: 0.6 },
-  { opacity: 1, transform: 'none' },
-];
 const frames: Record<Entrance | Interaction, Keyframe[]> = {
   open: reveal('translateX(22px)'),
   chat: reveal('translateX(5px)'),
@@ -58,10 +50,6 @@ const frames: Record<Entrance | Interaction, Keyframe[]> = {
   press: [{ transform: 'none' }, { transform: 'scale(.91)' }],
   // 結尾使用目前的 CSS 樣式，指標仍在按鈕上時會自然接到上移的位置。
   opened: [{ offset: 0, transform: 'scale(.91)' }],
-  // 四角星轉 90 度後外形相同，所以結尾不會跳動。十字與小圓隨後依序彈出。
-  star: [{ transform: 'rotate(-90deg) scale(.7)' }, { transform: 'none' }],
-  cross: pop,
-  ring: pop,
 };
 
 /** 只留項目識別值。桌機入口卸載時，對話仍在同一個工作階段。 */

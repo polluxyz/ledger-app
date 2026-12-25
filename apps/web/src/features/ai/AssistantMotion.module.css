@@ -26,6 +26,57 @@
   transform-origin: center;
 }
 
+/* 面板開著時，十字與小圓輪流閃爍。兩者週期相同，只錯開時間點。 */
+.launcher[aria-expanded='true'] [data-spark='cross'] {
+  animation: twinkle-cross var(--motion-assistant-twinkle) var(--motion-ease) infinite;
+}
+
+.launcher[aria-expanded='true'] [data-spark='ring'] {
+  animation: twinkle-ring var(--motion-assistant-twinkle) var(--motion-ease) infinite;
+}
+
+:global(:root[data-motion='off']) .launcher [data-spark] {
+  animation: none;
+}
+
+@keyframes twinkle-cross {
+  0%,
+  55%,
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+
+  20% {
+    opacity: 0;
+    transform: scale(0.2);
+  }
+
+  40% {
+    opacity: 1;
+    transform: scale(1.4);
+  }
+}
+
+@keyframes twinkle-ring {
+  0%,
+  50%,
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+
+  70% {
+    opacity: 0;
+    transform: scale(0.2);
+  }
+
+  90% {
+    opacity: 1;
+    transform: scale(1.4);
+  }
+}
+
 .shade {
   position: absolute;
   inset: 0;
