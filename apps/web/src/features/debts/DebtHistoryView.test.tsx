@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type {
   Account,
@@ -12,6 +12,7 @@ import type {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import { DebtHistoryView } from './DebtHistoryView';
+import { COUNTERPARTIES_KEY } from './use-debts';
 
 vi.mock('../auth/use-current-user', () => ({
   useCurrentUser: () => ({ data: { id: 'u-1' } }),
@@ -19,7 +20,7 @@ vi.mock('../auth/use-current-user', () => ({
 
 /** 歷史分頁以 API mock 驗證後端篩選、分頁與結清的修改和撤銷流程。 */
 describe('DebtHistoryView', () => {
-  const fetchMock = vi.fn();
+  const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>();
   const requests: { url: string; init?: RequestInit }[] = [];
 
   const currentLedger: LedgerSummary = {
@@ -162,13 +163,14 @@ describe('DebtHistoryView', () => {
 
   function renderHistory(onEditSplit = vi.fn()) {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    return render(
+    const result = render(
       <MemoryRouter>
         <QueryClientProvider client={queryClient}>
           <DebtHistoryView ledger={currentLedger} onEditSplit={onEditSplit} />
         </QueryClientProvider>
       </MemoryRouter>,
     );
+    return { queryClient, ...result };
   }
 
   beforeEach(() => {
@@ -246,6 +248,183 @@ describe('DebtHistoryView', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it('歷史分頁開啟撤銷後重讀餘額及明細，兩份都成功才顯示新預覽', async () => {
+    const user = userEvent.setup();
+    counterpartiesList = [{ ...counterpartyMing, balance: 20_000 }];
+    renderHistory();
+    await user.click(await screen.findByRole('button', { name: '小明' }));
+    const row = (await screen.findByText('還清')).closest('li')!;
+    await user.click(within(row).getByRole('button', { name: '更多操作' }));
+
+    counterpartiesList = [{ ...counterpartyMing, balance: 25_000 }];
+    entriesByPage[1]![0] = { ...makeEntry('entry-1', '新版還款'), delta: -15_000 };
+    const respond = fetchMock.getMockImplementation()!;
+    let finishBalance!: (response: Response) => void;
+    const balanceResponse = new Promise<Response>((resolve) => {
+      finishBalance = resolve;
+    });
+    fetchMock.mockImplementation((url, init) =>
+      new URL(url).pathname.endsWith('/counterparties') ? balanceResponse : respond(url, init),
+    );
+    await user.click(screen.getByRole('menuitem', { name: '撤銷' }));
+    const dialog = screen.getByRole('dialog', { name: '撤銷這筆？' });
+    const submit = within(dialog).getByRole('button', { name: '撤銷' });
+    expect(submit).toBeDisabled();
+    expect(within(dialog).getByText('載入中…')).toBeInTheDocument();
+    expect(await screen.findByText('新版還款')).toBeInTheDocument();
+    expect(submit).toBeDisabled();
+    expect(
+      fetchMock.mock.calls.filter(([url]) => new URL(url).pathname.endsWith('/counterparties')),
+    ).toHaveLength(2);
+
+    const response = await respond('http://localhost/counterparties?hasHistory=true');
+    await act(async () => {
+      finishBalance(response);
+      await balanceResponse;
+    });
+    expect(await within(dialog).findByRole('group', { name: /\$250.+\$400/ })).toBeInTheDocument();
+    expect(submit).toBeEnabled();
+  });
+
+  it('歷史分頁取消再開窗時忽略首次開窗後才到的回應', async () => {
+    function holdResponse() {
+      let finish!: (response: Response) => void;
+      const promise = new Promise<Response>((resolve) => {
+        finish = resolve;
+      });
+      return { promise, finish };
+    }
+
+    const user = userEvent.setup();
+    counterpartiesList = [{ ...counterpartyMing, balance: 20_000 }];
+    renderHistory();
+    await user.click(await screen.findByRole('button', { name: '小明' }));
+    const row = (await screen.findByText('還清')).closest('li')!;
+    const oldBalance = holdResponse();
+    const newBalance = holdResponse();
+    const oldEntries = holdResponse();
+    const newEntries = holdResponse();
+    const respond = fetchMock.getMockImplementation()!;
+    let balanceReads = 0;
+    let entryReads = 0;
+    fetchMock.mockImplementation((url, init) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith('/counterparties'))
+        return (++balanceReads === 1 ? oldBalance : newBalance).promise;
+      if (path.endsWith('/entries')) return (++entryReads === 1 ? oldEntries : newEntries).promise;
+      return respond(url, init);
+    });
+
+    async function openUndo() {
+      await user.click(within(row).getByRole('button', { name: '更多操作' }));
+      await user.click(screen.getByRole('menuitem', { name: '撤銷' }));
+      return screen.getByRole('dialog', { name: '撤銷這筆？' });
+    }
+
+    const first = await openUndo();
+    expect(within(first).getByRole('button', { name: '撤銷' })).toBeDisabled();
+    await user.click(within(first).getByRole('button', { name: '取消' }));
+    const second = await openUndo();
+    const submit = within(second).getByRole('button', { name: '撤銷' });
+    await waitFor(() => expect([balanceReads, entryReads]).toEqual([2, 2]));
+    const originalBalance = await respond('http://localhost/counterparties?hasHistory=true');
+    const originalEntries = await respond(
+      'http://localhost/counterparties/cp-ming/entries?section=history',
+    );
+    await act(async () => {
+      oldBalance.finish(originalBalance);
+      oldEntries.finish(originalEntries);
+      await Promise.all([oldBalance.promise, oldEntries.promise]);
+    });
+    expect(submit).toBeDisabled();
+    expect(within(second).queryByRole('group')).not.toBeInTheDocument();
+
+    counterpartiesList = [{ ...counterpartyMing, balance: 25_000 }];
+    entriesByPage[1]![0] = { ...makeEntry('entry-1', '新版還款'), delta: -15_000 };
+    const latestBalance = await respond('http://localhost/counterparties?hasHistory=true');
+    const latestEntries = await respond(
+      'http://localhost/counterparties/cp-ming/entries?section=history',
+    );
+    await act(async () => {
+      newBalance.finish(latestBalance);
+      newEntries.finish(latestEntries);
+      await Promise.all([newBalance.promise, newEntries.promise]);
+    });
+    expect(await within(second).findByRole('group')).toHaveAccessibleName(/\$250.+\$400/);
+    expect(submit).toBeEnabled();
+  });
+
+  it('歷史分頁重讀餘額時停用載入更多', async () => {
+    const user = userEvent.setup();
+    entryTotal = 21;
+    const { queryClient } = renderHistory();
+    await user.click(await screen.findByRole('button', { name: '小明' }));
+    const loadMore = await screen.findByRole('button', { name: '載入更多' });
+    const respond = fetchMock.getMockImplementation()!;
+    let finishBalance!: (response: Response) => void;
+    const balanceResponse = new Promise<Response>((resolve) => {
+      finishBalance = resolve;
+    });
+    fetchMock.mockImplementation((url, init) =>
+      new URL(url).pathname.endsWith('/counterparties') ? balanceResponse : respond(url, init),
+    );
+
+    act(() => {
+      void queryClient.invalidateQueries({ queryKey: COUNTERPARTIES_KEY });
+    });
+    await waitFor(() => expect(loadMore).toBeDisabled());
+    await user.click(loadMore);
+    expect(hasRequest('/counterparties/cp-ming/entries', { page: '2' })).toBe(false);
+
+    const response = await respond('http://localhost/counterparties?hasHistory=true');
+    await act(async () => {
+      finishBalance(response);
+      await balanceResponse;
+    });
+    await waitFor(() => expect(loadMore).toBeEnabled());
+  });
+
+  it('歷史分頁先收到新明細時，等餘額更新後才開放撤銷', async () => {
+    counterpartiesList = [{ ...counterpartyMing, balance: 20_000 }];
+    entriesByPage = { 1: [{ ...makeEntry('entry-1', '分帳還款'), splitId: 'split-1' }] };
+    entryTotal = 1;
+    const { queryClient } = renderHistory();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: '小明' }));
+    await user.click(await screen.findByRole('button', { name: '更多操作' }));
+    await user.click(screen.getByRole('menuitem', { name: '撤銷' }));
+    const dialog = screen.getByRole('dialog', { name: '撤銷這筆？' });
+    await within(dialog).findByRole('group');
+    const submit = within(dialog).getByRole('button', { name: '撤銷' });
+    const respond = fetchMock.getMockImplementation()!;
+    let finishBalance!: (response: Response) => void;
+    const balanceResponse = new Promise<Response>((resolve) => {
+      finishBalance = resolve;
+    });
+    fetchMock.mockImplementation((url: string, init?: RequestInit) =>
+      new URL(url).pathname.endsWith('/counterparties') ? balanceResponse : respond(url, init),
+    );
+    counterpartiesList = [{ ...counterpartyMing, balance: 25_000 }];
+    entriesByPage[1] = [{ ...entriesByPage[1]![0]!, delta: -15_000, note: '更新後的分帳還款' }];
+
+    act(() => {
+      void queryClient.invalidateQueries({ queryKey: COUNTERPARTIES_KEY });
+    });
+    expect(await screen.findByText('更新後的分帳還款')).toBeInTheDocument();
+    expect(submit).toBeDisabled();
+    expect(within(dialog).queryByRole('group')).not.toBeInTheDocument();
+    await user.click(submit);
+    expect(requests.filter(({ init }) => init?.method === 'DELETE')).toHaveLength(0);
+
+    const response = await respond('http://localhost/counterparties?hasHistory=true');
+    await act(async () => {
+      finishBalance(response);
+      await balanceResponse;
+    });
+    expect(await within(dialog).findByRole('group', { name: /\$250.+\$400/ })).toBeInTheDocument();
+    expect(submit).toBeEnabled();
   });
 
   it('loads API-filtered personal and shared history, then expands both sections', async () => {
