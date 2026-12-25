@@ -56,7 +56,7 @@ import {
 import { AssistantCheck } from './AssistantCheck';
 import chatStyles from './AssistantChat.module.css';
 import motionStyles from './AssistantMotion.module.css';
-import { AssistantTwinkle } from './AssistantTwinkle';
+import { AssistantThinkingIcon, AssistantTwinkle } from './AssistantTwinkle';
 import styles from './AssistantPanel.module.css';
 
 function CompletionAction({ id, children }: { id: string; children: React.ReactNode }) {
@@ -1121,11 +1121,7 @@ export function AiAssistant({
                 )}
                 {active && isParsing && (
                   <div className={styles.assist}>
-                    <Icon
-                      name="assistant"
-                      size={21}
-                      className={`${styles.bot} ${motionStyles.waiting}`}
-                    />
+                    <AssistantThinkingIcon size={21} className={styles.bot} />
                     <div className={styles.messageBody}>
                       <div className={`${styles.card} ${chatStyles.waitingRow}`}>
                         <span>處理中</span>

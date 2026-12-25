@@ -127,7 +127,6 @@
   --motion-assistant-message: 140ms;
   --motion-assistant-draft: 200ms;
   --motion-assistant-file: 180ms;
-  --motion-assistant-wait: 1200ms;
   --motion-assistant-progress: 180ms;
   --motion-assistant-check: 200ms;
   --motion-assistant-result-check: 235ms;
@@ -191,7 +190,6 @@
   --motion-assistant-message: 0ms;
   --motion-assistant-draft: 0ms;
   --motion-assistant-file: 0ms;
-  --motion-assistant-wait: 0ms;
   --motion-assistant-progress: 0ms;
   --motion-assistant-check: 0ms;
   --motion-assistant-result-check: 0ms;

@@ -466,6 +466,42 @@ describe('對話式助手面板（4e 第 1 段 S3）', () => {
     expect(within(panel).queryByText('我只能處理記帳相關的事')).not.toBeInTheDocument();
   });
 
+  it('處理中頭像顯示閃爍形狀，回覆後消失', async () => {
+    const user = userEvent.setup();
+    let resolveTurn!: (value: AssistantTurnResponse) => void;
+    const baseImpl = mocks.apiRequest.getMockImplementation() as (
+      path: string,
+      options?: unknown,
+    ) => Promise<unknown>;
+    mocks.apiRequest.mockImplementation((path: string, options?: unknown) => {
+      if (path === '/ai/assistant-turns') {
+        return new Promise<AssistantTurnResponse>((resolve) => {
+          resolveTurn = resolve;
+        });
+      }
+      return baseImpl(path, options);
+    });
+
+    renderPanel();
+    await user.click(screen.getByRole('button', { name: 'AI 記帳' }));
+    const panel = screen.getByRole('region', { name: 'AI 記帳助手' });
+    expect(panel.querySelectorAll('[data-twinkle]')).toHaveLength(0);
+
+    await user.type(within(panel).getByRole('textbox', { name: '記帳或查詢' }), '推薦一部電影');
+    await user.click(within(panel).getByRole('button', { name: '送出' }));
+    const processing = await within(panel).findByText('處理中');
+    expect(processing).toBeVisible();
+    const avatar = processing.parentElement?.parentElement?.parentElement?.querySelector('svg');
+    expect(avatar).toHaveAttribute('aria-hidden', 'true');
+    expect(avatar?.querySelectorAll('[data-spark]')).toHaveLength(2);
+    expect(avatar?.querySelectorAll('[data-twinkle]')).toHaveLength(6);
+
+    resolveTurn({ kind: 'OUT_OF_SCOPE' });
+    await waitFor(() => expect(within(panel).queryByText('處理中')).not.toBeInTheDocument());
+    expect(within(panel).getByText('我只能處理記帳相關的事')).toBeVisible();
+    expect(panel.querySelectorAll('[data-twinkle]')).toHaveLength(0);
+  });
+
   it('可以做什麼不使用 AI 且停用匯入時不列匯入說明；錯誤狀態下仍可用', async () => {
     const user = userEvent.setup();
     const baseImpl = mocks.apiRequest.getMockImplementation() as (
