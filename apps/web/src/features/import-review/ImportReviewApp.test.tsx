@@ -40,7 +40,7 @@ describe('隔離匯入審核', () => {
     await user.click(within(sources).getByRole('button', { name: '預覽 虛構帳單.pdf' }));
     const dialog = await screen.findByRole('dialog', { name: '逐頁預覽' });
     expect(within(dialog).getByText('第 1 頁，共 2 頁')).toBeInTheDocument();
-    expect(within(dialog).getByRole('button', { name: '查看外傳說明' })).toBeDisabled();
+    expect(within(dialog).queryByRole('button', { name: '送給 Claude 辨識' })).toBeNull();
 
     await user.click(within(dialog).getByRole('checkbox', { name: '已檢查這一頁' }));
     await user.click(within(dialog).getByRole('button', { name: '復原遮蔽' }));
@@ -52,16 +52,16 @@ describe('隔離匯入審核', () => {
     await user.click(within(dialog).getByRole('button', { name: '下一頁' }));
     expect(await within(dialog).findByText('第 2 頁，共 2 頁')).toBeInTheDocument();
     await user.click(within(dialog).getByRole('checkbox', { name: '已檢查這一頁' }));
-    await user.click(within(dialog).getByRole('button', { name: '查看外傳說明' }));
+    await user.click(within(dialog).getByRole('button', { name: '送給 Claude 辨識' }));
 
-    const consent = screen.getByRole('dialog', { name: '外傳說明與同意' });
-    expect(within(consent).getByRole('button', { name: '同意模擬外傳' })).toBeDisabled();
-    await user.click(within(consent).getByRole('button', { name: '暫不外傳' }));
-    expect(within(sources).getByText('未同意外傳')).toBeInTheDocument();
+    const consent = screen.getByRole('dialog', { name: '送出前確認' });
+    expect(within(consent).getByRole('button', { name: '同意並送出' })).toBeDisabled();
+    await user.click(within(consent).getByRole('button', { name: '先不要' }));
+    expect(within(sources).getByText('未同意送出')).toBeInTheDocument();
     await user.click(within(sources).getByRole('button', { name: '預覽 虛構帳單.pdf' }));
-    await user.click(await screen.findByRole('button', { name: '查看外傳說明' }));
+    await user.click(await screen.findByRole('button', { name: '送給 Claude 辨識' }));
     await user.click(screen.getByRole('checkbox', { name: '同意送出這份遮蔽副本' }));
-    await user.click(screen.getByRole('button', { name: '同意模擬外傳' }));
+    await user.click(screen.getByRole('button', { name: '同意並送出' }));
     expect(await within(sources).findByText('待核對')).toBeInTheDocument();
   });
 
@@ -72,9 +72,10 @@ describe('隔離匯入審核', () => {
     await user.click(screen.getByRole('button', { name: '建立匯入批次' }));
     await user.click(await screen.findByRole('button', { name: '檢查欄位 虛構匯出.xlsx' }));
     expect(screen.getByText('遮蔽樣本')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '取得模擬建議' })).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: '請 Claude 建議欄位' }));
+    expect(screen.getByRole('button', { name: '同意並取得建議' })).toBeDisabled();
     await user.click(screen.getByRole('checkbox', { name: '同意送出表頭與遮蔽樣本' }));
-    await user.click(screen.getByRole('button', { name: '取得模擬建議' }));
+    await user.click(screen.getByRole('button', { name: '同意並取得建議' }));
     expect(await screen.findByText('已取得欄位建議')).toBeInTheDocument();
     await user.selectOptions(screen.getByLabelText('摘要欄'), '交易說明');
     await user.click(screen.getByRole('button', { name: '套用欄位' }));
@@ -92,7 +93,7 @@ describe('隔離匯入審核', () => {
     await user.click(screen.getByRole('button', { name: '套用至 30 筆' }));
     const filters = screen.getByRole('group', { name: '依狀態篩選' });
     for (const name of [
-      '可確認 30',
+      '可入帳 30',
       '待補資料 1',
       '疑似重複 1',
       '待配對 2',
@@ -103,8 +104,8 @@ describe('隔離匯入審核', () => {
       await user.click(within(filters).getByRole('button', { name }));
       expect(within(filters).getByRole('button', { name })).toHaveAttribute('aria-pressed', 'true');
     }
-    await user.click(within(filters).getByRole('button', { name: '可確認 30' }));
-    await user.click(screen.getByRole('button', { name: '選取目前篩選的 30 筆可確認草稿' }));
+    await user.click(within(filters).getByRole('button', { name: '可入帳 30' }));
+    await user.click(screen.getByRole('button', { name: '選取目前篩選的 30 筆可入帳草稿' }));
     expect(await within(selection).findByText('已選 30 筆 · 留待續辦 6 筆')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '下一頁' }));
     await user.click(screen.getByRole('button', { name: '下一頁' }));
@@ -112,7 +113,7 @@ describe('隔離匯入審核', () => {
     expect(screen.getAllByRole('checkbox', { name: /^選取 /, checked: true })).toHaveLength(6);
     await user.click(screen.getByRole('button', { name: '查看確認前摘要' }));
     const summary = await screen.findByRole('dialog', { name: '確認前摘要' });
-    expect(within(summary).getByText('可確認 · 全部文件')).toBeInTheDocument();
+    expect(within(summary).getByText('可入帳 · 全部文件')).toBeInTheDocument();
     expect(within(summary).getByRole('row', { name: /TWD/ })).toHaveTextContent('14,081');
     expect(within(summary).getByRole('row', { name: /USD/ })).toHaveTextContent('104.90');
     expect(within(summary).queryByRole('button', { name: /確認入帳/ })).toBeNull();
@@ -156,7 +157,7 @@ describe('隔離匯入審核', () => {
     await user.click(screen.getByRole('button', { name: '略過這筆' }));
     expect(await screen.findByRole('button', { name: '復原略過' })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '復原略過' }));
-    await user.click(await screen.findByRole('button', { name: '選取目前篩選的 30 筆可確認草稿' }));
+    await user.click(await screen.findByRole('button', { name: '選取目前篩選的 30 筆可入帳草稿' }));
     await user.click(screen.getByRole('button', { name: '離開審核' }));
     await user.click(await screen.findByRole('button', { name: '續辦 11 月信用卡帳單' }));
     expect(await screen.findByRole('button', { name: '核對 改名後旅店' })).toBeInTheDocument();
@@ -206,11 +207,11 @@ describe('隔離匯入審核', () => {
     await user.click(screen.getByRole('button', { name: '建立匯入批次' }));
     await user.click(await screen.findByRole('button', { name: '預覽 虛構截圖.png' }));
     await user.click(screen.getByRole('checkbox', { name: '已檢查這一頁' }));
-    await user.click(screen.getByRole('button', { name: '查看外傳說明' }));
+    await user.click(screen.getByRole('button', { name: '送給 Claude 辨識' }));
     await user.click(screen.getByRole('checkbox', { name: '同意送出這份遮蔽副本' }));
-    await user.click(screen.getByRole('button', { name: '同意模擬外傳' }));
+    await user.click(screen.getByRole('button', { name: '同意並送出' }));
 
-    const bulk = await screen.findByRole('button', { name: '選取目前篩選的 0 筆可確認草稿' });
+    const bulk = await screen.findByRole('button', { name: '選取目前篩選的 0 筆可入帳草稿' });
     expect(bulk).toBeDisabled();
     const row = screen.getByRole('checkbox', { name: '選取 午後商行' });
     expect(row).toBeDisabled();
@@ -242,8 +243,9 @@ describe('隔離匯入審核', () => {
     uploadFiles('虛構匯出.json');
     await user.click(screen.getByRole('button', { name: '建立匯入批次' }));
     await user.click(await screen.findByRole('button', { name: '檢查欄位 虛構匯出.json' }));
+    await user.click(screen.getByRole('button', { name: '請 Claude 建議欄位' }));
     await user.click(screen.getByRole('checkbox', { name: '同意送出表頭與遮蔽樣本' }));
-    await user.click(screen.getByRole('button', { name: '取得模擬建議' }));
+    await user.click(screen.getByRole('button', { name: '同意並取得建議' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(vendorError);
     expect(suggest.mock.calls.filter(([, revision]) => revision !== undefined)).toHaveLength(1);
 

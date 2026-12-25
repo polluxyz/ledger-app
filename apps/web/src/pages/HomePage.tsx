@@ -28,6 +28,7 @@ import { HomeAccountList } from '../features/accounts/HomeAccountList';
 import { useCounterparties } from '../features/debts/use-debts';
 import { DEBTS_OVERVIEW_HREF, DebtsCard } from '../features/debts/DebtsCard';
 import { AiDraftSection } from '../features/ai/AiDraftSection';
+import { AiAssistant } from '../features/ai/AiAssistant';
 import { AiEntry } from '../features/ai/AiEntry';
 import { useAiSession } from '../features/ai/ai-session';
 import { useLedgerGroups } from '../features/ledger-people/use-ledger-pointers';
@@ -36,6 +37,7 @@ import { useAuth } from '../features/auth/use-auth';
 import { useCurrentUser } from '../features/auth/use-current-user';
 import { useCategories } from '../features/categories/use-categories';
 import { LedgerSwitcher } from '../features/ledgers/LedgerSwitcher';
+import { useConfirmImportDiscard } from '../features/import-review/import-review-context';
 import { useActiveLedger } from '../features/ledgers/use-active-ledger';
 import { HomeLayoutRenderer, type HomeCardContents } from '../features/home/HomeLayoutRenderer';
 import { HomeLayoutConflictDialog } from '../features/home/HomeLayoutConflictDialog';
@@ -118,6 +120,7 @@ function ledgerMonthLabel(name: string, periodStart: string): string {
  * 帳戶 query 在 Provider 外建立，首頁的表單與待處理卡因此共用同一個 observer。
  */
 function LedgerView() {
+  const confirmImportDiscard = useConfirmImportDiscard();
   const {
     ledger,
     setActiveLedgerId,
@@ -139,10 +142,11 @@ function LedgerView() {
   const clearPendingMarkedAction = useCallback(() => setPendingMarkedAction(null), []);
   const switchToMarkedLedger = useCallback(
     (transaction: MarkedTransaction, intent: MarkedActionIntent) => {
+      if (!confirmImportDiscard()) return;
       setPendingMarkedAction({ transaction, intent });
       setActiveLedgerId(transaction.ledger.id);
     },
-    [setActiveLedgerId],
+    [confirmImportDiscard, setActiveLedgerId],
   );
 
   const page = ledger ? (
@@ -230,7 +234,7 @@ function Dashboard({
   onPendingMarkedActionHandled,
   onSwitchToMarkedLedger,
 }: DashboardProps) {
-  const { close, isOpen, open, requestFocus } = useRightPanel();
+  const { close, isOpen, isFormVisible, open, requestFocus, canReplaceForm } = useRightPanel();
   const aiSession = useAiSession();
   const currentUser = useCurrentUser();
   const homeLayout = useHomeLayout(currentUser.data?.id ?? null, true);
@@ -276,22 +280,26 @@ function Dashboard({
   }
 
   function startEditing(transaction: Transaction) {
+    if (!canReplaceForm()) return;
     setCurrentPanelTarget(editTargetOf(transaction));
     // 使用者收起過右側欄時，點了一筆卻沒反應是最糟的情況。
     open();
   }
 
   function fillAccount(transaction: Transaction) {
+    if (!canReplaceForm()) return;
     setCurrentPanelTarget({ kind: 'fillAccount', transaction });
     open();
   }
 
   function startCopying(transaction: Transaction) {
+    if (!canReplaceForm()) return;
     setCurrentPanelTarget({ kind: 'copy', transaction });
     open();
   }
 
   function startDeleting(transaction: Transaction) {
+    if (!canReplaceForm()) return;
     setCurrentPanelTarget({ kind: 'transaction', transaction, initialDeleteOpen: true });
     open();
   }
@@ -318,6 +326,7 @@ function Dashboard({
     const markedTransaction = markedTransactions.find((item) => item.id === transaction.id);
     if (!markedTransaction) return;
     if (markedTransaction.ledger.id !== ledger.id) {
+      if (!canReplaceForm()) return;
       onSwitchToMarkedLedger(markedTransaction, intent);
       return;
     }
@@ -345,16 +354,33 @@ function Dashboard({
    * 動畫裡滑出去的就會是「新增一筆交易」。打開右側欄的入口都會先設好要顯示的內容。
    */
   function closeWorkbench() {
+    if (panelTarget.kind === 'draft') setCurrentPanelTarget({ kind: 'new' });
     close();
   }
 
   /** 「＋ 新增交易」：回到新增表單，打開右側欄並把焦點送到金額欄（SC-35.3）。 */
   function startAdding() {
+    if (isOpen && panelTarget.kind === 'new') {
+      requestFocus();
+      return;
+    }
+    if (!canReplaceForm()) return;
     setCurrentPanelTarget({ kind: 'new' });
     requestFocus();
   }
 
-  const selectedId = !isOpen
+  function startEditingDraft(key: string) {
+    const item = aiSession.drafts.find((draftItem) => draftItem.key === key);
+    if (!item || aiSession.busyKeys.has(key) || !canReplaceForm()) return;
+    setCurrentPanelTarget({
+      kind: 'draft',
+      item,
+      review: !homeLayout.isNarrow || item.needsReview || Boolean(item.edit),
+    });
+    open();
+  }
+
+  const selectedId = !isFormVisible
     ? null
     : panelTarget.kind === 'transaction' ||
         panelTarget.kind === 'debtTransaction' ||
@@ -496,14 +522,18 @@ function Dashboard({
 
   return (
     <>
-      <AiEntry ledger={ledger} />
+      {homeLayout.isNarrow ? (
+        <AiEntry ledger={ledger} />
+      ) : (
+        <AiAssistant ledger={ledger} activeDraftKey={activeDraftKey} onSelect={startEditingDraft} />
+      )}
       <PageContent>
         <div className={styles.dashboard}>
           <PageHeader
             title="總覽"
             actions={
               <>
-                <LedgerSwitcher />
+                <LedgerSwitcher beforeChange={canReplaceForm} />
                 {homeLayout.isEditing ? (
                   <>
                     <Button
@@ -540,16 +570,13 @@ function Dashboard({
               </>
             }
           />
-          <AiDraftSection
-            currentLedgerId={ledger.id}
-            activeDraftKey={activeDraftKey}
-            onSelect={(key) => {
-              const item = aiSession.drafts.find((draftItem) => draftItem.key === key);
-              if (!item || aiSession.busyKeys.has(key)) return;
-              setCurrentPanelTarget({ kind: 'draft', item });
-              open();
-            }}
-          />
+          {homeLayout.isNarrow && (
+            <AiDraftSection
+              currentLedgerId={ledger.id}
+              activeDraftKey={activeDraftKey}
+              onSelect={startEditingDraft}
+            />
+          )}
           {homeLayout.error && <FormError error={homeLayout.error} />}
           <HomeLayoutRenderer
             layout={homeLayout.layout ?? DEFAULT_HOME_LAYOUT_V1}
@@ -576,10 +603,16 @@ function Dashboard({
         target={panelTarget}
         onClose={closeWorkbench}
         onDraftSaved={(key) => {
-          aiSession.removeSavedDraft(key);
-          setCurrentPanelTarget({ kind: 'new' });
+          if (!aiSession.removeSavedDraft(key)) return;
+          setPanelTargetState((current) =>
+            current.target.kind === 'draft' && current.target.item.key === key
+              ? { ...current, target: { kind: 'new' } }
+              : current,
+          );
         }}
         onDraftSavingChange={aiSession.markDraftSaving}
+        onDraftReview={aiSession.updateReviewedDraft}
+        protectForm
       />
     </>
   );

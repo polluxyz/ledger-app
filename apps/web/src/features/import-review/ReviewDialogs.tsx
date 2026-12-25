@@ -1,8 +1,11 @@
 /** 配對、修正與確認前摘要的桌機表單。 */
-import { useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { Dialog } from '../../components/Dialog';
 import { PostingDetails } from './AccountingViews';
+import { useImportReviewSession } from './import-review-context';
 import { showAmount } from './review-amount';
+import { draftDefaults } from './review-form-fields';
+import { useReviewFormFields } from './use-review-form-fields';
 import type {
   ConfirmationPreview,
   DraftFields,
@@ -32,9 +35,25 @@ export function MatchingDialog({
   categories: string[];
   onApply: OnApply;
 }) {
-  const [selected, setSelected] = useState(() => new Set(plan.suggestedIds));
-  const [account, setAccount] = useState(plan.account.name);
-  const [category, setCategory] = useState(plan.category);
+  const [{ account, category }, setFields] = useReviewFormFields(
+    'matching',
+    plan.revision,
+    undefined,
+    () => ({
+      account: plan.account.name,
+      category: plan.category,
+    }),
+  );
+  const [choices, setChoices] = useReviewFormFields<Record<string, boolean>>(
+    'matching-selection',
+    plan.revision,
+    undefined,
+    () => {
+      const suggested = new Set(plan.suggestedIds);
+      return Object.fromEntries(plan.candidates.map(({ id }) => [id, suggested.has(id)]));
+    },
+  );
+  const selected = new Set(plan.candidates.filter(({ id }) => choices[id]).map(({ id }) => id));
   const exceptions = plan.candidates.filter((candidate) => candidate.exception !== null);
   const selectedExceptions = exceptions.some((candidate) => selected.has(candidate.id));
   const candidates = [
@@ -56,14 +75,14 @@ export function MatchingDialog({
             label="帳戶"
             value={account}
             values={accounts}
-            onChange={setAccount}
+            onChange={(account) => setFields({ account })}
             disabled={state.busy}
           />
           <Options
             label="分類"
             value={category}
             values={categories}
-            onChange={setCategory}
+            onChange={(category) => setFields({ category })}
             disabled={state.busy}
           />
         </div>
@@ -76,9 +95,7 @@ export function MatchingDialog({
               type="button"
               disabled={state.busy || !selectedExceptions}
               onClick={() =>
-                setSelected(
-                  new Set([...selected].filter((id) => !exceptions.some((row) => row.id === id))),
-                )
+                setChoices(Object.fromEntries(exceptions.map(({ id }) => [id, false])))
               }
             >
               保留 {exceptions.length} 筆例外
@@ -93,10 +110,7 @@ export function MatchingDialog({
                 checked={selected.has(candidate.id)}
                 disabled={state.busy}
                 onChange={(event) => {
-                  const next = new Set(selected);
-                  if (event.target.checked) next.add(candidate.id);
-                  else next.delete(candidate.id);
-                  setSelected(next);
+                  setChoices({ [candidate.id]: event.target.checked });
                 }}
               />
               <span>
@@ -174,18 +188,12 @@ export function DraftEditDialog({
   categories: string[];
   onApply: OnApply;
 }) {
-  const [fields, setFields] = useState<DraftFields>(() => ({
-    title: row.title,
-    date: row.date,
-    amount: row.amount,
-    direction: row.direction,
-    account: row.account,
-    category: row.category,
-    keepDuplicate: row.keepDuplicate,
-    settlement: row.settlement ?? '',
-    statementTotal: '',
-    statementReason: '',
-  }));
+  const document = useImportReviewSession()?.view?.documents.find(
+    ({ id }) => id === row.documentId,
+  );
+  const [fields, setFields] = useReviewFormFields<DraftFields>('draft', row.id, document, () =>
+    draftDefaults(row),
+  );
   const currency = row.money?.currency ?? row.sourceMoney?.currency;
   return (
     <Dialog open title="修正草稿" className={styles.dialog} onClose={state.onClose}>
@@ -194,7 +202,13 @@ export function DraftEditDialog({
         autoComplete="off"
         onSubmit={(event) => {
           event.preventDefault();
-          onApply({ kind: 'edit', id: row.id, fields });
+          onApply({
+            kind: 'edit',
+            id: row.id,
+            fields: row.staged
+              ? { ...fields, account: row.account, category: row.category }
+              : fields,
+          });
         }}
       >
         <fieldset disabled={state.busy} className={styles.formGrid}>
@@ -203,7 +217,7 @@ export function DraftEditDialog({
             <input
               type="date"
               value={fields.date}
-              onChange={(event) => setFields({ ...fields, date: event.target.value })}
+              onChange={(event) => setFields({ date: event.target.value })}
             />
           </label>
           <label>
@@ -212,7 +226,7 @@ export function DraftEditDialog({
               required
               readOnly={row.staged}
               value={fields.title}
-              onChange={(event) => setFields({ ...fields, title: event.target.value })}
+              onChange={(event) => setFields({ title: event.target.value })}
             />
           </label>
           <label>
@@ -220,7 +234,7 @@ export function DraftEditDialog({
             <input
               inputMode="decimal"
               value={fields.amount}
-              onChange={(event) => setFields({ ...fields, amount: event.target.value })}
+              onChange={(event) => setFields({ amount: event.target.value })}
             />
           </label>
           <label>
@@ -231,7 +245,7 @@ export function DraftEditDialog({
               onChange={(event) => {
                 const direction = event.target.value;
                 if (direction === '支出' || direction === '收入' || direction === '轉帳') {
-                  setFields({ ...fields, direction });
+                  setFields({ direction });
                 }
               }}
             >
@@ -246,7 +260,7 @@ export function DraftEditDialog({
               value={fields.account}
               values={accounts}
               disabled={state.busy}
-              onChange={(account) => setFields({ ...fields, account })}
+              onChange={(account) => setFields({ account })}
             />
           )}
           {!row.staged && (
@@ -255,7 +269,7 @@ export function DraftEditDialog({
               value={fields.category}
               values={categories}
               disabled={state.busy}
-              onChange={(category) => setFields({ ...fields, category })}
+              onChange={(category) => setFields({ category })}
             />
           )}
           {row.settlementCurrency && (
@@ -264,7 +278,7 @@ export function DraftEditDialog({
               <input
                 inputMode="decimal"
                 value={fields.settlement}
-                onChange={(event) => setFields({ ...fields, settlement: event.target.value })}
+                onChange={(event) => setFields({ settlement: event.target.value })}
               />
             </label>
           )}
@@ -275,16 +289,14 @@ export function DraftEditDialog({
                 <input
                   inputMode="decimal"
                   value={fields.statementTotal}
-                  onChange={(event) => setFields({ ...fields, statementTotal: event.target.value })}
+                  onChange={(event) => setFields({ statementTotal: event.target.value })}
                 />
               </label>
               <label>
                 帳單更正原因
                 <input
                   value={fields.statementReason}
-                  onChange={(event) =>
-                    setFields({ ...fields, statementReason: event.target.value })
-                  }
+                  onChange={(event) => setFields({ statementReason: event.target.value })}
                 />
               </label>
             </>
@@ -298,7 +310,7 @@ export function DraftEditDialog({
                 type="checkbox"
                 checked={fields.keepDuplicate}
                 disabled={state.busy}
-                onChange={(event) => setFields({ ...fields, keepDuplicate: event.target.checked })}
+                onChange={(event) => setFields({ keepDuplicate: event.target.checked })}
               />
               我已核對，保留兩筆
             </label>

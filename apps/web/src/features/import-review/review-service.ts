@@ -13,7 +13,7 @@ import type {
 
 export const REVIEW_FILTERS = {
   all: '全部',
-  ready: '可確認',
+  ready: '可入帳',
   missing: '待補資料',
   duplicate: '疑似重複',
   match: '待配對',
@@ -32,9 +32,15 @@ export interface ReviewBatch {
   title: string;
   pending: number;
   expiryNotice: string | null;
+  nextDraftExpiryAt?: number | null;
+}
+
+export interface ResumableBatch extends ReviewBatch {
+  matches: number;
 }
 
 export interface ReviewDocument {
+  uploadRejected?: boolean;
   id: string;
   name: string;
   state: 'preview' | 'declined' | 'columns' | 'ready' | 'failed' | 'paused' | 'queued' | 'reading';
@@ -49,6 +55,7 @@ export interface ReviewDocument {
 export interface DocumentPreview {
   reviewVersion?: string;
   page: number;
+  sourcePage?: number;
   pageCount: number;
   revision: string;
   checked: boolean;
@@ -153,6 +160,16 @@ export interface ReviewDraft extends DraftFields {
   settlementCurrency?: string;
 }
 
+export type ReviewStatusCode =
+  | 'READY'
+  | 'NEEDS_DATA'
+  | 'DUPLICATE'
+  | 'NEEDS_MATCH'
+  | 'RECONCILIATION_ISSUE'
+  | 'SKIPPED'
+  | 'POSTED'
+  | 'UNDONE';
+
 export interface ReviewView {
   batch: ReviewBatch;
   version: string;
@@ -161,6 +178,8 @@ export interface ReviewView {
   documents: ReviewDocument[];
   batchTotals: { sourceRows: number; drafts: number; booked: number; undone: number };
   counts: Record<ReviewFilter, number>;
+  /** 整批各主狀態筆數，不受篩選與文件條件影響。 */
+  statusCounts?: Record<ReviewStatusCode, number>;
   rows: ReviewDraft[];
   pages: number;
   bulkCount: number;
@@ -245,11 +264,20 @@ export type DocumentRequest = VersionedReviewRequest & { documentId: string };
 /** 每份服務只用於同一個身分及帳本。 */
 export interface ImportReviewService {
   list(signal: AbortSignal): Promise<ReviewBatch[]>;
-  upload(files: File[], signal: AbortSignal): Promise<ReviewBatch>;
+  upload(
+    files: File[],
+    signal: AbortSignal,
+    onBatch?: (batchId: string) => void,
+    onFile?: (file: File, accepted: boolean) => void,
+  ): Promise<ReviewBatch>;
   seedExample?(signal: AbortSignal): Promise<ReviewBatch>;
   review(request: ReviewRequest): Promise<ReviewView>;
   resume?(request: ReviewRequest): Promise<ReviewView>;
-  apply(request: VersionedReviewRequest, action: ReviewAction): Promise<ReviewView>;
+  apply(
+    request: VersionedReviewRequest,
+    action: ReviewAction,
+    onWritten?: () => void,
+  ): Promise<ReviewView>;
   preview(
     request: DocumentRequest,
     page: number,
@@ -275,7 +303,11 @@ export type CreateReviewService = (identity: string) => ImportReviewService;
 
 /** 正式入口才提供正式寫入與歷史。 */
 export interface ProductionReviewService extends ImportReviewService {
-  listPage(page: number, signal: AbortSignal): Promise<Page<ReviewBatch>>;
+  listPage(
+    page: number,
+    signal: AbortSignal,
+    batchStatus?: { isExpired: (id: string) => boolean; expire: (id: string) => void },
+  ): Promise<Page<ReviewBatch>>;
   retry(request: ReviewRequest, document: ReviewDocument): Promise<ReviewView>;
   replace(request: ReviewRequest, document: ReviewDocument, file: File): Promise<ReviewView>;
   post(
@@ -300,5 +332,8 @@ export interface ProductionReviewService extends ImportReviewService {
     signal: AbortSignal,
   ): Promise<UndoResult>;
   undoRecord(batchId: string, undoId: string, signal: AbortSignal): Promise<UndoResult>;
+  dismissRejected(batchId: string, documentId: string): void;
   discardUpload(): void;
+  discardPanelUpload(batchId: string): ReadonlySet<File> | undefined;
+  clearSession(): void;
 }

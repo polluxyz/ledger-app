@@ -144,11 +144,13 @@ export async function book(page: Page, name: RegExp) {
   await switcher.getByRole('option', { name }).click();
 }
 
-/** 上傳後的審核畫面要重新讀取，才會顯示背景處理完成後的按鈕。 */
+/** 等待背景匯入完成後的動作。需要時以產品的按鈕重讀。 */
 export async function waitForImportAction(page: Page, action: Locator) {
-  const refresh = page.getByRole('button', { name: '重新讀取進度' });
   await expect(async () => {
-    if (!(await action.isVisible())) await refresh.click();
+    if (!(await action.isVisible())) {
+      const refresh = page.getByRole('button', { name: /^(重新讀取進度|重新讀取)$/ });
+      if (await refresh.isVisible()) await refresh.click();
+    }
     await expect(action).toBeVisible({ timeout: 500 });
   }).toPass({ timeout: 7000 });
 }

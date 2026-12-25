@@ -6,7 +6,8 @@ import { StrictMode, useLayoutEffect, type ComponentProps } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ParseTransactionResponse } from '@ledger/shared';
 import { AI_TEXT_MAX_LENGTH } from '@ledger/shared';
-import type { AiDraftItem } from './AiDraftList';
+import type { AiDraftItem } from './ai-draft-item';
+import { writeToken } from '../../lib/token-storage';
 import { usePageToolbarSlot } from '../../app/PageToolbarSlotContext';
 import { PageToolbarSlotProvider } from '../../app/PageToolbarSlotProvider';
 import { AiEntry } from './AiEntry';
@@ -41,6 +42,10 @@ vi.mock('../transactions/use-transactions', () => ({
   useCreateTransactionForLedger: () => ({ mutateAsync: mocks.mutateAsync }),
 }));
 vi.mock('./use-ai-parse', () => ({ useAiParse: () => ({ parse: mocks.parse }) }));
+vi.mock('../ledgers/use-ledgers', async (original) => ({
+  ...(await original<typeof import('../ledgers/use-ledgers')>()),
+  readLedgers: () => Promise.resolve([ledger]),
+}));
 
 const ledger = {
   id: 'ledger-a',
@@ -204,6 +209,7 @@ const STATIC_BARS = [
 describe('AI entry voice input', () => {
   beforeEach(() => {
     mocks.token = 'token-a';
+    writeToken(mocks.token);
     mocks.userId = 'user-a';
     mocks.authenticated = true;
     mocks.parse.mockReset().mockResolvedValue({ drafts: [] } satisfies ParseTransactionResponse);

@@ -1,6 +1,6 @@
 /** 以真登入及真 HTTP 驗收桌機匯入、正式帳務和停用。 */
 import { randomUUID } from 'node:crypto';
-import { expect, test, type Page, type Response } from '@playwright/test';
+import { expect, test, type FileChooser, type Page, type Response } from '@playwright/test';
 import type { ParseTransactionResponse } from '@ledger/shared';
 import type {
   ImportSource,
@@ -19,8 +19,10 @@ import {
 } from './import-production-harness.mjs';
 
 async function assistant(page: Page) {
-  await page.goto(new URL('/transactions', page.url()).href);
-  await page.getByRole('button', { name: 'AI 記帳', exact: true }).click();
+  if (new URL(page.url()).pathname !== '/transactions')
+    await page.goto(new URL('/transactions', page.url()).href);
+  if (!(await page.getByRole('region', { name: 'AI 記帳助手' }).isVisible()))
+    await page.getByRole('button', { name: /^AI 記帳/ }).click();
 }
 
 function repeat(response: Response) {
@@ -35,6 +37,10 @@ function repeat(response: Response) {
 }
 
 test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({ page, context, request }) => {
+  const choosers: FileChooser[] = [];
+  // 在任何頁面切換前就監聽。鍵盤開啟的選檔視窗可能在 click 當下回報。
+  const rememberChooser = (chooser: FileChooser) => choosers.push(chooser);
+  page.on('filechooser', rememberChooser);
   const harness = await startProductionImport();
   const origin = harness.url;
   const outside: string[] = [];
@@ -88,7 +94,7 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
     const anonymous = await request.get(batches);
     expect(anonymous.status()).toBe(401);
     expect(anonymous.headers()['cache-control']).toContain('no-store');
-    await page.goto(`${origin}/imports`);
+    await page.goto(`${origin}/transactions`);
     await expect(page).toHaveURL(/login/);
     const credentials = await login(page, harness.actors[0]!);
     const other = await context.browser()!.newContext({ viewport: { width: 1440, height: 960 } });
@@ -111,15 +117,28 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
     expect(await balance()).toBe(10000);
     await book(page, /虛構共享帳本/);
     await assistant(page);
-    await page.getByRole('link', { name: '交易匯入' }).click();
-    await page.getByRole('button', { name: '上傳附件' }).click();
-    await page.getByLabel('選擇附件').setInputFiles({
+    const uploadWrites: string[] = [];
+    page.on('request', (sent) => {
+      if (sent.method() === 'POST' && sent.url().startsWith(batches)) uploadWrites.push(sent.url());
+    });
+    const add = page.getByRole('button', { name: '加入附件', exact: true });
+    await expect(add).toBeEnabled();
+    await add.focus();
+    await page.keyboard.press('Enter');
+    await expect.poll(() => choosers.length).toBe(1);
+    page.off('filechooser', rememberChooser);
+    await choosers[0]!.setFiles({
       name: '虛構收據.png',
       mimeType: 'image/png',
       buffer: Buffer.from(harness.receipt, 'base64'),
     });
-    await page.getByRole('button', { name: '建立匯入批次' }).click();
-    await expect(page.getByRole('heading', { name: /^匯入批次/ })).toBeVisible();
+    await expect(page.getByText('虛構收據.png', { exact: true })).toBeVisible();
+    await expect(page.getByLabel('用一句話記帳')).toBeDisabled();
+    expect(uploadWrites).toHaveLength(0);
+    await page.getByRole('button', { name: '送出', exact: true }).focus();
+    await page.keyboard.press('Enter');
+    const previewButton = page.getByRole('button', { name: '檢查頁面', exact: true });
+    await waitForImportAction(page, previewButton);
     const list = await request.get(batches, { headers });
     expect(list.status()).toBe(200);
     const { items } = (await list.json()) as { items: { id: string }[] };
@@ -138,18 +157,27 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
     ).toBe(404);
     expect(await harness.stagedFiles()).toContain('staging.sqlite');
 
-    const previewButton = page.getByRole('button', { name: /^預覽/ });
-    await waitForImportAction(page, previewButton);
-    await previewButton.click();
+    const disclosure = page.getByRole('button', { name: '送給 Claude 辨識' });
+    await expect(disclosure).toHaveCount(0);
+    await previewButton.focus();
+    await page.keyboard.press('Enter');
     let dialog = page.getByRole('dialog');
     const checkedPage = dialog.getByLabel('已檢查這一頁');
-    await checkedPage.click();
+    await checkedPage.focus();
+    await page.keyboard.press('Space');
     await expect(checkedPage).toBeChecked();
-    await dialog.getByRole('button', { name: '查看外傳說明' }).click();
-    await expect(dialog.getByRole('button', { name: '同意外傳' })).toBeDisabled();
-    await dialog.getByLabel('同意送出這份遮蔽副本').check();
+    await dialog.getByRole('button', { name: '完成檢查' }).focus();
+    await page.keyboard.press('Enter');
+    await expect(previewButton).toBeFocused();
+    await disclosure.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('region', { name: '送出前確認', exact: true })).toContainText(
+      '這次送 1 頁',
+    );
+    expect(uploadWrites.filter((url) => url.endsWith('/consents'))).toHaveLength(0);
     const consent = observe(page, '/consents');
-    await dialog.getByRole('button', { name: '同意外傳' }).click();
+    await page.getByRole('button', { name: '同意並送出', exact: true }).focus();
+    await page.keyboard.press('Enter');
     expect((await consent).status()).toBe(200);
     const consentRequest = (await consent).request();
     const consentBody = consentRequest.postDataJSON() as Record<string, unknown>;
@@ -167,10 +195,10 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
       ).status(),
     ).toBe(400);
     await expect(dialog).toBeHidden();
-    await expect(async () => {
-      await page.getByRole('button', { name: '重新讀取進度' }).click();
-      await expect(page.getByRole('button', { name: '集中配對' })).toBeEnabled({ timeout: 700 });
-    }).toPass({ timeout: 7000 });
+    const reviewLink = page.getByRole('button', { name: '開始核對' });
+    await expect(reviewLink).toBeVisible({ timeout: 9000 });
+    await reviewLink.click();
+    await expect(page.getByRole('button', { name: '集中配對' })).toBeEnabled();
     await page.getByRole('button', { name: '集中配對' }).click();
     await dialog
       .getByRole('combobox', { name: '帳戶', exact: true })
@@ -187,7 +215,9 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
     await dialog.getByRole('button', { name: '儲存修正' }).click();
     await expect(dialog).toBeHidden();
 
-    await page.getByRole('button', { name: /^可確認/ }).click();
+    await page.getByRole('button', { name: '返回', exact: true }).click();
+    await page.getByRole('button', { name: /^可入帳/ }).click();
+    await page.getByRole('button', { name: '核對 虛構餐費', exact: true }).click();
     await page.getByRole('checkbox', { name: '選取 虛構餐費', exact: true }).click();
     await expect(page.getByRole('region', { name: '本次選取' })).toContainText('已選 1 筆');
     const previous = await request.get(`${batch}/reviews?filter=ready`, { headers });
@@ -195,7 +225,10 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
     const review = (await previous.json()) as { reviewVersion: Record<string, unknown> };
     expect(await harness.restart()).toMatchObject({ recognized: 1 });
     await page.reload();
+    await assistant(page);
+    await page.getByRole('button', { name: '續辦 1 批', exact: true }).click();
     await page.getByRole('button', { name: /^續辦 匯入批次/ }).click();
+    await reviewLink.click();
     await expect(page.getByRole('region', { name: '本次選取' })).toContainText('已選 1 筆');
     expect(await balance()).toBe(10000);
 
@@ -248,6 +281,7 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
       .getByRole('button', { name: '返回審核' })
       .click();
 
+    await page.getByRole('button', { name: '核對 虛構車資', exact: true }).click();
     await page.getByRole('checkbox', { name: '選取 虛構車資', exact: true }).click();
     await page.getByRole('button', { name: '查看確認前摘要' }).click();
     const secondPost = observe(page, '/confirmations');
@@ -269,22 +303,34 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
       .getByRole('dialog', { name: '入帳結果' })
       .getByRole('button', { name: '返回審核' })
       .click();
-    await page.getByRole('button', { name: '離開審核' }).click();
-    await page.getByRole('button', { name: '查看匯入歷史' }).click();
-    const historySection = page.getByRole('region', { name: '匯入歷史' });
+    while (await page.getByRole('button', { name: '返回', exact: true }).isVisible())
+      await page.getByRole('button', { name: '返回', exact: true }).click();
+    const completed = page.getByRole('region', { name: '對話入帳結果' });
+    await expect(completed).toContainText('已處理完成');
+    const completedRecord = observe(page, `/confirmations/${second.confirmationId}`, 'GET');
+    await completed.getByRole('button', { name: '查看紀錄' }).click();
+    expect((await completedRecord).status()).toBe(200);
+    await page.getByRole('button', { name: '返回', exact: true }).click();
+    await expect(completed).toBeVisible();
+    await page.getByRole('button', { name: '關閉助手', exact: true }).click();
+    await page.getByRole('button', { name: 'AI 記帳', exact: true }).click();
+    await expect(completed).toHaveCount(0);
+    expect(await balance()).toBe(6500);
+    await page.getByRole('button', { name: '匯入紀錄', exact: true }).click();
+    const historySection = page.getByRole('region', { name: '匯入紀錄' });
     await expect(historySection.getByRole('button', { name: '查看紀錄' })).toHaveCount(2);
     await historySection.getByRole('button', { name: '查看紀錄' }).last().click();
     const record = page.getByRole('region', { name: '匯入紀錄' });
-    await record.getByRole('link', { name: /^查看交易/ }).click();
+    await record.getByRole('button', { name: /^查看交易/ }).click();
     await expect(page.getByRole('region', { name: '交易內容' })).toContainText('TWD $12');
     await expect(page.getByRole('region', { name: '交易內容' })).toContainText('虛構餐費');
     await page.getByText('匯入來源', { exact: true }).click();
-    const backlink = page.getByRole('link', { name: '回查匯入紀錄' });
-    await expect(backlink).toHaveAttribute(
-      'href',
-      new RegExp(`confirmation=${first.confirmationId}`),
-    );
+    const backlink = page.getByRole('button', { name: '回查匯入紀錄' });
+    const sourceRecord = observe(page, `/confirmations/${first.confirmationId}`, 'GET');
+    const originalPage = page.url();
     await backlink.click();
+    expect((await sourceRecord).status()).toBe(200);
+    await expect(page).toHaveURL(originalPage);
     await expect(record).toBeVisible();
     await record.getByRole('button', { name: '預覽撤銷', exact: true }).click();
     await expect(page.getByRole('dialog', { name: '撤銷前預覽' })).toContainText('可撤銷');
@@ -311,14 +357,18 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
     await book(page, /私人/);
     await expect(record).toHaveCount(0);
     await book(page, /虛構共享帳本/);
-    await page.getByRole('button', { name: /^續辦 匯入批次/ }).click();
-    await expect(page.getByRole('heading', { name: /^匯入批次/ })).toBeVisible();
+    await assistant(page);
+    const historyButton = page.getByRole('button', { name: '匯入紀錄', exact: true });
+    await historyButton.click();
+    await expect(historySection).toBeVisible();
+    await page.getByRole('button', { name: '返回', exact: true }).click();
     expect(await harness.downgrade()).toEqual({ status: 'VIEWER' });
-    await page.getByRole('button', { name: '重新讀取進度' }).click();
+    // 背景偵測也可能先收到失權。原生按鈕會在同一次操作檢查是否已停用。
+    await historyButton.evaluate((button: HTMLButtonElement) => button.click());
     await expect(
-      page.getByRole('alert').filter({ hasText: '目前無法操作這本帳本的匯入' }),
+      page.getByRole('status').filter({ hasText: '目前無法操作這本帳本的匯入' }),
     ).toBeVisible();
-    await expect(page.getByRole('heading', { name: /^匯入批次/ })).toHaveCount(0);
+    await expect(historySection).toHaveCount(0);
     expect((await request.get(history, { headers })).status()).toBe(403);
     expect((await request.post(`${batch}/confirmations`, repeat(await posted))).status()).toBe(403);
     await page.getByRole('button', { name: /的選單$|^帳號選單$/ }).click();
@@ -328,12 +378,14 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
     expect((await request.get(history, { headers })).status()).toBe(401);
     await login(page, harness.actors[1]!);
     await book(page, /虛構共享帳本/);
-    await page.goto(`${origin}/imports`);
-    await expect(page.getByText('目前沒有可續辦的批次。')).toBeVisible();
-    await page.getByRole('button', { name: '查看匯入歷史' }).click();
+    await assistant(page);
+    await expect(page.getByRole('button', { name: '加入附件' })).toBeEnabled();
+    await expect(page.getByRole('button', { name: /^續辦/ })).toHaveCount(0);
+    await page.getByRole('button', { name: '匯入紀錄', exact: true }).click();
     await expect(page.getByText('本頁沒有符合的匯入紀錄。')).toBeVisible();
     expect(await harness.expire()).toEqual({ status: 'expired' });
-    await page.getByRole('button', { name: '返回匯入助手' }).click();
+    await page.getByRole('button', { name: '返回', exact: true }).click();
+    await historyButton.click();
     await expect(page).toHaveURL(/login/);
 
     const disabled = await harness.disable();
@@ -342,7 +394,10 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
     expect((await request.get(batches, { headers: active })).status()).toBe(404);
     await book(page, /私人/);
     await assistant(page);
-    await expect(page.getByRole('link', { name: '交易匯入' })).toHaveCount(0);
+    const historyLink = page.getByRole('button', { name: '匯入紀錄', exact: true });
+    await expect(historyLink).toBeVisible();
+    await expect(page.getByRole('button', { name: '加入附件' })).toBeDisabled();
+    await expect(page.getByText('目前無法在這本帳本匯入。')).toBeVisible();
     expect(await harness.textState()).toEqual({ textParses: 0, transactions: 0 });
     const sentence = '刷卡 120 午餐';
     const personalLedgerId = harness.actors[1]!.personalLedgerId;
@@ -363,10 +418,19 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
       title: '午餐',
       amount: 12000,
     });
-    const draft = page.getByRole('region', { name: '草稿', exact: true });
-    await expect(draft.getByRole('button', { name: '編輯草稿：午餐' })).toContainText('$120');
-    await expect(draft.getByRole('button', { name: '確認草稿：午餐' })).toBeEnabled();
+    const confirm = page.getByRole('button', { name: '確認入帳：午餐' });
+    const draft = page.getByRole('region', { name: '請核對交易草稿' }).filter({ has: confirm });
+    await expect(draft).toContainText('$120');
+    await expect(confirm).toBeEnabled();
     expect(await harness.textState()).toEqual({ textParses: 1, transactions: 0 });
+    expect(
+      (
+        await request.get(history.replace(harness.ledgerId, personalLedgerId), { headers: active })
+      ).status(),
+    ).toBe(404);
+    await expect(historyLink).toBeDisabled();
+    await expect(page).toHaveURL(/\/transactions$/);
+    await expect(page.getByText('目前無法在這本帳本匯入。')).toBeVisible();
     expect(outside).toEqual([]);
   } finally {
     await harness.close();
@@ -401,40 +465,43 @@ for (const protect of [false, true]) {
         return values.find(({ id }) => id === harness.accountId)?.balance;
       };
       expect(await balance()).toBe(10000);
-      await page.goto(`${origin}/imports`);
-      await page.getByRole('button', { name: '上傳附件' }).click();
-      await page.getByLabel('選擇附件').setInputFiles({
+      await assistant(page);
+      await expect(page.getByRole('button', { name: '加入附件' })).toBeEnabled();
+      await page.locator('input[type="file"]').setInputFiles({
         name: 'receipt.png',
         mimeType: 'image/png',
         buffer: Buffer.from(harness.itemizedReceipt, 'base64'),
       });
-      await page.getByRole('button', { name: '建立匯入批次' }).click();
-      await expect(page.getByRole('heading', { name: /^匯入批次/ })).toBeVisible();
+      await page.getByRole('button', { name: '送出', exact: true }).click();
+      await expect(page.getByRole('button', { name: '檢查頁面' })).toBeVisible();
       const list = await request.get(batches, { headers });
       expect(list.status()).toBe(200);
       const { items } = (await list.json()) as { items: { id: string }[] };
       expect(items).toHaveLength(1);
       const batch = `${batches}/${items[0]!.id}`;
-      const previewButton = page.getByRole('button', { name: /^預覽/ });
+      const previewButton = page.getByRole('button', { name: '檢查頁面' });
       await waitForImportAction(page, previewButton);
       await previewButton.click();
       const dialog = page.getByRole('dialog');
       const checkedPage = dialog.getByLabel('已檢查這一頁');
+      const disclosure = page.getByRole('button', { name: '送給 Claude 辨識' });
+      await expect(checkedPage).not.toBeChecked();
+      await expect(disclosure).toHaveCount(0);
+      await expect(page.getByRole('button', { name: '同意並送出', exact: true })).toHaveCount(0);
       await checkedPage.click();
       await expect(checkedPage).toBeChecked();
-      await dialog.getByRole('button', { name: '查看外傳說明' }).click();
-      const consentButton = dialog.getByRole('button', { name: '同意外傳' });
-      await expect(consentButton).toBeDisabled();
-      await dialog.getByLabel('同意送出這份遮蔽副本').check();
+      await expect(disclosure).toBeDisabled();
+      await dialog.getByRole('button', { name: '完成檢查' }).click();
+      await expect(page.getByRole('button', { name: '同意並送出', exact: true })).toHaveCount(0);
+      await disclosure.click();
+      const consentButton = page.getByRole('button', { name: '同意並送出', exact: true });
       const consent = observe(page, '/consents');
       await consentButton.click();
       expect((await consent).status()).toBe(200);
       await expect(dialog).toBeHidden();
+      await page.getByRole('button', { name: '開始核對' }).click({ timeout: 7000 });
       const matching = page.getByRole('button', { name: '集中配對' });
-      await expect(async () => {
-        await page.getByRole('button', { name: '重新讀取進度' }).click();
-        await expect(matching).toBeEnabled({ timeout: 700 });
-      }).toPass({ timeout: 7000 });
+      await expect(matching).toBeEnabled();
       await matching.click();
       await dialog.getByRole('combobox', { name: '帳戶', exact: true }).selectOption({
         label: '虛構現金',
@@ -447,7 +514,7 @@ for (const protect of [false, true]) {
 
       // 收據沒有店名，清單改以來源位置標示。Paid 是收據的付款列，草稿掛在這一列。
       const openReceipt = page.getByRole('button', { name: /^核對 第 1 頁/ }).last();
-      await openReceipt.click();
+      if (await openReceipt.isVisible()) await openReceipt.click();
       const receipt = page.getByRole('region', { name: '收據核對' });
       await expect(receipt).toContainText('TWD 500.00');
       await expect(receipt).toContainText('折扣 · Discount on milk');
@@ -476,7 +543,23 @@ for (const protect of [false, true]) {
       const select = page.getByRole('button', { name: /^選取目前篩選的/ });
       const selection = page.getByRole('region', { name: '本次選取' });
       async function summary(amounts: number[]) {
-        await select.click();
+        if (await select.isVisible()) await select.click();
+        else if (await page.getByRole('button', { name: '明選可見整組' }).isVisible()) {
+          const response = observe(page, '/selections');
+          await page.getByRole('button', { name: '明選可見整組' }).click();
+          expect((await response).status()).toBe(200);
+          await expect(page.getByRole('button', { name: '取消整組選取' })).toBeEnabled();
+        } else {
+          const selected = page
+            .getByRole('region', { name: '逐列核對' })
+            .getByRole('checkbox', { name: /^選取/ });
+          if (!(await selected.isChecked())) {
+            const response = observe(page, '/selections');
+            await selected.click();
+            expect((await response).status()).toBe(200);
+            await expect(selected).toBeChecked();
+          }
+        }
         await expect(selection).toContainText(`預計入帳 ${amounts.length} 筆`);
         const preview = observe(page, '/confirmation-previews');
         await summarize.click();
@@ -577,9 +660,12 @@ for (const protect of [false, true]) {
       await dialog.getByRole('button', { name: '返回審核' }).click();
       expect(await harness.restart()).toMatchObject({ recognized: 1 });
       await page.reload();
+      await assistant(page);
+      await page.getByRole('button', { name: /^續辦 \d+ 批/ }).click();
       await page.getByRole('button', { name: /^續辦 匯入批次/ }).click();
+      await page.getByRole('button', { name: '開始核對' }).click();
       await expect(selection).toContainText('預計入帳 4 筆');
-      await openReceipt.click();
+      if (await openReceipt.isVisible()) await openReceipt.click();
       await expect(receipt.getByRole('button', { name: '逐項' })).toHaveAttribute(
         'aria-pressed',
         'true',
@@ -634,7 +720,7 @@ for (const protect of [false, true]) {
         expect(planned?.sources.map(({ ordinal }) => ordinal)).toEqual(ordinals);
         // 實付列是同張收據共用的來源。正式紀錄也要能由實付列查到每筆交易。
         const confirmedOrdinals = [...ordinals, 8];
-        const link = record.getByRole('link', { name: `查看交易 ${id.slice(0, 8)}` });
+        const link = record.getByRole('button', { name: `查看交易 ${id.slice(0, 8)}` });
         await expect(link).toHaveCount(confirmedOrdinals.length);
         await link.first().click();
         await expect(page.getByRole('region', { name: '交易內容' })).toContainText(`TWD $${whole}`);
@@ -643,7 +729,7 @@ for (const protect of [false, true]) {
         expect(sourcesResponse.status()).toBe(200);
         const sources = (await sourcesResponse.json()) as ImportSource[];
         expect(sources.map(({ source }) => source.ordinal)).toEqual(confirmedOrdinals);
-        const backlinks = page.getByRole('link', { name: '回查匯入紀錄' });
+        const backlinks = page.getByRole('button', { name: '回查匯入紀錄' });
         await expect(backlinks).toHaveCount(confirmedOrdinals.length);
         for (const [sourceIndex, { source, confirmationId, batchId }] of sources.entries()) {
           expect(confirmationId).toBe(outcome.confirmationId);
@@ -699,9 +785,11 @@ for (const protect of [false, true]) {
         expect(resend.status()).toBe(201);
         expect(await resend.json()).toEqual(await response.json());
         await dialog.getByRole('button', { name: '返回紀錄' }).click();
-        await page.goto(`${origin}/imports`);
-        await page.getByRole('button', { name: /^續辦 匯入批次/ }).click();
-        await openReceipt.click();
+        while (await page.getByRole('button', { name: '返回', exact: true }).isVisible())
+          await page.getByRole('button', { name: '返回', exact: true }).click();
+        await page.getByRole('button', { name: '開始核對' }).click();
+        await page.getByRole('button', { name: '重新讀取進度' }).click();
+        if (await openReceipt.isVisible()) await openReceipt.click();
         await expect(receipt.getByRole('button', { name: '分類' })).toBeDisabled();
         const latest = await request.get(`${batch}/reviews`, { headers });
         expect(latest.status()).toBe(200);

@@ -12,6 +12,7 @@ interface TransactionDialogProps {
   /** 從列選單直接選刪除時，沿用表單原本的確認視窗。 */
   initialDeleteOpen?: boolean;
   onClose: () => void;
+  onSaved?: () => void;
 }
 
 /**
@@ -33,6 +34,7 @@ export function TransactionDialog({
   transaction,
   initialDeleteOpen,
   onClose,
+  onSaved = onClose,
 }: TransactionDialogProps) {
   const splitId = transaction?.merge == null ? (transaction?.split?.id ?? null) : null;
   const split = useSplit(splitId);
@@ -49,7 +51,7 @@ export function TransactionDialog({
           transaction={transaction}
           split={split.data}
           initialDeleteOpen={initialDeleteOpen}
-          onSaved={onClose}
+          onSaved={onSaved}
           onCancel={onClose}
         />
       )}
@@ -58,7 +60,7 @@ export function TransactionDialog({
           ledger={ledger}
           transaction={transaction}
           initialDeleteOpen={initialDeleteOpen}
-          onSaved={onClose}
+          onSaved={onSaved}
           onCancel={onClose}
         />
       )}

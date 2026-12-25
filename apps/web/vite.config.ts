@@ -46,6 +46,7 @@ function cspMetaPlugin(): Plugin {
         // 哪天真的被擋，先看違規訊息原文再決定對策，不要預先投降。
         "style-src 'self'",
         "img-src 'self' data:",
+        'frame-src blob:',
         `connect-src 'self' ${apiOrigin}`,
         "font-src 'self'",
         "object-src 'none'",

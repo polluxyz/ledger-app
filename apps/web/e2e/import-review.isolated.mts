@@ -9,12 +9,13 @@ import {
   type BrowserContext,
   type Page,
 } from '@playwright/test';
+import type { ReviewView } from '../src/features/import-review/review-service';
 import { startImportReviewHarness, startOrdinaryImportHarness } from './import-review-harness.mjs';
 
 const ledger = '3dda6fdf-2263-4cc2-9448-cdd5d77eacfa';
 const batches = `/test-api/ledgers/${ledger}/import-batches`;
 const identity = { 'X-Import-Test-Identity': 'a' };
-const filterNames = ['可確認', '待補資料', '疑似重複', '待配對', '核對異常', '已略過', '已入帳'];
+const filterNames = ['可入帳', '待補資料', '疑似重複', '待配對', '核對異常', '已略過', '已入帳'];
 test.use({ serviceWorkers: 'block' });
 
 function fixture(file: string) {
@@ -120,9 +121,9 @@ async function checkPage(page: Page, index: number, count: number) {
 
 async function consent(page: Page) {
   const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', { name: '查看外傳說明' }).click();
+  await dialog.getByRole('button', { name: '送給 Claude 辨識' }).click();
   await dialog.getByLabel('同意送出這份遮蔽副本').check();
-  await dialog.getByRole('button', { name: '同意模擬外傳' }).click();
+  await dialog.getByRole('button', { name: '同意並送出' }).click();
   await expect(dialog).toBeHidden();
 }
 
@@ -175,7 +176,7 @@ test('桌機從虛構文件進入審核，重啟後保留人工決定', async ({
     await expect(panel.getByRole('button', { name: '復原略過' })).toBeVisible();
 
     async function selectThirty(amount: string, exercisePages = false) {
-      await filter(page, '可確認');
+      await filter(page, '可入帳');
       if (exercisePages) {
         const table = page.getByRole('region', { name: '交易草稿' });
         const selectPage = table.getByLabel('選取本頁可批次選取的草稿');
@@ -187,7 +188,7 @@ test('桌機從虛構文件進入審核，重啟後保留人工決定', async ({
         await selectPage.click();
         await expect(selection).toContainText('已選 24 筆');
       }
-      await page.getByRole('button', { name: '選取目前篩選的 30 筆可確認草稿' }).click();
+      await page.getByRole('button', { name: '選取目前篩選的 30 筆可入帳草稿' }).click();
       await expect(selection).toContainText('已選 30 筆 · 留待續辦 6 筆');
       await selection.getByRole('button', { name: '查看確認前摘要' }).click();
       await expect(dialog.getByRole('row', { name: /^TWD / })).toContainText(amount);
@@ -261,8 +262,9 @@ test('混合文件、表格建議、失效同意與隔離邊界', async ({ page,
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByRole('table')).toContainText('0000-00-00');
     await expect(dialog.getByRole('table')).not.toContainText('2026-11-01');
+    await dialog.getByRole('button', { name: '請 Claude 建議欄位' }).click();
     await dialog.getByLabel('同意送出表頭與遮蔽樣本').check();
-    await dialog.getByRole('button', { name: '取得模擬建議' }).click();
+    await dialog.getByRole('button', { name: '同意並取得建議' }).click();
     await expect(dialog.getByText('已取得欄位建議')).toBeVisible();
     await dialog.getByRole('button', { name: '套用欄位' }).click();
     await expect(dialog).toBeHidden();
@@ -278,7 +280,7 @@ test('混合文件、表格建議、失效同意與隔離邊界', async ({ page,
     const browserCommand = checked.request().postDataJSON() as { command: { viewer: string } };
     const approved = (await checked.json()) as { revision: string; allChecked: boolean };
     expect(approved.allChecked).toBe(true);
-    await dialog.getByRole('button', { name: '查看外傳說明' }).click();
+    await dialog.getByRole('button', { name: '送給 Claude 辨識' }).click();
     await dialog.getByLabel('同意送出這份遮蔽副本').check();
 
     const base = harness.apiUrl;
@@ -365,7 +367,7 @@ test('混合文件、表格建議、失效同意與隔離邊界', async ({ page,
     await reopened.getByRole('button', { name: /^續辦 匯入批次/ }).click();
     await reopened.getByRole('button', { name: /^預覽 圖片/ }).click();
     const nextDialog = reopened.getByRole('dialog');
-    await expect(nextDialog.getByRole('button', { name: '查看外傳說明' })).toBeDisabled();
+    await expect(nextDialog.getByRole('button', { name: '送給 Claude 辨識' })).toHaveCount(0);
     await checkPage(reopened, 1, 1);
     await consent(reopened);
     await reopened.getByRole('button', { name: '集中配對' }).click();
@@ -387,13 +389,43 @@ test('混合文件、表格建議、失效同意與隔離邊界', async ({ page,
     await grouped.first().click();
     const panel = reopened.getByRole('region', { name: '逐列核對' });
     await expect(panel).toContainText('整組 2 列');
+    const reviewed = reopened.waitForResponse(
+      (response) =>
+        response.url().endsWith('/desktop-review') &&
+        response.request().postDataJSON()?.command?.operation?.action?.kind ===
+          'reviewIndividually',
+    );
     await panel.getByRole('button', { name: '逐筆複核' }).click();
-    const groupSelection = reopened.getByLabel('選取 虛構圖片收據', { exact: true });
+    const reviewedResponse = await reviewed;
+    expect(reviewedResponse.status()).toBe(200);
+    const snapshot = (await reviewedResponse.json()) as ReviewView;
+    const row = snapshot.rows.find(({ title }) => title === '虛構圖片收據');
+    expect(row).toBeDefined();
+    const { command: current } = reviewedResponse.request().postDataJSON() as {
+      command: { scope: ReviewView['scope']; viewer: string };
+    };
+    const invalid = await request.post(after + desktop, {
+      headers: auth,
+      data: {
+        command: {
+          scope: current.scope,
+          viewer: current.viewer,
+          operation: {
+            kind: 'apply',
+            version: snapshot.version,
+            action: { kind: 'select', id: row!.id, selected: true },
+          },
+        },
+      },
+    });
+    expect(invalid.status()).toBe(400);
+    expect(await invalid.json()).toMatchObject({
+      errorCode: 'IMPORT_REVIEW_GROUP_REQUIRED',
+      message: '請在可見範圍內核對並明選整組',
+    });
+    const groupSelection = reopened.getByLabel('選取 虛構圖片收據 所屬整組', { exact: true });
     await expect(groupSelection).toHaveCount(2);
-    const rowSelection = groupSelection.first();
-    await expect(rowSelection).toBeEnabled();
-    await rowSelection.click();
-    await expect(reopened.getByRole('alert')).toContainText('請在可見範圍內核對並明選整組');
+    await expect(groupSelection.first()).toBeEnabled();
     await panel.getByRole('button', { name: '明選可見整組' }).click();
     await expect(reopened.getByRole('region', { name: '本次選取' })).toContainText('已選 1 筆');
 
@@ -426,9 +458,9 @@ test('供應商錯誤保留原文且只呼叫一次', async ({ page, context }) 
     await page.getByRole('button', { name: /^預覽 圖片/ }).click();
     await checkPage(page, 1, 1);
     const dialog = page.getByRole('dialog');
-    await dialog.getByRole('button', { name: '查看外傳說明' }).click();
+    await dialog.getByRole('button', { name: '送給 Claude 辨識' }).click();
     await dialog.getByLabel('同意送出這份遮蔽副本').check();
-    await dialog.getByRole('button', { name: '同意模擬外傳' }).click();
+    await dialog.getByRole('button', { name: '同意並送出' }).click();
     await expect(dialog.getByRole('alert')).toHaveText('IMPORT_PROVIDER_ERROR');
     await dialog.getByRole('button', { name: '關閉' }).click();
     await page.getByRole('button', { name: '離開審核' }).click();
@@ -573,7 +605,7 @@ for (const source of sourceCases) {
         await expect(dialog.getByRole('combobox', { name: '日期欄' })).toHaveValue('date');
         await expect(dialog.getByRole('combobox', { name: '金額欄' })).toHaveValue('signedAmount');
         await expect(dialog.getByRole('combobox', { name: '幣別欄' })).toHaveValue('currency');
-        await expect(dialog.getByRole('button', { name: '取得模擬建議' })).toHaveCount(0);
+        await expect(dialog.getByRole('button', { name: '請 Claude 建議欄位' })).toHaveCount(0);
         await dialog.getByRole('button', { name: '套用欄位' }).click();
         await expect(dialog).toBeHidden();
       } else {
@@ -628,7 +660,7 @@ test('未同意、漏頁、改遮蔽及換檔都不能交付副本', async ({ pa
     const documentId = document!.documentId;
     const preview = page.getByRole('button', { name: /^預覽 PDF/ });
     const dialog = page.getByRole('dialog');
-    const disclosure = dialog.getByRole('button', { name: '查看外傳說明' });
+    const disclosure = dialog.getByRole('button', { name: '送給 Claude 辨識' });
     const watchCheck = () =>
       page.waitForResponse(
         (response) =>
@@ -661,7 +693,7 @@ test('未同意、漏頁、改遮蔽及換檔都不能交付副本', async ({ pa
 
     const incomplete = await readCheck(first);
     expect(incomplete.allChecked).toBe(false);
-    await expect(disclosure).toBeDisabled();
+    await expect(disclosure).toHaveCount(0);
     const missing = await send(incomplete.revision);
     expect(missing.status()).toBe(400);
     expect(await missing.json()).toMatchObject({ message: '請先逐頁預覽並檢查' });
@@ -673,11 +705,13 @@ test('未同意、漏頁、改遮蔽及換檔都不能交付副本', async ({ pa
     const complete = await readCheck(await secondCheck);
     expect(complete.allChecked).toBe(true);
     await disclosure.click();
-    await expect(dialog.getByRole('button', { name: '同意模擬外傳' })).toBeDisabled();
+    await expect(dialog.getByRole('button', { name: '同意並送出' })).toBeDisabled();
     await dialog.getByLabel('同意送出這份遮蔽副本').check();
-    await dialog.getByRole('button', { name: '返回預覽' }).click();
+    await dialog.getByRole('button', { name: '關閉', exact: true }).click();
+    await preview.click();
+    await dialog.getByRole('button', { name: '下一頁' }).click();
     await dialog.getByRole('button', { name: '復原遮蔽' }).click();
-    await expect(disclosure).toBeDisabled();
+    await expect(disclosure).toHaveCount(0);
     await expect(dialog.getByRole('button', { name: '遮蔽帳號' })).toBeEnabled();
     expect((await send(complete.revision)).status()).toBe(409);
 
@@ -712,14 +746,14 @@ test('未同意、漏頁、改遮蔽及換檔都不能交付副本', async ({ pa
     await page.reload();
     await page.getByRole('button', { name: /^續辦 匯入批次/ }).click();
     await preview.click();
-    await expect(disclosure).toBeDisabled();
+    await expect(disclosure).toHaveCount(0);
     await checkPage(page, 1, 2);
     await dialog.getByRole('button', { name: '下一頁' }).click();
     await checkPage(page, 2, 2);
     await disclosure.click();
-    await dialog.getByRole('button', { name: '暫不外傳' }).click();
+    await dialog.getByRole('button', { name: '先不要' }).click();
     await expect(dialog).toBeHidden();
-    await expect(page.getByText('未同意外傳', { exact: true })).toBeVisible();
+    await expect(page.getByText('未同意送出', { exact: true })).toBeVisible();
     expect((await batch.read()).counts.drafts).toBe(0);
     expect(await batch.sources()).toEqual([]);
     expect(blocked).toEqual([]);
@@ -753,9 +787,9 @@ test('相同檔名與舊辨識色標的未知圖片不產生草稿', async ({ pa
     await page.getByRole('button', { name: /^預覽 圖片/ }).click();
     await checkPage(page, 1, 1);
     const dialog = page.getByRole('dialog');
-    await dialog.getByRole('button', { name: '查看外傳說明' }).click();
+    await dialog.getByRole('button', { name: '送給 Claude 辨識' }).click();
     await dialog.getByLabel('同意送出這份遮蔽副本').check();
-    await dialog.getByRole('button', { name: '同意模擬外傳' }).click();
+    await dialog.getByRole('button', { name: '同意並送出' }).click();
     await expect(dialog.getByRole('alert')).toHaveText('IMPORT_PROVIDER_ERROR');
     const batch = await stagedBatch(request, harness.apiUrl);
     expect((await batch.read()).counts.drafts).toBe(0);

@@ -294,7 +294,7 @@ function applyAction(batch: FixtureBatch, scope: ReviewScope, action: ReviewActi
         !doc.checked.every(Boolean) ||
         !doc.masked.every(Boolean)
       ) {
-        throw new Error('請逐頁檢查後再決定是否外傳。');
+        throw new Error('請逐頁檢查後再送出辨識。');
       }
       doc.state = action.kind === 'consent' ? 'ready' : 'declined';
     }

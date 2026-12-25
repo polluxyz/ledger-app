@@ -1,17 +1,21 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ParseTransactionResponse } from '@ledger/shared';
+import type { ParseTransactionRequest, ParseTransactionResponse } from '@ledger/shared';
 import { ApiError } from '../../lib/api-client';
+import { clearToken, writeToken } from '../../lib/token-storage';
 import { AiSessionProvider, useAiSession } from './ai-session';
 
 const mocks = vi.hoisted(() => ({
   token: 'token-a',
   userId: 'user-a',
   authenticated: true,
-  parse: vi.fn(),
+  parse:
+    vi.fn<
+      (request: ParseTransactionRequest, signal?: AbortSignal) => Promise<ParseTransactionResponse>
+    >(),
   mutateAsync: vi.fn<(input: { idempotencyKey?: string }) => Promise<unknown>>(),
 }));
 
@@ -30,6 +34,14 @@ vi.mock('../transactions/use-transactions', () => ({
   useCreateTransactionForLedger: () => ({ mutateAsync: mocks.mutateAsync }),
 }));
 vi.mock('./use-ai-parse', () => ({ useAiParse: () => ({ parse: mocks.parse }) }));
+vi.mock('../ledgers/use-ledgers', () => ({
+  ledgersKey: () => ['ledgers', true],
+  readLedgers: () =>
+    Promise.resolve([
+      { id: 'ledger-a', role: 'OWNER', archivedAt: null },
+      { id: 'ledger-b', role: 'EDITOR', archivedAt: null },
+    ]),
+}));
 
 const firstDraft = {
   ledgerId: 'ledger-a',
@@ -72,7 +84,7 @@ function snapshot() {
   };
 }
 
-function SessionControls() {
+function SessionControls({ formKey = 'ai-draft-1' }: { formKey?: string } = {}) {
   const session = useAiSession();
   return (
     <>
@@ -82,8 +94,14 @@ function SessionControls() {
       <button type="button" onClick={() => void session.parse('新句子 100 現金', 'ledger-a')}>
         再解析
       </button>
+      <button type="button" onClick={() => session.resetConversation()}>
+        清除對話
+      </button>
       <button type="button" onClick={() => void session.confirmDraft('ai-draft-1')}>
         確認第一筆
+      </button>
+      <button type="button" onClick={() => void session.retypeDraft('ai-draft-1', 'TRANSFER')}>
+        改成轉帳
       </button>
       <button type="button" onClick={() => void session.confirmDraft('ai-draft-1', 'ai-draft-1')}>
         編輯中確認第一筆
@@ -103,10 +121,10 @@ function SessionControls() {
       <button type="button" onClick={() => session.removeSavedDraft('ai-draft-1')}>
         儲存第一筆
       </button>
-      <button type="button" onClick={() => session.markDraftSaving('form-draft', true)}>
+      <button type="button" onClick={() => session.markDraftSaving(formKey, true)}>
         表單開始送出
       </button>
-      <button type="button" onClick={() => session.markDraftSaving('form-draft', false)}>
+      <button type="button" onClick={() => session.markDraftSaving(formKey, false)}>
         表單送出結束
       </button>
       <output data-testid="ai-session-state">
@@ -126,8 +144,8 @@ function SessionControls() {
   );
 }
 
-function Harness({ children }: { children: ReactNode }) {
-  return <AiSessionProvider>{children}</AiSessionProvider>;
+function Harness({ children, ledgerId }: { children: ReactNode; ledgerId?: string }) {
+  return <AiSessionProvider activeLedgerId={ledgerId}>{children}</AiSessionProvider>;
 }
 
 function renderControls() {
@@ -145,6 +163,7 @@ function setParseDrafts(...drafts: ParseTransactionResponse['drafts']) {
 /** 驗證草稿各自的防重鍵與錯誤訊息；以模擬解析及寫入回應檢查重試和重新解析。 */
 describe('SC-IK13 草稿防重鍵', () => {
   beforeEach(() => {
+    writeToken(mocks.token);
     mocks.parse.mockReset();
     mocks.mutateAsync.mockReset().mockResolvedValue(undefined);
   });
@@ -198,10 +217,38 @@ describe('SC-IK13 草稿防重鍵', () => {
 describe('AI session', () => {
   beforeEach(() => {
     mocks.token = 'token-a';
+    writeToken(mocks.token);
     mocks.userId = 'user-a';
     mocks.authenticated = true;
     mocks.parse.mockReset();
     mocks.mutateAsync.mockReset().mockResolvedValue(undefined);
+  });
+
+  it('AP-21 新對話釋放前一輪的進場紀錄', () => {
+    const { result } = renderHook(useAiSession, { wrapper: Harness });
+    const file = new File([''], 'old.pdf');
+    const history = result.current.assistantMotionHistory;
+    history.seen.add('draft:old');
+    history.seenFiles.add(file);
+    act(() => result.current.resetConversation());
+    expect(history.seen.size).toBe(0);
+    expect(history.seenFiles.has(file)).toBe(false);
+  });
+
+  it('AP-20 清除對話後，晚到的文字整理不會產生草稿', async () => {
+    const late = deferred<ParseTransactionResponse>();
+    mocks.parse.mockReturnValueOnce(late.promise);
+    const user = userEvent.setup();
+    renderControls();
+    await user.click(screen.getByRole('button', { name: '解析' }));
+    expect(snapshot().isParsing).toBe(true);
+    await user.click(screen.getByRole('button', { name: '清除對話' }));
+    await act(() => {
+      late.resolve({ drafts: [firstDraft] });
+      return late.promise;
+    });
+    expect(snapshot()).toMatchObject({ drafts: [], error: null, isParsing: false });
+    expect(mocks.parse.mock.calls[0]?.[1]?.aborted).toBe(true);
   });
 
   it('W250 clears a draft after ×, after a successful confirm, on logout or user change, and on a fresh page lifetime', async () => {
@@ -255,9 +302,71 @@ describe('AI session', () => {
       </Harness>,
     );
     await waitFor(() => expect(snapshot().isParsing).toBe(false));
-    request.resolve({ drafts: [firstDraft] });
-    await waitFor(() => expect(snapshot().drafts).toEqual([]));
+    await act(async () => {
+      request.resolve({ drafts: [firstDraft] });
+      await request.promise;
+    });
+    expect(snapshot().drafts).toEqual([]);
     expect(snapshot().error).toBeNull();
+  });
+
+  it('AP-09 drops a delayed response even after switching back to the original ledger', async () => {
+    const user = userEvent.setup();
+    const request = deferred<ParseTransactionResponse>();
+    setParseDrafts(firstDraft);
+    mocks.parse.mockReturnValueOnce(request.promise);
+    const view = render(
+      <Harness ledgerId="ledger-a">
+        <SessionControls />
+      </Harness>,
+    );
+    await user.click(screen.getByRole('button', { name: '解析' }));
+    await waitFor(() => expect(snapshot().drafts).toEqual(['ai-draft-1']));
+    await user.click(screen.getByRole('button', { name: '再解析' }));
+    expect(snapshot().isParsing).toBe(true);
+    view.rerender(
+      <Harness ledgerId="ledger-b">
+        <SessionControls />
+      </Harness>,
+    );
+    view.rerender(
+      <Harness ledgerId="ledger-a">
+        <SessionControls />
+      </Harness>,
+    );
+    await act(async () => {
+      request.resolve({ drafts: [lateDraft] });
+      await request.promise;
+    });
+    expect(snapshot().drafts).toEqual(['ai-draft-1']);
+    expect(snapshot().text).toBe('');
+    expect(snapshot().isParsing).toBe(false);
+  });
+
+  it('AP-04 blocks pending, obsolete and unreviewed drafts from confirmation', async () => {
+    const user = userEvent.setup();
+    setParseDrafts(firstDraft);
+    const pending = deferred<ParseTransactionResponse>();
+    mocks.parse.mockReturnValueOnce(pending.promise);
+    renderControls();
+    await user.click(screen.getByRole('button', { name: '解析' }));
+    await waitFor(() => expect(snapshot().drafts).toEqual(['ai-draft-1']));
+    await user.click(screen.getByRole('button', { name: '改成轉帳' }));
+    await user.click(screen.getByRole('button', { name: '確認第一筆' }));
+    await user.click(screen.getByRole('button', { name: '全部確認' }));
+    expect(mocks.mutateAsync).not.toHaveBeenCalled();
+
+    await act(async () => {
+      pending.resolve({
+        drafts: [{ ...firstDraft, type: 'TRANSFER', categoryId: null, toAccountId: 'account-b' }],
+      });
+      await pending.promise;
+    });
+    expect(snapshot().drafts).toEqual(['ai-draft-2']);
+    await user.click(screen.getByRole('button', { name: '確認第一筆' }));
+    await user.click(screen.getByRole('button', { name: '全部確認' }));
+    expect(mocks.parse).toHaveBeenCalledTimes(2);
+    expect(mocks.mutateAsync).not.toHaveBeenCalled();
   });
 
   it('shares the write lock with draft form saves and excludes the draft currently open for editing', async () => {
@@ -268,7 +377,7 @@ describe('AI session', () => {
     await waitFor(() => expect(snapshot().drafts).toEqual(['ai-draft-1']));
 
     await user.click(screen.getByRole('button', { name: '表單開始送出' }));
-    expect(snapshot().writingKey).toBe('form-draft');
+    expect(snapshot().writingKey).toBe('ai-draft-1');
     await user.click(screen.getByRole('button', { name: '確認第一筆' }));
     expect(mocks.mutateAsync).not.toHaveBeenCalled();
 
@@ -279,6 +388,41 @@ describe('AI session', () => {
     await user.click(screen.getByRole('button', { name: '確認第一筆' }));
     await waitFor(() => expect(mocks.mutateAsync).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(snapshot().drafts).toEqual([]));
+  });
+
+  it('T17g 草稿清除後，舊表單無法取得送出鎖', async () => {
+    const user = userEvent.setup();
+    renderControls();
+    setParseDrafts(firstDraft);
+    await user.click(screen.getByRole('button', { name: '解析' }));
+    await waitFor(() => expect(snapshot().drafts).toEqual(['ai-draft-1']));
+    await user.click(screen.getByRole('button', { name: '清除對話' }));
+    await user.click(screen.getByRole('button', { name: '表單開始送出' }));
+    expect(snapshot().writingKey).toBeNull();
+  });
+
+  it.each([
+    { action: '登出', nextToken: null },
+    { action: '換帳號', nextToken: 'token-b' },
+  ])('修正 7｜其他分頁$action後，事件抵達前也不採用舊的表單成功回應', async ({ nextToken }) => {
+    const user = userEvent.setup();
+    setParseDrafts(firstDraft);
+    render(
+      <Harness>
+        <SessionControls formKey="ai-draft-1" />
+      </Harness>,
+    );
+    await user.click(screen.getByRole('button', { name: '解析' }));
+    await waitFor(() => expect(snapshot().drafts).toEqual(['ai-draft-1']));
+    await user.click(screen.getByRole('button', { name: '表單開始送出' }));
+    expect(snapshot().writingKey).toBe('ai-draft-1');
+
+    if (nextToken === null) clearToken();
+    else writeToken(nextToken);
+    await user.click(screen.getByRole('button', { name: '儲存第一筆' }));
+    expect(snapshot().drafts).toEqual(['ai-draft-1']);
+    await user.click(screen.getByRole('button', { name: '表單送出結束' }));
+    expect(snapshot().writingKey).toBeNull();
   });
 
   it('keeps the write lock after its page unmounts until the request ends', async () => {

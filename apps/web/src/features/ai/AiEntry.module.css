@@ -254,25 +254,3 @@
     max-width: calc(100vw - 8.5rem);
   }
 }
-.importLink {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-xs);
-  color: var(--color-accent);
-  white-space: nowrap;
-}
-
-button.importLink {
-  flex: 0 0 auto;
-  align-self: stretch;
-  padding: 0 var(--space-xs);
-  border: 0;
-  border-radius: var(--radius);
-  background: transparent;
-  cursor: pointer;
-}
-
-button.importLink:hover,
-button.importLink:focus-visible {
-  background: var(--color-primary-soft);
-}

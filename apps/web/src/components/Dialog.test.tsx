@@ -1,9 +1,11 @@
-import { useState } from 'react';
+import { StrictMode, useState } from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { CategoryPicker } from '../features/transactions/CategoryPicker';
 import { Dialog } from './Dialog';
+import { DialogPauseContext } from './dialog-pause-context';
+import { ConfirmDialog } from './ConfirmDialog';
 
 /**
  * 共用彈窗外殼的測試。三件事是它存在的理由，因此各有獨立案例：
@@ -62,7 +64,9 @@ describe('Dialog', () => {
 
     // jsdom 不會把 Esc 轉成 dialog 的關閉行為，因此直接送出 close 事件——
     // 驗的是「onClose 有接到 <dialog> 上」，那正是 Esc 最終會觸發的東西。
-    fireEvent(screen.getByRole('dialog'), new Event('close'));
+    const dialog = screen.getByRole<HTMLDialogElement>('dialog');
+    dialog.close();
+    fireEvent(dialog, new Event('close'));
 
     expect(onClose).toHaveBeenCalledTimes(1);
   });
@@ -103,6 +107,95 @@ describe('Dialog', () => {
     await user.click(screen.getByRole('button', { name: '開啟' }));
 
     expect(screen.getByLabelText('名稱')).toHaveValue('');
+  });
+
+  it('暫停中掛載的 modal 不開啟，恢復後保留內容並開啟', () => {
+    const onClose = vi.fn();
+    const showModal = vi.spyOn(HTMLDialogElement.prototype, 'showModal');
+    const frame = (paused: boolean) => (
+      <StrictMode>
+        <DialogPauseContext.Provider value={paused}>
+          <Dialog open title="確認" onClose={onClose}>
+            <button type="button">送出</button>
+          </Dialog>
+        </DialogPauseContext.Provider>
+      </StrictMode>
+    );
+    const { rerender } = render(frame(true));
+    expect(showModal).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    rerender(frame(false));
+    expect(screen.getByRole('button', { name: '送出' })).toBeEnabled();
+    expect(showModal).toHaveBeenCalledTimes(1);
+  });
+
+  it('已重開的視窗忽略上一個原生 close 事件', () => {
+    const onClose = vi.fn();
+    render(
+      <Dialog open title="確認" onClose={onClose}>
+        內容
+      </Dialog>,
+    );
+    const dialog = screen.getByRole<HTMLDialogElement>('dialog');
+    dialog.close();
+    dialog.showModal();
+    fireEvent(dialog, new Event('close'));
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('同時恢復時先開父視窗，再開子視窗', () => {
+    const frame = (paused: boolean) => (
+      <DialogPauseContext.Provider value={paused}>
+        <Dialog open title="父層" onClose={vi.fn()}>
+          <Dialog open title="子層" onClose={vi.fn()}>
+            內容
+          </Dialog>
+        </Dialog>
+      </DialogPauseContext.Provider>
+    );
+    const show = vi.spyOn(HTMLDialogElement.prototype, 'showModal');
+    const { rerender } = render(frame(false));
+    rerender(frame(true));
+    show.mockClear();
+    rerender(frame(false));
+    expect(
+      show.mock.contexts.map((dialog) => (dialog as HTMLElement).getAttribute('aria-label')),
+    ).toEqual(['父層', '子層']);
+  });
+
+  it('巢狀視窗按 Esc 只通知關閉子層一次', () => {
+    const parent = vi.fn();
+    const child = vi.fn();
+    render(
+      <Dialog open title="父層" onClose={parent}>
+        <Dialog open title="子層" onClose={child}>
+          內容
+        </Dialog>
+      </Dialog>,
+    );
+    const dialog = screen.getByRole<HTMLDialogElement>('dialog', { name: '子層' });
+    dialog.close();
+    fireEvent(dialog, new Event('close'));
+    expect(child).toHaveBeenCalledTimes(1);
+    expect(parent).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog', { name: '父層' })).toHaveAttribute('open');
+  });
+
+  it('確認視窗的取消只通知一次，不送出確認', async () => {
+    const onCancel = vi.fn();
+    const onConfirm = vi.fn();
+    render(
+      <ConfirmDialog
+        open
+        title="確認"
+        message="繼續？"
+        onCancel={onCancel}
+        onConfirm={onConfirm}
+      />,
+    );
+    await userEvent.setup().click(screen.getByRole('button', { name: '取消' }));
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(onConfirm).not.toHaveBeenCalled();
   });
 });
 

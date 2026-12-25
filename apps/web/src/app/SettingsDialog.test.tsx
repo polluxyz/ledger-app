@@ -252,7 +252,9 @@ describe('SettingsDialog', () => {
     render(<SettingsDialog open onClose={onClose} />);
 
     // jsdom 不會把 Esc 轉成 dialog 的關閉行為，所以直接送 close 事件。
-    fireEvent(screen.getByRole('dialog', { name: '設定' }), new Event('close'));
+    const dialog = screen.getByRole<HTMLDialogElement>('dialog', { name: '設定' });
+    dialog.close();
+    fireEvent(dialog, new Event('close'));
 
     expect(onClose).toHaveBeenCalledTimes(1);
   });

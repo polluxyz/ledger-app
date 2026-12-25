@@ -1,8 +1,17 @@
 /** 收據核對只呈現服務提供的來源、金額及判定。 */
-import { useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { Dialog } from '../../components/Dialog';
+import { useImportReviewSession } from './import-review-context';
 import { showAmount } from './review-amount';
-import type { ReceiptMode, ReceiptSource, ReviewAction, ReviewReceipt } from './review-service';
+import type {
+  ReceiptMode,
+  ReceiptSource,
+  ReviewAction,
+  ReviewDocument,
+  ReviewReceipt,
+} from './review-service';
+import { useReviewFormFields } from './use-review-form-fields';
+import { assignmentDefaults } from './review-form-fields';
 import styles from './ImportReview.module.css';
 
 const modes: { mode: ReceiptMode; label: string }[] = [
@@ -14,27 +23,35 @@ const modes: { mode: ReceiptMode; label: string }[] = [
 export function ReceiptReview({
   receipt,
   version,
+  document,
   draftId,
   documentName,
   booked,
+  skipOnly = false,
   busy,
   onAction,
   onCorrect,
 }: {
   receipt: ReviewReceipt;
   version: string;
+  document?: ReviewDocument;
   draftId: string | undefined;
   documentName: string | undefined;
   booked: boolean;
+  skipOnly?: boolean;
   busy: boolean;
   onAction: (action: ReviewAction) => void;
   onCorrect: (draftId: string, item: ReceiptSource) => void;
 }) {
   const { paid, items, adjustments, categories } = receipt;
-  const editableId = receipt.canEdit && !booked ? draftId : undefined;
+  const editableId = receipt.canEdit && !booked && !skipOnly ? draftId : undefined;
   const categoriesById = new Map(categories.map(({ id, name }) => [id, name]));
-  const [pending, setPending] = useState<{ version: string; items: Record<string, string> }>();
-  const choices = pending?.version === version ? pending.items : {};
+  const [choices, setChoices] = useReviewFormFields<Record<string, string>>(
+    'assignments',
+    draftId ?? version,
+    document,
+    () => assignmentDefaults(adjustments),
+  );
   const assigned = adjustments.flatMap(({ id, itemId, kind }) => {
     const chosen = itemId ?? choices[id];
     return items.some((item) => item.id === chosen) && chosen ? [{ id, itemId: chosen, kind }] : [];
@@ -68,19 +85,23 @@ export function ReceiptReview({
         <dt>預計入帳</dt>
         <dd>{receipt.plannedEntries} 筆</dd>
       </dl>
-      <div className={styles.filters} role="group" aria-label="收據記法">
-        {modes.map(({ mode, label }) => (
-          <button
-            type="button"
-            key={mode}
-            aria-pressed={receipt.mode === mode}
-            disabled={busy || !editableId || !paid || !assignmentsComplete || receipt.mode === mode}
-            onClick={() => save(mode)}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      {!skipOnly && (
+        <div className={styles.filters} role="group" aria-label="收據記法">
+          {modes.map(({ mode, label }) => (
+            <button
+              type="button"
+              key={mode}
+              aria-pressed={receipt.mode === mode}
+              disabled={
+                busy || !editableId || !paid || !assignmentsComplete || receipt.mode === mode
+              }
+              onClick={() => save(mode)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
       {!draftId && !booked && <p className={styles.warning}>收據草稿待核對，暫時無法更正。</p>}
       {editableId && paid && receipt.mode === null && (
         <p className={styles.muted}>選擇記法後可變更品項分類。</p>
@@ -154,12 +175,7 @@ export function ReceiptReview({
                     aria-label={`${adjustment.title}所屬品項`}
                     value={choices[adjustment.id] ?? ''}
                     disabled={busy}
-                    onChange={(event) =>
-                      setPending({
-                        version,
-                        items: { ...choices, [adjustment.id]: event.target.value },
-                      })
-                    }
+                    onChange={(event) => setChoices({ [adjustment.id]: event.target.value })}
                   >
                     <option value="">待核對</option>
                     {items.map(({ id, title, positions }) => (
@@ -220,8 +236,15 @@ export function ReceiptCorrectionDialog({
   onClose: () => void;
   onApply: (action: ReviewAction) => void;
 }) {
-  const [amount, setAmount] = useState('');
-  const [reason, setReason] = useState('');
+  const view = useImportReviewSession()?.view;
+  const documentId = view?.rows.find(({ draftId: id }) => id === draftId)?.documentId;
+  const document = view?.documents.find(({ id }) => id === documentId);
+  const [{ amount, reason }, setCorrection] = useReviewFormFields(
+    'correction',
+    JSON.stringify([draftId, item.id]),
+    document,
+    () => ({ amount: '', reason: '' }),
+  );
   const canSubmit = !busy && /^-?\d+(?:\.\d+)?$/.test(amount.trim()) && Boolean(reason.trim());
 
   return (
@@ -249,12 +272,16 @@ export function ReceiptCorrectionDialog({
               inputMode="decimal"
               required
               value={amount}
-              onChange={(event) => setAmount(event.target.value)}
+              onChange={(event) => setCorrection({ amount: event.target.value })}
             />
           </label>
           <label>
             更正理由
-            <input required value={reason} onChange={(event) => setReason(event.target.value)} />
+            <input
+              required
+              value={reason}
+              onChange={(event) => setCorrection({ reason: event.target.value })}
+            />
           </label>
         </fieldset>
         {error}

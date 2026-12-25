@@ -15,7 +15,9 @@ export interface ActiveLedgerContextValue {
   /** 切換作用中帳本。傳入的 id 必須來自 `ledgers`。 */
   setActiveLedgerId: (ledgerId: string) => void;
   isLoading: boolean;
+  isFetching?: boolean;
   error: Error | null;
+  retryLedgers?: () => void;
 }
 
 export const ActiveLedgerContext = createContext<ActiveLedgerContextValue | null>(null);

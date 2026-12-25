@@ -211,7 +211,7 @@ test('退出共享帳本：交易、帳戶餘額與帳本轉入合併到私人�
   await openTransactions(page);
 
   // 退出後只剩一本私人帳本，切換器會收成純文字；帳本清單 API 也只剩「日常」。
-  await expect(page.getByText(TARGET_LEDGER_NAME, { exact: true })).toBeVisible();
+  await expect(page.getByRole('main').getByText(TARGET_LEDGER_NAME, { exact: true })).toBeVisible();
   expect((await listLedgers(request, scenario.owner.token)).map((ledger) => ledger.id)).toEqual([
     scenario.daily.id,
   ]);

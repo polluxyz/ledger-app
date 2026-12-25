@@ -13,7 +13,6 @@ import type { LedgerSummary } from '@ledger/shared';
 import { Button } from '../../components/Button';
 import { Icon } from '../../components/Icon';
 import { isLedgerWritable } from '../ledgers/use-ledgers';
-import { ImportEntry } from '../import-review/ImportEntry';
 import { usePageToolbarSlot } from '../../app/PageToolbarSlotContext';
 import { useAiSession } from './ai-session';
 import { useVoiceInput } from './use-voice-input';
@@ -53,7 +52,6 @@ export function AiEntry({
   const inputId = useId();
   const errorId = `${inputId}-error`;
   const tooltipId = `${inputId}-tooltip`;
-  const dockRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
   const microphoneRef = useRef<HTMLButtonElement>(null);
@@ -202,7 +200,6 @@ export function AiEntry({
 
   return createPortal(
     <div
-      ref={dockRef}
       className={styles.dock}
       data-open={isExpanded}
       data-voice-active={voice.isActive}
@@ -265,9 +262,6 @@ export function AiEntry({
           )}
         </Button>
       </form>
-      {isExpanded && isWritable && (
-        <ImportEntry ledger={ledger} className={styles.importLink!} dockRef={dockRef} />
-      )}
       {voice.isSupported && (
         <button
           ref={microphoneRef}
@@ -306,7 +300,7 @@ export function AiEntry({
           else expand();
         }}
       >
-        <Icon name="sparkle" size={24} />
+        <Icon name="assistant" size={24} />
         {!isWritable && (
           <span id={tooltipId} className={styles.tooltip} role="tooltip">
             只能檢視
