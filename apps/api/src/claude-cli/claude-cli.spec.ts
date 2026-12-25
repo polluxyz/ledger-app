@@ -395,6 +395,7 @@ describe('Claude CLI 監督', () => {
   it.each([
     ['loggedOut', 'auth_failed'],
     ['authMissing', 'auth_failed'],
+    ['authHuge', 'auth_failed'],
     ['authExit', 'auth_failed'],
     ['apiLogin', 'not_subscription'],
     ['thirdParty', 'not_subscription'],

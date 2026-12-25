@@ -77,6 +77,8 @@ function runAuth() {
   };
   if (mode === 'authSlow') return stayAlive();
   if (mode === 'authMissing') return process.stdout.write(secret);
+  // 超過登入檢查的 32 KiB 輸出上限。
+  if (mode === 'authHuge') return process.stdout.write(secret.repeat(2_000));
   if (mode === 'authExit') process.exitCode = 1;
   if (mode === 'loggedOut') {
     status.loggedIn = false;
@@ -231,7 +233,22 @@ async function run() {
   }
   process.stdout.write(event(start));
 
+  // 這 2 種只有回報的輸出用量不同，草稿與 textDraft 相同。
+  const reportedTokens = { textDraftLong: 2_100, textOverLimit: 4_097 }[mode];
+  if (reportedTokens) {
+    process.stdout.write(
+      event(
+        partial({
+          type: 'message_delta',
+          usage: { input_tokens: 390, output_tokens: reportedTokens },
+        }),
+      ),
+    );
+  }
+
   switch (mode) {
+    case 'textDraftLong':
+    case 'textOverLimit':
     case 'textDraft':
       return process.stdout.write(
         event({
