@@ -528,15 +528,22 @@ describe('T06 文件離線辨識', () => {
     await expect(service.resume(denied)).rejects.toMatchObject({ errorCode: 'FORBIDDEN' });
     const entered = gate();
     const release = gate();
-    recognize.mockImplementationOnce(async ({ page }) => {
+    // 定時清理可能在發布完成後才驗證工作，並中止已完成的訊號。只看辨識返回當下的狀態。
+    const abortedOnReturn: boolean[] = [];
+    recognize.mockImplementationOnce(async ({ page, signal }) => {
       entered.open();
       await release.promise;
+      abortedOnReturn.push(signal.aborted);
       return {
         page,
         rows: [
           { ordinal: 1, reference: 'late', disposition: 'keep', positions: [{ page, row: 1 }] },
         ],
       };
+    });
+    recognize.mockImplementationOnce(({ page, signal }) => {
+      abortedOnReturn.push(signal.aborted);
+      return { page, rows: [] };
     });
     const draining = service.drain();
     await Promise.race([
@@ -552,7 +559,10 @@ describe('T06 文件離線辨識', () => {
     }
     expect(await draining).toBe(3);
     expect(recognize).toHaveBeenCalledTimes(2);
-    expect(recognize.mock.calls.map(([{ signal }]) => signal.aborted)).toEqual([true, false]);
+    expect(abortedOnReturn).toEqual([true, false]);
+    expect(await collect(success, 'documents')).toMatchObject([
+      { status: 'REVIEW_READY', pagesDone: 1, pageCount: 1 },
+    ]);
     expect(await collect(cancelled, 'source-rows')).toEqual([]);
     expect(await service.preview(cancelled)).toBeUndefined();
     expect(await service.usage(cancelled)).toBe(1);
