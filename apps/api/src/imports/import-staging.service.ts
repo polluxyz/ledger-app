@@ -773,7 +773,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  /** 收據更改與確認共用同批順序。更改期間仍可保存審核決定。 */
+  /** 收據更改、集中配對與確認共用同批順序。更改期間仍可保存審核決定。 */
   async serializeWithPosting<T>(scope: BatchScope, run: () => Promise<T>): Promise<T> {
     const key = postingScopeKey(scope);
     const previous = this.posting.get(key);

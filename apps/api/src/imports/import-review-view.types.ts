@@ -10,6 +10,7 @@ export const desktopFilters = [
   'issue',
   'skipped',
   'booked',
+  'undone',
 ] as const;
 export type ReviewViewScope = {
   filter: (typeof desktopFilters)[number];

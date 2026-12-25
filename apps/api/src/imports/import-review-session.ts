@@ -4,9 +4,11 @@ import { scopedCatalog } from './import-matching-candidates';
 import {
   restoreMatching,
   type ApplyMatching,
+  type MatchingPreview,
   type SavedMatchingDecision,
 } from './import-matching.service';
 import { currencyDigits } from './import-reconciliation-amounts';
+import type { formalSourceClaims } from './import-posting-data';
 import { postedSourceConflict, reviewSnapshotConflict } from './import-reconciliation.service';
 import type {
   ReconciliationReference,
@@ -46,10 +48,12 @@ const filters: readonly ReviewStatus[] = [
   'RECONCILIATION_ISSUE',
   'SKIPPED',
   'POSTED',
+  'UNDONE',
 ];
 
 export interface ReviewSessionInputs extends Omit<ReviewInputs, 'references'> {
   store: ReviewSessionStore;
+  readSourceClaims?(scope: BatchScope): ReturnType<typeof formalSourceClaims>;
   readLedgerCurrency(scope: BatchScope): string | Promise<string>;
   references?(
     scope: BatchScope,
@@ -57,10 +61,12 @@ export interface ReviewSessionInputs extends Omit<ReviewInputs, 'references'> {
     currency: string,
   ): readonly ReconciliationReference[] | Promise<readonly ReconciliationReference[]>;
   hasPostedReceiptSource?(scope: BatchScope, documentId: string): Promise<boolean>;
-  serializeReceiptEdit?(scope: BatchScope, run: () => Promise<void>): Promise<void>;
+  serializeWithPosting?(scope: BatchScope, run: () => Promise<void>): Promise<void>;
 }
 
 type MatchingDecisionKey = Pick<SavedMatchingDecision, 'documentId' | 'draftId' | 'role'>;
+type MatchingUpdate = ReviewVersion &
+  Pick<ApplyMatching, 'selections'> & { discard?: readonly MatchingDecisionKey[] };
 type DecisionUpdate = { decision: ReviewDecision; remove?: boolean };
 
 function matchingKey({ documentId, draftId, role }: MatchingDecisionKey): string {
@@ -146,23 +152,33 @@ export class ImportReviewSession {
     await Promise.all(
       [...receipts].map(async ([id, receipt]) => {
         if (
-          receipt.posted ||
+          receipt.claimed ||
           !page.some(
             ({ documentId, ordinal }) => id === documentId && ordinal === receipt.anchor,
           ) ||
           !(await this.inputs.hasPostedReceiptSource?.(scope, id))
         )
           return;
-        receipt.posted = true;
+        receipt.claimed = true;
         receipt.canEdit = false;
         receipt.plannedEntries = 0;
-        receipt.issues.push('收據已入帳');
+        receipt.issues.push('收據來源曾入帳，無法重新入帳');
       }),
     );
+    const visibleMatching: MatchingPreview = {
+      ...matching.preview,
+      groups: matching.preview.groups.flatMap((group) => {
+        const drafts = group.drafts.filter(({ draftId }) => !selection.postedDraftIds.has(draftId));
+        return drafts.length ? [{ ...group, drafts }] : [];
+      }),
+      pendingDraftIds: matching.preview.pendingDraftIds.filter(
+        (draftId) => !selection.postedDraftIds.has(draftId),
+      ),
+    };
     return {
       version,
       ...versions(state),
-      matching: matching.preview,
+      matching: visibleMatching,
       filter,
       total: rows.length,
       allCount: documentRows.length,
@@ -210,13 +226,23 @@ export class ImportReviewSession {
     };
   }
 
-  async applyMatching(
-    scope: BatchScope,
-    request: ReviewVersion &
-      Pick<ApplyMatching, 'selections'> & { discard?: readonly MatchingDecisionKey[] },
-  ): Promise<void> {
+  async applyMatching(scope: BatchScope, request: MatchingUpdate): Promise<void> {
+    const target = { ...scope };
     const command = structuredClone(request);
+    const save = () => this.saveMatching(target, command);
+    // 確認入帳完成後才重讀版本，避免讀完草稿後才正式入帳。
+    if (this.inputs.serializeWithPosting) await this.inputs.serializeWithPosting(target, save);
+    else await save();
+  }
+
+  private async saveMatching(scope: BatchScope, command: MatchingUpdate): Promise<void> {
     const context = await this.fresh(scope, command);
+    const { postedDraftIds } = context.selection;
+    if (
+      command.selections.some(({ draftIds }) => draftIds.some((id) => postedDraftIds.has(id))) ||
+      command.discard?.some(({ draftId }) => postedDraftIds.has(draftId))
+    )
+      throw invalidReviewDecision();
     const discard = new Set(command.discard?.map(matchingKey));
     const orphans = new Set(context.matchingConflicts.map(matchingKey));
     if ([...discard].some((key) => !orphans.has(key))) throw invalidReviewDecision();
@@ -261,8 +287,8 @@ export class ImportReviewSession {
       ({ decision }) => decision?.kind === 'RECEIPT' || decision?.kind === 'ROW_CORRECTION',
     );
     const save = () => this.saveDecisions(target, request, entries, matches);
-    if (changesReceipt && this.inputs.serializeReceiptEdit)
-      await this.inputs.serializeReceiptEdit(target, save);
+    if (changesReceipt && this.inputs.serializeWithPosting)
+      await this.inputs.serializeWithPosting(target, save);
     else await save();
   }
 
@@ -289,7 +315,7 @@ export class ImportReviewSession {
     if (receiptDocs.size) {
       const posted = new Set(
         context.reconciliation.rows.flatMap(({ documentId, status }) =>
-          status === 'POSTED' ? [documentId] : [],
+          status === 'POSTED' || status === 'UNDONE' ? [documentId] : [],
         ),
       );
       for (const documentId of receiptDocs)
@@ -404,9 +430,10 @@ export class ImportReviewSession {
     if (documentId && !snapshot.documents.some((doc) => doc.documentId === documentId))
       throw new AppException(404, 'NOT_FOUND', '找不到匯入文件');
     const now = this.now();
-    const [rawCatalog, ledgerCurrency] = await Promise.all([
+    const [rawCatalog, ledgerCurrency, sourceClaims] = await Promise.all([
       this.inputs.readCatalog(scope),
       this.inputs.readLedgerCurrency(scope),
+      this.inputs.readSourceClaims?.(scope) ?? [],
     ]);
     if (currencyDigits(ledgerCurrency) === undefined) throw reviewSnapshotConflict();
     const catalog = scopedCatalog(scope, rawCatalog);
@@ -450,9 +477,19 @@ export class ImportReviewSession {
     }
 
     const related = relatedDecisions(basis, ordinary);
+    const claimedUnits = (wasUndone: boolean) =>
+      new Set(
+        sourceClaims
+          .filter(({ undone }) => undone === wasUndone)
+          .map(({ sourceUnitId }) => sourceUnitId),
+      );
+    const postedSourceUnits = claimedUnits(false);
+    const undoneSourceUnits = claimedUnits(true);
     const optionsFor = (records: readonly SavedReviewDecision[]) => ({
       ...applyReviewDecisions(records.map(({ decision }) => decision)),
       selectedDraftIds: [...matching.expiries.keys()],
+      postedSourceUnits,
+      undoneSourceUnits,
     });
     // 待重核的決定只影響保留、略過及複核，兩次核對共用相同的既有交易。
     let references: Promise<readonly ReconciliationReference[]> | undefined;
@@ -481,15 +518,22 @@ export class ImportReviewSession {
     )
       ? await reconcile(optionsFor(ordinary))
       : undefined;
+    // 撤銷前存下的「保留兩筆」仍含已撤銷的對象。對象只因撤銷而減少時，舊決定照樣有效。
+    const beforeUndo =
+      duplicateCheck && undoneSourceUnits.size
+        ? await reconcile({ ...optionsFor(ordinary), undoneSourceUnits: new Set<string>() })
+        : undefined;
     for (const record of attestations) {
       const { decision } = record;
       if (decision.kind !== 'REVIEWED' && decision.kind !== 'DUPLICATE') continue;
       const attestation = basis.attestation(decision, related.get(decision.draftId) ?? []);
-      const digest =
+      const digests =
         attestation && duplicateCheck && decision.kind === 'DUPLICATE' && decision.keep
-          ? duplicateBasis(attestation, decision.draftId, duplicateCheck)
-          : attestation;
-      if (digest === record.basisDigest) accepted.push(record);
+          ? [duplicateCheck, beforeUndo].flatMap((check) =>
+              check ? [duplicateBasis(attestation, decision.draftId, check)] : [],
+            )
+          : [attestation];
+      if (digests.includes(record.basisDigest)) accepted.push(record);
       else conflict(record);
     }
     const options = optionsFor(accepted);
@@ -503,6 +547,8 @@ export class ImportReviewSession {
       [...matchingConflicts].sort((a, b) => matchingKey(a).localeCompare(matchingKey(b))),
       decisions,
       reconciliation,
+      // 撤銷後保留占用歷史，版本不會回到入帳前。
+      ...(sourceClaims.length ? [sourceClaims] : []),
       ...(documentId ? [documentId] : []),
     ]);
     const savedSelections = [...state.selections].sort((a, b) =>
