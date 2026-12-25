@@ -1,4 +1,6 @@
 import { useState, type ComponentProps, type FormEvent } from 'react';
+import { usePanelFormFields } from '../../app/panel-form-fields';
+import { useFormSubmitFocus } from '../../app/use-form-submit-focus';
 import {
   centsToInput,
   parseMoneyInput,
@@ -88,9 +90,7 @@ export function SettlementForm({
     ? storedAccountId
     : '';
   const defaultAccountId =
-    !isEditing && accountSelection === undefined && !recordDefaults.isFetching
-      ? (recordDefaults.data?.accountId ?? '')
-      : '';
+    !isEditing && !recordDefaults.isFetching ? (recordDefaults.data?.accountId ?? '') : '';
   const selectableDefaultAccountId = accountOptions.some(
     (account) => account.id === defaultAccountId,
   )
@@ -100,9 +100,27 @@ export function SettlementForm({
     accountSelection === undefined
       ? existingAccountId || selectableDefaultAccountId
       : (accountSelection ?? '');
+  const {
+    isSaving,
+    runSaving,
+    saving: pending,
+  } = usePanelFormFields({
+    from:
+      fromPersonId === (settlement?.from.id ?? prefill?.fromPersonId ?? currentPerson?.id ?? '')
+        ? null
+        : fromPersonId,
+    to: toPersonId === (settlement?.to.id ?? prefill?.toPersonId ?? '') ? null : toPersonId,
+    account: accountId === (existingAccountId || selectableDefaultAccountId) ? null : accountId,
+    amount,
+    date,
+    note,
+  });
+  const rememberSubmitFocus = useFormSubmitFocus(
+    pending,
+    createSettlement.error ?? updateSettlement.error,
+  );
   const amountCents = parseMoneyInput(amount);
   const samePerson = fromPersonId !== '' && fromPersonId === toPersonId;
-  const pending = createSettlement.isPending || updateSettlement.isPending;
   const canSubmit =
     !pending &&
     !samePerson &&
@@ -125,10 +143,11 @@ export function SettlementForm({
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!canSubmit || amountCents === null) {
+    if (isSaving() || !canSubmit || amountCents === null) {
       return;
     }
 
+    rememberSubmitFocus(event);
     const input = {
       ...(isEditing || !fromIsMe ? { fromPersonId } : {}),
       toPersonId,
@@ -142,122 +161,136 @@ export function SettlementForm({
         : {}),
     };
 
-    if (isEditing && settlement) {
-      updateSettlement.mutate({ settlementId: settlement.id, input }, { onSuccess: onSaved });
-    } else {
-      createSettlement.mutate(
-        { ...input, idempotencyKey },
-        {
-          onSuccess: () => {
-            setIdempotencyKey(createIdempotencyKey());
-            onSaved();
+    void runSaving(async () => {
+      if (isEditing && settlement) {
+        await updateSettlement.mutateAsync(
+          { settlementId: settlement.id, input },
+          { onSuccess: onSaved },
+        );
+      } else {
+        await createSettlement.mutateAsync(
+          { ...input, idempotencyKey },
+          {
+            // 切換列會卸載表單。畫面回呼交由仍在使用這筆請求的表單執行。
+            onSuccess: () => {
+              setIdempotencyKey(createIdempotencyKey());
+              onSaved();
+            },
           },
-        },
-      );
-    }
+        );
+      }
+    }).catch(() => {
+      // 表單會顯示請求錯誤。
+    });
   }
 
   function handleDelete() {
     if (!settlement) {
       return;
     }
-    deleteSettlement.mutate(settlement.id, {
-      onSuccess: () => {
-        setConfirmDeleteOpen(false);
-        onDeleted();
-      },
+    void runSaving(() =>
+      deleteSettlement.mutateAsync(settlement.id, {
+        onSuccess: () => {
+          setConfirmDeleteOpen(false);
+          onDeleted();
+        },
+      }),
+    ).catch(() => {
+      // 刪除確認視窗會顯示請求錯誤。
     });
   }
 
   return (
     <>
       <form className={styles.form} onSubmit={handleSubmit} noValidate>
-        <FormError error={error} />
-        <Select
-          label="付錢的人"
-          value={fromPersonId}
-          required
-          onChange={(event) => {
-            setFromSelection(event.target.value);
-            setAccountSelection(null);
-          }}
-        >
-          <option value="">選擇付錢的人</option>
-          {people.data?.map((person) => (
-            <option key={person.id} value={person.id}>
-              {displayName(person)}
-            </option>
-          ))}
-        </Select>
-        <Select
-          label="收錢的人"
-          value={toPersonId}
-          required
-          onChange={(event) => {
-            setToSelection(event.target.value);
-            setAccountSelection(null);
-          }}
-        >
-          <option value="">選擇收錢的人</option>
-          {people.data?.map((person) => (
-            <option key={person.id} value={person.id}>
-              {displayName(person)}
-            </option>
-          ))}
-        </Select>
-        <TextField
-          label="金額"
-          type="text"
-          inputMode="decimal"
-          value={amount}
-          required
-          onChange={(event) => setAmount(event.target.value)}
-        />
-        <TextField
-          label="日期"
-          type="date"
-          value={date}
-          required
-          onChange={(event) => setDate(event.target.value)}
-        />
-        {showAccount && (
+        <fieldset style={{ display: 'contents' }} disabled={pending}>
+          <FormError error={error} />
           <Select
-            label="帳戶"
-            value={accountId}
+            label="付錢的人"
+            value={fromPersonId}
             required
             onChange={(event) => {
-              setAccountSelection(event.target.value);
+              setFromSelection(event.target.value);
+              setAccountSelection(null);
             }}
           >
-            <option value="">選擇帳戶</option>
-            {accountOptions.map((account) => (
-              <option key={account.id} value={account.id}>
-                {account.name}
+            <option value="">選擇付錢的人</option>
+            {people.data?.map((person) => (
+              <option key={person.id} value={person.id}>
+                {displayName(person)}
               </option>
             ))}
           </Select>
-        )}
-        <TextField
-          label="備註"
-          value={note}
-          maxLength={500}
-          onChange={(event) => setNote(event.target.value)}
-        />
-        <div className={styles.actions}>
-          <Button type="submit" variant={submitVariant} disabled={!canSubmit}>
-            {pending ? '儲存中…' : isEditing ? '儲存' : '新增'}
-          </Button>
-        </div>
-        {isEditing && showDeleteButton && (
-          <Button
-            type="button"
-            variant="secondary"
-            disabled={deleteSettlement.isPending}
-            onClick={() => setConfirmDeleteOpen(true)}
+          <Select
+            label="收錢的人"
+            value={toPersonId}
+            required
+            onChange={(event) => {
+              setToSelection(event.target.value);
+              setAccountSelection(null);
+            }}
           >
-            刪除
-          </Button>
-        )}
+            <option value="">選擇收錢的人</option>
+            {people.data?.map((person) => (
+              <option key={person.id} value={person.id}>
+                {displayName(person)}
+              </option>
+            ))}
+          </Select>
+          <TextField
+            label="金額"
+            type="text"
+            inputMode="decimal"
+            value={amount}
+            required
+            onChange={(event) => setAmount(event.target.value)}
+          />
+          <TextField
+            label="日期"
+            type="date"
+            value={date}
+            required
+            onChange={(event) => setDate(event.target.value)}
+          />
+          {showAccount && (
+            <Select
+              label="帳戶"
+              value={accountId}
+              required
+              onChange={(event) => {
+                setAccountSelection(event.target.value);
+              }}
+            >
+              <option value="">選擇帳戶</option>
+              {accountOptions.map((account) => (
+                <option key={account.id} value={account.id}>
+                  {account.name}
+                </option>
+              ))}
+            </Select>
+          )}
+          <TextField
+            label="備註"
+            value={note}
+            maxLength={500}
+            onChange={(event) => setNote(event.target.value)}
+          />
+          <div className={styles.actions}>
+            <Button type="submit" variant={submitVariant} disabled={!canSubmit}>
+              {pending ? '儲存中…' : isEditing ? '儲存' : '新增'}
+            </Button>
+          </div>
+          {isEditing && showDeleteButton && (
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={deleteSettlement.isPending}
+              onClick={() => setConfirmDeleteOpen(true)}
+            >
+              刪除
+            </Button>
+          )}
+        </fieldset>
       </form>
       {showDeleteButton && (
         <ConfirmDialog
@@ -268,7 +301,9 @@ export function SettlementForm({
           error={deleteSettlement.error}
           isPending={deleteSettlement.isPending}
           onConfirm={handleDelete}
-          onCancel={() => setConfirmDeleteOpen(false)}
+          onCancel={() => {
+            if (!isSaving()) setConfirmDeleteOpen(false);
+          }}
         />
       )}
     </>

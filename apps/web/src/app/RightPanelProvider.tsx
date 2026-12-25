@@ -1,6 +1,14 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { NavigationType, useLocation, useNavigationType } from 'react-router-dom';
-import { RightPanelContext } from './right-panel-context';
+import {
+  RightPanelContext,
+  type AssistantImportRecord,
+  type PanelFormGuard,
+  type PanelFormReplacement,
+  type RightPanelState,
+} from './right-panel-context';
+import { useOptionalAiSession } from '../features/ai/ai-session';
+import { confirmDiscardChanges } from '../lib/confirm-discard';
 
 /**
  * 右側欄狀態的提供者（spec 2i §4.2、plan D21）。欄位與內容怎麼分工見
@@ -13,8 +21,8 @@ import { RightPanelContext } from './right-panel-context';
  *
  * 只記「在哪一次瀏覽打開的」——React Router 每次導覽都會給 `location.key` 一個新值。
  * 右側欄開著 ⇔ 打開時記下的 key 等於現在的 key。一般導覽與瀏覽器上一頁／下一頁都會
- * 換 key，右側欄自然收起；W15 只在明確帶旗標的非 POP 導覽後，於 layout effect 把記號
- * 移到新 key。這樣不在 render 期間更新 state，也能在瀏覽器繪製前保留面板。
+ * 換 key，右側欄自然收起。W15 在明確帶旗標的非 POP 導覽中搬移開啟記號，
+ * 讓表單看不到一次暫時收起，避免清掉未存內容。
  *
  * 前兩個版本都踩過坑，留下來給之後的人：
  *
@@ -32,11 +40,22 @@ export function RightPanelProvider({ children }: { children: ReactNode }) {
   const location = useLocation();
   const locationKey = location.key;
   const navigationType = useNavigationType();
-  const previousLocationKey = useRef<string | null>(null);
+  const [previousLocationKey, setPreviousLocationKey] = useState(locationKey);
+  const ai = useOptionalAiSession();
+  const hasPendingAiWrite = ai?.hasPendingWrite;
+  const hasDraftEdits = ai?.drafts.some((item) => item.edit !== undefined) ?? false;
   // 在哪一次瀏覽打開的；null＝關著。
   const [openedAt, setOpenedAt] = useState<string | null>(null);
   // 用計數而不是布林：換頁時新頁面的登記可能比舊頁面的取消先發生。
   const [registrations, setRegistrations] = useState(0);
+  const [assistantRegistrations, setAssistantRegistrations] = useState(0);
+  const [assistantAt, setAssistantAt] = useState<string | null>(null);
+  const [assistantWidthTransition, setAssistantWidthTransition] =
+    useState<RightPanelState['assistantWidthTransition']>(null);
+  const assistantOpening = useRef(false);
+  const importRecordHandler = useRef<((target: AssistantImportRecord) => boolean) | null>(null);
+  const [foreground, setForeground] = useState<'form' | 'assistant'>('form');
+  const [formReturnRequest, setFormReturnRequest] = useState(0);
   const [focusRequest, setFocusRequest] = useState(0);
   const [slot, setSlotState] = useState<HTMLElement | null>(null);
   // close() 是穩定的 callback，要在裡面讀到最新的 slot，所以設定時另外存一份在 ref。
@@ -47,31 +66,91 @@ export function RightPanelProvider({ children }: { children: ReactNode }) {
   }, []);
   // 打開右側欄時焦點所在的元素（通常是被點的那一列或按鈕），收起時把焦點還給它。
   const triggerRef = useRef<Element | null>(null);
+  const assistantTriggerRef = useRef<Element | null>(null);
+  const formGuardRef = useRef<PanelFormGuard | null>(null);
 
-  const isRegistered = registrations > 0;
-  const isOpen = isRegistered && openedAt === locationKey;
+  const isRegistered = registrations + assistantRegistrations > 0;
+  const keepForm =
+    navigationType !== NavigationType.Pop &&
+    hasKeepRightPanelFlag(location.state as unknown) &&
+    openedAt === previousLocationKey;
+  const isOpen = registrations > 0 && (openedAt === locationKey || keepForm);
+  const isAssistantOpen =
+    assistantRegistrations > 0 &&
+    assistantAt === locationKey &&
+    (foreground === 'assistant' || !isOpen);
+  const isFormVisible = isOpen && !isAssistantOpen;
 
-  useLayoutEffect(() => {
-    const previousKey = previousLocationKey.current;
-    if (previousKey !== null && previousKey !== locationKey) {
-      const keepRightPanel = hasKeepRightPanelFlag(location.state as unknown);
+  if (previousLocationKey !== locationKey) {
+    setAssistantAt(null);
+    setAssistantWidthTransition(null);
+    if (openedAt === previousLocationKey) {
+      // 只搬移舊位置的記號，避免蓋掉新位置主動打開的表單。
+      setOpenedAt(keepForm && isRegistered ? locationKey : null);
+    }
+    setPreviousLocationKey(locationKey);
+  }
 
-      // 切換交易頁檢視會換 location key。只有旗標明確要求、而且上一頁真的開著時，
-      // 才把開啟記號搬到新 key；layout effect 在繪製前完成，避免側欄閃成黑塊。
+  const canSwitchForm = useCallback(
+    () => !hasPendingAiWrite?.() && !formGuardRef.current?.isSaving(),
+    [hasPendingAiWrite],
+  );
+  const canReplaceForm = useCallback(
+    (replacement?: PanelFormReplacement) => {
+      if (!canSwitchForm()) return false;
+      const guard = formGuardRef.current;
+      const dirty = isOpen && guard?.isDirty(replacement?.scope);
+      if (dirty && !confirmDiscardChanges()) return false;
+      if (replacement) replacement.apply();
+      else if (dirty) guard?.reset();
+      return true;
+    },
+    [canSwitchForm, isOpen],
+  );
+
+  useEffect(() => {
+    function protectLink(event: MouseEvent) {
       if (
-        navigationType !== NavigationType.Pop &&
-        keepRightPanel &&
-        isRegistered &&
-        openedAt === previousKey
+        event.defaultPrevented ||
+        event.button !== 0 ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey
+      )
+        return;
+      const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
+      if (
+        !(link instanceof HTMLAnchorElement) ||
+        (link.target && link.target !== '_self') ||
+        link.download
+      )
+        return;
+      const destination = new URL(link.href);
+      if (
+        destination.origin === window.location.origin &&
+        (!destination.hash ||
+          destination.pathname !== location.pathname ||
+          destination.search !== location.search) &&
+        !canReplaceForm()
       ) {
-        setOpenedAt(locationKey);
-      } else if (openedAt === previousKey) {
-        // 清除舊 key 上的開啟記號，避免瀏覽器返回舊 history entry 時又意外打開側欄。
-        setOpenedAt(null);
+        event.preventDefault();
+        event.stopPropagation();
       }
     }
-    previousLocationKey.current = locationKey;
-  }, [isRegistered, location.key, location.state, locationKey, navigationType, openedAt]);
+    function protectReload(event: BeforeUnloadEvent) {
+      if (hasDraftEdits || (isOpen && formGuardRef.current?.isDirty()) || !canSwitchForm()) {
+        event.preventDefault();
+        event.returnValue = '';
+      }
+    }
+    document.addEventListener('click', protectLink, true);
+    window.addEventListener('beforeunload', protectReload);
+    return () => {
+      document.removeEventListener('click', protectLink, true);
+      window.removeEventListener('beforeunload', protectReload);
+    };
+  }, [canReplaceForm, canSwitchForm, hasDraftEdits, isOpen, location.pathname, location.search]);
 
   /*
    * 記下是誰打開的。從右側欄裡面再打開（例如往來帳的「記一筆」切到新增表單）不算，
@@ -85,9 +164,12 @@ export function RightPanelProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const open = useCallback(() => {
+    if (!canSwitchForm()) return;
     rememberTrigger();
     setOpenedAt(locationKey);
-  }, [locationKey, rememberTrigger]);
+    setForeground('form');
+    setAssistantWidthTransition(null);
+  }, [canSwitchForm, locationKey, rememberTrigger]);
 
   /*
    * 收起時內容不卸載（修訂 3 W57：滑出動畫要顯示原本的面板），所以面板卸載時那段「焦點
@@ -107,20 +189,106 @@ export function RightPanelProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const requestFocus = useCallback(() => {
+    if (!canSwitchForm()) return;
     rememberTrigger();
     setOpenedAt(locationKey);
+    setForeground('form');
+    setAssistantWidthTransition(null);
     setFocusRequest((count) => count + 1);
-  }, [locationKey, rememberTrigger]);
+  }, [canSwitchForm, locationKey, rememberTrigger]);
 
-  const register = useCallback(() => {
-    setRegistrations((count) => count + 1);
-    return () => setRegistrations((count) => count - 1);
+  const register = useCallback((layer: 'form' | 'assistant') => {
+    const setCount = layer === 'assistant' ? setAssistantRegistrations : setRegistrations;
+    setCount((count) => count + 1);
+    return () => {
+      setCount((count) => count - 1);
+      // 助手跨斷點卸載時，清除上一次開合的過渡。重新登記時直接就位。
+      if (layer === 'assistant') {
+        assistantOpening.current = false;
+        setAssistantWidthTransition(null);
+      }
+    };
   }, []);
+
+  const registerFormGuard = useCallback((guard: PanelFormGuard) => {
+    formGuardRef.current = guard;
+    return () => {
+      if (formGuardRef.current === guard) formGuardRef.current = null;
+    };
+  }, []);
+
+  const openAssistant = useCallback(() => {
+    if (!canSwitchForm()) return;
+    if (!slotRef.current?.contains(document.activeElement)) {
+      assistantTriggerRef.current = document.activeElement;
+    }
+    if (!isAssistantOpen) {
+      assistantOpening.current = true;
+      setAssistantWidthTransition('opening');
+    }
+    setAssistantAt(locationKey);
+    setForeground('assistant');
+  }, [canSwitchForm, isAssistantOpen, locationKey]);
+
+  const consumeAssistantOpening = useCallback(() => {
+    const requested = assistantOpening.current;
+    assistantOpening.current = false;
+    return requested;
+  }, []);
+
+  const closeAssistant = useCallback(
+    ({ animateWidth = false }: { animateWidth?: boolean } = {}) => {
+      if (!canSwitchForm()) return;
+      assistantOpening.current = false;
+      setAssistantAt(null);
+      setAssistantWidthTransition(animateWidth && isAssistantOpen && !isOpen ? 'closing' : null);
+      setForeground('form');
+      const trigger = assistantTriggerRef.current;
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus();
+    },
+    [canSwitchForm, isAssistantOpen, isOpen],
+  );
+
+  const openAssistantRecord = useCallback(
+    (target: AssistantImportRecord) => {
+      if (canSwitchForm() && importRecordHandler.current?.(target)) openAssistant();
+    },
+    [canSwitchForm, openAssistant],
+  );
+  const registerAssistantRecord = useCallback(
+    (handler: (target: AssistantImportRecord) => boolean) => {
+      importRecordHandler.current = handler;
+      return () => {
+        if (importRecordHandler.current === handler) importRecordHandler.current = null;
+      };
+    },
+    [],
+  );
+
+  const resumeForm = useCallback(() => {
+    if (!canSwitchForm()) return;
+    setForeground('form');
+    setAssistantWidthTransition(null);
+    setFormReturnRequest((count) => count + 1);
+  }, [canSwitchForm]);
 
   const value = useMemo(
     () => ({
       isRegistered,
       isOpen,
+      isAssistantOpen,
+      isFormVisible,
+      assistantWidthTransition,
+      openAssistant,
+      consumeAssistantOpening,
+      openAssistantRecord,
+      registerAssistantRecord,
+      closeAssistant,
+      resumeForm,
+      formReturnRequest,
+      canReplaceForm,
+      canSwitchForm,
+      registerFormGuard,
       open,
       close,
       requestFocus,
@@ -129,7 +297,30 @@ export function RightPanelProvider({ children }: { children: ReactNode }) {
       setSlot,
       register,
     }),
-    [isRegistered, isOpen, open, close, requestFocus, focusRequest, slot, setSlot, register],
+    [
+      isRegistered,
+      isOpen,
+      isAssistantOpen,
+      isFormVisible,
+      assistantWidthTransition,
+      openAssistant,
+      consumeAssistantOpening,
+      openAssistantRecord,
+      registerAssistantRecord,
+      closeAssistant,
+      resumeForm,
+      formReturnRequest,
+      canReplaceForm,
+      canSwitchForm,
+      registerFormGuard,
+      open,
+      close,
+      requestFocus,
+      focusRequest,
+      slot,
+      setSlot,
+      register,
+    ],
   );
 
   return <RightPanelContext.Provider value={value}>{children}</RightPanelContext.Provider>;

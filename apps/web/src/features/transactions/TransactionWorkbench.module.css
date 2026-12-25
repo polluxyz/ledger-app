@@ -33,3 +33,11 @@
   background-color: var(--color-fill);
   color: var(--color-text);
 }
+.review {
+  height: 100%;
+}
+
+/* 儲存時停用整組欄位，保留原本的面板排版。 */
+.controls {
+  display: contents;
+}

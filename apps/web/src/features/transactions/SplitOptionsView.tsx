@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { usePanelFormFields } from '../../app/panel-form-fields';
 import {
   SPLIT_RATIO_TOTAL,
   centsToInput,
@@ -61,6 +62,7 @@ export function SplitOptionsView({
   const [participants, setParticipants] = useState(() =>
     initialParticipants.map((person) => ({ ...person })),
   );
+  usePanelFormFields({ method, precision, participants });
   const active = participants.filter((person) => person.included);
   const me = participants.find((person) => person.isMe);
   const payerKey =

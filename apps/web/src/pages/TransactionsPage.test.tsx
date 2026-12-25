@@ -1,7 +1,11 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { focusManager } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
+import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Split } from '@ledger/shared';
 import App from '../App';
+import * as importReviewContext from '../features/import-review/import-review-context';
 
 /**
  * 交易頁（spec 2i SC-34.2）：2h 首頁的交易表格整組搬過來。
@@ -145,6 +149,268 @@ describe('Transactions page', () => {
 
   const WAIT = { timeout: 5000 };
 
+  it.each([
+    '免除確認',
+    '刪除確認',
+    '刪除送出中',
+    '修改往來後直接返回',
+    '修改往來後重試',
+    '免除送出後失敗',
+    '免除送出後成功',
+  ] as const)('第 8 次複查：返回同帳本時暫停並保留 %s', async (action) => {
+    const user = userEvent.setup();
+    const forgive = action.startsWith('免除');
+    const edit = action.startsWith('修改往來');
+    const saving = action.includes('送出');
+    const debt = forgive || edit;
+    const amountDraft = action === '免除確認';
+    const direct = action === '修改往來後直接返回';
+    const path = debt ? '/transactions?view=debts&tab=personal' : '/transactions';
+    const earlier = `${path}${debt ? '&' : '?'}ledger=missing`;
+    window.history.pushState({ usr: null, key: 'missing-ledger', idx: 1 }, '', earlier);
+    window.history.pushState({ usr: null, key: 'current-ledger', idx: 2 }, '', '/transactions');
+    const base = fetchMock.getMockImplementation() as (
+      url: string,
+      init?: RequestInit,
+    ) => Promise<Response>;
+    let finishUpdate!: (response: Response) => void;
+    let finishWrite!: (response: Response) => void;
+    const update = new Promise<Response>((resolve) => {
+      finishUpdate = resolve;
+    });
+    const write = new Promise<Response>((resolve) => {
+      finishWrite = resolve;
+    });
+    const newRequest = vi.fn<(method: string, path: string) => Promise<Response>>(() => write);
+    const listRequest = vi.fn(() => update);
+    let refreshing = false;
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      const endpoint = new URL(url, window.location.origin);
+      if (endpoint.pathname.endsWith('/ledgers') && !endpoint.search && refreshing)
+        return listRequest();
+      if (init?.method && !['GET', 'HEAD'].includes(init.method))
+        return newRequest(init.method, endpoint.pathname);
+      if (edit && endpoint.pathname.endsWith('/counterparties/counterparty-1/entries'))
+        return Promise.resolve(
+          Response.json({
+            items: [{ ...debtEntry, settlesEntryId: null, splitId: null }],
+            page: 1,
+            limit: 20,
+            total: 1,
+          }),
+        );
+      return base(url, init);
+    });
+    try {
+      render(<App />);
+      let amount: HTMLElement | undefined;
+      if (amountDraft) {
+        await user.click(await screen.findByRole('button', { name: '新增交易' }));
+        amount = within(screen.getByRole('group', { name: '新增一筆交易' })).getByLabelText('金額');
+        await user.type(amount, '1234');
+      }
+      if (debt) {
+        act(() => {
+          window.history.replaceState(window.history.state, '', path);
+          window.dispatchEvent(new PopStateEvent('popstate'));
+        });
+        await user.click(await screen.findByRole('button', { name: /小明/ }));
+        if (edit) {
+          await user.click(await screen.findByRole('button', { name: '更多操作' }));
+          await user.click(await screen.findByRole('menuitem', { name: '修改' }));
+        } else {
+          await user.click(await screen.findByRole('button', { name: '免除剩餘' }));
+        }
+      } else {
+        await user.click(await screen.findByText('午餐'));
+        const editor = await screen.findByRole('dialog', { name: '編輯交易' });
+        await user.click(within(editor).getByRole('button', { name: '刪除' }));
+      }
+      const title = edit ? '修改往來紀錄' : forgive ? '免除剩餘' : '刪除交易';
+      const modal = await screen.findByRole('dialog', { name: title });
+      if (edit) {
+        const field = within(modal).getByLabelText('金額');
+        expect(field).toHaveValue('5000');
+        await user.clear(field);
+        await user.type(field, '1234');
+      }
+      if (saving)
+        await user.click(within(modal).getByRole('button', { name: forgive ? '免除' : '刪除' }));
+      if (amount) expect(amount).toHaveValue('1234');
+
+      if (!direct) {
+        refreshing = true;
+        act(() => {
+          focusManager.setFocused(false);
+          focusManager.setFocused(true);
+        });
+        await waitFor(() => expect(listRequest).toHaveBeenCalledTimes(1));
+      }
+      window.history.back();
+      if (!direct) {
+        await waitFor(() => expect(window.location.search).toContain('ledger=missing'));
+        refreshing = false;
+        await act(async () => {
+          finishUpdate(Response.json({ errorCode: 'NOT_FOUND' }, { status: 404 }));
+          await update;
+        });
+        const retry = await screen.findByRole('button', { name: '重試帳本清單' });
+        expect(modal).not.toHaveAttribute('open');
+        retry.focus();
+        expect(retry).toHaveFocus();
+        expect(newRequest).toHaveBeenCalledTimes(saving ? 1 : 0);
+        await user.click(retry);
+      }
+      await waitFor(() => expect(window.location.search).toContain(`ledger=${ledger.id}`));
+      expect(modal).toBeInTheDocument();
+      if (!debt) {
+        expect(modal).not.toHaveAttribute('open');
+        expect(modal.closest('[inert]')).toBeInTheDocument();
+      } else {
+        expect(modal).toHaveAttribute('open');
+        if (edit) expect(within(modal).getByLabelText('金額')).toHaveValue('1234');
+      }
+      if (saving) {
+        await act(async () => {
+          finishWrite(
+            action === '免除送出後成功'
+              ? Response.json(debtEntry, { status: 201 })
+              : Response.json({ errorCode: 'NOT_FOUND' }, { status: 404 }),
+          );
+          await write;
+        });
+        if (action === '免除送出後成功') {
+          expect(modal).not.toBeInTheDocument();
+        } else if (forgive) {
+          expect(await within(modal).findByRole('alert')).toBeVisible();
+          expect(within(modal).getByRole('button', { name: '免除' })).toBeEnabled();
+        } else {
+          expect(modal).not.toHaveAttribute('open');
+        }
+        if (forgive) {
+          expect(newRequest).toHaveBeenCalledExactlyOnceWith(
+            'POST',
+            expect.stringMatching(/\/forgive$/),
+          );
+        }
+      }
+      expect(newRequest).toHaveBeenCalledTimes(saving ? 1 : 0);
+      if (amount) {
+        await user.click(within(modal).getByRole('button', { name: '取消' }));
+        await user.click(screen.getByRole('button', { name: '明細' }));
+        await user.click(screen.getByRole('button', { name: '新增交易' }));
+        expect(amount).toBeVisible();
+        expect(amount).toHaveValue('1234');
+      }
+    } finally {
+      focusManager.setFocused(undefined);
+    }
+  });
+
+  it.each(['不存在', '更新中', '失敗後重試', '取消切換'] as const)(
+    '第 6 次複查：瀏覽器返回遇到 %s 時保留未存交易',
+    async (state) => {
+      const user = userEvent.setup();
+      const second = { ...ledger, id: 'ledger-2', name: '第二本帳本' };
+      const redirect = `/transactions?ledger=${second.id}`;
+      window.history.pushState({ usr: null, key: 'prior-ledger', idx: 1 }, '', redirect);
+      window.history.pushState({ usr: null, key: 'draft-ledger', idx: 2 }, '', '/transactions');
+
+      const cancel = vi.fn(() => false);
+      const guard =
+        state === '取消切換'
+          ? vi.spyOn(importReviewContext, 'useConfirmImportDiscard').mockReturnValue(cancel)
+          : undefined;
+      const base = fetchMock.getMockImplementation() as (
+        url: string,
+        init?: RequestInit,
+      ) => Promise<Response>;
+      let resumeUpdate!: (response: Response) => void;
+      const pending = new Promise<Response>((resolve) => {
+        resumeUpdate = resolve;
+      });
+      const write = vi.fn(() => Promise.resolve(Response.json(lunch, { status: 201 })));
+      const update = vi.fn(() => pending);
+      let updating = false;
+      fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+        const path = new URL(url, window.location.origin).pathname;
+        if (path.endsWith('/transactions') && init?.method === 'POST') return write();
+        if (path.endsWith('/ledgers') && state === '取消切換')
+          return Promise.resolve(Response.json([ledger, second]));
+        if (path.endsWith('/ledgers') && updating) return update();
+        return base(url, init);
+      });
+
+      try {
+        render(<App />);
+        const open = () => user.click(screen.getByRole('button', { name: '新增交易' }));
+        await screen.findByRole('button', { name: '新增交易' });
+        await open();
+        const amount = within(screen.getByRole('group', { name: '新增一筆交易' })).getByLabelText(
+          '金額',
+        );
+        await user.type(amount, '1234');
+        const form = amount.closest('form');
+        if (!form) throw new Error('金額欄應屬於新增交易表單');
+
+        if (state === '更新中' || state === '失敗後重試') {
+          updating = true;
+          act(() => {
+            focusManager.setFocused(false);
+            focusManager.setFocused(true);
+          });
+          await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+        }
+        window.history.back();
+        if (updating) {
+          await waitFor(() => {
+            expect(window.location.search).toBe(`?ledger=${second.id}`);
+            expect(screen.queryByRole('button', { name: '新增交易' })).toBeNull();
+            expect(amount).toBeInTheDocument();
+            expect(amount.closest('[inert]')).toBeInTheDocument();
+            expect(amount).toBeDisabled();
+          });
+          await user.keyboard('{Enter}');
+          fireEvent.submit(form);
+          expect(write).not.toHaveBeenCalled();
+          updating = false;
+          await act(async () => {
+            resumeUpdate(
+              state === '失敗後重試'
+                ? Response.json({ errorCode: 'NOT_FOUND' }, { status: 404 })
+                : Response.json([ledger]),
+            );
+            await pending;
+          });
+          if (state === '失敗後重試') {
+            const retry = await waitFor(() => {
+              expect(window.location.search).toBe(`?ledger=${second.id}`);
+              expect(screen.queryByRole('button', { name: '新增交易' })).toBeNull();
+              expect(amount).toBeDisabled();
+              return screen.getByRole('button', { name: '重試帳本清單' });
+            });
+            await user.click(retry);
+          }
+        }
+        await waitFor(() => {
+          expect(window.location.search).toBe(`?ledger=${ledger.id}`);
+          expect(screen.getByRole('button', { name: '新增交易' })).toBeEnabled();
+        });
+        await open();
+        const reopened = within(screen.getByRole('group', { name: '新增一筆交易' })).getByLabelText(
+          '金額',
+        );
+        expect(reopened).toHaveValue('1234');
+        expect(reopened).toBe(amount);
+        expect(cancel).toHaveBeenCalledTimes(state === '取消切換' ? 1 : 0);
+        expect(write).not.toHaveBeenCalled();
+      } finally {
+        guard?.mockRestore();
+        focusManager.setFocused(undefined);
+      }
+    },
+  );
+
   function parseRequestBody(options: RequestInit): unknown {
     if (typeof options.body !== 'string') {
       throw new Error('往來修改請求缺少 JSON body');
@@ -209,6 +475,181 @@ describe('Transactions page', () => {
     expect(within(panel).getByLabelText('金額')).toHaveValue('120');
   });
 
+  describe.each(['一般編輯', '合併編輯', '分帳編輯', '分帳刪除'] as const)(
+    '延遲寫入｜%s',
+    (operation) => {
+      it.each([
+        { scenario: '換帳本後舊回應保留新表單', switchLedger: true },
+        { scenario: '留在原表單時成功後照常關閉', switchLedger: false },
+      ])(
+        '$scenario',
+        async ({ switchLedger }) => {
+          const user = userEvent.setup();
+          const firstLedger = { ...ledger, kind: 'SHARED', name: '共享帳本 A' };
+          const secondLedger = { ...ledger, id: 'ledger-2', name: '帳本 B' };
+          const me = { id: 'person-me', name: 'Alice', userId: 'u1', status: 'MEMBER' };
+          const second = { ...lunch, id: 'txn-2', title: '帳本 B 午餐', amount: 21000 };
+          const isSplit = operation === '分帳編輯' || operation === '分帳刪除';
+          const isDelete = operation === '分帳刪除';
+          const split: Split = {
+            id: 'split-1',
+            type: 'EXPENSE',
+            ledgerId: firstLedger.id,
+            category: expenseCategory,
+            total: 12000,
+            date: lunch.date,
+            title: lunch.title,
+            note: null,
+            payer: null,
+            payerEntryId: null,
+            account: lunch.account,
+            method: 'EQUAL',
+            precision: 'CENT',
+            participants: [
+              {
+                counterpartyId: null,
+                name: null,
+                share: 12000,
+                ratio: null,
+                entryId: null,
+                sync: null,
+              },
+            ],
+            createdAt: lunch.createdAt,
+            updatedAt: lunch.createdAt,
+          };
+          const first = {
+            ...lunch,
+            merge: operation === '合併編輯' ? { sourceLedgerName: '旅行帳本', share: 12000 } : null,
+            split: isSplit
+              ? {
+                  id: split.id,
+                  type: split.type,
+                  total: split.total,
+                  myShare: split.total,
+                  payer: null,
+                  counterparts: [],
+                }
+              : null,
+          };
+          const writePath = isSplit
+            ? `/splits/${split.id}`
+            : `/ledgers/${firstLedger.id}/transactions/${first.id}`;
+          const result = isDelete
+            ? new Response(null, { status: 204 })
+            : Response.json(isSplit ? { split } : first);
+          let finishWrite!: (response: Response) => void;
+          const pending = new Promise<Response>((resolve) => {
+            finishWrite = resolve;
+          });
+          const write = vi.fn(() => pending);
+          let firstLedgerAvailable = true;
+          let writeCompleted = false;
+          const base = fetchMock.getMockImplementation() as (
+            url: string,
+            init?: RequestInit,
+          ) => Promise<Response>;
+          const json = (body: unknown) => Promise.resolve(Response.json(body));
+          fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+            const { pathname } = new URL(url, 'http://localhost');
+            if (pathname.endsWith(writePath) && init?.method === (isDelete ? 'DELETE' : 'PATCH'))
+              return write();
+            if (pathname.endsWith('/ledgers'))
+              return json(firstLedgerAvailable ? [firstLedger, secondLedger] : [secondLedger]);
+            if (pathname.endsWith('/users/me')) return json({ id: me.userId, name: me.name });
+            if (pathname.endsWith('/people')) return json([me]);
+            if (pathname.endsWith(`/splits/${split.id}`)) return json(split);
+            if (pathname.endsWith('/transactions')) {
+              const row = pathname.includes(`/ledgers/${secondLedger.id}/`) ? second : first;
+              const items =
+                writeCompleted && row === first && isDelete
+                  ? []
+                  : [writeCompleted && row === first ? { ...row, title: '更新後午餐' } : row];
+              return json({ items, page: 1, limit: 20, total: items.length });
+            }
+            return base(url, init);
+          });
+
+          try {
+            render(
+              <StrictMode>
+                <App />
+              </StrictMode>,
+            );
+            await user.click(await page().findByText(first.title, undefined, WAIT));
+            const originalPanel = await screen.findByRole('dialog', { name: '編輯交易' }, WAIT);
+            const workbench = originalPanel.closest('[data-registered]');
+            expect(workbench).toHaveAttribute('data-open');
+            const editor = within(originalPanel);
+            if (isDelete) {
+              await user.click(await editor.findByRole('button', { name: '刪除分帳' }, WAIT));
+              const confirm = await screen.findByRole('dialog', { name: '刪除分帳' });
+              await user.click(within(confirm).getByRole('button', { name: '刪除' }));
+            } else {
+              const name = await editor.findByLabelText('名稱', undefined, WAIT);
+              await user.clear(name);
+              await user.type(name, '更新後午餐');
+              const save = editor.getByRole('button', { name: '儲存' });
+              await waitFor(() => expect(save).toBeEnabled());
+              await user.click(save);
+            }
+            await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+
+            let secondAmount: HTMLElement | undefined;
+            if (switchLedger) {
+              firstLedgerAvailable = false;
+              // 模擬回到瀏覽器分頁，讓帳本清單自己重取並切到 B。
+              window.dispatchEvent(new Event('visibilitychange'));
+              await user.click(await page().findByText(second.title, undefined, WAIT));
+              expect(originalPanel).not.toBeInTheDocument();
+              const secondPanel = await screen.findByRole('dialog', { name: '編輯交易' }, WAIT);
+              secondAmount = within(secondPanel).getByLabelText('金額');
+              expect(secondAmount).toHaveValue('210');
+              await user.clear(secondAmount);
+              await user.type(secondAmount, '725');
+            }
+
+            // 等待寫入觸發的列表重取，避免在舊回呼尚未執行時就檢查表單。
+            const refreshedLedger = switchLedger ? secondLedger : firstLedger;
+            const readCount = () =>
+              fetchMock.mock.calls.filter(
+                ([url]: unknown[]) =>
+                  typeof url === 'string' &&
+                  url.includes(`/ledgers/${refreshedLedger.id}/transactions?`),
+              ).length;
+            const before = readCount();
+            expect(before).toBeGreaterThan(0);
+            writeCompleted = true;
+            await act(async () => {
+              finishWrite(result);
+              await pending;
+            });
+            await waitFor(() => expect(readCount()).toBeGreaterThan(before));
+
+            if (switchLedger) {
+              expect(workbench).toHaveAttribute('data-open');
+              const secondPanel = screen.getByRole('dialog', { name: '編輯交易' });
+              expect(within(secondPanel).getByLabelText('金額')).toBe(secondAmount);
+              expect(secondAmount).toHaveValue('725');
+            } else {
+              await waitFor(() => expect(workbench).not.toHaveAttribute('data-open'));
+              if (isDelete) {
+                await waitFor(() =>
+                  expect(page().queryByText(first.title)).not.toBeInTheDocument(),
+                );
+              } else {
+                expect(await page().findByText('更新後午餐')).toBeInTheDocument();
+              }
+            }
+          } finally {
+            finishWrite(result);
+          }
+        },
+        15000,
+      );
+    },
+  );
+
   it('reopens a cancelled edit with the stored amount', async () => {
     const user = userEvent.setup();
     render(<App />);
@@ -217,7 +658,18 @@ describe('Transactions page', () => {
     const editor = within(await screen.findByRole('dialog', { name: '編輯交易' }));
     await user.clear(editor.getByLabelText('金額'));
     await user.type(editor.getByLabelText('金額'), '999');
-    await user.click(editor.getByRole('button', { name: '取消' }));
+    const confirm = vi
+      .spyOn(window, 'confirm')
+      .mockReturnValueOnce(false)
+      .mockReturnValueOnce(true);
+    try {
+      await user.click(editor.getByRole('button', { name: '取消' }));
+      expect(editor.getByLabelText('金額')).toHaveValue('999');
+      await user.click(editor.getByRole('button', { name: '取消' }));
+      expect(confirm).toHaveBeenCalledTimes(2);
+    } finally {
+      confirm.mockRestore();
+    }
     await user.click(row);
     expect(
       within(screen.getByRole('dialog', { name: '編輯交易' })).getByLabelText('金額'),
@@ -705,6 +1157,14 @@ describe('Transactions page', () => {
     const rightPanel = dialog.closest('[data-registered]');
     await user.clear(within(dialog).getByLabelText('金額'));
     await user.type(within(dialog).getByLabelText('金額'), '6000');
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    try {
+      await user.click(within(dialog).getByRole('button', { name: '取消' }));
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(within(dialog).getByLabelText('金額')).toHaveValue('6000');
+    } finally {
+      confirm.mockRestore();
+    }
     await user.click(within(dialog).getByRole('button', { name: '儲存' }));
 
     await waitFor(() => {
@@ -1059,6 +1519,147 @@ describe('Transactions page', () => {
       expect((window.history.state as { usr?: Record<string, unknown> }).usr).toBeNull();
     }, WAIT);
   });
+
+  it.each([
+    { tab: '共享', method: 'POST', writePath: '/ledgers/ledger-2/settlements' },
+    { tab: '歷史', method: 'PATCH', writePath: '/ledgers/ledger-2/settlements/settlement-1' },
+  ])(
+    '修正 5｜借還的 $tab 切到第 2 筆結清後，第 1 筆成功不關閉新表單',
+    async ({ tab, method, writePath }) => {
+      const user = userEvent.setup();
+      const sharedLedger = {
+        ...ledger,
+        id: 'ledger-2',
+        name: '旅行帳本',
+        kind: 'SHARED',
+        role: 'EDITOR',
+      };
+      const me = { id: 'person-me', name: 'Alice', userId: 'user-1', status: 'MEMBER' };
+      const min = { id: 'person-min', name: '小明', userId: 'user-2', status: 'MEMBER' };
+      const hua = { id: 'person-hua', name: '小華', userId: 'user-3', status: 'MEMBER' };
+      const first = {
+        ...lunch,
+        id: 'settlement-tx-1',
+        type: 'TRANSFER',
+        title: null,
+        category: null,
+        account: null,
+        toAccount: { id: account.id, name: account.name },
+        settlement: { id: 'settlement-1', from: min, to: me },
+      };
+      const second = {
+        ...first,
+        id: 'settlement-tx-2',
+        amount: 21000,
+        settlement: { id: 'settlement-2', from: hua, to: me },
+      };
+      const suggestions = [
+        { fromPersonId: min.id, toPersonId: me.id, amount: 12000 },
+        { fromPersonId: hua.id, toPersonId: me.id, amount: 21000 },
+      ];
+      let resolveFirst!: (response: Response) => void;
+      const pending = new Promise<Response>((resolve) => {
+        resolveFirst = resolve;
+      });
+      const write = vi.fn(() => pending);
+      let firstSaved = false;
+      const base = fetchMock.getMockImplementation() as (
+        url: string,
+        init?: RequestInit,
+      ) => Promise<Response>;
+      const json = (body: unknown) => Promise.resolve(Response.json(body));
+      fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+        const { pathname } = new URL(url, 'http://localhost');
+        if (pathname.endsWith(writePath) && init?.method === method) return write();
+        if (pathname.endsWith('/users/me')) return json({ id: 'user-1', name: 'Alice' });
+        if (pathname.endsWith('/ledgers/ledger-2/people')) return json([me, min, hua]);
+        if (pathname.endsWith('/ledgers/ledger-2/settlement-summary')) {
+          return json({
+            people: [
+              { person: me, net: 33000 },
+              { person: min, net: -12000 },
+              { person: hua, net: -21000 },
+            ],
+            suggestions: firstSaved ? suggestions.slice(1) : suggestions,
+          });
+        }
+        if (pathname.endsWith('/ledgers/ledger-2/settlements')) {
+          return json({
+            items: [firstSaved ? { ...first, amount: 12500 } : first, second],
+            page: 1,
+            limit: 20,
+            total: 2,
+          });
+        }
+        if (pathname.endsWith('/ledger-groups'))
+          return json([{ ledger: sharedLedger, people: [], settlementCount: 2 }]);
+        if (url.includes('/ledgers?includeArchived=true')) return json([ledger, sharedLedger]);
+        return base(url, init);
+      });
+
+      async function editSettlementRow(amount: string) {
+        const row = (await screen.findByText(amount, undefined, WAIT)).closest('li');
+        if (!row) throw new Error('找不到結清歷史列');
+        await user.click(within(row).getByRole('button', { name: '更多操作' }));
+        await user.click(screen.getByRole('menuitem', { name: '修改' }));
+      }
+
+      try {
+        render(<App />);
+        await user.click(await page().findByRole('button', { name: '借還' }, WAIT));
+        await user.click(await page().findByRole('button', { name: tab }, WAIT));
+        if (tab === '共享') {
+          await user.click(await screen.findByRole('button', { name: '小明欠我 $120' }, WAIT));
+        } else {
+          await user.click(await screen.findByRole('button', { name: '旅行帳本' }, WAIT));
+          await editSettlementRow('$120');
+        }
+        const firstAmount = await page().findByLabelText('金額', undefined, WAIT);
+        expect(firstAmount).toHaveValue('120');
+        if (tab === '歷史') {
+          await user.clear(firstAmount);
+          await user.type(firstAmount, '125');
+        }
+        const submit = page().getByRole('button', { name: tab === '共享' ? '新增' : '儲存' });
+        await waitFor(() => expect(submit).toBeEnabled());
+        await user.click(submit);
+        await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+
+        if (tab === '共享') {
+          await user.click(screen.getByRole('button', { name: '小華欠我 $210' }));
+        } else {
+          await editSettlementRow('$210');
+        }
+        const secondAmount = page().getByLabelText('金額');
+        expect(firstAmount).not.toBeInTheDocument();
+        expect(secondAmount).toHaveValue('210');
+        await user.clear(secondAmount);
+        await user.type(secondAmount, '725');
+
+        firstSaved = true;
+        await act(async () => {
+          resolveFirst(Response.json({}));
+          await pending;
+        });
+        if (tab === '共享') {
+          await waitFor(() =>
+            expect(screen.queryByRole('button', { name: '小明欠我 $120' })).not.toBeInTheDocument(),
+          );
+          expect(screen.getByRole('button', { name: '小華欠我 $210' })).toHaveAttribute(
+            'aria-expanded',
+            'true',
+          );
+        } else {
+          await screen.findByText('$125', undefined, WAIT);
+        }
+        expect(page().getByLabelText('金額')).toBe(secondAmount);
+        expect(secondAmount).toHaveValue('725');
+      } finally {
+        resolveFirst(Response.json({}));
+      }
+    },
+    15000,
+  );
 
   it('keeps shared summary visible for viewers while hiding write buttons', async () => {
     const viewerLedger = { ...ledger, kind: 'SHARED', role: 'VIEWER' };

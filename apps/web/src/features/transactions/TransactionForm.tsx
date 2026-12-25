@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
+import { usePanelFormFields } from '../../app/panel-form-fields';
+import { useFormSubmitFocus } from '../../app/use-form-submit-focus';
 import {
   centsToInput,
   computeSplitShares,
@@ -57,7 +59,7 @@ import {
 import { useCreateSplit, useDeleteSplit, useUpdateSplit } from './use-splits';
 import {
   useCreateTransaction,
-  useDeleteTransaction,
+  useTransactionDeletion,
   useUpdateTransaction,
 } from './use-transactions';
 import styles from './TransactionForm.module.css';
@@ -80,6 +82,7 @@ interface TransactionFormProps {
   copyFrom?: Transaction;
   /** AI 草稿模式：欄位照草稿呈現，null 不套用手動新增預設值。 */
   draft?: TransactionDraft;
+  draftNote?: string;
   idempotencyKey?: string;
   /** 下列欄位由複製模式外層提供，讓切帳本時可以重建整張表單。 */
   copySourceLedgerId?: string;
@@ -87,6 +90,8 @@ interface TransactionFormProps {
   copyLedgerOptions?: LedgerSummary[];
   copyLedgersLoading?: boolean;
   onCopyLedgerChange?: (ledgerId: string) => void;
+  replaceCopyLedger?: (apply: () => void) => void;
+  replaceDebtForm?: (apply: () => void) => void;
   /** 從列選單選刪除時，直接打開表單原有的確認視窗。 */
   initialDeleteOpen?: boolean;
   /** 有值＝透過分帳端點編輯；會從 API 回應還原完整名單與分法。 */
@@ -144,7 +149,12 @@ export function TransactionForm(props: TransactionFormProps) {
   return <TransactionFormForLedger {...props} />;
 }
 
-function CopyTransactionForm({ ledger, copyFrom, ...props }: TransactionFormProps) {
+function CopyTransactionForm({
+  ledger,
+  copyFrom,
+  replaceCopyLedger = (apply) => apply(),
+  ...props
+}: TransactionFormProps) {
   const ledgers = useLedgers(false);
   const [targetLedgerId, setTargetLedgerId] = useState(ledger.id);
   const options = (ledgers.data ?? []).filter(isLedgerWritable);
@@ -160,7 +170,9 @@ function CopyTransactionForm({ ledger, copyFrom, ...props }: TransactionFormProp
       copyIncludesPeople={targetLedger.id === ledger.id && ledger.kind === 'SHARED'}
       copyLedgerOptions={options}
       copyLedgersLoading={ledgers.isLoading}
-      onCopyLedgerChange={setTargetLedgerId}
+      onCopyLedgerChange={(id) => {
+        if (id !== targetLedger.id) replaceCopyLedger(() => setTargetLedgerId(id));
+      }}
     />
   );
 }
@@ -213,14 +225,30 @@ interface MergedTransactionFormProps {
   onCancel?: () => void;
 }
 
+/** 只限制畫面回呼。寫入後重新取資料與解除鎖定仍由原流程完成。 */
+function useMountedOnSaved(onSaved?: () => void) {
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    // StrictMode 重跑 effect 時，會再次登記同一張表單。
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  return () => {
+    if (mounted.current) onSaved?.();
+  };
+}
+
 /** 合併來的交易只呈現決策 202 開放的欄位，金額、日期與型別只讀。 */
 function MergedTransactionForm({
   ledger,
   transaction,
   initialDeleteOpen,
-  onSaved,
+  onSaved: onSavedProp,
   onCancel,
 }: MergedTransactionFormProps) {
+  const onSaved = useMountedOnSaved(onSavedProp);
   const isTransfer = transaction.type === 'TRANSFER';
   const hasCategory = transaction.type === 'EXPENSE' || transaction.type === 'INCOME';
   const categoryType: CategoryType = transaction.type === 'INCOME' ? 'INCOME' : 'EXPENSE';
@@ -228,7 +256,6 @@ function MergedTransactionForm({
   const accounts = useAccounts();
   const accountOptions = selectableAccounts(accounts.data ?? []);
   const updateTransaction = useUpdateTransaction(ledger.id);
-  const deleteTransaction = useDeleteTransaction(ledger.id);
   const [title, setTitle] = useState(transaction.title ?? '');
   const [categoryId, setCategoryId] = useState(transaction.category?.id ?? '');
   const [accountId, setAccountId] = useState(transaction.account?.id ?? '');
@@ -236,6 +263,10 @@ function MergedTransactionForm({
   const [toAccountId, setToAccountId] = useState(transaction.toAccount?.id ?? '');
   const [toAccountSelectionTouched, setToAccountSelectionTouched] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(initialDeleteOpen ?? false);
+  const deleteTransaction = useTransactionDeletion(ledger.id, transaction.id, () => {
+    setDeleteOpen(false);
+    onSaved();
+  });
   const [submissionError, setSubmissionError] = useState<unknown>(null);
 
   const selectedAccountId = accountOptions.some((account) => account.id === accountId)
@@ -250,11 +281,21 @@ function MergedTransactionForm({
   const shouldSendToAccount =
     isTransfer &&
     (toAccountSelectionTouched || selectedToAccountId !== (transaction.toAccount?.id ?? ''));
-  const pending = updateTransaction.isPending || accounts.isLoading || categories.isLoading;
+  const { isSaving, markEdited, runSaving, saving } = usePanelFormFields(
+    { title, categoryId, accountId: selectedAccountId, toAccountId: selectedToAccountId },
+    { trackEdits: true },
+  );
+  const pending = saving || accounts.isLoading || categories.isLoading;
   const error = submissionError ?? updateTransaction.error ?? deleteTransaction.error;
+  const rememberSubmitFocus = useFormSubmitFocus(
+    saving,
+    updateTransaction.error ?? submissionError,
+  );
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (isSaving()) return;
+    rememberSubmitFocus(event);
     setSubmissionError(null);
     const input: UpdateTransactionRequest = {
       title,
@@ -268,16 +309,16 @@ function MergedTransactionForm({
         : {}),
     };
 
-    void updateTransaction
-      .mutateAsync({ transactionId: transaction.id, input })
-      .then(() => onSaved?.())
-      .catch(setSubmissionError);
+    void runSaving(async () => {
+      await updateTransaction.mutateAsync({ transactionId: transaction.id, input });
+      onSaved();
+    }).catch(setSubmissionError);
   }
 
   return (
     <>
       <form onSubmit={handleSubmit} noValidate>
-        <fieldset style={{ border: 'none', margin: 0, padding: 0 }}>
+        <fieldset disabled={saving} style={{ border: 'none', margin: 0, padding: 0 }}>
           <FormError error={error} />
           <TextField label="類型" value={TRANSACTION_TYPE_LABELS[transaction.type]} readOnly />
           <div className={fieldLayoutStyles.amount}>
@@ -299,7 +340,10 @@ function MergedTransactionForm({
               <CategoryPicker
                 categories={categories.data ?? []}
                 value={categoryId}
-                onChange={setCategoryId}
+                onChange={(next) => {
+                  markEdited('categoryId');
+                  setCategoryId(next);
+                }}
               />
             )}
           </div>
@@ -310,6 +354,7 @@ function MergedTransactionForm({
                 value={selectedAccountId}
                 required
                 onChange={(event) => {
+                  markEdited('accountId', 'toAccountId');
                   setAccountSelectionTouched(true);
                   setAccountId(event.target.value);
                 }}
@@ -326,6 +371,7 @@ function MergedTransactionForm({
                 value={selectedToAccountId}
                 required
                 onChange={(event) => {
+                  markEdited('toAccountId');
                   setToAccountSelectionTouched(true);
                   setToAccountId(event.target.value);
                 }}
@@ -344,6 +390,7 @@ function MergedTransactionForm({
               value={selectedAccountId}
               required
               onChange={(event) => {
+                markEdited('accountId');
                 setAccountSelectionTouched(true);
                 setAccountId(event.target.value);
               }}
@@ -360,7 +407,10 @@ function MergedTransactionForm({
             label="名稱"
             value={title}
             maxLength={200}
-            onChange={(event) => setTitle(event.target.value)}
+            onChange={(event) => {
+              markEdited('title');
+              setTitle(event.target.value);
+            }}
           />
           <div className={styles.actions}>
             <Button type="submit" block disabled={pending}>
@@ -376,7 +426,7 @@ function MergedTransactionForm({
               variant="secondary"
               className={styles.deleteButton}
               onClick={() => {
-                deleteTransaction.reset();
+                deleteTransaction.resetError();
                 setDeleteOpen(true);
               }}
             >
@@ -386,22 +436,21 @@ function MergedTransactionForm({
         </fieldset>
       </form>
       <ConfirmDialog
-        open={deleteOpen}
+        open={deleteOpen || deleteTransaction.pending || Boolean(deleteTransaction.error)}
         title="刪除交易"
         message="確定要刪除這筆交易嗎？刪除後無法復原。"
         confirmLabel="刪除"
+        pendingLabel="刪除中…"
         error={deleteTransaction.error}
-        isPending={deleteTransaction.isPending}
+        isPending={deleteTransaction.pending}
         onCancel={() => {
+          if (isSaving()) return;
           setDeleteOpen(false);
-          deleteTransaction.reset();
+          deleteTransaction.resetError();
         }}
         onConfirm={() => {
-          deleteTransaction.mutate(transaction.id, {
-            onSuccess: () => {
-              setDeleteOpen(false);
-              onSaved?.();
-            },
+          void runSaving(() => deleteTransaction.submit()).catch(() => {
+            // 刪除確認視窗會顯示請求錯誤。
           });
         }}
       />
@@ -440,14 +489,16 @@ function TransactionFormContent({
   transaction,
   copyFrom,
   draft,
+  draftNote,
   idempotencyKey: draftIdempotencyKey,
   copySourceLedgerId,
   copyIncludesPeople = false,
   copyLedgerOptions,
   copyLedgersLoading = false,
   onCopyLedgerChange,
+  replaceDebtForm = (apply) => apply(),
   split,
-  onSaved,
+  onSaved: onSavedProp,
   onDraftSavingChange,
   onCancel,
   amountFieldId,
@@ -459,6 +510,7 @@ function TransactionFormContent({
   sharedLoadPending,
   createLedgerPerson,
 }: TransactionFormContentProps) {
+  const onSaved = useMountedOnSaved(onSavedProp);
   const [idempotencyKey, setIdempotencyKey] = useState(createIdempotencyKey);
   const ledgerId = ledger.id;
   const isEdit = transaction !== undefined || split !== undefined;
@@ -471,7 +523,7 @@ function TransactionFormContent({
    * 這裡仍然問一次而不是直接斷言型別：斷言只是把編譯器噤聲，真有借還交易被送
    * 進來時會一路送出一個後端必拒的 body；退回「支出」至少是個講得通的狀態。
    */
-  const [tab, setTab] = useState<EntryTab>(
+  const [type, setType] = useState<ManualTransactionType>(
     draft
       ? draft.type
       : split
@@ -480,10 +532,10 @@ function TransactionFormContent({
           ? copyFrom.type
           : transaction && !isDebtTransactionType(transaction.type)
             ? transaction.type
-            : !isEdit && initialDebtCounterparty
-              ? 'DEBT'
-              : 'EXPENSE',
+            : 'EXPENSE',
   );
+  const [isDebtTab, setIsDebtTab] = useState(!isEdit && Boolean(initialDebtCounterparty));
+  const tab: EntryTab = isDebtTab ? 'DEBT' : type;
   const [amount, setAmount] = useState(
     draft
       ? draft.amount === null
@@ -537,7 +589,7 @@ function TransactionFormContent({
     draft ? (draft.title ?? '') : (split?.title ?? transaction?.title ?? copyFrom?.title ?? ''),
   );
   const [note, setNote] = useState(
-    draft ? '' : (split?.note ?? transaction?.note ?? copyFrom?.note ?? ''),
+    draft ? (draftNote ?? '') : (split?.note ?? transaction?.note ?? copyFrom?.note ?? ''),
   );
   const [paymentMode, setPaymentMode] = useState<'account' | 'counterparty' | 'self'>(() =>
     split?.payer ||
@@ -556,7 +608,7 @@ function TransactionFormContent({
     counterpartyId: string;
     name: string;
   } | null>(split?.payer ?? null);
-  const [splitEnabled, setSplitEnabled] = useState(() =>
+  const [splitSelected, setSplitEnabled] = useState(() =>
     isSharedLedger
       ? draft !== undefined
         ? false
@@ -599,20 +651,13 @@ function TransactionFormContent({
   const [deleteTransactionOpen, setDeleteTransactionOpen] = useState(initialDeleteOpen ?? false);
   const [splitEditWarningOpen, setSplitEditWarningOpen] = useState(false);
   const [submissionError, setSubmissionError] = useState<unknown>(null);
-  const [resolvingNames, setResolvingNames] = useState(false);
-  const submissionInFlight = useRef(false);
   const createdCounterparties = useRef(new Map<string, string>());
   const createdLedgerPayers = useRef(new Map<string, LedgerPerson>());
-  const ledgerSplitInitKey = useRef('');
-  const mappedCategoryLedgerId = useRef('');
+  const [ledgerSplitInitKey, setLedgerSplitInitKey] = useState('');
+  const [mappedCategoryLedgerId, setMappedCategoryLedgerId] = useState('');
 
-  /**
-   * 「借還」分頁選中時，交易欄位整個不渲染、改渲染 `DebtEntryForm`。對交易
-   * 欄位來說，型別仍是原本的 3 種（借還時借用 `EXPENSE`——那些欄位根本不會
-   * 畫出來，拿到的資料不會被用到，與轉帳借用分類的寫法同一個道理）。
-   */
-  const isDebtTab = !isEdit && tab === 'DEBT';
-  const type: ManualTransactionType = tab === 'DEBT' ? 'EXPENSE' : tab;
+  // 借還暫時蓋住交易欄位，保留進入借還前的交易類型。
+  const splitEnabled = type !== 'TRANSFER' && splitSelected;
 
   /**
    * 轉帳沒有分類，但 hook 需要一個型別。這時沿用支出即可——分類欄位根本不會渲染，
@@ -639,6 +684,9 @@ function TransactionFormContent({
     ...(categories.data ?? []),
     ...(proposedCategory === null ? [] : [proposedCategory]),
   ];
+  const categoryIsSelectable =
+    type === 'TRANSFER' ||
+    categoryOptions.some((option) => option.id === categoryId && option.type === type);
   const copyCategoryType: CategoryType | undefined = copyFrom?.category
     ? copyFrom.type === 'INCOME'
       ? 'INCOME'
@@ -653,7 +701,10 @@ function TransactionFormContent({
   const accountOptions = selectableAccounts(accounts.data ?? []);
   const createTransaction = useCreateTransaction(ledgerId);
   const updateTransaction = useUpdateTransaction(ledgerId);
-  const deleteTransaction = useDeleteTransaction(ledgerId);
+  const deleteTransaction = useTransactionDeletion(ledgerId, transaction?.id, () => {
+    setDeleteTransactionOpen(false);
+    onSaved();
+  });
   const createCounterparty = useCreateCounterparty();
   const createSplit = useCreateSplit();
   const updateSplit = useUpdateSplit();
@@ -661,72 +712,8 @@ function TransactionFormContent({
   const ledgerPeople = sharedPeople ?? [];
   const mePersonId =
     ledgerPeople.find((person) => person.userId === sharedCurrentUserId)?.id ?? null;
-
-  useEffect(() => {
-    if (
-      !copyFrom ||
-      copySourceLedgerId === ledgerId ||
-      mappedCategoryLedgerId.current === ledgerId ||
-      !copyCategories.isSuccess
-    ) {
-      return;
-    }
-    mappedCategoryLedgerId.current = ledgerId;
-    setCategoryId(
-      copyCategories.data.find((category) => category.name === copyFrom.category?.name)?.id ?? '',
-    );
-  }, [copyCategories.data, copyCategories.isSuccess, copyFrom, copySourceLedgerId, ledgerId]);
-
-  useEffect(() => {
-    if (!isSharedLedger || sharedCurrentUserId === null || sharedPeople === undefined) return;
-    const nextInitKey = `${ledgerId}:${transaction?.id ?? copyFrom?.id ?? 'new'}`;
-    if (ledgerSplitInitKey.current === nextInitKey) return;
-    ledgerSplitInitKey.current = nextInitKey;
-
-    const savedSplit = copyFrom
-      ? copyIncludesPeople
-        ? copyFrom.ledgerSplit
-        : null
-      : (transaction?.ledgerSplit ?? null);
-    setLedgerSplitParticipants(
-      savedSplit
-        ? restoreLedgerSplitPeople(sharedPeople, mePersonId, savedSplit)
-        : createDefaultLedgerSplitPeople(sharedPeople, mePersonId),
-    );
-    setSplitEnabled(
-      savedSplit !== null ||
-        (draft === undefined &&
-          copyFrom === undefined &&
-          transaction === undefined &&
-          split === undefined),
-    );
-    setSplitMethod(savedSplit?.method ?? 'EQUAL');
-    setSplitPrecision(savedSplit?.precision ?? 'CENT');
-    setLedgerSplitReady(true);
-  }, [
-    copyFrom,
-    copyIncludesPeople,
-    draft,
-    isSharedLedger,
-    ledgerId,
-    mePersonId,
-    sharedCurrentUserId,
-    sharedPeople,
-    split,
-    transaction,
-  ]);
-
-  const pending =
-    resolvingNames ||
-    createCounterparty.isPending ||
-    (createLedgerPerson?.isPending ?? false) ||
-    sharedLoadPending ||
-    !ledgerSplitReady ||
-    (split
-      ? updateSplit.isPending || deleteSplit.isPending
-      : isEdit
-        ? updateTransaction.isPending || createSplit.isPending
-        : createTransaction.isPending || createSplit.isPending);
+  const isSharedSelf = isSharedLedger && mePersonId !== null && sharedPayerPersonId === mePersonId;
+  const isBlankEntry = !isEdit && !copyFrom && !draft;
   const copyLedgerUnavailable =
     copyFrom !== undefined && !(copyLedgerOptions ?? []).some((option) => option.id === ledgerId);
   const error =
@@ -811,6 +798,77 @@ function TransactionFormContent({
         : ''
     : '';
 
+  const { acceptSavedFields, hasEditedField, isSaving, markEdited, runSaving, saving } =
+    usePanelFormFields(
+      {
+        // 一般新增選類型本身不算輸入。草稿、複製與編輯有預填類型。
+        type: isBlankEntry ? null : type,
+        amount,
+        date,
+        categoryId,
+        accountId: selectedAccountId,
+        toAccountId: selectedToAccountId,
+        title,
+        note,
+        paymentMode: isSharedSelf ? 'account' : paymentMode,
+        payerName: isSharedSelf ? '' : payerName,
+        payerId: isSharedLedger
+          ? isSharedSelf
+            ? null
+            : sharedPayerPersonId
+          : (selectedPayer?.counterpartyId ?? null),
+        splitSelected,
+        splitMethod,
+        splitPrecision,
+        participants: isSharedLedger ? ledgerSplitParticipants : participants,
+      },
+      { trackEdits: true },
+    );
+  const pending = saving || sharedLoadPending || !ledgerSplitReady;
+  const rememberSubmitFocus = useFormSubmitFocus(saving, error);
+
+  if (
+    copyFrom &&
+    copySourceLedgerId !== ledgerId &&
+    mappedCategoryLedgerId !== ledgerId &&
+    copyCategories.isSuccess
+  ) {
+    setMappedCategoryLedgerId(ledgerId);
+    const mappedCategory =
+      copyCategories.data.find((category) => category.name === copyFrom.category?.name)?.id ?? '';
+    if (!hasEditedField('categoryId')) setCategoryId(mappedCategory);
+  }
+
+  const nextInitKey = `${ledgerId}:${transaction?.id ?? copyFrom?.id ?? 'new'}`;
+  if (
+    isSharedLedger &&
+    sharedCurrentUserId !== null &&
+    sharedPeople !== undefined &&
+    ledgerSplitInitKey !== nextInitKey
+  ) {
+    setLedgerSplitInitKey(nextInitKey);
+
+    const savedSplit = copyFrom
+      ? copyIncludesPeople
+        ? copyFrom.ledgerSplit
+        : null
+      : (transaction?.ledgerSplit ?? null);
+    const initialParticipants = savedSplit
+      ? restoreLedgerSplitPeople(sharedPeople, mePersonId, savedSplit)
+      : createDefaultLedgerSplitPeople(sharedPeople, mePersonId);
+    const initialSplitEnabled =
+      savedSplit !== null ||
+      (draft === undefined &&
+        copyFrom === undefined &&
+        transaction === undefined &&
+        split === undefined);
+    if (!hasEditedField('participants')) setLedgerSplitParticipants(initialParticipants);
+    if (!hasEditedField('splitSelected')) setSplitEnabled(initialSplitEnabled);
+    if (!hasEditedField('splitMethod')) setSplitMethod(savedSplit?.method ?? 'EQUAL');
+    if (!hasEditedField('splitPrecision')) setSplitPrecision(savedSplit?.precision ?? 'CENT');
+    setLedgerSplitReady(true);
+  }
+
   /**
    * 帳戶鎖住時也不給轉帳（D3）：把別人的支出改成轉帳的話，轉出沿用他的帳戶、
    * 轉入是我的，後端會接受，變成一筆「從他的戶頭轉到我的戶頭」的交易。
@@ -854,17 +912,33 @@ function TransactionFormContent({
    * 渲染（cascading render），React 也不建議這樣用。
    */
   function handleTypeChange(nextType: EntryTab) {
-    setTab(nextType);
-    setCategoryId('');
-    if (nextType === 'TRANSFER') {
-      setSplitEnabled(false);
-      if (isSharedLedger) {
-        setPaymentMode('account');
-        setSharedPayerPersonId(mePersonId);
-        setSharedPayerChanged(false);
-        setPayerName('');
+    if (isSaving() || nextType === tab) return;
+    const changeType = () => {
+      setIsDebtTab(nextType === 'DEBT');
+      if (nextType === 'DEBT' || nextType === type) return;
+      markEdited('type', 'categoryId');
+      setType(nextType);
+      setCategoryId('');
+      if (nextType === 'TRANSFER') {
+        // 新增時暫時隱藏分帳。切回收支時沿用原先的選擇。
+        if (!isBlankEntry) {
+          markEdited('splitSelected');
+          setSplitEnabled(false);
+        }
+        if (isSharedLedger) {
+          markEdited('paymentMode', 'payerId', 'payerName');
+          if (sharedPayerChanged || (sharedPayerPersonId !== null && !isSharedSelf)) {
+            markEdited('accountId', 'toAccountId');
+          }
+          setPaymentMode('account');
+          setSharedPayerPersonId(mePersonId);
+          setSharedPayerChanged(false);
+          setPayerName('');
+        }
       }
-    }
+    };
+    if (tab === 'DEBT') replaceDebtForm(changeType);
+    else changeType();
   }
 
   const exactSharedPayer = ledgerPeople.find(
@@ -881,13 +955,7 @@ function TransactionFormContent({
   const payerDisplayName = isSharedLedger
     ? (selectedSharedPayer?.name ?? payerName.trim())
     : (selectedPayer?.name ?? payerName.trim());
-  const paymentRowMode =
-    isSharedLedger &&
-    paymentMode === 'counterparty' &&
-    sharedPayerPersonId !== null &&
-    sharedPayerPersonId === mePersonId
-      ? 'account'
-      : paymentMode;
+  const paymentRowMode = isSharedSelf && paymentMode === 'counterparty' ? 'account' : paymentMode;
   const previewPayerId =
     selectedPayer?.counterpartyId ??
     (isPayerOther && !isSharedLedger ? `new:${selectedPayer?.name ?? payerName.trim()}` : null);
@@ -1056,6 +1124,7 @@ function TransactionFormContent({
   }
 
   function handlePayerSelect(counterparty: Counterparty | null) {
+    markEdited('payerId', 'payerName');
     setSelectedPayer(
       counterparty ? { counterpartyId: counterparty.id, name: counterparty.displayName } : null,
     );
@@ -1065,10 +1134,12 @@ function TransactionFormContent({
   }
 
   function handlePayerModeChange(nextMode: 'account' | 'counterparty' | 'self') {
+    markEdited('paymentMode', 'payerId', 'payerName');
     if (isSharedLedger) {
       const payerWasOther = isPayerOther;
       setPaymentMode(nextMode);
       if (nextMode !== 'counterparty' || !payerWasOther) {
+        markEdited('accountId', 'toAccountId');
         setSharedPayerPersonId(null);
         setPayerName('');
         setAccountId('');
@@ -1087,8 +1158,10 @@ function TransactionFormContent({
   }
 
   function handlePayerNameChange(name: string) {
+    markEdited('payerName');
     setPayerName(name);
     if (isSharedLedger) {
+      markEdited('payerId', 'accountId', 'toAccountId');
       setSharedPayerPersonId(null);
       setAccountId('');
       setSharedPayerChanged(true);
@@ -1096,6 +1169,7 @@ function TransactionFormContent({
   }
 
   function handleLedgerPayerSelect(person: LedgerPerson | null) {
+    markEdited('payerId', 'payerName', 'accountId', 'toAccountId');
     setSharedPayerPersonId(person?.id ?? null);
     if (person) setPayerName(person.name);
     setAccountId('');
@@ -1103,11 +1177,13 @@ function TransactionFormContent({
   }
 
   function toggleSplit(enabled: boolean) {
+    markEdited('splitSelected');
     setSplitEnabled(enabled);
     if (!enabled) {
       setSplitOptionsOpen(false);
       return;
     }
+    markEdited('participants');
     setParticipants((current) => {
       let next = current.filter((person) => person.included);
       if (next.length === 0) next = [makeMeParticipant()];
@@ -1116,19 +1192,21 @@ function TransactionFormContent({
   }
 
   function toggleLedgerSplit(enabled: boolean) {
+    markEdited('splitSelected');
     setSplitEnabled(enabled);
     if (!enabled) setSplitOptionsOpen(false);
   }
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (isSaving()) return;
     if (date === '') return;
     if (amountCents === null || amountCents <= 0) {
       return;
     }
-    if (type !== 'TRANSFER' && categoryId === '') return;
+    if (!categoryIsSelectable) return;
     if (needsAccount && selectedAccountId === '') return;
-    if (isSharedLedger && splitEnabled && type !== 'TRANSFER' && !ledgerSplitPreview?.ok) return;
+    if (isSharedLedger && splitEnabled && !ledgerSplitPreview?.ok) return;
     if (
       needsSharedPayer ||
       (isSharedLedger && splitEnabled && activeLedgerSplitPeople.length === 0)
@@ -1136,21 +1214,31 @@ function TransactionFormContent({
       return;
     if (type === 'TRANSFER' && selectedToAccountId === '') return;
 
-    void submitTransactionOrSplit();
+    rememberSubmitFocus(event);
+    submitTransactionOrSplit();
   }
 
-  async function submitTransactionOrSplit(confirmedSyncedEdit = false) {
-    if (submissionInFlight.current) return;
+  function submitTransactionOrSplit(confirmedSyncedEdit = false) {
+    if (isSaving() || !categoryIsSelectable) return;
     if (split && hasSyncedSplitEntries && !confirmedSyncedEdit) {
       setSplitEditWarningOpen(true);
       return;
     }
-    if (isSharedLedger && splitEnabled && type !== 'TRANSFER' && !ledgerSplitPreview?.ok) return;
-    if (draft !== undefined && onDraftSavingChange?.(true) === false) return;
-    // 停用按鈕要等重繪。先同步上鎖，避免重送在記帳前重複建立付款人。
-    submissionInFlight.current = true;
+    if (isSharedLedger && splitEnabled && !ledgerSplitPreview?.ok) return;
+    void runSaving(async () => {
+      if (draft !== undefined && onDraftSavingChange?.(true) === false) return;
+      try {
+        await writeTransactionOrSplit();
+      } finally {
+        if (draft !== undefined) onDraftSavingChange?.(false);
+      }
+    }).catch(setSubmissionError);
+  }
+
+  async function writeTransactionOrSplit() {
     setSubmissionError(null);
-    setResolvingNames(true);
+    // 草稿由跨頁狀態管理，入帳成功後即使原表單已卸載也要結清。
+    const onDraftSaved = onSavedProp;
     async function resolveName(name: string): Promise<string> {
       const normalized = name.trim();
       // 重試時沿用已建立的對象，讓同一筆交易送出相同的對象 id。
@@ -1161,205 +1249,48 @@ function TransactionFormContent({
       return created.id;
     }
 
-    try {
-      const originalDate = split?.date ?? transaction?.date;
-      // 日期沒改就沿用原時間，避免只改金額卻改動交易排序。
-      const isoDate =
-        originalDate !== undefined && date === toDateInputValue(new Date(originalDate))
-          ? originalDate
-          : new Date(date).toISOString();
+    const originalDate = split?.date ?? transaction?.date;
+    // 日期沒改就沿用原時間，避免只改金額卻改動交易排序。
+    const isoDate =
+      originalDate !== undefined && date === toDateInputValue(new Date(originalDate))
+        ? originalDate
+        : new Date(date).toISOString();
 
-      if (isSharedLedger && type !== 'TRANSFER') {
-        let createdPayerPerson: LedgerPerson | null = null;
-        let payerPersonId: string;
-        if (paymentRowMode !== 'counterparty') {
-          if (!mePersonId) return;
-          payerPersonId = mePersonId;
-        } else if (sharedPayerPersonId && sharedPayerPersonId !== mePersonId) {
-          payerPersonId = sharedPayerPersonId;
+    if (isSharedLedger && type !== 'TRANSFER') {
+      let createdPayerPerson: LedgerPerson | null = null;
+      let payerPersonId: string;
+      if (paymentRowMode !== 'counterparty') {
+        if (!mePersonId) return;
+        payerPersonId = mePersonId;
+      } else if (sharedPayerPersonId && sharedPayerPersonId !== mePersonId) {
+        payerPersonId = sharedPayerPersonId;
+      } else {
+        const normalizedName = payerName.trim();
+        if (normalizedName === '') return;
+        const existing = ledgerPeople.find(
+          (person) => person.id !== mePersonId && person.name === normalizedName,
+        );
+        if (existing) {
+          payerPersonId = existing.id;
         } else {
-          const normalizedName = payerName.trim();
-          if (normalizedName === '') return;
-          const existing = ledgerPeople.find(
-            (person) => person.id !== mePersonId && person.name === normalizedName,
-          );
-          if (existing) {
-            payerPersonId = existing.id;
-          } else {
-            // 新增成功後，人員清單可能還在更新。重試先沿用收到的付款人。
-            createdPayerPerson =
-              createdLedgerPayers.current.get(normalizedName) ??
-              (await createLedgerPerson!.mutateAsync({ name: normalizedName }));
-            createdLedgerPayers.current.set(normalizedName, createdPayerPerson);
-            payerPersonId = createdPayerPerson.id;
-          }
+          // 新增成功後，人員清單可能還在更新。重試先沿用收到的付款人。
+          createdPayerPerson =
+            createdLedgerPayers.current.get(normalizedName) ??
+            (await createLedgerPerson!.mutateAsync({ name: normalizedName }));
+          createdLedgerPayers.current.set(normalizedName, createdPayerPerson);
+          payerPersonId = createdPayerPerson.id;
         }
-
-        const payerIsMe = payerPersonId === mePersonId;
-        const ledgerSplitInput = splitEnabled
-          ? toLedgerSplitInput(
-              ledgerSplitParticipants,
-              splitMethod,
-              splitPrecision,
-              ledgerFilledCustomValuesByKey,
-            )
-          : null;
-
-        if (isEdit && transaction) {
-          const input: UpdateTransactionRequest = {
-            type,
-            amount: amountCents!,
-            date: isoDate,
-            title,
-            note,
-            categoryId,
-            // PATCH 省略付款人代表維持舊值，切回「我」時也必須明確帶自己的 id。
-            payerPersonId,
-            ...(payerIsMe && showAccountField ? { accountId: selectedAccountId } : {}),
-            ledgerSplit: ledgerSplitInput,
-          };
-          await updateTransaction.mutateAsync({ transactionId: transaction.id, input });
-          onSaved?.();
-          return;
-        }
-
-        const input: CreateTransactionRequest = {
-          type,
-          amount: amountCents!,
-          date: isoDate,
-          ...createCategoryInput(),
-          ...(payerIsMe ? {} : { payerPersonId }),
-          ...(payerIsMe && showAccountField ? { accountId: selectedAccountId } : {}),
-          ...(title === '' ? {} : { title }),
-          ...(note === '' ? {} : { note }),
-          ...(ledgerSplitInput === null ? {} : { ledgerSplit: ledgerSplitInput }),
-        };
-        await createTransaction.mutateAsync(input, draftIdempotencyKey ?? idempotencyKey);
-        if (draft !== undefined) {
-          onSaved?.();
-          return;
-        }
-
-        setIdempotencyKey(createIdempotencyKey());
-        createdLedgerPayers.current.clear();
-        const nextPeople = createdPayerPerson
-          ? [...ledgerPeople, createdPayerPerson]
-          : ledgerPeople;
-        setLedgerSplitParticipants(createDefaultLedgerSplitPeople(nextPeople, mePersonId));
-        setLedgerSplitReady(true);
-        setSplitEnabled(true);
-        setSplitMethod('EQUAL');
-        setSplitPrecision('CENT');
-        setSharedPayerPersonId(mePersonId);
-        setSharedPayerChanged(false);
-        setPaymentMode('account');
-        setAccountId('');
-        setPayerName('');
-        setAmount('');
-        setTitle('');
-        setNote('');
-        return;
       }
 
-      const requiresSplit = split !== undefined || splitEnabled || isPayerOther;
-
-      if (requiresSplit) {
-        const splitType: SplitType = type === 'INCOME' ? 'INCOME' : 'EXPENSE';
-        // 別人付時金額就是我的份額；舊多人名單保留在表單 state，但不影響這次送出。
-        const requestMethod: SplitMethod = isPayerOther ? 'EQUAL' : splitMethod;
-        const requestPrecision: SplitPrecision = isPayerOther ? 'CENT' : splitPrecision;
-        const splitPeople = isPayerOther
-          ? [makeMeParticipant()]
-          : splitEnabled
-            ? participants.filter((person) => person.included)
-            : [makeMeParticipant()];
-        const filled =
-          requestMethod === 'EQUAL'
-            ? null
-            : fillRemainingShares({
-                total: amountCents!,
-                method: requestMethod,
-                precision: requestPrecision,
-                payerCounterpartyId: previewPayerId,
-                participants: splitPeople.map((person) => ({
-                  counterpartyId: splitPreviewCounterpartyId(person),
-                  value:
-                    splitMethod === 'AMOUNT'
-                      ? person.amountFixed
-                        ? person.amountValue
-                        : undefined
-                      : person.ratioFixed
-                        ? person.ratioValue
-                        : undefined,
-                })),
-              });
-        const requestParticipants: SplitParticipantInput[] = [];
-        for (let index = 0; index < splitPeople.length; index += 1) {
-          const person = splitPeople[index]!;
-          const counterpartyId = person.isMe
-            ? null
-            : (person.counterpartyId ?? (await resolveName(person.name)));
-          requestParticipants.push({
-            counterpartyId,
-            ...(requestMethod === 'AMOUNT' && filled ? { amount: filled.values[index]! } : {}),
-            ...(requestMethod === 'RATIO' && filled ? { ratio: filled.values[index]! } : {}),
-          });
-        }
-        const payerId = isPayerOther
-          ? (selectedPayer?.counterpartyId ?? (await resolveName(payerDisplayName)))
-          : null;
-        const input: UpdateSplitRequest = {
-          type: splitType,
-          ledgerId,
-          categoryId,
-          total: amountCents!,
-          date: isoDate,
-          title,
-          note,
-          payer: payerId === null ? null : { counterpartyId: payerId },
-          ...(payerId === null && showAccountField ? { accountId: selectedAccountId } : {}),
-          method: requestMethod,
-          ...(requestMethod === 'AMOUNT' ? {} : { precision: requestPrecision }),
-          participants: requestParticipants,
-        };
-
-        if (split) {
-          await updateSplit.mutateAsync({ splitId: split.id, input });
-          onSaved?.();
-        } else {
-          const createInput: CreateSplitRequest = {
-            ...input,
-            ...(title === '' ? { title: undefined } : {}),
-            ...(note === '' ? { note: undefined } : {}),
-            ...(transaction ? { fromTransactionId: transaction.id } : {}),
-          };
-          await createSplit.mutateAsync({
-            ...createInput,
-            idempotencyKey: draftIdempotencyKey ?? idempotencyKey,
-          });
-          if (draft !== undefined) {
-            onSaved?.();
-            return;
-          }
-          if (isEdit) onSaved?.();
-          else {
-            setIdempotencyKey(createIdempotencyKey());
-            createdCounterparties.current.clear();
-            setAmount('');
-            setTitle('');
-            setNote('');
-            // 下一筆回到預設的「我付、不分」（W66）：分帳的人與付款人每筆都不同，留著反而容易記錯。
-            setSplitEnabled(false);
-            setSplitMethod('EQUAL');
-            setSplitPrecision('CENT');
-            setParticipants([makeMeParticipant()]);
-            setPaymentMode('account');
-            setSelectedPayer(null);
-            setPayerName('');
-          }
-        }
-        return;
-      }
+      const payerIsMe = payerPersonId === mePersonId;
+      const ledgerSplitInput = splitEnabled
+        ? toLedgerSplitInput(
+            ledgerSplitParticipants,
+            splitMethod,
+            splitPrecision,
+            ledgerFilledCustomValuesByKey,
+          )
+        : null;
 
       if (isEdit && transaction) {
         const input: UpdateTransactionRequest = {
@@ -1368,45 +1299,195 @@ function TransactionFormContent({
           date: isoDate,
           title,
           note,
-          ...(type === 'TRANSFER' ? {} : { categoryId }),
-          ...(showAccountField ? { accountId: selectedAccountId } : {}),
-          ...(showAccountField && type === 'TRANSFER' ? { toAccountId: selectedToAccountId } : {}),
+          categoryId,
+          // PATCH 省略付款人代表維持舊值，切回「我」時也必須明確帶自己的 id。
+          payerPersonId,
+          ...(payerIsMe && showAccountField ? { accountId: selectedAccountId } : {}),
+          ledgerSplit: ledgerSplitInput,
         };
         await updateTransaction.mutateAsync({ transactionId: transaction.id, input });
-        onSaved?.();
+        onSaved();
         return;
       }
 
-      await createTransaction.mutateAsync(
-        {
-          type,
-          amount: amountCents!,
-          date: isoDate,
-          ...createCategoryInput(),
-          accountId: selectedAccountId === '' ? undefined : selectedAccountId,
-          toAccountId:
-            type === 'TRANSFER' && selectedToAccountId !== '' ? selectedToAccountId : undefined,
-          title: title === '' ? undefined : title,
-          note: note === '' ? undefined : note,
-        },
-        draftIdempotencyKey ?? idempotencyKey,
-      );
+      const input: CreateTransactionRequest = {
+        type,
+        amount: amountCents!,
+        date: isoDate,
+        ...createCategoryInput(),
+        ...(payerIsMe ? {} : { payerPersonId }),
+        ...(payerIsMe && showAccountField ? { accountId: selectedAccountId } : {}),
+        ...(title === '' ? {} : { title }),
+        ...(note === '' ? {} : { note }),
+        ...(ledgerSplitInput === null ? {} : { ledgerSplit: ledgerSplitInput }),
+      };
+      await createTransaction.mutateAsync(input, draftIdempotencyKey ?? idempotencyKey);
       if (draft !== undefined) {
-        onSaved?.();
+        onDraftSaved?.();
         return;
       }
+
       setIdempotencyKey(createIdempotencyKey());
-      createdCounterparties.current.clear();
+      createdLedgerPayers.current.clear();
+      const nextPeople = createdPayerPerson ? [...ledgerPeople, createdPayerPerson] : ledgerPeople;
+      setLedgerSplitParticipants(createDefaultLedgerSplitPeople(nextPeople, mePersonId));
+      setLedgerSplitReady(true);
+      setSplitEnabled(true);
+      setSplitMethod('EQUAL');
+      setSplitPrecision('CENT');
+      setSharedPayerPersonId(mePersonId);
+      setSharedPayerChanged(false);
+      setPaymentMode('account');
+      setAccountId('');
+      setPayerName('');
       setAmount('');
       setTitle('');
       setNote('');
-    } catch (error) {
-      setSubmissionError(error);
-    } finally {
-      submissionInFlight.current = false;
-      if (draft !== undefined) onDraftSavingChange?.(false);
-      setResolvingNames(false);
+      acceptSavedFields();
+      return;
     }
+
+    const requiresSplit = split !== undefined || splitEnabled || isPayerOther;
+
+    if (requiresSplit) {
+      const splitType: SplitType = type === 'INCOME' ? 'INCOME' : 'EXPENSE';
+      // 別人付時金額就是我的份額；舊多人名單保留在表單 state，但不影響這次送出。
+      const requestMethod: SplitMethod = isPayerOther ? 'EQUAL' : splitMethod;
+      const requestPrecision: SplitPrecision = isPayerOther ? 'CENT' : splitPrecision;
+      const splitPeople = isPayerOther
+        ? [makeMeParticipant()]
+        : splitEnabled
+          ? participants.filter((person) => person.included)
+          : [makeMeParticipant()];
+      const filled =
+        requestMethod === 'EQUAL'
+          ? null
+          : fillRemainingShares({
+              total: amountCents!,
+              method: requestMethod,
+              precision: requestPrecision,
+              payerCounterpartyId: previewPayerId,
+              participants: splitPeople.map((person) => ({
+                counterpartyId: splitPreviewCounterpartyId(person),
+                value:
+                  splitMethod === 'AMOUNT'
+                    ? person.amountFixed
+                      ? person.amountValue
+                      : undefined
+                    : person.ratioFixed
+                      ? person.ratioValue
+                      : undefined,
+              })),
+            });
+      const requestParticipants: SplitParticipantInput[] = [];
+      for (let index = 0; index < splitPeople.length; index += 1) {
+        const person = splitPeople[index]!;
+        const counterpartyId = person.isMe
+          ? null
+          : (person.counterpartyId ?? (await resolveName(person.name)));
+        requestParticipants.push({
+          counterpartyId,
+          ...(requestMethod === 'AMOUNT' && filled ? { amount: filled.values[index]! } : {}),
+          ...(requestMethod === 'RATIO' && filled ? { ratio: filled.values[index]! } : {}),
+        });
+      }
+      const payerId = isPayerOther
+        ? (selectedPayer?.counterpartyId ?? (await resolveName(payerDisplayName)))
+        : null;
+      const input: UpdateSplitRequest = {
+        type: splitType,
+        ledgerId,
+        categoryId,
+        total: amountCents!,
+        date: isoDate,
+        title,
+        note,
+        payer: payerId === null ? null : { counterpartyId: payerId },
+        ...(payerId === null && showAccountField ? { accountId: selectedAccountId } : {}),
+        method: requestMethod,
+        ...(requestMethod === 'AMOUNT' ? {} : { precision: requestPrecision }),
+        participants: requestParticipants,
+      };
+
+      if (split) {
+        await updateSplit.mutateAsync({ splitId: split.id, input });
+        onSaved();
+      } else {
+        const createInput: CreateSplitRequest = {
+          ...input,
+          ...(title === '' ? { title: undefined } : {}),
+          ...(note === '' ? { note: undefined } : {}),
+          ...(transaction ? { fromTransactionId: transaction.id } : {}),
+        };
+        await createSplit.mutateAsync({
+          ...createInput,
+          idempotencyKey: draftIdempotencyKey ?? idempotencyKey,
+        });
+        if (draft !== undefined) {
+          onDraftSaved?.();
+          return;
+        }
+        if (isEdit) onSaved();
+        else {
+          setIdempotencyKey(createIdempotencyKey());
+          createdCounterparties.current.clear();
+          setAmount('');
+          setTitle('');
+          setNote('');
+          // 下一筆回到預設的「我付、不分」（W66）：分帳的人與付款人每筆都不同，留著反而容易記錯。
+          setSplitEnabled(false);
+          setSplitMethod('EQUAL');
+          setSplitPrecision('CENT');
+          setParticipants([makeMeParticipant()]);
+          setPaymentMode('account');
+          setSelectedPayer(null);
+          setPayerName('');
+          acceptSavedFields();
+        }
+      }
+      return;
+    }
+
+    if (isEdit && transaction) {
+      const input: UpdateTransactionRequest = {
+        type,
+        amount: amountCents!,
+        date: isoDate,
+        title,
+        note,
+        ...(type === 'TRANSFER' ? {} : { categoryId }),
+        ...(showAccountField ? { accountId: selectedAccountId } : {}),
+        ...(showAccountField && type === 'TRANSFER' ? { toAccountId: selectedToAccountId } : {}),
+      };
+      await updateTransaction.mutateAsync({ transactionId: transaction.id, input });
+      onSaved();
+      return;
+    }
+
+    await createTransaction.mutateAsync(
+      {
+        type,
+        amount: amountCents!,
+        date: isoDate,
+        ...createCategoryInput(),
+        accountId: selectedAccountId === '' ? undefined : selectedAccountId,
+        toAccountId:
+          type === 'TRANSFER' && selectedToAccountId !== '' ? selectedToAccountId : undefined,
+        title: title === '' ? undefined : title,
+        note: note === '' ? undefined : note,
+      },
+      draftIdempotencyKey ?? idempotencyKey,
+    );
+    if (draft !== undefined) {
+      onDraftSaved?.();
+      return;
+    }
+    setIdempotencyKey(createIdempotencyKey());
+    createdCounterparties.current.clear();
+    setAmount('');
+    setTitle('');
+    setNote('');
+    acceptSavedFields();
   }
 
   /**
@@ -1456,6 +1537,7 @@ function TransactionFormContent({
           type="button"
           className={styles.type}
           aria-pressed={tab === option.value}
+          disabled={saving}
           onClick={() => handleTypeChange(option.value)}
         >
           {option.label}
@@ -1476,7 +1558,10 @@ function TransactionFormContent({
           inputMode="decimal"
           value={amount}
           required
-          onChange={(event) => setAmount(event.target.value)}
+          onChange={(event) => {
+            markEdited('amount');
+            setAmount(event.target.value);
+          }}
         />
       </div>
 
@@ -1486,7 +1571,10 @@ function TransactionFormContent({
           type="date"
           value={date}
           required
-          onChange={(event) => setDate(event.target.value)}
+          onChange={(event) => {
+            markEdited('date');
+            setDate(event.target.value);
+          }}
         />
         {/* 轉帳沒有分類（「從銀行領錢」不屬於任何消費類別），欄位整個不渲染。
             那時這一列只剩日期，auto-fit 會讓它自己撐滿。 */}
@@ -1494,7 +1582,10 @@ function TransactionFormContent({
           <CategoryPicker
             categories={categoryOptions}
             value={categoryId}
-            onChange={setCategoryId}
+            onChange={(next) => {
+              markEdited('categoryId');
+              setCategoryId(next);
+            }}
           />
         )}
       </div>
@@ -1507,6 +1598,8 @@ function TransactionFormContent({
             value={selectedAccountId}
             required
             onChange={(event) => {
+              // 轉出的選擇會同時改變可選的轉入帳戶。
+              markEdited('accountId', 'toAccountId');
               setAccountSelectionTouched(true);
               setAccountId(event.target.value);
             }}
@@ -1526,7 +1619,10 @@ function TransactionFormContent({
               label="轉入帳戶"
               value={selectedToAccountId}
               required
-              onChange={(event) => setToAccountId(event.target.value)}
+              onChange={(event) => {
+                markEdited('toAccountId');
+                setToAccountId(event.target.value);
+              }}
             >
               {otherAccounts.map((account) => (
                 <option key={account.id} value={account.id}>
@@ -1551,6 +1647,7 @@ function TransactionFormContent({
           mePersonId={mePersonId}
           selectedLedgerPersonId={sharedPayerPersonId}
           onAccountChange={(value) => {
+            markEdited('accountId', 'toAccountId');
             setAccountSelectionTouched(true);
             setAccountId(value);
           }}
@@ -1565,14 +1662,20 @@ function TransactionFormContent({
         label="名稱"
         value={title}
         maxLength={200}
-        onChange={(event) => setTitle(event.target.value)}
+        onChange={(event) => {
+          markEdited('title');
+          setTitle(event.target.value);
+        }}
       />
 
       <TextField
         label="備註"
         value={note}
         maxLength={500}
-        onChange={(event) => setNote(event.target.value)}
+        onChange={(event) => {
+          markEdited('note');
+          setNote(event.target.value);
+        }}
       />
 
       {type !== 'TRANSFER' && isSharedLedger && (
@@ -1585,15 +1688,16 @@ function TransactionFormContent({
           payerName={isPayerOther ? payerDisplayName : '我'}
           previewShares={ledgerPreviewShares}
           onToggle={toggleLedgerSplit}
-          onTogglePerson={(personId, included) =>
+          onTogglePerson={(personId, included) => {
+            markEdited('participants');
             setLedgerSplitParticipants((current) =>
               clearFixedValues(
                 current.map((person) =>
                   person.key === personId ? { ...person, included } : person,
                 ),
               ),
-            )
-          }
+            );
+          }}
           onOpenOptions={() => setSplitOptionsOpen(true)}
         />
       )}
@@ -1607,6 +1711,7 @@ function TransactionFormContent({
           previewShares={previewShares}
           onToggle={toggleSplit}
           onAddCounterparty={(counterparty) => {
+            markEdited('participants');
             setParticipants((current) => {
               if (current.some((person) => person.counterpartyId === counterparty.id))
                 return current;
@@ -1617,23 +1722,26 @@ function TransactionFormContent({
             });
           }}
           onAddName={(name) => {
+            markEdited('participants');
             setParticipants((current) => {
               if (current.some((person) => person.name === name.trim())) return current;
               return clearFixedValues([...current, newParticipant(null, name.trim())]);
             });
           }}
-          onRemoveParticipant={(key) =>
+          onRemoveParticipant={(key) => {
+            markEdited('participants');
             setParticipants((current) =>
               clearFixedValues(current.filter((person) => person.key !== key || person.isMe)),
-            )
-          }
-          onToggleMe={(checked) =>
+            );
+          }}
+          onToggleMe={(checked) => {
+            markEdited('participants');
             setParticipants((current) =>
               clearFixedValues(
                 current.map((person) => (person.isMe ? { ...person, included: checked } : person)),
               ),
-            )
-          }
+            );
+          }}
           onOpenOptions={() => setSplitOptionsOpen(true)}
         />
       )}
@@ -1651,7 +1759,7 @@ function TransactionFormContent({
             date === '' ||
             amountCents === null ||
             amountCents <= 0 ||
-            (type !== 'TRANSFER' && categoryId === '') ||
+            !categoryIsSelectable ||
             (isSharedLedger && type !== 'TRANSFER'
               ? splitEnabled && (activeLedgerSplitPeople.length === 0 || !ledgerSplitPreview?.ok)
               : (splitEnabled || isPayerOther) && !splitPreview?.ok) ||
@@ -1674,7 +1782,7 @@ function TransactionFormContent({
             variant="secondary"
             className={styles.deleteButton}
             onClick={() => {
-              deleteTransaction.reset();
+              deleteTransaction.resetError();
               setDeleteTransactionOpen(true);
             }}
           >
@@ -1700,41 +1808,39 @@ function TransactionFormContent({
         {segmented}
         {transactionFields}
       </div>
-      {splitEnabled &&
-        splitOptionsOpen &&
-        type !== 'TRANSFER' &&
-        (isSharedLedger || !isPayerOther) && (
-          <SplitOptionsView
-            total={amountCents}
-            type={type}
-            payerCounterpartyId={isSharedLedger ? undefined : previewPayerId}
-            payerKey={isSharedLedger ? sharedPayerKey : undefined}
-            fallbackKey={isSharedLedger ? undefined : SPLIT_ME_KEY}
-            payerName={payerDisplayName}
-            method={splitMethod}
-            precision={splitPrecision}
-            participants={isSharedLedger ? activeLedgerSplitPeople : participants}
-            onBack={() => setSplitOptionsOpen(false)}
-            onSave={(value) => {
-              setSplitMethod(value.method);
-              setSplitPrecision(value.precision);
-              if (isSharedLedger) {
-                const saved = new Map(value.participants.map((person) => [person.key, person]));
-                setLedgerSplitParticipants((current) =>
-                  clearFixedValues(current).map((person) => {
-                    const selected = saved.get(person.key);
-                    return selected
-                      ? { ...person, ...selected, included: true }
-                      : { ...person, included: false };
-                  }),
-                );
-              } else {
-                setParticipants(value.participants);
-              }
-              setSplitOptionsOpen(false);
-            }}
-          />
-        )}
+      {splitEnabled && splitOptionsOpen && (isSharedLedger || !isPayerOther) && (
+        <SplitOptionsView
+          total={amountCents}
+          type={type}
+          payerCounterpartyId={isSharedLedger ? undefined : previewPayerId}
+          payerKey={isSharedLedger ? sharedPayerKey : undefined}
+          fallbackKey={isSharedLedger ? undefined : SPLIT_ME_KEY}
+          payerName={payerDisplayName}
+          method={splitMethod}
+          precision={splitPrecision}
+          participants={isSharedLedger ? activeLedgerSplitPeople : participants}
+          onBack={() => setSplitOptionsOpen(false)}
+          onSave={(value) => {
+            markEdited('splitMethod', 'splitPrecision', 'participants');
+            setSplitMethod(value.method);
+            setSplitPrecision(value.precision);
+            if (isSharedLedger) {
+              const saved = new Map(value.participants.map((person) => [person.key, person]));
+              setLedgerSplitParticipants((current) =>
+                clearFixedValues(current).map((person) => {
+                  const selected = saved.get(person.key);
+                  return selected
+                    ? { ...person, ...selected, included: true }
+                    : { ...person, included: false };
+                }),
+              );
+            } else {
+              setParticipants(value.participants);
+            }
+            setSplitOptionsOpen(false);
+          }}
+        />
+      )}
     </div>
   );
 
@@ -1748,29 +1854,30 @@ function TransactionFormContent({
     return (
       <>
         <form onSubmit={handleSubmit} noValidate>
-          <fieldset style={{ border: 'none', margin: 0, padding: 0 }}>
+          <fieldset disabled={saving} style={{ border: 'none', margin: 0, padding: 0 }}>
             <FormError error={error} />
             {editorPages}
           </fieldset>
         </form>
         {transaction && !split && canDeleteTransactionFromEditor(transaction) && (
           <ConfirmDialog
-            open={deleteTransactionOpen}
+            open={
+              deleteTransactionOpen || deleteTransaction.pending || Boolean(deleteTransaction.error)
+            }
             title="刪除交易"
             message="確定要刪除這筆交易嗎？刪除後無法復原。"
             confirmLabel="刪除"
+            pendingLabel="刪除中…"
             error={deleteTransaction.error}
-            isPending={deleteTransaction.isPending}
+            isPending={deleteTransaction.pending}
             onCancel={() => {
+              if (isSaving()) return;
               setDeleteTransactionOpen(false);
-              deleteTransaction.reset();
+              deleteTransaction.resetError();
             }}
             onConfirm={() => {
-              deleteTransaction.mutate(transaction.id, {
-                onSuccess: () => {
-                  setDeleteTransactionOpen(false);
-                  onSaved?.();
-                },
+              void runSaving(() => deleteTransaction.submit()).catch(() => {
+                // 刪除確認視窗會顯示請求錯誤。
               });
             }}
           />
@@ -1783,12 +1890,14 @@ function TransactionFormContent({
             confirmLabel="刪除"
             error={deleteSplit.error}
             isPending={deleteSplit.isPending}
-            onCancel={() => setDeleteSplitOpen(false)}
+            onCancel={() => {
+              if (!isSaving()) setDeleteSplitOpen(false);
+            }}
             onConfirm={() => {
-              void deleteSplit
-                .mutateAsync(split.id)
-                .then(() => onSaved?.())
-                .catch(setSubmissionError);
+              void runSaving(async () => {
+                await deleteSplit.mutateAsync(split.id);
+                onSaved();
+              }).catch(setSubmissionError);
             }}
           />
         )}
@@ -1802,7 +1911,7 @@ function TransactionFormContent({
             onCancel={() => setSplitEditWarningOpen(false)}
             onConfirm={() => {
               setSplitEditWarningOpen(false);
-              void submitTransactionOrSplit(true);
+              submitTransactionOrSplit(true);
             }}
           />
         )}
@@ -1812,7 +1921,7 @@ function TransactionFormContent({
 
   return (
     // 外框由放它的地方給（右側面板，或窄螢幕的卡片），表單自己不畫框。
-    <fieldset style={{ border: 'none', margin: 0, padding: 0 }}>
+    <fieldset disabled={saving} style={{ border: 'none', margin: 0, padding: 0 }}>
       <legend className={styles.legend}>新增一筆交易</legend>
       {copyFrom && (
         <Select

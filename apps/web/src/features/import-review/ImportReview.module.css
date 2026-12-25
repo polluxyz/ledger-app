@@ -4,6 +4,54 @@
   color: var(--color-text);
 }
 
+.app[data-panel] {
+  min-height: 100%;
+  background: var(--color-surface);
+  overflow-wrap: anywhere;
+}
+
+.transactionDetail {
+  padding: var(--space-lg);
+  overflow-wrap: anywhere;
+}
+
+.app[data-panel] :is(.content, .home, .footerInner) {
+  padding-inline: var(--space-md);
+}
+
+.app[data-panel] :is(.content, .home) {
+  padding-block: var(--space-md);
+}
+
+.app[data-panel] .title {
+  font-size: var(--text-lg);
+}
+
+.app[data-panel] .workspace {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.app[data-panel][data-expanded] .workspace:has(> :first-child:not([hidden])) {
+  grid-template-columns: minmax(0, 3fr) minmax(0, 1fr);
+}
+
+.app[data-panel] .footerInner {
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+}
+
+.table[data-compact] th:nth-child(n) {
+  width: auto;
+}
+
+.table[data-compact] :is(th, td) {
+  padding: var(--space-xs) var(--space-sm);
+}
+
+.table[data-compact] tr[data-selected] {
+  background: var(--color-primary-soft);
+}
+
 .dialogPortal {
   display: contents;
 }
@@ -601,20 +649,6 @@
   color: var(--color-accent);
 }
 
-.camera {
-  display: grid;
-  gap: var(--space-sm);
-}
-
-.camera video,
-.camera img {
-  display: block;
-  width: 100%;
-  max-height: 40vh;
-  border-radius: var(--radius);
-  object-fit: contain;
-}
-
 .attachments li {
   display: flex;
   align-items: center;
@@ -661,7 +695,7 @@
   flex: none;
 }
 
-@media (max-width: 899px) {
+@media (max-width: 900px) {
   .desktop {
     display: none;
   }

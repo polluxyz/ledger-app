@@ -64,7 +64,7 @@ const envSchema = z.object({
   GLM_MODEL: z.string().optional(),
   AI_PARSE_DAILY_LIMIT_PER_USER: quotaNumber(0, 10000, 50),
   AI_DAILY_LIMIT_GLOBAL: quotaNumber(0, 1000000, 500),
-  AI_PARSE_MAX_OUTPUT_TOKENS: quotaNumber(256, 32768, 2048),
+  AI_PARSE_MAX_OUTPUT_TOKENS: quotaNumber(256, 32768, 4096),
   GLM_BASE_URL: z.string().default('https://api.z.ai/api/paas/v4'),
   /**
    * GLM 的思考強度（`reasoning_effort`）。glm-5.3 一定會思考、預設 max，太慢；

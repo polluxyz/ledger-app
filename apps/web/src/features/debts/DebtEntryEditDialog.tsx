@@ -1,4 +1,6 @@
 import { useState, type FormEvent } from 'react';
+import { usePanelFormFields } from '../../app/panel-form-fields';
+import { useFormSubmitFocus } from '../../app/use-form-submit-focus';
 import {
   actualAmountOf,
   centsToInput,
@@ -72,6 +74,7 @@ export interface DebtEntryEditFormProps {
   counterpartyName: string;
   hasRecordedTransaction: boolean;
   onClose: () => void;
+  onCancel?: () => void;
 }
 
 /** 交易頁與借還頁共用往來修改表單，並只送有變動的欄位。 */
@@ -89,6 +92,7 @@ export function DebtEntryEditForm({
   counterpartyName,
   hasRecordedTransaction,
   onClose,
+  onCancel = onClose,
 }: DebtEntryEditFormProps) {
   const originalDate = toDateInputValue(new Date(originalDateValue));
   const originalNote = originalNoteValue ?? '';
@@ -102,6 +106,15 @@ export function DebtEntryEditForm({
   const [accountId, setAccountId] = useState(originalAccountIdValue);
   const [categoryId, setCategoryId] = useState(originalCategoryIdValue);
   const updateEntry = useUpdateDebtEntry();
+  const { isSaving, runSaving, saving } = usePanelFormFields({
+    amount,
+    date,
+    note,
+    title,
+    accountId,
+    categoryId,
+  });
+  const rememberSubmitFocus = useFormSubmitFocus(saving, updateEntry.error);
   const accounts = useAccounts();
   const accountsForSelection = selectableAccounts(accounts.data ?? []);
   const categoryType = debtCategoryTypeOf(kind);
@@ -127,7 +140,7 @@ export function DebtEntryEditForm({
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (amountCents === null || amountCents <= 0) {
+    if (isSaving() || amountCents === null || amountCents <= 0) {
       return;
     }
 
@@ -154,7 +167,12 @@ export function DebtEntryEditForm({
       return;
     }
 
-    updateEntry.mutate({ entryId, input }, { onSuccess: onClose });
+    rememberSubmitFocus(event);
+    void runSaving(() => updateEntry.mutateAsync({ entryId, input }, { onSuccess: onClose })).catch(
+      () => {
+        // 表單會顯示請求錯誤。
+      },
+    );
   }
 
   return (
@@ -168,7 +186,7 @@ export function DebtEntryEditForm({
           inputMode="decimal"
           value={amount}
           required
-          disabled={updateEntry.isPending}
+          disabled={saving}
           onChange={(event) => setAmount(event.target.value)}
         />
       </div>
@@ -178,7 +196,7 @@ export function DebtEntryEditForm({
           type="date"
           value={date}
           required
-          disabled={updateEntry.isPending}
+          disabled={saving}
           onChange={(event) => setDate(event.target.value)}
         />
         {canEditRecording && (
@@ -196,7 +214,7 @@ export function DebtEntryEditForm({
             label="帳戶"
             value={accountId}
             required
-            disabled={accounts.isLoading || updateEntry.isPending}
+            disabled={accounts.isLoading || saving}
             onChange={(event) => setAccountId(event.target.value)}
           >
             <option value="" disabled>
@@ -212,7 +230,7 @@ export function DebtEntryEditForm({
             label="名稱"
             value={title}
             maxLength={100}
-            disabled={updateEntry.isPending}
+            disabled={saving}
             onChange={(event) => setTitle(event.target.value)}
           />
         </>
@@ -221,25 +239,25 @@ export function DebtEntryEditForm({
         label="備註"
         value={note}
         maxLength={500}
-        disabled={updateEntry.isPending}
+        disabled={saving}
         onChange={(event) => setNote(event.target.value)}
       />
       <div className={styles.actions}>
         <Button
           type="button"
           variant="secondary"
-          disabled={updateEntry.isPending}
-          onClick={onClose}
+          disabled={saving}
+          onClick={() => {
+            if (!isSaving()) onCancel();
+          }}
         >
           取消
         </Button>
         <Button
           type="submit"
-          disabled={
-            updateEntry.isPending || amountCents === null || amountCents <= 0 || !hasChanges
-          }
+          disabled={saving || amountCents === null || amountCents <= 0 || !hasChanges}
         >
-          {updateEntry.isPending ? '儲存中…' : '儲存'}
+          {saving ? '儲存中…' : '儲存'}
         </Button>
       </div>
     </form>

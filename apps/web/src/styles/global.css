@@ -113,6 +113,31 @@
      收掉大半，實際看起來像瞬間切換。 */
   --motion-panel: 320ms;
   --motion-fade: 160ms;
+  --motion-assistant-hover: 140ms;
+  --motion-assistant-press: 120ms;
+  --motion-assistant-opened: 180ms;
+  --motion-assistant-dot: 140ms;
+  --motion-assistant-dot-delay: 40ms;
+  --motion-assistant-open: 240ms;
+  --motion-assistant-chat: 185ms;
+  --motion-assistant-chat-delay: 35ms;
+  --motion-assistant-input: 180ms;
+  --motion-assistant-input-delay: 60ms;
+  --motion-assistant-close: 200ms;
+  --motion-assistant-close-content: 120ms;
+  --motion-assistant-message: 140ms;
+  --motion-assistant-draft: 200ms;
+  --motion-assistant-file: 180ms;
+  --motion-assistant-wait: 1200ms;
+  --motion-assistant-progress: 180ms;
+  --motion-assistant-check: 200ms;
+  --motion-assistant-result-check: 235ms;
+  --motion-assistant-result-check-delay: 35ms;
+  --motion-assistant-result-link: 175ms;
+  --motion-assistant-result-link-delay: 145ms;
+  --motion-assistant-reset-out: 90ms;
+  --motion-assistant-reset-in: 150ms;
+  --motion-assistant-reset-in-delay: 90ms;
   --motion-ease: cubic-bezier(0.4, 0, 0.2, 1);
   /*
    * ⚠️ 斷點只能寫在這裡當**文件**，媒體查詢讀不到 CSS 變數——
@@ -135,6 +160,12 @@
   background-color: var(--color-bg);
 }
 
+@media (min-width: 901px) {
+  :root {
+    --panel-width: clamp(375px, 32vw, 460px);
+  }
+}
+
 /*
  * 使用者在設定彈窗關掉動畫（spec 2i SC-39）：所有開合直接切換。只改時間，不改
  * `transition` 本身——各元件照常寫 `transition: … var(--motion-panel)`，不必各自
@@ -147,6 +178,31 @@
 :root[data-motion='off'] {
   --motion-panel: 0ms;
   --motion-fade: 0ms;
+  --motion-assistant-hover: 0ms;
+  --motion-assistant-press: 0ms;
+  --motion-assistant-opened: 0ms;
+  --motion-assistant-dot: 0ms;
+  --motion-assistant-dot-delay: 0ms;
+  --motion-assistant-open: 0ms;
+  --motion-assistant-chat: 0ms;
+  --motion-assistant-chat-delay: 0ms;
+  --motion-assistant-input: 0ms;
+  --motion-assistant-input-delay: 0ms;
+  --motion-assistant-close: 0ms;
+  --motion-assistant-close-content: 0ms;
+  --motion-assistant-message: 0ms;
+  --motion-assistant-draft: 0ms;
+  --motion-assistant-file: 0ms;
+  --motion-assistant-wait: 0ms;
+  --motion-assistant-progress: 0ms;
+  --motion-assistant-check: 0ms;
+  --motion-assistant-result-check: 0ms;
+  --motion-assistant-result-check-delay: 0ms;
+  --motion-assistant-result-link: 0ms;
+  --motion-assistant-result-link-delay: 0ms;
+  --motion-assistant-reset-out: 0ms;
+  --motion-assistant-reset-in: 0ms;
+  --motion-assistant-reset-in-delay: 0ms;
 }
 
 /* 淺色「象牙金」：使用者選了淺色。⚠️ 內容必須與下一塊逐字相同。 */
@@ -245,6 +301,11 @@
  */
 html {
   scrollbar-gutter: stable;
+}
+
+/* 右側欄打開時，未捲動的文件不保留空白，也讓助手與表單用同一視窗寬度計算。 */
+html:has([data-open][data-registered]) {
+  scrollbar-gutter: auto;
 }
 
 body {

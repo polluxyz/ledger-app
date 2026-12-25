@@ -802,7 +802,18 @@ describe('Home dashboard', () => {
     const editor = within(await screen.findByRole('dialog', { name: '編輯交易' }));
     await user.clear(editor.getByLabelText('金額'));
     await user.type(editor.getByLabelText('金額'), '999');
-    await user.click(editor.getByRole('button', { name: '關閉' }));
+    const confirm = vi
+      .spyOn(window, 'confirm')
+      .mockReturnValueOnce(false)
+      .mockReturnValueOnce(true);
+    try {
+      await user.click(editor.getByRole('button', { name: '關閉' }));
+      expect(editor.getByLabelText('金額')).toHaveValue('999');
+      await user.click(editor.getByRole('button', { name: '關閉' }));
+      expect(confirm).toHaveBeenCalledTimes(2);
+    } finally {
+      confirm.mockRestore();
+    }
     await user.click(row);
     expect(
       within(screen.getByRole('dialog', { name: '編輯交易' })).getByLabelText('金額'),

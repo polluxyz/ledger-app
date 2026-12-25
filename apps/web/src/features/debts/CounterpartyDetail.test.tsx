@@ -331,8 +331,9 @@ describe('CounterpartyDetail', () => {
 
     if (action === '撤銷') await openPersonalUndo(user);
     else await user.click(screen.getByRole('button', { name: title }));
-    const reopened = screen.getByRole('dialog', { name: title });
+    const reopened = screen.getByRole<HTMLDialogElement>('dialog', { name: title });
     expect(within(reopened).getByRole('button', { name: '處理中…' })).toBeDisabled();
+    reopened.close();
     fireEvent(reopened, new Event('close'));
     expect(reopened).not.toBeInTheDocument();
 

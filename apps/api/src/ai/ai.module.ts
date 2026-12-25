@@ -44,7 +44,7 @@ import { GoogleAccessTokenSource } from './google-access-token-source';
       useFactory: (config: ConfigService<Env, true>) => ({
         perUserDaily: config.get('AI_PARSE_DAILY_LIMIT_PER_USER', { infer: true }) ?? 50,
         globalDaily: config.get('AI_DAILY_LIMIT_GLOBAL', { infer: true }) ?? 500,
-        maxOutputTokens: config.get('AI_PARSE_MAX_OUTPUT_TOKENS', { infer: true }) ?? 2048,
+        maxOutputTokens: config.get('AI_PARSE_MAX_OUTPUT_TOKENS', { infer: true }) ?? 4096,
       }),
     },
   ],

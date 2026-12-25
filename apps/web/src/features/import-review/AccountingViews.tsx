@@ -1,6 +1,5 @@
 /** 正式入帳及撤銷的摘要、逐組結果與來源連結。 */
 import type { ReactNode } from 'react';
-import { Link } from 'react-router-dom';
 import { Dialog } from '../../components/Dialog';
 import { Pagination } from '../../components/Pagination';
 import { formatDate } from '../../lib/format';
@@ -13,7 +12,7 @@ import type {
   UndoPreview,
   UndoResult,
 } from './import-accounting';
-import { sourceLabel, sourceTypes, transactionUrl } from './import-history-display';
+import { sourceLabel, sourceTypes } from './import-history-display';
 import { showAmount } from './review-amount';
 import styles from './ImportReview.module.css';
 
@@ -36,7 +35,7 @@ const undoReasons: Record<string, string> = {
 };
 const postingFailures: Record<string, string> = {
   IMPORT_MATCH_CONFLICT: '配對已變更，請重新核對。',
-  IMPORT_SOURCE_ALREADY_POSTED: '已有入帳紀錄，請回查匯入歷史。',
+  IMPORT_SOURCE_ALREADY_POSTED: '已有入帳紀錄，請回查匯入紀錄。',
 };
 const transactionLabels = { INCOME: '收入', EXPENSE: '支出', TRANSFER: '轉帳' };
 
@@ -57,19 +56,17 @@ function displayMinor(currency: string, minor: string, decimalPlaces?: number) {
 
 export function HistoryList({
   data,
-  batchId,
   onPage,
   onRecord,
 }: {
   data: Page<ConfirmationRecord>;
-  batchId?: string;
   onPage: (page: number) => void;
   onRecord: (record: ConfirmationRecord) => void;
 }) {
-  const items = batchId ? data.items.filter((item) => item.batchId === batchId) : data.items;
+  const { items } = data;
   return (
-    <section className={styles.homeCard} aria-label="匯入歷史">
-      <h2>匯入歷史</h2>
+    <section className={styles.homeCard} aria-label="匯入紀錄">
+      <h2>匯入紀錄</h2>
       {items.length === 0 && <p>本頁沒有符合的匯入紀錄。</p>}
       {items.map((record) => (
         <div key={record.confirmationId} className={styles.resume}>
@@ -83,7 +80,11 @@ export function HistoryList({
               {record.groupCount} 組
             </small>
           </div>
-          <button type="button" onClick={() => onRecord(record)}>
+          <button
+            type="button"
+            data-assistant-return={`confirmation:${record.confirmationId}`}
+            onClick={() => onRecord(record)}
+          >
             查看紀錄
           </button>
         </div>
@@ -95,16 +96,16 @@ export function HistoryList({
 
 export function HistoryDetail({
   record,
-  ledgerId,
   busy,
   onUndo,
   onUndoRecord,
+  onTransaction,
 }: {
   record: ConfirmationDetail;
-  ledgerId: string;
   busy: boolean;
   onUndo: (groupIds?: string[]) => void;
   onUndoRecord: (id: string) => void;
+  onTransaction?: (id: string) => void;
 }) {
   return (
     <section className={styles.homeCard} aria-label="匯入紀錄">
@@ -135,9 +136,16 @@ export function HistoryDetail({
                       ({ transactionId }) => transactionId === id,
                     );
                     return transaction && !transaction.deleted ? (
-                      <Link key={id} to={transactionUrl(ledgerId, id)}>
-                        查看交易 {id.slice(0, 8)}
-                      </Link>
+                      <TransactionEntry
+                        key={id}
+                        id={id}
+                        sourcePosition={JSON.stringify([
+                          group.groupId,
+                          source.documentId,
+                          source.ordinal,
+                        ])}
+                        onTransaction={onTransaction}
+                      />
                     ) : (
                       <span key={id}>交易已無法查看</span>
                     );
@@ -149,6 +157,28 @@ export function HistoryDetail({
         ))}
       </ol>
     </section>
+  );
+}
+
+function TransactionEntry({
+  id,
+  sourcePosition,
+  onTransaction,
+}: {
+  id: string;
+  sourcePosition?: string;
+  onTransaction?: (id: string) => void;
+}) {
+  const label = `查看交易 ${id.slice(0, 8)}`;
+  return (
+    <button
+      type="button"
+      data-assistant-return={JSON.stringify(['transaction', id, sourcePosition])}
+      disabled={!onTransaction}
+      onClick={() => onTransaction?.(id)}
+    >
+      {label}
+    </button>
   );
 }
 
@@ -243,17 +273,19 @@ interface ResultDialogProps {
 
 export function PostingResultDialog({
   result,
-  ledgerId,
   busy,
   error,
   onClose,
   onResume,
+  onRetryProgress,
   onRecord,
+  onTransaction,
 }: ResultDialogProps & {
   result: PostingResult;
-  ledgerId: string;
   onResume: () => void;
+  onRetryProgress?: () => void;
   onRecord: () => void;
+  onTransaction?: (id: string) => void;
 }) {
   const pending = result.groups.some(({ status }) => status === 'PENDING');
   return (
@@ -277,9 +309,7 @@ export function PostingResultDialog({
                   : (postingFailures[group.code] ?? '入帳失敗，請重新核對。')}
               {group.status === 'POSTED' &&
                 group.transactionIds.map((id) => (
-                  <Link key={id} to={transactionUrl(ledgerId, id)}>
-                    查看交易 {id.slice(0, 8)}
-                  </Link>
+                  <TransactionEntry key={id} id={id} onTransaction={onTransaction} />
                 ))}
             </li>
           ))}
@@ -295,8 +325,18 @@ export function PostingResultDialog({
             </button>
           )}
           {pending && (
-            <button type="button" className={styles.primary} disabled={busy} onClick={onResume}>
+            <button
+              type="button"
+              className={styles.primary}
+              disabled={busy || Boolean(onRetryProgress)}
+              onClick={onResume}
+            >
               續辦未完成組別
+            </button>
+          )}
+          {onRetryProgress && (
+            <button type="button" disabled={busy} onClick={onRetryProgress}>
+              重新讀取進度
             </button>
           )}
         </div>

@@ -1,4 +1,23 @@
 import { createContext, useContext } from 'react';
+import type { PanelFormScope } from './panel-form-fields';
+
+export interface PanelFormReplacement {
+  /** 表單內換頁時，由呼叫端提供重建目標。 */
+  apply: () => void;
+  scope?: PanelFormScope;
+}
+
+export interface PanelFormGuard {
+  isDirty: (scope?: PanelFormScope) => boolean;
+  isSaving: () => boolean;
+  reset: () => void;
+}
+
+export interface AssistantImportRecord {
+  ledgerId: string;
+  batchId: string;
+  confirmationId: string;
+}
 
 /**
  * 右側欄的共用狀態（spec 2i §4.2、plan D21）。
@@ -18,6 +37,21 @@ export interface RightPanelState {
   isRegistered: boolean;
   /** 有登記、而且是打開的。預設關閉、不記憶，換頁就關（spec 2i 第二輪修訂 5）。 */
   isOpen: boolean;
+  isAssistantOpen: boolean;
+  isFormVisible: boolean;
+  /** 由開合操作設定，讓外欄在同一次提交就有過渡時間。 */
+  assistantWidthTransition: 'opening' | 'closing' | null;
+  openAssistant: () => void;
+  /** 只交付使用者要求的開啟，右側欄重新掛載時沒有新請求。 */
+  consumeAssistantOpening: () => boolean;
+  openAssistantRecord: (target: AssistantImportRecord) => void;
+  registerAssistantRecord: (handler: (target: AssistantImportRecord) => boolean) => () => void;
+  closeAssistant: (options?: { animateWidth?: boolean }) => void;
+  resumeForm: () => void;
+  formReturnRequest: number;
+  canReplaceForm: (replacement?: PanelFormReplacement) => boolean;
+  canSwitchForm: () => boolean;
+  registerFormGuard: (guard: PanelFormGuard) => () => void;
   open: () => void;
   close: () => void;
   /** 打開，並要求表單把焦點移到第一個欄位（「＋ 新增交易」用）。 */
@@ -31,7 +65,7 @@ export interface RightPanelState {
   slot: HTMLElement | null;
   setSlot: (element: HTMLElement | null) => void;
   /** 登記，回傳取消登記的函式（直接當 effect 的 cleanup 用）。 */
-  register: () => () => void;
+  register: (layer: 'form' | 'assistant') => () => void;
 }
 
 export const RightPanelContext = createContext<RightPanelState | null>(null);

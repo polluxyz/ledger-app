@@ -12,6 +12,7 @@ import { Select } from '../components/Select';
 import { CategoryDialog } from '../features/categories/CategoryDialog';
 import { CategoryList } from '../features/categories/CategoryList';
 import { useCategories, useDeleteCategory } from '../features/categories/use-categories';
+import { useConfirmImportDiscard } from '../features/import-review/import-review-context';
 import { useActiveLedger } from '../features/ledgers/use-active-ledger';
 import styles from './CategoriesPage.module.css';
 
@@ -35,6 +36,7 @@ import styles from './CategoriesPage.module.css';
  */
 export default function CategoriesPage() {
   const { ledger: activeLedger, ledgers, isLoading, error, setActiveLedgerId } = useActiveLedger();
+  const confirmImportDiscard = useConfirmImportDiscard();
   const [searchParams, setSearchParams] = useSearchParams();
 
   // 網址上的 ledgerId 只是候選值，要與清單對照過才採用（D11）。它隨時可能失效：
@@ -95,7 +97,12 @@ export default function CategoriesPage() {
           </p>
           {/* 整頁唯一能把作用中帳本切過去的地方——提示條講的就是這件事，
               按鈕也只該出現在這裡。 */}
-          <Button variant="secondary" onClick={() => setActiveLedgerId(ledger.id)}>
+          <Button
+            variant="secondary"
+            onClick={() => {
+              if (confirmImportDiscard()) setActiveLedgerId(ledger.id);
+            }}
+          >
             改用{ledger.name}記帳
           </Button>
         </div>

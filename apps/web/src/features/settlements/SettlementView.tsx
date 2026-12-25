@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { LedgerSummary } from '@ledger/shared';
 import { Button } from '../../components/Button';
 import { DebtArrow } from '../../components/DebtArrow';
@@ -221,6 +221,72 @@ export function SettlementView({
         )
       : -1;
 
+  const suggestionRows = validSuggestions.map((item, index) => {
+    const isThisExpanded = currentActiveKey === item.key;
+    const formId = `settlement-form-${ledger.id}-${index}`;
+    return (
+      <li key={item.key} className={styles.tileItem}>
+        {canCreate ? (
+          <button
+            type="button"
+            className={[styles.tile, styles.tileButton, isThisExpanded ? styles.selected : '']
+              .filter(Boolean)
+              .join(' ')}
+            aria-expanded={isThisExpanded}
+            aria-controls={formId}
+            onClick={() => toggleSuggestion(item.key, item.defaultPrefill)}
+          >
+            <DebtArrow
+              from={item.fromName}
+              to={item.toName}
+              fromLabel={avatarLabels.get(item.fromName)}
+              toLabel={avatarLabels.get(item.toName)}
+              amount={item.suggestion.amount}
+              srText={`${item.fromName}欠${item.toName} ${formatMoney(item.suggestion.amount)}`}
+            />
+          </button>
+        ) : (
+          <div className={`${styles.tile} ${styles.readOnly}`}>
+            <DebtArrow
+              from={item.fromName}
+              to={item.toName}
+              fromLabel={avatarLabels.get(item.fromName)}
+              toLabel={avatarLabels.get(item.toName)}
+              amount={item.suggestion.amount}
+              srText={`${item.fromName}欠${item.toName} ${formatMoney(item.suggestion.amount)}`}
+            />
+          </div>
+        )}
+      </li>
+    );
+  });
+  if (canCreate && activeItem) {
+    // 表單列直接屬於清單，插入位置改變時仍沿用同一張表單。
+    suggestionRows.splice(
+      insertAfterIndex + 1,
+      0,
+      <li key={`form-row-${ledger.id}-${activeItem.key}`} className={styles.formRow}>
+        <AnimatedDisclosure id={`settlement-form-${ledger.id}-${activeIndex}`} open={isFormOpen}>
+          <div className={styles.formContainer}>
+            <SettlementForm
+              key={formInstance}
+              ledger={ledger}
+              prefill={externalPrefill ?? activeItem.defaultPrefill}
+              submitVariant="secondary"
+              onSaved={handleCloseForm}
+              onDeleted={handleCloseForm}
+            />
+            <div className={styles.formActions}>
+              <Button type="button" variant="secondary" onClick={handleCloseForm}>
+                取消
+              </Button>
+            </div>
+          </div>
+        </AnimatedDisclosure>
+      </li>,
+    );
+  }
+
   return (
     <div className={styles.view}>
       {summary.isLoading && <p className={styles.status}>載入中…</p>}
@@ -231,79 +297,7 @@ export function SettlementView({
             <p className={styles.settled}>兩清</p>
           ) : (
             <section className={styles.section} aria-label="轉帳">
-              <ul className={styles.suggestionGrid}>
-                {validSuggestions.map((item, index) => {
-                  const isThisExpanded = currentActiveKey === item.key;
-                  const formId = `settlement-form-${ledger.id}-${index}`;
-                  const shouldInsertFormHere =
-                    canCreate && activeItem !== null && index === insertAfterIndex;
-                  const activeFormId = `settlement-form-${ledger.id}-${activeIndex}`;
-
-                  return (
-                    <Fragment key={item.key}>
-                      <li className={styles.tileItem}>
-                        {canCreate ? (
-                          <button
-                            type="button"
-                            className={[
-                              styles.tile,
-                              styles.tileButton,
-                              isThisExpanded ? styles.selected : '',
-                            ]
-                              .filter(Boolean)
-                              .join(' ')}
-                            aria-expanded={isThisExpanded}
-                            aria-controls={formId}
-                            onClick={() => toggleSuggestion(item.key, item.defaultPrefill)}
-                          >
-                            <DebtArrow
-                              from={item.fromName}
-                              to={item.toName}
-                              fromLabel={avatarLabels.get(item.fromName)}
-                              toLabel={avatarLabels.get(item.toName)}
-                              amount={item.suggestion.amount}
-                              srText={`${item.fromName}欠${item.toName} ${formatMoney(item.suggestion.amount)}`}
-                            />
-                          </button>
-                        ) : (
-                          <div className={`${styles.tile} ${styles.readOnly}`}>
-                            <DebtArrow
-                              from={item.fromName}
-                              to={item.toName}
-                              fromLabel={avatarLabels.get(item.fromName)}
-                              toLabel={avatarLabels.get(item.toName)}
-                              amount={item.suggestion.amount}
-                              srText={`${item.fromName}欠${item.toName} ${formatMoney(item.suggestion.amount)}`}
-                            />
-                          </div>
-                        )}
-                      </li>
-
-                      {shouldInsertFormHere && activeItem && (
-                        <li key={`form-row-${activeItem.key}`} className={styles.formRow}>
-                          <AnimatedDisclosure id={activeFormId} open={isFormOpen}>
-                            <div className={styles.formContainer}>
-                              <SettlementForm
-                                key={formInstance}
-                                ledger={ledger}
-                                prefill={externalPrefill ?? activeItem.defaultPrefill}
-                                submitVariant="secondary"
-                                onSaved={handleCloseForm}
-                                onDeleted={handleCloseForm}
-                              />
-                              <div className={styles.formActions}>
-                                <Button type="button" variant="secondary" onClick={handleCloseForm}>
-                                  取消
-                                </Button>
-                              </div>
-                            </div>
-                          </AnimatedDisclosure>
-                        </li>
-                      )}
-                    </Fragment>
-                  );
-                })}
-              </ul>
+              <ul className={styles.suggestionGrid}>{suggestionRows}</ul>
             </section>
           )}
         </>

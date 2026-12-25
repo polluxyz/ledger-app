@@ -1,5 +1,6 @@
-import { useEffect, type ReactNode } from 'react';
+import { useContext, useEffect, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { DialogPauseContext } from '../components/dialog-pause-context';
 import { useRightPanel } from './right-panel-context';
 import styles from './RightPanel.module.css';
 
@@ -14,15 +15,22 @@ import styles from './RightPanel.module.css';
  * Tab 會走進看不見的欄位。
  */
 export function RightPanel() {
-  const { isRegistered, isOpen, setSlot } = useRightPanel();
+  const { isRegistered, isOpen, isAssistantOpen, assistantWidthTransition, setSlot } =
+    useRightPanel();
+  const visible = isOpen || isAssistantOpen;
+  const [assistantWasVisible, setAssistantWasVisible] = useState(false);
+  if (visible && assistantWasVisible !== isAssistantOpen) setAssistantWasVisible(isAssistantOpen);
 
   return (
     <div
       className={styles.column}
       data-registered={isRegistered ? '' : undefined}
-      data-open={isOpen ? '' : undefined}
+      data-open={visible ? '' : undefined}
+      data-assistant={isAssistantOpen ? '' : undefined}
+      data-assistant-motion={assistantWasVisible ? '' : undefined}
+      data-assistant-width={assistantWidthTransition ?? undefined}
     >
-      <div ref={setSlot} className={styles.inner} inert={!isOpen} />
+      <div ref={setSlot} className={styles.inner} inert={!visible} />
     </div>
   );
 }
@@ -37,10 +45,35 @@ export function RightPanel() {
  * 第一次 render 時 `slot` 可能還是 null（`RightPanel` 的 ref 在同一次 commit 才
  * 設好），下一次 render 就會出現，使用者看不出差別。
  */
-export function RightPanelContent({ children }: { children: ReactNode }) {
-  const { slot, register } = useRightPanel();
+export function RightPanelContent({
+  layer = 'form',
+  fullHeight = false,
+  expanded = false,
+  children,
+}: {
+  layer?: 'form' | 'assistant';
+  fullHeight?: boolean;
+  expanded?: boolean;
+  children: ReactNode;
+}) {
+  const { slot, register, isOpen, isAssistantOpen } = useRightPanel();
+  const paused = useContext(DialogPauseContext);
 
-  useEffect(() => register(), [register]);
+  useEffect(() => register(layer), [layer, register]);
 
-  return slot ? createPortal(children, slot) : null;
+  if (!slot) return null;
+
+  const hidden = layer === 'assistant' ? !isAssistantOpen : isAssistantOpen;
+  const layerPaused = paused || hidden || (layer === 'form' && !isOpen);
+  return createPortal(
+    <div
+      className={layer === 'assistant' || fullHeight ? styles.fullHeight : undefined}
+      data-expanded={layer === 'assistant' && expanded ? '' : undefined}
+      hidden={hidden}
+      inert={hidden}
+    >
+      <DialogPauseContext.Provider value={layerPaused}>{children}</DialogPauseContext.Provider>
+    </div>,
+    slot,
+  );
 }

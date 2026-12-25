@@ -4,7 +4,8 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { TransactionDraft } from '@ledger/shared';
 import { apiRequest } from '../../lib/api-client';
-import { AiDraftList, type AiDraftItem } from './AiDraftList';
+import { AiDraftList } from './AiDraftList';
+import type { AiDraftItem } from './ai-draft-item';
 
 vi.mock('../../lib/api-client', async () => {
   const actual =

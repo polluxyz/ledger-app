@@ -1,6 +1,6 @@
-/** ?????????????????????????? */
+/** 驗證桌機匯入各類來源、逐筆核對及辨識排隊期間的記帳。 */
 import { randomUUID } from 'node:crypto';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page, type Request, type Response } from '@playwright/test';
 import type { Transaction } from '@ledger/shared';
 import type { ImportSource } from '../src/features/import-review/import-accounting';
 import type { ReviewView } from '../src/features/import-review/review-service';
@@ -112,15 +112,23 @@ function displayPosition(position: Position): string {
   return `第 ${position.page} 頁・影像標記區`;
 }
 
+async function openAssistant(page: Page) {
+  await page.goto(new URL('/transactions', page.url()).href);
+  await page.getByRole('button', { name: /^AI 記帳/ }).click();
+  await expect(page.getByRole('button', { name: '加入附件' })).toBeEnabled();
+}
+
 async function prepareConsent(page: Page, name: string, pages: number) {
-  const preview = page.getByRole('button', { name: `預覽 ${name}`, exact: true });
-  await waitForImportAction(page, preview);
-  await preview.click();
+  const card = page.locator('article').filter({ hasText: name });
+  const disclosure = card.getByRole('button', { name: '送給 Claude 辨識' });
+  await expect(disclosure).toHaveCount(0);
+  const inspect = card.getByRole('button', { name: '檢查頁面', exact: true });
+  await waitForImportAction(page, inspect);
+  await inspect.click();
   const dialog = page.getByRole('dialog');
-  const disclosure = dialog.getByRole('button', { name: '查看外傳說明' });
   for (let number = 1; number <= pages; number++) {
     await expect(dialog.getByRole('img', { name: `第 ${number} 頁預覽副本` })).toBeVisible();
-    await expect(disclosure).toBeDisabled();
+    if (number < pages) await expect(disclosure).toHaveCount(0);
     const checked = dialog.getByLabel('已檢查這一頁');
     const saved = observe(page, '/redactions');
     await checked.click();
@@ -128,10 +136,10 @@ async function prepareConsent(page: Page, name: string, pages: number) {
     await expect(checked).toBeChecked();
     if (number < pages) await dialog.getByRole('button', { name: '下一頁' }).click();
   }
+  await dialog.getByRole('button', { name: '完成檢查' }).click();
+  await expect(card.getByRole('button', { name: '同意並送出', exact: true })).toHaveCount(0);
   await disclosure.click();
-  const consent = dialog.getByRole('button', { name: '同意外傳', exact: true });
-  await expect(consent).toBeDisabled();
-  await dialog.getByLabel('同意送出這份遮蔽副本').check();
+  const consent = card.getByRole('button', { name: '同意並送出', exact: true });
   return async () => {
     const sent = page.waitForRequest(
       (request) =>
@@ -178,50 +186,148 @@ test('桌機逐筆核對 7 類來源，辨識排隊時仍可記帳', async ({ pa
     await page.goto(harness.url);
     const headers = await login(page, harness.actors[0]!);
     await book(page, /虛構共享帳本/);
-    await page.goto(`${harness.url}/imports`);
+    await openAssistant(page);
     const batchIds = new Map<string, string>();
     const batchUrl = (file: string) => `${batches}/${batchIds.get(file)!}`;
     const batchTitle = (file: string) => `匯入批次 ${batchIds.get(file)!.slice(0, 8)}`;
-    const leave = page.getByRole('button', { name: '離開審核' });
-    const refresh = page.getByRole('button', { name: '重新讀取進度' });
+    const leave = page.getByRole('button', { name: '返回', exact: true });
+    const refresh = page.getByRole('button', { name: '重新讀取', exact: true });
     async function upload(sample: (typeof sourceCases)[number]) {
-      await page.getByRole('button', { name: '上傳附件' }).click();
-      await page.getByLabel('選擇附件').setInputFiles(harness.sourceFiles[sample.file]!);
+      await page.locator('input[type="file"]').setInputFiles(harness.sourceFiles[sample.file]!);
       await expect(page.getByRole('button', { name: `移除 ${sample.file}` })).toBeVisible();
       const created = observe(page, '/import-batches');
+      const createdId = created.then(
+        async (response) => ((await response.json()) as { id: string }).id,
+      );
       // 上傳回應會等檔案解碼。PDF 解碼本身最多可用 30 秒。
       const uploaded = observe(page, '/documents', 'POST', 35_000);
-      const opened = observe(page, '/reviews', 'GET', 40_000);
-      await page.getByRole('button', { name: '建立匯入批次' }).click();
-      const response = await created;
-      expect(response.status()).toBe(201);
-      batchIds.set(sample.file, ((await response.json()) as { id: string }).id);
-      const document = await uploaded;
-      expect(document.status(), `${sample.file} 上傳狀態`).toBe(201);
-      const review = await opened;
-      if (review.status() === 409) {
-        const { errorCode } = (await review.json()) as { errorCode: string };
-        expect(['IMPORT_SNAPSHOT_CHANGED', 'IMPORT_VERSION_CONFLICT']).toContain(errorCode);
-        uploadConflicts.push({ file: sample.file, errorCode });
-        await expect(page.getByRole('alert')).toContainText('請重新讀取後再確認');
-        // 合法的背景進度會改版。等文件離開處理中，再走畫面提供的重新讀取。
-        await expect
-          .poll(async () => {
-            const progress = await collection<{ status: string }>(sample.file, 'documents');
-            return progress[0]?.status;
-          })
-          .toMatch(/^(PAUSED|REVIEW_READY)$/);
-        await refresh.click();
-        await resume(sample.file);
-      } else {
-        expect(review.status(), `${sample.file} 上傳後的首個審核`).toBe(200);
-        await expect(page.getByRole('heading', { name: batchTitle(sample.file) })).toBeVisible();
+      const readPath = createdId.then((id) => `${new URL(batches).pathname}/${id}/reviews`);
+      const opened = page.waitForResponse(
+        async (response) => {
+          const path = new URL(response.url()).pathname;
+          return (
+            path.endsWith('/reviews') &&
+            response.request().method() === 'GET' &&
+            path === (await readPath)
+          );
+        },
+        { timeout: 40_000 },
+      );
+      const requests: Request[] = [];
+      const responses = new Map<Request, Response>();
+      const captureRequest = (request: Request) => {
+        if (request.method() === 'GET' && new URL(request.url()).pathname.endsWith('/reviews'))
+          requests.push(request);
+      };
+      const captureResponse = (response: Response) => responses.set(response.request(), response);
+      page.on('request', captureRequest);
+      page.on('response', captureResponse);
+      try {
+        await page.getByRole('button', { name: '送出', exact: true }).click();
+        expect((await created).status()).toBe(201);
+        batchIds.set(sample.file, await createdId);
+        expect((await uploaded).status(), `${sample.file} 上傳狀態`).toBe(201);
+        const first = await opened;
+        const path = await readPath;
+        // 依批次路徑計數，查詢條件不符的額外讀取也會列入。
+        const attempts = () =>
+          requests.filter((request) => new URL(request.url()).pathname === path);
+        const statuses = () => attempts().map((request) => responses.get(request)?.status());
+        const conflictCodes = ['IMPORT_SNAPSHOT_CHANGED', 'IMPORT_VERSION_CONFLICT'];
+        let manual = false;
+        if (first.status() === 409) {
+          const { errorCode } = (await first.json()) as { errorCode: string };
+          expect(conflictCodes).toContain(errorCode);
+          uploadConflicts.push({ file: sample.file, errorCode });
+          await expect
+            .poll(
+              () =>
+                statuses().includes(200) || statuses().filter((code) => code === 409).length >= 3,
+            )
+            .toBe(true);
+          manual = !statuses().includes(200);
+          if (manual) {
+            expect(statuses()).toEqual([409, 409, 409]);
+            await expect(
+              page.getByRole('status').filter({ hasText: '無法讀取最新匯入進度' }),
+            ).toBeVisible();
+            await refresh.click();
+          }
+        } else {
+          expect(first.status(), `${sample.file} 上傳後的首個審核`).toBe(200);
+        }
+        await expect(page.getByText(sample.file, { exact: true })).toBeVisible();
+        await expect(page.getByRole('button', { name: '加入附件' })).toBeEnabled();
+        const completed = attempts();
+        expect(completed[0]).toBe(first.request());
+        expect(completed.map((request) => new URL(request.url()).search)).toEqual(
+          completed.map(() => '?filter=all&page=1'),
+        );
+        const sequence = statuses();
+        expect(sequence.length).toBeLessThanOrEqual(manual ? 6 : 3);
+        expect(sequence).toEqual([...Array.from({ length: sequence.length - 1 }, () => 409), 200]);
+        for (const request of completed.slice(0, -1)) {
+          const conflict = (await responses.get(request)!.json()) as { errorCode: string };
+          expect(conflictCodes).toContain(conflict.errorCode);
+        }
+      } finally {
+        page.off('request', captureRequest);
+        page.off('response', captureResponse);
       }
     }
     async function resume(file: string, target = page) {
       const title = batchTitle(file);
-      await target.getByRole('button', { name: `續辦 ${title}` }).click();
-      await expect(target.getByRole('heading', { name: title })).toBeVisible();
+      await target.getByRole('button', { name: /^續辦 \d+ 批/ }).click();
+      const readPath = new URL(batchUrl(file) + '/reviews').pathname;
+      const matchesResume = (url: string, method: string) => {
+        const { pathname, searchParams } = new URL(url);
+        return pathname === readPath && searchParams.get('resume') === 'true' && method === 'GET';
+      };
+      const requests: Request[] = [];
+      const responses: Response[] = [];
+      const captureRequest = (request: Request) => {
+        if (matchesResume(request.url(), request.method())) requests.push(request);
+      };
+      const captureResponse = (response: Response) => {
+        if (matchesResume(response.url(), response.request().method())) responses.push(response);
+      };
+      target.on('request', captureRequest);
+      target.on('response', captureResponse);
+      const resumed = target.waitForResponse((response) =>
+        matchesResume(response.url(), response.request().method()),
+      );
+      const latest = target.waitForResponse(
+        (response) =>
+          matchesResume(response.url(), response.request().method()) && response.status() === 200,
+      );
+      try {
+        await target.getByRole('button', { name: `續辦 ${title}` }).click();
+        let manual = false;
+        const first = await resumed;
+        if (first.status() !== 200) {
+          const reload = target.getByRole('button', { name: '重新讀取', exact: true });
+          manual = await Promise.race([
+            latest.then(() => false),
+            reload.waitFor().then(() => true),
+          ]);
+          if (manual) {
+            expect(responses.map((response) => response.status())).toEqual([409, 409, 409]);
+            await reload.click();
+          }
+        }
+        const success = await latest;
+        expect(responses.at(-1)).toBe(success);
+        expect(responses.map((response) => response.request())).toEqual(requests);
+        const failures = responses.slice(0, -1);
+        expect(failures.length).toBeLessThanOrEqual(manual ? 5 : 2);
+        for (const response of failures) {
+          expect(response.status()).toBe(409);
+          expect(await response.json()).toMatchObject({ errorCode: 'IMPORT_SNAPSHOT_CHANGED' });
+        }
+      } finally {
+        target.off('request', captureRequest);
+        target.off('response', captureResponse);
+      }
     }
     const collection = async <T,>(file: string, name: string) => {
       const response = await request.get(`${batchUrl(file)}/${name}?page=1&limit=100`, { headers });
@@ -242,10 +348,8 @@ test('桌機逐筆核對 7 類來源，辨識排隊時仍可記帳', async ({ pa
     const document = (name: string) =>
       documents.getByRole('listitem').filter({ has: page.getByText(name, { exact: true }) });
     async function ready(name: string, count: number) {
-      await expect(async () => {
-        await refresh.click();
-        await expect(document(name)).toContainText(`${count} 筆草稿`, { timeout: 750 });
-      }).toPass({ timeout: 10_000 });
+      await page.getByRole('button', { name: '開始核對' }).click({ timeout: 10_000 });
+      await expect(document(name)).toContainText(`${count} 筆草稿`);
     }
     const idle = {
       active: 0,
@@ -259,14 +363,14 @@ test('桌機逐筆核對 7 類來源，辨識排隊時仍可記帳', async ({ pa
     for (const sample of sourceCases.slice(0, 3)) {
       await upload(sample);
       if (sample.file.endsWith('.xlsx')) {
-        const checkColumns = page.getByRole('button', { name: `檢查欄位 ${sample.name}` });
+        const checkColumns = page.getByRole('button', { name: '檢查欄位' });
         await waitForImportAction(page, checkColumns);
         await checkColumns.click();
         await dialog.getByLabel('工作表').selectOption('虛構明細');
         await dialog.getByLabel('表頭列').fill('2');
         await dialog.getByRole('button', { name: '讀取工作表' }).click();
         await expect(dialog.getByLabel('金額欄')).toHaveValue('signedAmount');
-        await expect(dialog.getByRole('button', { name: '同意外傳並取得建議' })).toHaveCount(0);
+        await expect(dialog.getByRole('button', { name: '同意並取得建議' })).toHaveCount(0);
         const apply = observe(page, '/columns');
         await dialog.getByRole('button', { name: '套用欄位' }).click();
         expect((await apply).status()).toBe(200);
@@ -281,12 +385,12 @@ test('桌機逐筆核對 7 類來源，辨識排隊時仍可記帳', async ({ pa
     const recognitionCases = sourceCases.slice(3);
     for (const sample of recognitionCases) {
       await upload(sample);
-      await leave.click();
     }
     const bank = recognitionCases[0]!;
     const card = recognitionCases[1]!;
     const otherPage = await context.newPage();
-    await otherPage.goto(`${harness.url}/imports`);
+    await otherPage.goto(harness.url);
+    await openAssistant(otherPage);
     await resume(card.file, otherPage);
     const sendCard = await prepareConsent(otherPage, card.name, 1);
     await resume(bank.file);
@@ -346,13 +450,11 @@ test('桌機逐筆核對 7 類來源，辨識排隊時仍可記帳', async ({ pa
     expect(await harness.recognitionState()).toEqual(held);
     await harness.releaseRecognition();
     await otherPage.close();
-    await leave.click();
     for (const sample of recognitionCases.slice(2)) {
       await resume(sample.file);
       const send = await prepareConsent(page, sample.name, 1);
       const finish = await send();
       await finish();
-      await leave.click();
     }
 
     const completed = { ...idle, started: 5, finished: 5, peak: 1 };
@@ -405,6 +507,7 @@ test('桌機逐筆核對 7 類來源，辨識排隊時仍可記帳', async ({ pa
       );
 
       await document(sample.name).getByRole('button', { name: '查看來源草稿' }).click();
+      await page.getByRole('button', { name: '展開', exact: true }).click();
       const draftList = page.getByRole('region', { name: '交易草稿' });
       await expect(draftList.getByLabel('來源文件篩選')).toHaveValue(reviewDocuments[0]!.id);
       const opened = new Set<string>();
@@ -426,7 +529,7 @@ test('桌機逐筆核對 7 類來源，辨識排隊時仍可記帳', async ({ pa
             .allTextContents();
           expect(positions.length).toBeGreaterThan(0);
           positions.forEach((position) => opened.add(position));
-          await inspector.getByRole('button', { name: '返回來源文件' }).click();
+          await leave.click();
         }
         const next = draftList.getByRole('button', { name: '下一頁' });
         if (await next.isDisabled()) break;

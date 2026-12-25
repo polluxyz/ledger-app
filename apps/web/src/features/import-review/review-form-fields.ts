@@ -1,0 +1,52 @@
+/** 從伺服器快照補齊表單，移除已與伺服器一致的暫存欄位。 */
+import type { ColumnPreview, DraftFields, ReviewDraft, ReviewReceipt } from './review-service';
+
+export function draftDefaults(row: ReviewDraft): DraftFields {
+  return {
+    title: row.title,
+    date: row.date,
+    amount: row.amount,
+    direction: row.direction,
+    account: row.account,
+    category: row.category,
+    keepDuplicate: row.keepDuplicate,
+    settlement: row.settlement ?? '',
+    statementTotal: '',
+    statementReason: '',
+  };
+}
+
+export function assignmentDefaults(adjustments: ReviewReceipt['adjustments']) {
+  return Object.fromEntries(adjustments.map(({ id, itemId }) => [id, itemId ?? '']));
+}
+
+export function columnFormId(data: ColumnPreview) {
+  return JSON.stringify([data.sheet, data.headerRow, data.columns]);
+}
+
+export function worksheetDefaults(data: ColumnPreview) {
+  return { sheet: data.sheet ?? '', headerRow: data.headerRow ?? 1 };
+}
+
+export function pruneFields<T extends object>(edits: Partial<T>, defaults: Partial<T>) {
+  const matched = (Object.keys(edits) as (keyof T)[]).filter(
+    (field) => Object.hasOwn(defaults, field) && Object.is(edits[field], defaults[field]),
+  );
+  if (!matched.length) return edits;
+  const pending = { ...edits };
+  for (const field of matched) delete pending[field];
+  return pending;
+}
+
+export function reconcileSavedFields(
+  fields: Map<string, { value: object }>,
+  key: string,
+  defaults: object,
+) {
+  const saved = fields.get(key);
+  if (!saved) return;
+  const value = pruneFields(saved.value, defaults);
+  if (value === saved.value) return;
+  if (Object.keys(value).length) fields.set(key, { value });
+  else fields.delete(key);
+}

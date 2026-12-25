@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import type { LedgerSummary, ParseTransactionResponse, TransactionDraft } from '@ledger/shared';
 import { apiRequest } from '../../lib/api-client';
+import { writeToken } from '../../lib/token-storage';
 import { RightPanelProvider } from '../../app/RightPanelProvider';
 import { AiDraftSection } from './AiDraftSection';
 import { AiSessionProvider, useAiSession } from './ai-session';
@@ -127,6 +128,7 @@ function setDrafts(...drafts: TransactionDraft[]) {
 describe('AI draft section', () => {
   beforeEach(() => {
     mocks.token = 'token-a';
+    writeToken(mocks.token);
     mocks.userId = 'user-a';
     mocks.authenticated = true;
     mocks.ledgers = [];

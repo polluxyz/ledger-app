@@ -1,11 +1,4 @@
-import {
-  useEffect,
-  useRef,
-  useState,
-  type ComponentProps,
-  type FormEvent,
-  type ReactNode,
-} from 'react';
+import { useState, type ComponentProps, type FormEvent, type ReactNode } from 'react';
 import type {
   CategoryType,
   Counterparty,
@@ -28,6 +21,8 @@ import { CategoryPicker } from '../transactions/CategoryPicker';
 import fieldLayoutStyles from '../transactions/TransactionFieldLayout.module.css';
 import { CounterpartyPicker, findCounterparty } from './CounterpartyPicker';
 import { useCounterparties, useCreateDebtEntry } from './use-debts';
+import { usePanelFormFields } from '../../app/panel-form-fields';
+import { useFormSubmitFocus } from '../../app/use-form-submit-focus';
 import styles from './DebtEntryForm.module.css';
 
 interface DebtEntryFormProps {
@@ -53,6 +48,13 @@ const ACCOUNT_LABELS: Record<DebtEntryFormKind, string> = {
   REPAYMENT: '收進哪個帳戶',
 };
 
+/** 還款的分類先由對象的欠款方向決定。 */
+function categoryTypeFor(kind: DebtEntryFormKind, counterparty: Counterparty | null) {
+  if (kind !== 'REPAYMENT') return debtCategoryTypeOf(kind);
+  if (!counterparty?.balance) return null;
+  return debtCategoryTypeOf(counterparty.balance > 0 ? 'COLLECT' : 'REPAY');
+}
+
 /**
  * 借還分頁負責收集一筆往來紀錄需要的輸入，帳戶與對象餘額仍由各自的 API hooks 提供。
  * 只有送出前的餘額預覽依 W16 在畫面上試算；紀錄成功後餘額以伺服器回應為準。
@@ -69,15 +71,18 @@ export function DebtEntryForm({
   const [kind, setKind] = useState<DebtEntryFormKind>('LEND');
   const [counterpartyName, setCounterpartyName] = useState(initialCounterpartyName);
   const [selectedCounterparty, setSelectedCounterparty] = useState<Counterparty | null>(null);
+  const [savedTypedCounterparty, setSavedTypedCounterparty] = useState<{
+    name: string;
+    id: string;
+  } | null>(null);
   const [amount, setAmount] = useState('');
   const [date, setDate] = useState(() => toDateInputValue());
-  const [accountId, setAccountId] = useState('');
-  const [categoryId, setCategoryId] = useState('');
+  const [accountChoice, setAccountId] = useState<string | null>(null);
+  const accountId = accountChoice ?? '';
+  const [category, setCategory] = useState<{ id: string; type: CategoryType } | null>(null);
   const [title, setTitle] = useState('');
   const [note, setNote] = useState('');
   const [settle, setSettle] = useState(false);
-  const accountTouched = useRef(false);
-  const defaultsApplied = useRef(false);
 
   const counterpartiesQuery = useCounterparties({ limit: 100 });
   const counterparties = counterpartiesQuery.data?.items ?? [];
@@ -85,59 +90,48 @@ export function DebtEntryForm({
   const recordDefaults = useRecordDefaults(ledger.id);
   const createEntry = useCreateDebtEntry();
   const accountsForSelection = selectableAccounts(accounts.data ?? []);
-
-  useEffect(() => {
-    if (
-      recordDefaults.data === undefined ||
-      !recordDefaults.isFetchedAfterMount ||
-      accounts.data === undefined ||
-      !accounts.isFetchedAfterMount ||
-      defaultsApplied.current
-    ) {
-      return;
-    }
-
-    defaultsApplied.current = true;
-    const defaults = recordDefaults.data;
-    if (
-      !accountTouched.current &&
-      defaults.accountId !== null &&
-      accountsForSelection.some((item) => item.id === defaults.accountId)
-    ) {
-      setAccountId(defaults.accountId);
-    }
-  }, [
-    recordDefaults.data,
-    recordDefaults.isFetchedAfterMount,
-    accounts.data,
-    accounts.isFetchedAfterMount,
-    accountsForSelection,
-  ]);
+  // null 代表這張表單還沒拿到預設，也沒有使用者的選擇。
+  if (
+    accountChoice === null &&
+    recordDefaults.data !== undefined &&
+    recordDefaults.isFetchedAfterMount &&
+    accounts.data !== undefined &&
+    accounts.isFetchedAfterMount
+  ) {
+    setAccountId(
+      accountsForSelection.find((item) => item.id === recordDefaults.data?.accountId)?.id ?? '',
+    );
+  }
 
   const normalizedName = counterpartyName.trim();
   const counterparty = selectedCounterparty ?? findCounterparty(counterpartyName, counterparties);
+  const counterpartyInput = counterparty ? { id: counterparty.id } : { name: normalizedName };
+  // 名稱送出成功後，等清單重取期間用回應的識別碼比較。實際送出仍用目前解析結果。
+  const counterpartyIdForComparison =
+    counterparty?.id ??
+    (savedTypedCounterparty?.name === normalizedName ? savedTypedCounterparty.id : null);
   const repaymentAvailable = Boolean(counterparty && counterparty.balance !== 0);
   const canSettle = kind === 'REPAYMENT';
-  const categoryDebtKind =
-    kind === 'LEND'
-      ? 'LEND'
-      : kind === 'BORROW'
-        ? 'BORROW'
-        : counterparty && counterparty.balance > 0
-          ? 'COLLECT'
-          : counterparty && counterparty.balance < 0
-            ? 'REPAY'
-            : null;
-  const categoryType: CategoryType | null =
-    categoryDebtKind === null ? null : debtCategoryTypeOf(categoryDebtKind);
+  const categoryType = categoryTypeFor(kind, counterparty);
   const categories = useCategories(ledger.id, categoryType ?? undefined);
-  const previousCategoryType = useRef(categoryType);
-  useEffect(() => {
-    if (previousCategoryType.current !== categoryType) {
-      setCategoryId('');
-      previousCategoryType.current = categoryType;
-    }
-  }, [categoryType]);
+  // 清單重取可能暫時改變還款方向。顯示相容分類，但保留使用者明確選的值。
+  const categoryId = category?.type === categoryType ? category.id : '';
+  const { acceptSavedFields, isSaving, markEdited, runSaving, saving } = usePanelFormFields(
+    {
+      counterparty: counterpartyIdForComparison
+        ? { id: counterpartyIdForComparison }
+        : counterpartyInput,
+      amount,
+      date,
+      accountId,
+      categoryId,
+      title,
+      note,
+      settle: canSettle && settle,
+    },
+    { scope: 'debt', trackEdits: true },
+  );
+  const rememberSubmitFocus = useFormSubmitFocus(saving, createEntry.error);
   const amountCents = parseMoneyInput(amount);
   const dateTimestamp = Date.parse(date);
   const repaymentOverage =
@@ -156,7 +150,7 @@ export function DebtEntryForm({
     accountId === '' ||
     (kind === 'REPAYMENT' && !repaymentAvailable) ||
     repaymentExceedsBalance ||
-    createEntry.isPending;
+    saving;
 
   /**
    * 還款的方向（誰付給誰）。這是「這一筆是什麼動作」，不是餘額，所以不換成箭頭（3c W84
@@ -229,17 +223,25 @@ export function DebtEntryForm({
   }
 
   function handleKindChange(nextKind: DebtEntryFormKind) {
+    if (nextKind === kind) return;
+    markEdited('categoryId', 'settle');
     setKind(nextKind);
-    setCategoryId('');
+    setCategory(null);
     // 結清只適用還款；切換種類時清掉，避免勾選套用到下一筆。
     setSettle(false);
   }
 
   function handleCounterpartyChange(nextName: string) {
+    markEdited('counterparty');
     setCounterpartyName(nextName);
     setSelectedCounterparty(null);
     const nextCounterparty = findCounterparty(nextName, counterparties);
+    if (category && category.type !== categoryTypeFor(kind, nextCounterparty)) {
+      markEdited('categoryId');
+      setCategory(null);
+    }
     if (kind === 'REPAYMENT' && (nextName.trim() === '' || nextCounterparty?.balance === 0)) {
+      markEdited('categoryId', 'settle');
       setKind('LEND');
       setSettle(false);
     }
@@ -247,6 +249,7 @@ export function DebtEntryForm({
 
   function handleCounterpartyBlur() {
     if (kind === 'REPAYMENT' && !repaymentAvailable) {
+      markEdited('categoryId', 'settle');
       setKind('LEND');
       setSettle(false);
     }
@@ -254,12 +257,13 @@ export function DebtEntryForm({
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (submitDisabled || amountCents === null || amountCents <= 0) {
+    if (isSaving() || submitDisabled || amountCents === null || amountCents <= 0) {
       return;
     }
+    rememberSubmitFocus(event);
 
     const request: CreateDebtEntryRequest = {
-      counterparty: counterparty ? { id: counterparty.id } : { name: normalizedName },
+      counterparty: counterpartyInput,
       kind,
       amount: amountCents,
       date: new Date(dateTimestamp).toISOString(),
@@ -270,161 +274,201 @@ export function DebtEntryForm({
       ...(canSettle && settle ? { settle: true } : {}),
     };
 
-    createEntry.mutate(
-      { ...request, idempotencyKey },
-      {
-        onSuccess: (response) => {
-          setIdempotencyKey(createIdempotencyKey());
-          // 一個對象常會連續記多筆；保留對象與種類，只清掉每筆通常不同的內容。
-          setSelectedCounterparty((current) =>
-            current?.id === response.counterparty.id ? response.counterparty : current,
-          );
-          setAmount('');
-          setTitle('');
-          setCategoryId('');
-          setNote('');
-          if (kind === 'REPAYMENT' && response.counterparty.balance === 0) {
-            setKind('LEND');
-            setSettle(false);
-          }
-          onSaved?.();
+    void runSaving(() =>
+      createEntry.mutateAsync(
+        { ...request, idempotencyKey },
+        {
+          onSuccess: (response) => {
+            setIdempotencyKey(createIdempotencyKey());
+            setSavedTypedCounterparty(
+              counterparty ? null : { name: normalizedName, id: response.counterparty.id },
+            );
+            // 一個對象常會連續記多筆；保留對象與種類，只清掉每筆通常不同的內容。
+            setSelectedCounterparty((current) =>
+              current?.id === response.counterparty.id ? response.counterparty : current,
+            );
+            setAmount('');
+            setTitle('');
+            setCategory(null);
+            setNote('');
+            if (kind === 'REPAYMENT' && response.counterparty.balance === 0) {
+              setKind('LEND');
+              setSettle(false);
+            }
+            acceptSavedFields();
+            onSaved?.();
+          },
         },
-      },
-    );
+      ),
+    ).catch(() => {
+      // 表單會顯示請求錯誤。
+    });
   }
 
   return (
     <form className={styles.form} onSubmit={handleSubmit} noValidate>
-      <FormError error={createEntry.error} />
+      <fieldset style={{ display: 'contents' }} disabled={saving}>
+        <FormError error={createEntry.error} />
 
-      <div onBlur={handleCounterpartyBlur}>
-        <CounterpartyPicker
-          value={counterpartyName}
-          onChange={handleCounterpartyChange}
-          onSelect={setSelectedCounterparty}
-        />
-      </div>
-
-      <div className={styles.types} role="group" aria-label="往來種類">
-        <span className={styles.thumbTrack} aria-hidden="true">
-          <span
-            className={styles.thumb}
-            style={{
-              width: `${100 / KIND_OPTIONS.length}%`,
-              transform: `translateX(${kindIndex * 100}%)`,
+        <div onBlur={handleCounterpartyBlur}>
+          <CounterpartyPicker
+            value={counterpartyName}
+            onChange={handleCounterpartyChange}
+            onSelect={(person) => {
+              markEdited('counterparty');
+              if (person && categoryTypeFor(kind, person) !== categoryType) {
+                markEdited('categoryId');
+              }
+              setSelectedCounterparty(person);
             }}
           />
-        </span>
-        {KIND_OPTIONS.map((option) => (
-          <button
-            key={option.value}
-            type="button"
-            className={styles.type}
-            aria-pressed={kind === option.value}
-            aria-label={option.label}
-            disabled={option.value === 'REPAYMENT' && !repaymentAvailable}
-            onClick={() => handleKindChange(option.value)}
-          >
-            {option.label}
-          </button>
-        ))}
-      </div>
+        </div>
 
-      {repaymentHint && (
-        <p className={styles.repaymentHint} role="status">
-          {repaymentHint}
-        </p>
-      )}
+        <div className={styles.types} role="group" aria-label="往來種類">
+          <span className={styles.thumbTrack} aria-hidden="true">
+            <span
+              className={styles.thumb}
+              style={{
+                width: `${100 / KIND_OPTIONS.length}%`,
+                transform: `translateX(${kindIndex * 100}%)`,
+              }}
+            />
+          </span>
+          {KIND_OPTIONS.map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              className={styles.type}
+              aria-pressed={kind === option.value}
+              aria-label={option.label}
+              disabled={option.value === 'REPAYMENT' && !repaymentAvailable}
+              onClick={() => handleKindChange(option.value)}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
 
-      <div className={styles.amount}>
-        <TextField
-          label="金額"
-          id={amountFieldId}
-          type="text"
-          inputMode="decimal"
-          value={amount}
-          required
-          onChange={(event) => setAmount(event.target.value)}
-        />
-      </div>
-
-      <div className={fieldLayoutStyles.row}>
-        <TextField
-          label="日期"
-          type="date"
-          value={date}
-          required
-          onChange={(event) => setDate(event.target.value)}
-        />
-        {categoryType !== null && (
-          <CategoryPicker
-            categories={categories.data ?? []}
-            value={categoryId}
-            allowClear
-            onChange={setCategoryId}
-          />
+        {repaymentHint && (
+          <p className={styles.repaymentHint} role="status">
+            {repaymentHint}
+          </p>
         )}
-      </div>
 
-      <Select
-        label={accountLabel}
-        value={accountId}
-        required
-        disabled={accounts.isLoading || accountsForSelection.length === 0}
-        onChange={(event) => {
-          accountTouched.current = true;
-          setAccountId(event.target.value);
-        }}
-      >
-        <option value="">請選擇</option>
-        {accountsForSelection.map((account) => (
-          <option key={account.id} value={account.id}>
-            {account.name}
-          </option>
-        ))}
-      </Select>
-
-      <TextField
-        label="名稱"
-        value={title}
-        maxLength={100}
-        onChange={(event) => setTitle(event.target.value)}
-      />
-
-      <TextField
-        label="備註"
-        value={note}
-        maxLength={500}
-        onChange={(event) => setNote(event.target.value)}
-      />
-
-      {canSettle && (
-        <label className={styles.toggle}>
-          <input
-            type="checkbox"
-            checked={settle}
-            onChange={(event) => setSettle(event.target.checked)}
+        <div className={styles.amount}>
+          <TextField
+            label="金額"
+            id={amountFieldId}
+            type="text"
+            inputMode="decimal"
+            value={amount}
+            required
+            onChange={(event) => {
+              markEdited('amount');
+              setAmount(event.target.value);
+            }}
           />
-          以此結清
-        </label>
-      )}
+        </div>
 
-      {preview && (
-        <p className={styles.preview} role="status">
-          {preview}
-        </p>
-      )}
+        <div className={fieldLayoutStyles.row}>
+          <TextField
+            label="日期"
+            type="date"
+            value={date}
+            required
+            onChange={(event) => {
+              markEdited('date');
+              setDate(event.target.value);
+            }}
+          />
+          {categoryType !== null && (
+            <CategoryPicker
+              categories={categories.data ?? []}
+              value={categoryId}
+              allowClear
+              onChange={(id) => {
+                markEdited('categoryId');
+                setCategory(id ? { id, type: categoryType } : null);
+              }}
+            />
+          )}
+        </div>
 
-      <div className={styles.actions}>
-        <Button type="submit" variant={submitVariant} block={!onCancel} disabled={submitDisabled}>
-          {createEntry.isPending ? '新增中…' : '新增'}
-        </Button>
-        {onCancel && (
-          <Button type="button" variant="secondary" onClick={onCancel}>
-            取消
+        <Select
+          label={accountLabel}
+          value={accountId}
+          required
+          disabled={accounts.isLoading || accountsForSelection.length === 0}
+          onChange={(event) => {
+            markEdited('accountId');
+            setAccountId(event.target.value);
+          }}
+        >
+          <option value="">請選擇</option>
+          {accountsForSelection.map((account) => (
+            <option key={account.id} value={account.id}>
+              {account.name}
+            </option>
+          ))}
+        </Select>
+
+        <TextField
+          label="名稱"
+          value={title}
+          maxLength={100}
+          onChange={(event) => {
+            markEdited('title');
+            setTitle(event.target.value);
+          }}
+        />
+
+        <TextField
+          label="備註"
+          value={note}
+          maxLength={500}
+          onChange={(event) => {
+            markEdited('note');
+            setNote(event.target.value);
+          }}
+        />
+
+        {canSettle && (
+          <label className={styles.toggle}>
+            <input
+              type="checkbox"
+              checked={settle}
+              onChange={(event) => {
+                markEdited('settle');
+                setSettle(event.target.checked);
+              }}
+            />
+            以此結清
+          </label>
+        )}
+
+        {preview && (
+          <p className={styles.preview} role="status">
+            {preview}
+          </p>
+        )}
+
+        <div className={styles.actions}>
+          <Button type="submit" variant={submitVariant} block={!onCancel} disabled={submitDisabled}>
+            {saving ? '新增中…' : '新增'}
           </Button>
-        )}
-      </div>
+          {onCancel && (
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => {
+                if (!isSaving()) onCancel();
+              }}
+            >
+              取消
+            </Button>
+          )}
+        </div>
+      </fieldset>
     </form>
   );
 }

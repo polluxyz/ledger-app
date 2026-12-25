@@ -18,7 +18,7 @@ import styles from './ImportReview.module.css';
 const FILTERS = Object.keys(REVIEW_FILTERS) as ReviewFilter[];
 const DOCUMENT_LABELS: Record<ReviewDocument['state'], string> = {
   preview: '待逐頁預覽',
-  declined: '未同意外傳',
+  declined: '未同意送出',
   columns: '待檢查欄位',
   ready: '待核對',
   failed: '讀取失敗',
@@ -29,6 +29,8 @@ const DOCUMENT_LABELS: Record<ReviewDocument['state'], string> = {
 
 interface WorkspaceProps {
   view: ReviewView;
+  panel?: boolean;
+  expanded?: boolean;
   ledgerName?: string;
   busy: boolean;
   inspected: ReviewDraft | undefined;
@@ -48,9 +50,17 @@ interface WorkspaceProps {
 export function ReviewWorkspace(props: WorkspaceProps) {
   const { view, busy, inspected, onInspect, onMatching, onSummary } = props;
   const { batch, batchTotals, selection } = view;
+  const onlyDraft =
+    props.panel && batchTotals.drafts === 1
+      ? (view.rows.find(({ draftId }) => draftId) ??
+        (view.rows.length === 1 ? view.rows[0] : undefined))
+      : undefined;
+  const row = inspected ?? onlyDraft;
   const heading = useRef<HTMLHeadingElement>(null);
   const Heading = props.ledgerName ? 'h2' : 'h1';
-  useEffect(() => heading.current?.focus(), [batch.id]);
+  useEffect(() => {
+    if (!props.panel) heading.current?.focus();
+  }, [batch.id, props.panel]);
   return (
     <>
       <div className={styles.content}>
@@ -83,22 +93,26 @@ export function ReviewWorkspace(props: WorkspaceProps) {
           </div>
         </dl>
         <div className={styles.workspace}>
-          <DraftList {...props} />
-          {inspected ? (
+          {(!onlyDraft || props.expanded) && (
+            <div hidden={Boolean(props.panel && inspected)}>
+              <DraftList {...props} />
+            </div>
+          )}
+          {row && (
             <DraftInspection
-              key={inspected.id}
-              row={inspected}
+              key={row.id}
+              row={row}
+              panel={props.panel}
               version={view.version}
-              documentName={view.documents.find((doc) => doc.id === inspected.documentId)?.name}
+              document={view.documents.find((doc) => doc.id === row.documentId)}
               busy={busy}
-              onClose={() => onInspect(null)}
+              onClose={props.panel ? undefined : () => onInspect(null)}
               onEdit={props.onEdit}
               onCorrectReceipt={props.onCorrectReceipt}
               onAction={props.onAction}
             />
-          ) : (
-            <SourceDocuments {...props} />
           )}
+          {(!row || onlyDraft) && <SourceDocuments {...props} />}
         </div>
       </div>
       <section className={styles.footer} aria-label="本次選取">
@@ -144,10 +158,20 @@ export function ReviewWorkspace(props: WorkspaceProps) {
   );
 }
 
-function DraftList({ view, busy, inspected, onScope, onAction, onInspect }: WorkspaceProps) {
+function DraftList({
+  view,
+  busy,
+  inspected,
+  onScope,
+  onAction,
+  onInspect,
+  panel,
+  expanded,
+}: WorkspaceProps) {
   const { scope, counts, documents } = view;
   const bulkRows = view.rows.filter((row) => row.selection === 'bulk');
   const checked = bulkRows.length > 0 && bulkRows.every((row) => row.selected);
+  const compact = Boolean(panel && !expanded);
   return (
     <section className={styles.card} aria-label="交易草稿">
       <div className={styles.cardHeader}>
@@ -193,7 +217,7 @@ function DraftList({ view, busy, inspected, onScope, onAction, onInspect }: Work
               disabled={busy || view.bulkCount === 0}
               onClick={() => onAction({ kind: 'selectScope' })}
             >
-              選取目前篩選的 {view.bulkCount} 筆可確認草稿
+              選取目前篩選的 {view.bulkCount} 筆可入帳草稿
             </button>
             {view.selection.selected > 0 && (
               <button
@@ -207,10 +231,10 @@ function DraftList({ view, busy, inspected, onScope, onAction, onInspect }: Work
           </div>
         </div>
       </div>
-      <table className={styles.table} aria-label="逐列草稿">
+      <table className={styles.table} data-compact={compact ? '' : undefined} aria-label="逐列草稿">
         <thead>
           <tr>
-            <th scope="col">
+            <th scope="col" hidden={compact}>
               <input
                 type="checkbox"
                 aria-label="選取本頁可批次選取的草稿"
@@ -224,25 +248,39 @@ function DraftList({ view, busy, inspected, onScope, onAction, onInspect }: Work
                 }
               />
             </th>
-            <th scope="col">摘要與來源</th>
+            <th scope="col">{compact ? '名稱' : '摘要與來源'}</th>
+            {compact && <th scope="col">日期</th>}
             <th scope="col">金額</th>
-            <th scope="col">帳戶與分類</th>
+            <th scope="col" hidden={compact}>
+              帳戶與分類
+            </th>
             <th scope="col">狀態</th>
           </tr>
         </thead>
         <tbody>
           {view.rows.map((row) => (
-            <tr key={row.id} data-inspected={inspected?.id === row.id}>
-              <td>
-                <input
-                  type="checkbox"
-                  aria-label={`選取 ${row.title || row.positions[0]}`}
-                  checked={row.selected}
-                  disabled={busy || row.selection === 'none'}
-                  onChange={(event) =>
-                    onAction({ kind: 'select', id: row.id, selected: event.target.checked })
-                  }
-                />
+            <tr
+              key={row.id}
+              data-review-row={row.id}
+              data-inspected={inspected?.id === row.id}
+              data-selected={row.selected ? '' : undefined}
+            >
+              <td hidden={compact}>
+                {!(row.receipt && row.status === 'duplicate') && (
+                  <input
+                    type="checkbox"
+                    aria-label={`選取 ${row.title || row.positions[0]}${row.canSelectGroup ? ' 所屬整組' : ''}`}
+                    checked={row.selected}
+                    disabled={busy || row.selection === 'none'}
+                    onChange={(event) =>
+                      onAction({
+                        kind: row.canSelectGroup ? 'selectGroup' : 'select',
+                        id: row.id,
+                        selected: event.target.checked,
+                      })
+                    }
+                  />
+                )}
               </td>
               <td>
                 <button
@@ -250,38 +288,46 @@ function DraftList({ view, busy, inspected, onScope, onAction, onInspect }: Work
                   className={styles.rowTitle}
                   aria-label={`核對 ${row.title || row.positions[0]}`}
                   aria-pressed={inspected?.id === row.id}
+                  disabled={busy}
                   onClick={() => onInspect(row.id)}
                 >
                   {row.title || <span className={styles.muted}>{row.positions[0]}</span>}
                 </button>
-                <small>
-                  {row.date || '日期待補'} ·{' '}
-                  {documents.find((doc) => doc.id === row.documentId)?.name}
-                </small>
-                {(row.title || row.positions.length > 1) && (
+                {!compact && (
+                  <small>
+                    {row.date || '日期待補'} ·{' '}
+                    {documents.find((doc) => doc.id === row.documentId)?.name}
+                  </small>
+                )}
+                {!compact && (row.title || row.positions.length > 1) && (
                   <small>{row.positions.slice(row.title ? 0 : 1).join('、')}</small>
                 )}
               </td>
+              {compact && <td>{row.date || '待補'}</td>}
               <td className={styles.number} data-direction={row.direction}>
                 {showAmount(row.money)}
-                <small>{row.direction}</small>
+                {!compact && <small>{row.direction}</small>}
               </td>
-              <td>
+              <td hidden={compact}>
                 {row.account || '帳戶待配對'}
                 <small>{row.category || '分類待配對'}</small>
               </td>
               <td>
                 <span className={styles.status} data-status={row.status}>
-                  {REVIEW_FILTERS[row.status]}
+                  {compact && row.status === 'missing'
+                    ? (row.reasons[0] ?? REVIEW_FILTERS[row.status])
+                    : REVIEW_FILTERS[row.status]}
                 </span>
-                {row.reasons.length > 0 && <small>{row.reasons.length} 項核對事項</small>}
-                {row.selection === 'explicit' && <small>只可逐筆選取</small>}
+                {!compact && row.reasons.length > 0 && (
+                  <small>{row.reasons.length} 項核對事項</small>
+                )}
+                {!compact && row.selection === 'explicit' && <small>只可逐筆選取</small>}
               </td>
             </tr>
           ))}
           {view.rows.length === 0 && (
             <tr>
-              <td colSpan={5} className={styles.empty}>
+              <td colSpan={compact ? 4 : 5} className={styles.empty}>
                 {view.batchTotals.drafts
                   ? '這個篩選目前沒有草稿。'
                   : '處理來源文件後，草稿會出現在這裡。'}
@@ -314,6 +360,7 @@ function DraftList({ view, busy, inspected, onScope, onAction, onInspect }: Work
 }
 
 function SourceDocuments({
+  panel,
   view,
   busy,
   onDocument,
@@ -326,7 +373,7 @@ function SourceDocuments({
     <section className={styles.card} aria-label="來源文件">
       <div className={styles.cardHeader}>
         <h2>來源文件</h2>
-        <small>各份文件可分開處理。</small>
+        {!panel && <small>各份文件可分開處理。</small>}
       </div>
       <ul className={styles.documents}>
         {view.documents.map((doc) => (
@@ -395,8 +442,9 @@ function SourceDocuments({
 
 function DraftInspection({
   row,
+  panel,
   version,
-  documentName,
+  document,
   busy,
   onClose,
   onEdit,
@@ -404,14 +452,16 @@ function DraftInspection({
   onAction,
 }: {
   row: ReviewDraft;
+  panel?: boolean;
   version: string;
-  documentName: string | undefined;
+  document: ReviewDocument | undefined;
   busy: boolean;
-  onClose: () => void;
+  onClose?: () => void;
   onEdit: (row: ReviewDraft) => void;
   onCorrectReceipt: WorkspaceProps['onCorrectReceipt'];
   onAction: (action: ReviewAction) => void;
 }) {
+  const duplicateReceipt = panel && row.receipt && row.status === 'duplicate';
   return (
     <section className={styles.card} aria-label="逐列核對">
       <div className={styles.cardHeader}>
@@ -419,9 +469,11 @@ function DraftInspection({
           <h2>
             <ScanLine size={17} aria-hidden="true" /> 逐列核對
           </h2>
-          <button type="button" onClick={onClose}>
-            返回來源文件
-          </button>
+          {onClose && (
+            <button type="button" onClick={onClose}>
+              返回來源文件
+            </button>
+          )}
         </div>
       </div>
       <div className={styles.inspection}>
@@ -430,6 +482,12 @@ function DraftInspection({
         </span>
         <h3>{row.title || <span className={styles.muted}>{row.positions[0]}</span>}</h3>
         <dl className={styles.details}>
+          {panel && (
+            <>
+              <dt>日期</dt>
+              <dd>{row.date || '待補'}</dd>
+            </>
+          )}
           <dt>來源位置</dt>
           <dd>
             {row.positions.map((position) => (
@@ -462,9 +520,11 @@ function DraftInspection({
             receipt={row.receipt}
             version={version}
             draftId={row.draftId}
-            documentName={documentName}
+            document={document}
+            documentName={document?.name}
             booked={row.status === 'booked' || row.status === 'undone'}
             busy={busy}
+            skipOnly={Boolean(duplicateReceipt)}
             onAction={onAction}
             onCorrect={onCorrectReceipt}
           />
@@ -477,7 +537,21 @@ function DraftInspection({
           </ul>
         )}
         <div className={styles.actions}>
-          {row.canSelectGroup && (
+          {panel && !duplicateReceipt && row.selection !== 'none' && !row.canSelectGroup && (
+            <label>
+              <input
+                type="checkbox"
+                aria-label={`選取 ${row.title || row.positions[0]}`}
+                checked={row.selected}
+                disabled={busy}
+                onChange={(event) =>
+                  onAction({ kind: 'select', id: row.id, selected: event.target.checked })
+                }
+              />
+              選取這筆
+            </label>
+          )}
+          {!duplicateReceipt && row.canSelectGroup && (
             <button
               type="button"
               disabled={busy}
@@ -491,7 +565,7 @@ function DraftInspection({
               修正草稿
             </button>
           )}
-          {row.canReviewIndividually && (
+          {!duplicateReceipt && row.canReviewIndividually && (
             <button
               type="button"
               disabled={busy}

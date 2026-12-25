@@ -1,10 +1,12 @@
 /** 混合附件、逐頁遮蔽及表格欄位的桌機操作。 */
-import { useRef, useState, type PointerEvent, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 import { FileUp } from 'lucide-react';
 import { Dialog } from '../../components/Dialog';
-import { ImportCamera } from './ImportCamera';
 import { importIntakeEvents } from './import-intake';
+import { useImportReviewSession } from './import-review-context';
 import { showAmount } from './review-amount';
+import { columnFormId, worksheetDefaults } from './review-form-fields';
+import { useReviewFormFields } from './use-review-form-fields';
 import {
   COLUMN_LABELS,
   type ColumnFields,
@@ -28,16 +30,12 @@ export function UploadDialog({
   ledgerName,
   replacementName,
   initialFiles,
-  canPhotograph = false,
-  submitLabel,
   onClose,
   onSubmitFiles,
 }: DialogProps & {
   ledgerName?: string;
   replacementName?: string;
   initialFiles?: File[];
-  canPhotograph?: boolean;
-  submitLabel?: string;
   onSubmitFiles: (files: File[]) => void;
 }) {
   const [files, setFiles] = useState<File[]>(initialFiles ?? []);
@@ -82,9 +80,6 @@ export function UploadDialog({
               }}
             />
           </label>
-          {!busy && canPhotograph && !replacementName && (
-            <ImportCamera onPhoto={(file) => addFiles([file])} />
-          )}
           {files.length > 0 && (
             <ul className={styles.attachments}>
               {files.map((file, index) => (
@@ -108,7 +103,7 @@ export function UploadDialog({
               取消
             </button>
             <button type="submit" className={styles.primary} disabled={busy || files.length === 0}>
-              {submitLabel ?? (replacementName ? '補上檔案' : '建立匯入批次')}
+              {replacementName ? '補上檔案' : '建立匯入批次'}
             </button>
           </div>
         </form>
@@ -126,15 +121,33 @@ export function FilePreviewDialog({
   doc,
   data,
   production = false,
+  panel = false,
   onPage,
   onApply,
 }: DialogProps & {
   production?: boolean;
+  panel?: boolean;
   doc: ReviewDocument;
   data: DocumentPreview;
   onPage: (page: number, change?: PreviewChange) => void;
   onApply: (action: ReviewAction) => void;
 }) {
+  const session = useImportReviewSession();
+  const dialog = session?.dialog;
+  const setDialog = session?.setDialog;
+  const closing =
+    panel && dialog?.kind === 'preview' && dialog.data === data && Boolean(dialog.closeAfterSave);
+  useLayoutEffect(() => {
+    if (!panel || !setDialog) return;
+    return () => {
+      // 助手可能先於帳本的匯入狀態卸載。只清掉這份預覽的關閉要求。
+      setDialog((current) =>
+        current?.kind === 'preview' && current.doc === doc && current.closeAfterSave
+          ? null
+          : current,
+      );
+    };
+  }, [doc, panel, setDialog]);
   const [consent, setConsent] = useState(false);
   const [accepted, setAccepted] = useState(false);
   const start = useRef<{ x: number; y: number } | null>(null);
@@ -162,10 +175,10 @@ export function FilePreviewDialog({
       ),
     };
   }
-  return (
+  const preview = (
     <Dialog
       open
-      title={consent ? '外傳說明與同意' : '逐頁預覽'}
+      title={consent ? '送出前確認' : '逐頁預覽'}
       className={styles.dialog}
       onClose={onClose}
     >
@@ -182,11 +195,11 @@ export function FilePreviewDialog({
               <dd>{disclosure.purpose}</dd>
               <dt>送出內容</dt>
               <dd>{disclosure.fields}</dd>
-              <dt>副本保留</dt>
+              <dt>保留期限</dt>
               <dd>{disclosure.retention}</dd>
             </dl>
             <p className={styles.callout}>
-              人工檢查可能漏看個資。這份同意只用於本次{production ? '送件' : '模擬送件'}。
+              人工檢查可能漏看個資。這份同意只適用於本次副本與送出計畫。送出後仍須另行確認入帳。
             </p>
             <label className={styles.checkLine}>
               <input
@@ -202,16 +215,6 @@ export function FilePreviewDialog({
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => {
-                  setConsent(false);
-                  setAccepted(false);
-                }}
-              >
-                返回預覽
-              </button>
-              <button
-                type="button"
-                disabled={busy}
                 onClick={() =>
                   onApply({
                     kind: 'decline',
@@ -220,7 +223,7 @@ export function FilePreviewDialog({
                   })
                 }
               >
-                暫不外傳
+                先不要
               </button>
               <button
                 type="button"
@@ -242,7 +245,7 @@ export function FilePreviewDialog({
                   })
                 }
               >
-                {production ? '同意外傳' : '同意模擬外傳'}
+                同意並送出
               </button>
             </div>
           </>
@@ -257,7 +260,10 @@ export function FilePreviewDialog({
                 上一頁
               </button>
               <strong>
-                第 {data.page} 頁，共 {data.pageCount} 頁
+                第 {data.sourcePage ?? data.page} 頁
+                {data.sourcePage && data.sourcePage !== data.page
+                  ? `（剩餘 ${data.page}／${data.pageCount} 頁）`
+                  : `，共 ${data.pageCount} 頁`}
               </strong>
               <button
                 type="button"
@@ -368,25 +374,46 @@ export function FilePreviewDialog({
                   )}
                 </div>
                 <div className={styles.dialogActions}>
-                  <button type="button" onClick={onClose}>
-                    稍後處理
+                  <button type="button" disabled={closing} onClick={onClose}>
+                    {closing ? '儲存後關閉' : panel ? '完成檢查' : '稍後處理'}
                   </button>
-                  <button
-                    type="button"
-                    className={styles.primary}
-                    disabled={busy || !canConsent}
-                    onClick={() => setConsent(true)}
-                  >
-                    查看外傳說明
-                  </button>
+                  {!panel && canConsent && (
+                    <button
+                      type="button"
+                      className={styles.primary}
+                      disabled={busy}
+                      onClick={() => setConsent(true)}
+                    >
+                      送給 Claude 辨識
+                    </button>
+                  )}
                 </div>
-                {production && (!data.canConsent || !disclosure) && <p>目前未開放外傳辨識。</p>}
+                {!panel && production && (!data.canConsent || !disclosure) && (
+                  <p>目前未開放辨識。</p>
+                )}
               </>
             )}
           </>
         )}
       </div>
     </Dialog>
+  );
+  if (!panel) return preview;
+  return (
+    <div
+      ref={(frame) => {
+        if (!frame) return;
+        function cancel(event: Event) {
+          // 原生 Esc 也要等儲存結果，避免瀏覽器先關閉視窗。
+          event.preventDefault();
+          onClose();
+        }
+        frame.addEventListener('cancel', cancel, true);
+        return () => frame.removeEventListener('cancel', cancel, true);
+      }}
+    >
+      {preview}
+    </div>
   );
 }
 
@@ -397,6 +424,7 @@ export function ColumnsDialog({
   data,
   doc,
   production = false,
+  panel = false,
   busy,
   error,
   onClose,
@@ -405,16 +433,24 @@ export function ColumnsDialog({
   onApply,
 }: DialogProps & {
   production?: boolean;
+  panel?: boolean;
   data: ColumnPreview;
   doc: ReviewDocument;
   onSuggest: (revision: string) => void;
   onWorksheet: (worksheet: { sheet: string; headerRow: number }) => void;
   onApply: (action: ReviewAction) => void;
 }) {
-  const [fields, setFields] = useState(data.fields);
+  const [fields, setFields] = useReviewFormFields<ColumnFields>(
+    'columns',
+    columnFormId(data),
+    doc,
+    () => data.fields,
+  );
   const [accepted, setAccepted] = useState(false);
-  const [sheet, setSheet] = useState(data.sheet ?? '');
-  const [headerRow, setHeaderRow] = useState(data.headerRow ?? 1);
+  const [showConsent, setShowConsent] = useState(false);
+  const [{ sheet, headerRow }, setWorksheet] = useReviewFormFields('worksheet', '', doc, () =>
+    worksheetDefaults(data),
+  );
   const disclosure = data.disclosure;
   const canSuggest = production
     ? data.canSuggest === true && Boolean(disclosure)
@@ -436,9 +472,11 @@ export function ColumnsDialog({
           <strong>{doc.name}</strong>
         </p>
         <p>
-          {production
-            ? '可直接指定欄位。若需建議，請先核對表頭與遮蔽樣本。'
-            : '可直接指定欄位，或讓離線替身依表頭與遮蔽樣本提供建議。'}
+          {panel
+            ? '核對表頭與遮蔽樣本後，可直接指定欄位。'
+            : production
+              ? '可直接指定欄位。若需建議，請先核對表頭與遮蔽樣本。'
+              : '可直接指定欄位，或讓離線替身依表頭與遮蔽樣本提供建議。'}
         </p>
         {data.sheets && (
           <div className={styles.formGrid}>
@@ -447,7 +485,7 @@ export function ColumnsDialog({
               <select
                 value={sheet}
                 disabled={busy}
-                onChange={(event) => setSheet(event.target.value)}
+                onChange={(event) => setWorksheet({ sheet: event.target.value })}
               >
                 <option value="">請選擇</option>
                 {data.sheets.map((name) => (
@@ -461,9 +499,9 @@ export function ColumnsDialog({
                 type="number"
                 min={1}
                 max={2000}
-                value={headerRow}
+                value={Number.isNaN(headerRow) ? '' : headerRow}
                 disabled={busy}
-                onChange={(event) => setHeaderRow(event.target.valueAsNumber)}
+                onChange={(event) => setWorksheet({ headerRow: event.target.valueAsNumber })}
               />
             </label>
             <button
@@ -500,10 +538,11 @@ export function ColumnsDialog({
         </div>
         {data.suggested ? (
           <p role="status">已取得欄位建議</p>
-        ) : production && !canSuggest ? (
+        ) : panel ? null : !canSuggest || !data.columns.length ? (
           <p>目前可手動指定欄位。</p>
-        ) : (
+        ) : showConsent ? (
           <>
+            <h3>送出前確認</h3>
             {production && disclosure && (
               <dl className={styles.details}>
                 <dt>接收方</dt>
@@ -516,6 +555,9 @@ export function ColumnsDialog({
                 <dd>{disclosure.retention}</dd>
               </dl>
             )}
+            <p className={styles.callout}>
+              人工檢查可能漏看個資。這份同意只適用於本次副本與送出計畫。送出後仍須另行確認入帳。
+            </p>
             <div className={styles.spread}>
               <label className={styles.checkLine}>
                 <input
@@ -528,13 +570,27 @@ export function ColumnsDialog({
               </label>
               <button
                 type="button"
+                disabled={busy}
+                onClick={() => {
+                  setAccepted(false);
+                  setShowConsent(false);
+                }}
+              >
+                先不要
+              </button>
+              <button
+                type="button"
                 disabled={busy || !accepted || !canSuggest || data.columns.length === 0}
                 onClick={() => onSuggest(data.revision)}
               >
-                {production ? '同意外傳並取得建議' : '取得模擬建議'}
+                同意並取得建議
               </button>
             </div>
           </>
+        ) : (
+          <button type="button" disabled={busy} onClick={() => setShowConsent(true)}>
+            請 Claude 建議欄位
+          </button>
         )}
         <div className={styles.formGrid}>
           {keys.map((key) => (
@@ -543,7 +599,11 @@ export function ColumnsDialog({
               <select
                 value={fields[key] ?? ''}
                 disabled={busy}
-                onChange={(event) => setFields({ ...fields, [key]: event.target.value })}
+                onChange={(event) =>
+                  setFields({
+                    [key]: event.target.value || (data.fields[key] === undefined ? undefined : ''),
+                  })
+                }
               >
                 <option value="">未指定</option>
                 {data.columns.map((column) => (

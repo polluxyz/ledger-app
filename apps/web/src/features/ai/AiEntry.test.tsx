@@ -1,21 +1,21 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { useLayoutEffect, useState, type ComponentProps } from 'react';
+import { type ComponentProps } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ParseTransactionResponse } from '@ledger/shared';
 import { AI_TEXT_MAX_LENGTH, ErrorCode } from '@ledger/shared';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { MemoryRouter } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ApiError } from '../../lib/api-client';
 import { usePageToolbarSlot } from '../../app/PageToolbarSlotContext';
 import { PageToolbarSlotProvider } from '../../app/PageToolbarSlotProvider';
+import { RightPanel } from '../../app/RightPanel';
+import { RightPanelProvider } from '../../app/RightPanelProvider';
+import { AiAssistant } from './AiAssistant';
 import { AiEntry } from './AiEntry';
 import { AiSessionProvider } from './ai-session';
 import { AuthContext } from '../auth/auth-context';
-import {
-  discardImportIntake,
-  importIntakeId,
-  readImportIntake,
-} from '../import-review/import-intake';
+import { ImportReviewProvider } from '../import-review/ImportReviewProvider';
 import * as production from '../import-review/production-review-service';
 
 const mocks = vi.hoisted(() => ({
@@ -91,18 +91,18 @@ describe('AI entry', () => {
     mocks.mutateAsync.mockReset().mockResolvedValue(undefined);
   });
 
-  it.each(['paste', 'drop'] as const)(
-    '助手保留文字貼上，並將 %s 圖片交給匯入入口',
+  it.each(['paste', 'drop', 'select'] as const)(
+    '助手保留文字貼上與未送出的 %s 附件',
     async (kind) => {
       const user = userEvent.setup();
       const probe = vi.spyOn(production, 'probeImport').mockResolvedValue('open');
       const image = new File(['fake image'], '虛構截圖.png', { type: 'image/png' });
-      function Destination() {
-        const id = importIntakeId(useLocation().state);
-        const [intake] = useState(() => readImportIntake(id, ledger.id, 'token-a'));
-        useLayoutEffect(() => discardImportIntake(id), [id]);
-        return <h1>{intake?.map((file) => file.name).join('、')}</h1>;
-      }
+      const service = {
+        ...production.createProductionReviewService(ledger.id),
+        listPage: vi.fn().mockResolvedValue({ items: [], page: 1, total: 0, limit: 20 }),
+        history: vi.fn().mockResolvedValue({ items: [], page: 1, total: 0, limit: 20 }),
+        upload: vi.fn(),
+      };
       try {
         render(
           <MemoryRouter>
@@ -115,34 +115,51 @@ describe('AI entry', () => {
                 logout: vi.fn(),
               }}
             >
-              <AiSessionProvider>
-                <PageToolbarSlotProvider>
-                  <ToolbarSlot />
-                  <Routes>
-                    <Route path="/" element={<AiEntry ledger={ledger} />} />
-                    <Route path="/imports" element={<Destination />} />
-                  </Routes>
-                </PageToolbarSlotProvider>
-              </AiSessionProvider>
+              <QueryClientProvider client={new QueryClient()}>
+                <AiSessionProvider>
+                  <ImportReviewProvider
+                    identity="token-a"
+                    ledgerId={ledger.id}
+                    createService={() => service}
+                    production
+                  >
+                    <RightPanelProvider>
+                      <PageToolbarSlotProvider>
+                        <ToolbarSlot />
+                        <RightPanel />
+                        <AiAssistant ledger={ledger} activeDraftKey={null} onSelect={() => {}} />
+                      </PageToolbarSlotProvider>
+                    </RightPanelProvider>
+                  </ImportReviewProvider>
+                </AiSessionProvider>
+              </QueryClientProvider>
             </AuthContext.Provider>
           </MemoryRouter>,
         );
         await user.click(screen.getByRole('button', { name: 'AI 記帳' }));
-        await screen.findByRole('link', { name: '交易匯入' });
+        await user.click(screen.getByRole('button', { name: '匯入紀錄' }));
+        expect(await screen.findByRole('region', { name: '匯入紀錄' })).toBeVisible();
+        expect(service.history).toHaveBeenCalledWith(1, expect.any(AbortSignal));
+        await user.click(screen.getByRole('button', { name: '返回' }));
+        await waitFor(() => expect(screen.getByRole('button', { name: '加入附件' })).toBeEnabled());
         const input = screen.getByRole('textbox', { name: '用一句話記帳' });
         await user.click(input);
         await user.paste('早餐 60 現金');
         expect(input).toHaveValue('早餐 60 現金');
         if (kind === 'paste') {
           fireEvent.paste(input, { clipboardData: { files: [image] } });
-        } else {
+        } else if (kind === 'drop') {
           fireEvent.drop(input, { dataTransfer: { files: [image] } });
+        } else {
+          const fileInput = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+          await user.upload(fileInput, image);
         }
-        const dialog = screen.getByRole('dialog', { name: '上傳交易附件' });
-        expect(within(dialog).getByText(image.name)).toBeInTheDocument();
+        expect(await screen.findByText(image.name)).toBeInTheDocument();
+        expect(input).toBeDisabled();
+        expect(service.upload).not.toHaveBeenCalled();
+        await user.click(screen.getByRole('button', { name: '移除 ' + image.name }));
         expect(input).toHaveValue('早餐 60 現金');
-        await user.click(within(dialog).getByRole('button', { name: '前往交易匯入' }));
-        expect(await screen.findByRole('heading', { name: image.name })).toBeInTheDocument();
+        expect(input).toBeEnabled();
         expect(mocks.parse).not.toHaveBeenCalled();
         expect(mocks.mutateAsync).not.toHaveBeenCalled();
       } finally {

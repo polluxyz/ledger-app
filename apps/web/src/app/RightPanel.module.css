@@ -10,6 +10,7 @@
  * 裡層固定 `--panel-width` 寬：外層縮窄時內容被裁掉，而不是被擠成一條直排的字。
  */
 .column {
+  --right-panel-motion: var(--motion-panel);
   grid-column: 3;
   align-self: start;
   position: sticky;
@@ -18,10 +19,12 @@
   height: 100vh;
   overflow: hidden;
   background-color: var(--color-surface);
-  transition: width var(--motion-panel) var(--motion-ease);
+  transition: width var(--right-panel-motion) var(--motion-ease);
 }
 
 .column[data-open] {
+  /* Chromium 會在首幀寬度為 0 時把首字後的游標留在開頭。 */
+  min-width: 1px;
   width: var(--panel-width);
 }
 
@@ -37,6 +40,32 @@
 
 .column:not([data-open]) .inner {
   transform: translateX(100%);
+}
+
+.column[data-assistant] .inner,
+.inner:has(> .fullHeight:not([hidden])) {
+  padding: 0;
+  overflow: hidden;
+}
+
+.fullHeight {
+  height: 100%;
+}
+
+@media (min-width: 901px) {
+  .column[data-assistant]:has(.fullHeight[data-expanded]:not([hidden])) {
+    z-index: 15;
+    overflow: visible;
+  }
+
+  .column[data-assistant] .inner:has(.fullHeight[data-expanded]:not([hidden])) {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: 0;
+    width: min(1040px, calc(100vw - var(--sidebar-width)));
+    background: var(--color-surface);
+    box-shadow: var(--shadow-md);
+  }
 }
 
 /*
@@ -56,8 +85,8 @@
     transform: translateX(100%);
     visibility: hidden;
     transition:
-      transform var(--motion-panel) var(--motion-ease),
-      visibility 0s linear var(--motion-panel);
+      transform var(--right-panel-motion) var(--motion-ease),
+      visibility 0s linear var(--right-panel-motion);
   }
 
   .column[data-open] {
@@ -65,8 +94,13 @@
     transform: none;
     visibility: visible;
     transition:
-      transform var(--motion-panel) var(--motion-ease),
+      transform var(--right-panel-motion) var(--motion-ease),
       visibility 0s;
+  }
+
+  /* 桌機助手卸載前也不能帶著原本的過渡滑入窄版抽屜。 */
+  .column[data-assistant-motion] {
+    transition: none;
   }
 
   /* 窄螢幕是整個欄位在滑動，裡層不必再滑一次。 */
@@ -75,4 +109,28 @@
     width: 100%;
     transform: none;
   }
+}
+
+/* 助手保留外欄的寬度過渡。裡層的短距離滑入由助手自己播放。 */
+.column[data-assistant-motion] {
+  --right-panel-motion: 0ms;
+}
+
+.column[data-assistant-motion][data-assistant-width='opening'][data-open] {
+  --right-panel-motion: var(--motion-assistant-open);
+}
+
+.column[data-assistant-motion][data-assistant-width='closing']:not([data-open]) {
+  --right-panel-motion: var(--motion-assistant-close);
+}
+
+/* 跨斷點接回助手時，取消表單已啟動的寬度過渡。 */
+.column[data-assistant-motion]:not([data-assistant-width]),
+.column[data-assistant-motion] .inner {
+  transition: none;
+}
+
+:global(:root[data-motion='off']) .column,
+:global(:root[data-motion='off']) .inner {
+  transition: none;
 }

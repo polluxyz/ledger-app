@@ -9,7 +9,9 @@ interface ConfirmDialogProps {
   open: boolean;
   title: string;
   /** 要確認的事，用完整句子寫清楚後果。 */
-  message: string;
+  message?: string;
+  cancelLabel?: string;
+  pendingLabel?: string;
   /** 確認鈕的文字，預設「確定」。破壞性操作請直接寫動作，例如「刪除」。 */
   confirmLabel?: string;
   /**
@@ -45,7 +47,7 @@ interface ConfirmDialogProps {
  */
 export function ConfirmDialog({ open, title, onCancel, ...rest }: ConfirmDialogProps) {
   return (
-    <Dialog open={open} title={title} onClose={onCancel}>
+    <Dialog open={open} title={title} onClose={onCancel} hideClose={rest.message === undefined}>
       <ConfirmDialogBody onCancel={onCancel} {...rest} />
     </Dialog>
   );
@@ -54,6 +56,8 @@ export function ConfirmDialog({ open, title, onCancel, ...rest }: ConfirmDialogP
 function ConfirmDialogBody({
   message,
   confirmLabel = '確定',
+  cancelLabel = '取消',
+  pendingLabel = '處理中…',
   confirmText,
   error,
   isPending = false,
@@ -67,7 +71,7 @@ function ConfirmDialogBody({
   return (
     <>
       <FormError error={error} />
-      <p className={styles.message}>{message}</p>
+      {message && <p className={styles.message}>{message}</p>}
       {confirmText !== undefined && (
         <TextField
           label={`請輸入「${confirmText}」以確認`}
@@ -79,10 +83,10 @@ function ConfirmDialogBody({
       )}
       <div className={styles.actions}>
         <Button variant="secondary" onClick={onCancel} disabled={isPending}>
-          取消
+          {cancelLabel}
         </Button>
         <Button className={styles.danger} onClick={onConfirm} disabled={isPending || !confirmed}>
-          {isPending ? '處理中…' : confirmLabel}
+          {isPending ? pendingLabel : confirmLabel}
         </Button>
       </div>
     </>
