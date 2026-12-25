@@ -188,6 +188,12 @@ describe('T14f 文件合送', () => {
   }
 
   it('依核可交付 1、2、4 頁，清除副本後停在第 7 頁，再確認從第 8 頁續辦', async () => {
+    // 定時清理可能在暫停寫入後才驗證工作，並中止已完成的訊號。只看辨識返回當下的狀態。
+    const abortedOnReturn: boolean[] = [];
+    recognize.mockImplementation((input) => {
+      abortedOnReturn.push(input.signal.aborted);
+      return recognized(input);
+    });
     const scope = await prepare(33);
     expect(await service.setRedactions(scope, 2, [{ left: 1, top: 1, right: 4, bottom: 4 }])).toBe(
       true,
@@ -229,9 +235,9 @@ describe('T14f 文件合送', () => {
       [2, 3],
       [4, 5, 6, 7],
     ]);
+    expect(abortedOnReturn).toEqual([false, false, false]);
     for (const [input] of recognize.mock.calls) {
       expect(Object.keys(input).sort()).toEqual(['effort', 'model', 'pages', 'signal']);
-      expect(input.signal.aborted).toBe(false);
       for (const item of input.pages) {
         expect(Object.keys(item).sort()).toEqual(['page', 'png']);
         expect(item.png).toEqual(preview.pages[item.page - 1]);
