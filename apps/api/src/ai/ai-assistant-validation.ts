@@ -53,7 +53,10 @@ const EMPTY_DRAFT = {
   toAccountInstitution: null,
 };
 
-const QUERY_KEYS = ['kind', 'ledger', 'from', 'to', 'perspective', 'direction', 'categories'];
+const QUERY_FIELDS = ['ledger', 'from', 'to', 'perspective', 'direction', 'categories'];
+const QUERY_KEYS = ['kind', ...QUERY_FIELDS];
+/** 只屬於其他種類的欄位；和草稿一起出現代表這句混了別的要求。 */
+const NON_DRAFT_FIELDS = ['from', 'to', 'perspective', 'direction', 'categories', 'code', 'term'];
 const ALLOWED_KEYS: Record<string, readonly string[]> = {
   QUERY: QUERY_KEYS,
   FOLLOW_UP: QUERY_KEYS,
@@ -84,6 +87,26 @@ const ledgerKey = (name: string) => name.trim().toLowerCase();
 const compactName = (name: string) => name.replace(/\s+/g, '').toLowerCase();
 
 /**
+ * 名稱是否單獨出現在句子裡。落在更長帳本名稱內的位置不算，
+ * 例如「家庭旅行」不代表提到「家庭」。`name` 不可為空字串。
+ */
+function mentions(text: string, name: string, names: string[]): boolean {
+  const positions = (needle: string) => {
+    const found: number[] = [];
+    for (let at = text.indexOf(needle); at !== -1; at = text.indexOf(needle, at + 1)) {
+      found.push(at);
+    }
+    return found;
+  };
+  const longer = names
+    .filter((other) => other.length > name.length)
+    .flatMap((other) => positions(other).map((at) => ({ start: at, end: at + other.length })));
+  return positions(name).some(
+    (at) => !longer.some(({ start, end }) => start <= at && at + name.length <= end),
+  );
+}
+
+/**
  * 同名帳本由程式判斷（決策 568）。模型只能挑到其中 1 個代號，無法代表使用者的意思，
  * 所以只有目前帳本也叫這個名字時才採用，否則請使用者切換。
  */
@@ -103,13 +126,14 @@ function resolveLedger(
     return { ambiguous: chosen.name.trim() };
   }
   const text = sentence.toLowerCase();
+  const names = all.map((ledger) => ledgerKey(ledger.name)).filter((name) => name !== '');
   const mentioned = all.find((ledger) => {
     const key = ledgerKey(ledger.name);
     return (
       key !== '' &&
-      text.includes(key) &&
       shared(key).length > 1 &&
-      (!current || ledgerKey(current.name) !== key)
+      (!current || ledgerKey(current.name) !== key) &&
+      mentions(text, key, names)
     );
   });
   return mentioned ? { ambiguous: mentioned.name.trim() } : current;
@@ -128,6 +152,9 @@ function interpretDrafts(
 ): AssistantInterpretation {
   const rows = content.drafts;
   if (!Array.isArray(rows)) return invalid;
+  // 最外層的帳本代號不存在時整句作廢，即使草稿各自寫了帳本。
+  const top = content.ledger;
+  if (top !== undefined && !(typeof top === 'string' && catalog.ledgers.has(top))) return invalid;
   const items: Record<string, unknown>[] = [];
   const codes = new Map([...catalog.ledgers].map(([code, ledger]) => [ledger.id, code]));
   for (const row of rows.slice(0, AI_MAX_DRAFTS)) {
@@ -215,7 +242,9 @@ function interpretQuery(
 
   const perspective = content.perspective ?? base?.perspective ?? 'LEDGER';
   if (perspective !== 'LEDGER' && perspective !== 'MINE') return invalid;
-  const direction = content.direction ?? base?.direction;
+  const requested = content.direction ?? base?.direction;
+  // "ALL" 只用來清掉沿用的方向；回應以不帶 `direction` 表示收支都看。
+  const direction = requested === 'ALL' ? undefined : requested;
   if (direction !== undefined && direction !== 'EXPENSE' && direction !== 'INCOME') return invalid;
 
   let filter: { categoryIds: string[]; includeUncategorized: boolean } = {
@@ -269,22 +298,26 @@ export function interpretAssistantTurn(
   if (!isRecord(content)) return invalid;
   const values = withoutNulls(content);
   const kind = values.kind;
-  if (kind === undefined) {
-    return values.drafts === undefined
-      ? invalid
-      : interpretDrafts(values, catalog, defaults, today, sentence);
-  }
-  if (typeof kind !== 'string' || !Object.hasOwn(ALLOWED_KEYS, kind)) return invalid;
   // 沒有內容的記帳欄位等同沒寫。
   if (values.hasOtherRequest === false) delete values.hasOtherRequest;
   if (Array.isArray(values.drafts) && values.drafts.length === 0) delete values.drafts;
+  const known = typeof kind === 'string' && Object.hasOwn(ALLOWED_KEYS, kind);
+  if (kind !== undefined && !known) return invalid;
+  if (values.drafts !== undefined) {
+    // 記帳混了其他要求時只列草稿（決策 558）。整句作廢會讓這筆帳記不下來。
+    const mixed = known || NON_DRAFT_FIELDS.some((key) => values[key] !== undefined);
+    const draftContent = mixed ? { ...values, hasOtherRequest: true } : values;
+    return interpretDrafts(draftContent, catalog, defaults, today, sentence);
+  }
+  if (!known) return invalid;
   if (Object.keys(values).some((key) => !ALLOWED_KEYS[kind]!.includes(key))) return invalid;
 
   switch (kind) {
     case 'QUERY':
       return interpretQuery(values, catalog, today, sentence, undefined);
     case 'FOLLOW_UP':
-      return catalog.previous
+      // 什麼都沒改就照抄上一個查詢，會讓使用者以為要求有生效。
+      return catalog.previous && QUERY_FIELDS.some((key) => values[key] !== undefined)
         ? interpretQuery(values, catalog, today, sentence, catalog.previous)
         : invalid;
     case 'HELP':

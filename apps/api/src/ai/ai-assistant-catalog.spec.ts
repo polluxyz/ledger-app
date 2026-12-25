@@ -96,6 +96,12 @@ describe('buildAssistantCatalog', () => {
     expect(system).not.toContain(lost);
   });
 
+  it('指示寫明收支都看用 "ALL"', () => {
+    const { system } = build();
+    expect(system).toContain('「那收支合計呢」');
+    expect(system).toContain('"direction":"ALL"');
+  });
+
   it('指示要求記帳時省略沒提的欄位，沿用舊的草稿規則', () => {
     const { system } = build();
     expect(system).toContain('金額 amountYuan 用元的字串');

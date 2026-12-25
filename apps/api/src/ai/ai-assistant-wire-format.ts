@@ -70,7 +70,8 @@ export const AI_ASSISTANT_WIRE_JSON_SCHEMA: Record<string, unknown> = {
     from: nullablePeriod,
     to: nullablePeriod,
     perspective: { type: ['string', 'null'], enum: ['LEDGER', 'MINE', null] },
-    direction: { type: ['string', 'null'], enum: ['EXPENSE', 'INCOME', null] },
+    // "ALL" 代表收支都看。省略代表沿用，所以清掉方向需要 1 個明確的值。
+    direction: { type: ['string', 'null'], enum: ['EXPENSE', 'INCOME', 'ALL', null] },
     categories: { type: 'array', items: { type: 'string' } },
     code: { type: ['string', 'null'], enum: [...AI_ASSISTANT_CODE_VALUES] },
     term: { type: ['string', 'null'], maxLength: 50 },

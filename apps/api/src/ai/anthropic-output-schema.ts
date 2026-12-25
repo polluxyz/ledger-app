@@ -34,7 +34,7 @@ export function createAnthropicOutputSchema(
     // 以下路徑只有助手格式有；草稿格式沒有同名欄位，輸出不受影響。
     ledger: ledgerEnum,
     perspective: ['LEDGER', 'MINE', null],
-    direction: ['EXPENSE', 'INCOME', null],
+    direction: ['EXPENSE', 'INCOME', 'ALL', null],
     'categories.items': [...numberedCodes('C', codes.categories.length), 'NONE'],
     code: [...AI_ASSISTANT_CODE_VALUES],
   };

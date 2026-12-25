@@ -78,6 +78,22 @@ describe('Claude 文字服務的助手格式', () => {
     expect(claudeTextRequestSchema.safeParse({ ...request, ...change }).success).toBe(false);
   });
 
+  it('方向多一個 "ALL"，代表收支都看', () => {
+    const converted = toClaudeTextCliInput(claudeTextRequestSchema.parse(request), runtime);
+    expect(converted.jsonSchema).toHaveProperty('properties.direction.enum', [
+      'EXPENSE',
+      'INCOME',
+      'ALL',
+      null,
+    ]);
+    expect(AI_ASSISTANT_WIRE_JSON_SCHEMA).toHaveProperty('properties.direction.enum', [
+      'EXPENSE',
+      'INCOME',
+      'ALL',
+      null,
+    ]);
+  });
+
   it('超過 12 KiB 時只拿掉清單代號的列舉', () => {
     const full = createAnthropicOutputSchema(AI_ASSISTANT_WIRE_JSON_SCHEMA, large);
     expect(Buffer.byteLength(JSON.stringify(full))).toBeGreaterThan(12 * 1024);

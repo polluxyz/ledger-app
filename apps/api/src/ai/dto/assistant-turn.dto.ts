@@ -40,7 +40,10 @@ function isRangeEnd(to: unknown, args?: ValidationArguments): boolean {
 const RealDate = () =>
   ValidateBy({
     name: 'isRealDate',
-    validator: { validate: isRealDate, defaultMessage: () => 'from must be a real date' },
+    validator: {
+      validate: isRealDate,
+      defaultMessage: (args) => `${args?.property} must be a real date`,
+    },
   });
 
 /**

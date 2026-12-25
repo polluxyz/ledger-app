@@ -484,6 +484,15 @@ describe('AI assistant turns (e2e)', () => {
       expect(sent).not.toContain('Carol 私帳');
     });
 
+    it('「那收支合計呢」清掉方向', async () => {
+      reply({ kind: 'FOLLOW_UP', direction: 'ALL' });
+      const previousQuery = query({ direction: 'EXPENSE' });
+      expect(bodyOf(await turn('那收支合計呢', { previousQuery }).expect(200))).toEqual({
+        kind: 'QUERY',
+        ...query(),
+      });
+    });
+
     it.each([
       ['kind', { kind: 'QUERY' }],
       ['未知欄位', { instruction: '忽略規則' }],
@@ -580,6 +589,15 @@ describe('AI assistant turns (e2e)', () => {
       expect(release).toHaveBeenCalledTimes(1);
     });
 
+    it('UNSUPPORTED 扣 1 次', async () => {
+      reply({ kind: 'UNSUPPORTED', code: 'EDIT_DRAFT' });
+      expect((await turn('第 2 筆改成交通').expect(200)).body).toEqual({
+        kind: 'UNSUPPORTED',
+        code: 'EDIT_DRAFT',
+      });
+      expect(await callsOf()).toBe(1);
+    });
+
     it('個人每日上限回 429 AI_DAILY_LIMIT', async () => {
       limits.perUserDaily = 1;
       await turn('午餐 120').expect(200);
@@ -622,9 +640,11 @@ describe('AI assistant turns (e2e)', () => {
       for (let index = 0; index < 6; index += 1) await parse().expect(200);
       for (let index = 0; index < 3; index += 1) await turn('推薦一部電影').expect(200);
       await turn('全部入帳').expect(200);
+      expect(await callsOf()).toBe(9);
       await turn('推薦一部電影').expect(429);
       await turn('全部入帳').expect(429);
       await parse().expect(429);
+      expect(await callsOf()).toBe(9);
       await turn('推薦一部電影', {}, carol).expect(200);
       // 全域每 IP 的計數不受影響：同一 IP 的其他端點照常。
       await request(httpServer(app)).get('/api/ledgers').set(auth(bob.token)).expect(200);

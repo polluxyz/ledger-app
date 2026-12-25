@@ -168,7 +168,6 @@ describe('interpretAssistantTurn', () => {
       ['口徑不在清單', { perspective: 'ALL' }],
       ['方向是轉帳', { direction: 'TRANSFER' }],
       ['多餘欄位', { amount: 100 }],
-      ['帶了草稿', { drafts: [{ type: 'EXPENSE' }] }],
       ['帶了回覆文字', { term: '這個月花了 100 元' }],
     ])('%s → UNCLEAR', (_name, extra) => {
       expect(run({ kind: 'QUERY', ...extra })).toEqual(unclear);
@@ -240,7 +239,8 @@ describe('interpretAssistantTurn', () => {
       ['分類在別本帳本', { ...previous, categoryIds: ['transit'] }],
       ['帳本不在清單', { ...previous, ledgerId: 'someone-else', categoryIds: [] }],
     ])('%s 時整份條件丟掉', (_name, dropped) => {
-      expect(run({ kind: 'FOLLOW_UP' }, { previous: dropped })).toEqual(unclear);
+      const followUp = { kind: 'FOLLOW_UP', from: '2040-02', to: '2040-02' };
+      expect(run(followUp, { previous: dropped })).toEqual(unclear);
       expect(run({ kind: 'QUERY' }, { previous: dropped })).toEqual(query());
     });
   });
@@ -344,11 +344,96 @@ describe('interpretAssistantTurn', () => {
   });
 
   it('接續提問提到同名帳本而模型沒選時，不沿用上一本', () => {
-    expect(run({ kind: 'FOLLOW_UP' }, { previous, sentence: '家庭的呢' })).toEqual({
+    const followUp = { kind: 'FOLLOW_UP', from: '2040-02', to: '2040-02' };
+    expect(run(followUp, { previous, sentence: '家庭的呢' })).toEqual({
       kind: 'REJECTED',
       reason: 'LEDGER_AMBIGUOUS',
       ledgerName: '家庭',
     });
+  });
+
+  describe('接續提問沒有任何條件、收支都看', () => {
+    it.each([
+      [{}],
+      [{ from: null, to: null, direction: null }],
+      [{ hasOtherRequest: false, drafts: [] }],
+    ])('FOLLOW_UP 沒給任何條件（%p）→ UNCLEAR', (extra) => {
+      expect(run({ kind: 'FOLLOW_UP', ...extra }, { previous })).toEqual(unclear);
+    });
+
+    it('direction "ALL" 清掉上一個查詢的方向，回應不帶 direction', () => {
+      const rest: Partial<typeof previous> = { ...previous };
+      delete rest.direction;
+      expect(run({ kind: 'FOLLOW_UP', direction: 'ALL' }, { previous })).toEqual({
+        kind: 'QUERY',
+        ...rest,
+      });
+      expect(run({ kind: 'QUERY', direction: 'ALL' })).toEqual(query());
+    });
+  });
+
+  describe('記帳混了其他要求', () => {
+    const wire = { type: 'EXPENSE', amountYuan: '120', title: '午餐' };
+
+    it.each([
+      [{ from: '2040-03', to: '2040-03' }],
+      [{ direction: 'EXPENSE' }],
+      [{ categories: ['C1'] }],
+      [{ perspective: 'MINE' }],
+      [{ code: 'DEBTS' }],
+      [{ term: '露營' }],
+      [{ kind: 'QUERY' }],
+      [{ kind: 'ENTRY_ACTION', code: 'CONFIRM' }],
+    ])('保留草稿並標示還有其他要求（%p）', (extra) => {
+      expect(run({ drafts: [wire], ...extra })).toMatchObject({
+        kind: 'DRAFTS',
+        drafts: [{ amount: 12000 }],
+        hasOtherRequest: true,
+      });
+    });
+
+    it('不認得的 kind 仍是 UNCLEAR', () => {
+      expect(run({ kind: 'DELETE_ALL', drafts: [wire] })).toEqual(unclear);
+    });
+
+    it.each(['L99', 1])('最外層帳本代號不存在（%p）→ UNCLEAR，即使草稿自己有帳本', (ledger) => {
+      expect(run({ ledger, drafts: [{ ...wire, ledger: 'L1' }] })).toEqual(unclear);
+    });
+
+    it('最外層是同名帳本時，只有沒寫帳本的草稿才受影響', () => {
+      expect(run({ ledger: 'L5', drafts: [{ ...wire, ledger: 'L1' }] })).toMatchObject({
+        kind: 'DRAFTS',
+        drafts: [{ ledgerId: 'daily' }],
+      });
+      expect(run({ ledger: 'L5', drafts: [{ ...wire, ledger: 'L1' }, wire] })).toMatchObject({
+        reason: 'LEDGER_AMBIGUOUS',
+      });
+    });
+  });
+
+  describe('句子裡的同名帳本被更長的名稱涵蓋', () => {
+    const named = (id: string, name: string) => ({ id, name, writable: true, archived: false });
+    const judge = (sentence: string) => {
+      const catalog = buildAssistantCatalog(
+        [named('daily', '日常'), named('a', '家庭'), named('b', '家庭'), named('t', '家庭旅行')],
+        [],
+        [],
+        'daily',
+        today,
+      );
+      return interpretAssistantTurn({ kind: 'QUERY' }, catalog, defaults, today, sentence).response;
+    };
+
+    it('只提到較長的名稱時不算同名', () => {
+      expect(judge('家庭旅行花多少')).toMatchObject({ kind: 'QUERY', ledgerId: 'daily' });
+    });
+
+    it.each(['家庭花多少', '家庭旅行和家庭花多少', '家庭號牛奶花多少'])(
+      '「%s」仍請使用者切換',
+      (sentence) => {
+        expect(judge(sentence)).toMatchObject({ reason: 'LEDGER_AMBIGUOUS' });
+      },
+    );
   });
 
   describe('草稿', () => {
@@ -435,7 +520,6 @@ describe('interpretAssistantTurn', () => {
       { drafts: [], hasOtherRequest: true },
       { drafts: [{ type: 'DEBT' }] },
       { drafts: 'early' },
-      { kind: 'QUERY', drafts: [{ type: 'EXPENSE' }] },
       { kind: 'DRAFTS', drafts: [{ type: 'EXPENSE' }] },
     ])('沒有可列的草稿或格式矛盾（%#）→ UNCLEAR', (content) => {
       expect(run(content)).toEqual(unclear);

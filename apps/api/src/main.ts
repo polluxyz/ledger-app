@@ -36,7 +36,9 @@ async function bootstrap() {
 
   // 所有路由都掛在 /api 之下；Swagger UI 另外放在 /docs（見下方）。
   app.setGlobalPrefix('api');
+  // AI 的期限要在讀請求內容之前起算，慢速上傳的時間才算在內。
   app.use('/api/ai/parse-transaction', markAiRequestDeadline);
+  app.use('/api/ai/assistant-turns', markAiRequestDeadline);
   installImportBodyParsers(app);
 
   app.useGlobalPipes(
