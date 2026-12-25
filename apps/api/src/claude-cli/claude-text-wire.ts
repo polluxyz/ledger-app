@@ -2,6 +2,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { AI_WIRE_JSON_SCHEMA } from '../ai/ai-wire-format';
+import { AI_ASSISTANT_WIRE_JSON_SCHEMA } from '../ai/ai-assistant-wire-format';
 import { createAnthropicOutputSchema } from '../ai/anthropic-output-schema';
 import { claudeCliFailures, type ClaudeCliInput } from './claude-cli.types';
 import { hasSupportedOutputDepth } from './structured-output';
@@ -40,9 +41,11 @@ export const claudeTextRequestSchema = z
           !value.includes('\0'),
       ),
     user: z.string().refine((value) => value !== '' && Buffer.byteLength(value) <= maxUserBytes),
-    // 此協定只接受已知的草稿格式，避免服務接受呼叫端自訂的模型格式。
-    schema: z.custom<Record<string, unknown>>((value) =>
-      isDeepStrictEqual(value, AI_WIRE_JSON_SCHEMA),
+    // 此協定只接受草稿與助手 2 種固定格式，避免服務接受呼叫端自訂的模型格式。
+    schema: z.custom<Record<string, unknown>>(
+      (value) =>
+        isDeepStrictEqual(value, AI_WIRE_JSON_SCHEMA) ||
+        isDeepStrictEqual(value, AI_ASSISTANT_WIRE_JSON_SCHEMA),
     ),
     maxOutputTokens: z.int().min(256).max(32_768),
     codes: z
@@ -95,14 +98,21 @@ export function toClaudeTextCliInput(
   const jsonSchema = createAnthropicOutputSchema(request.schema, request.codes);
   // Windows 啟動時會再跳脫 JSON 內的引號與反斜線。先限制格式大小，為其他參數留空間。
   if (Buffer.byteLength(JSON.stringify(jsonSchema)) > maxSchemaBytes) {
-    const { properties } = (
+    const top = (
       jsonSchema as {
-        properties: { drafts: { items: { properties: Record<string, unknown> } } };
+        properties: Record<string, unknown> & {
+          drafts: { items: { properties: Record<string, unknown> } };
+        };
       }
-    ).properties.drafts.items;
+    ).properties;
     // 固定輸入格式的這 4 欄原本都是可為 null 的字串。清單代號仍由後端核對。
     for (const field of ['ledger', 'category', 'account', 'toAccount']) {
-      properties[field] = { type: ['string', 'null'] };
+      top.drafts.items.properties[field] = { type: ['string', 'null'] };
+    }
+    // 助手格式另有查詢用的帳本與分類代號。
+    if ('categories' in top) {
+      top['ledger'] = { type: ['string', 'null'] };
+      top['categories'] = { type: 'array', items: { type: 'string' } };
     }
   }
   return {

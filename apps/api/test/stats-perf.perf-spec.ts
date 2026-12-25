@@ -652,7 +652,7 @@ describe('Statistics performance (manual)', () => {
     }
   }, 300_000);
 
-  it('AT-16: measures statistics entries including the full-year version', async () => {
+  it('SC-P78: measures statistics entries including the full-year version', async () => {
     const { ledgerId, userId, token } = seeded;
     const query = { from: PERF_FROM, to: PERF_TO, perspective: 'LEDGER', limit: 5 } as const;
     const server = httpServer(app!);

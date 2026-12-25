@@ -28,6 +28,7 @@ export * from './types/ledger-leave';
 export * from './ledger-debts';
 export * from './entry-labels';
 export * from './types/ai';
+export * from './types/ai-assistant';
 export * from './types/statistics';
 export * from './types/home-layout';
 export * from './home-layout';

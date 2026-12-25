@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { UsersService } from '../users/users.service';
 import { AiController } from './ai.controller';
 import { AiService } from './ai.service';
+import { AssistantTurnService } from './assistant-turn.service';
 import { AiUserThrottleGuard } from './ai-user-throttle.guard';
 import { unavailableTokenSource, VERTEX_TOKEN_SOURCE } from './access-token-source';
 import { LLM_PROVIDER } from './llm-provider';
@@ -17,6 +18,7 @@ import { GoogleAccessTokenSource } from './google-access-token-source';
   controllers: [AiController],
   providers: [
     AiService,
+    AssistantTurnService,
     AiQuotaService,
     UsersService,
     AiUserThrottleGuard,
