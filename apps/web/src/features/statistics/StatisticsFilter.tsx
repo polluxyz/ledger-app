@@ -191,7 +191,8 @@ export function StatisticsFilterTags({
   lists,
   onChange,
   visibleGroups = FILTER_ID_KEYS,
-}: FilterProps) {
+  fallbackLabel,
+}: FilterProps & { fallbackLabel?: string }) {
   if (!countVisibleFilters(filters, visibleGroups)) return null;
 
   function tag(key: FilterKey, label: string, id?: string) {
@@ -213,7 +214,7 @@ export function StatisticsFilterTags({
       {visibleGroups.flatMap((key) => {
         const flag = GROUP_FLAGS[key];
         const tags = filters[key].map((id) =>
-          tag(key, lists[key]?.find((item) => item.id === id)?.name ?? id, id),
+          tag(key, lists[key]?.find((item) => item.id === id)?.name ?? fallbackLabel ?? id, id),
         );
         if (flag && filters[flag]) tags.push(tag(flag, FLAG_LABELS[flag]));
         return tags;

@@ -230,8 +230,28 @@
 }
 
 .entryMeta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.25rem;
   color: var(--color-text-muted);
   font-size: var(--text-xs);
+}
+
+.directionTag {
+  padding: 0 0.3125rem;
+  border-radius: var(--radius);
+  background: var(--color-fill);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}
+
+.directionTag[data-direction='INCOME'] {
+  color: var(--color-income);
+}
+
+.directionTag[data-direction='EXPENSE'] {
+  color: var(--color-expense);
 }
 
 .entryAmount {

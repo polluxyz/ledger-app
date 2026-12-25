@@ -152,14 +152,13 @@ export function AiAssistant({
 }) {
   const panel = useRightPanel();
   const { token } = useAuth();
-  const { isAssistantOpen, closeAssistant } = panel;
+  const { isAssistantOpen } = panel;
   const session = useAiSession();
   const saving = session.isConfirmingAll || session.busyKeys.size > 0;
   const { element } = usePageToolbarSlot();
   const writable = isLedgerWritable(ledger);
   // 決策 567：檢視者與已封存帳本可開啟面板查詢，不可寫的帳本隱藏附件與記帳操作。
-  const canOpen = true;
-  const active = isAssistantOpen && canOpen;
+  const active = isAssistantOpen;
   const hasQueryTurn = session.turns.some((turn) => turn.response.kind === 'QUERY');
   const ledgers = useLedgers(true, session.drafts.length > 0 || hasQueryTurn);
   const motion = useAssistantMotion(session.assistantMotionHistory);
@@ -396,10 +395,6 @@ export function AiAssistant({
       !session.error && atBottom.current && item ? document.getElementById(item.key) : null;
     (card ?? input.current)?.focus({ preventScroll: true });
   }, [active, session.drafts, session.error, session.isParsing, session.messages]);
-
-  useLayoutEffect(() => {
-    if (isAssistantOpen && !canOpen && !saving) closeAssistant();
-  }, [isAssistantOpen, closeAssistant, canOpen, saving]);
 
   const openSource = useEffectEvent((sourceRequest: AssistantImportRecord) => {
     if (
@@ -829,7 +824,6 @@ export function AiAssistant({
           : '匯入紀錄';
 
   function accessLabel() {
-    if (!canOpen) return 'AI 記帳：只能檢視';
     if (!active && count > 0) return `AI 記帳，${count} 筆草稿`;
     return 'AI 記帳';
   }
@@ -848,12 +842,10 @@ export function AiAssistant({
             aria-label={accessLabel()}
             aria-expanded={active}
             aria-controls={id}
-            aria-describedby={!canOpen ? `${id}-tooltip` : undefined}
-            aria-disabled={!canOpen || saving || undefined}
+            aria-disabled={saving || undefined}
             data-error={Boolean(error)}
             {...launcherHandlers}
             onClick={() => {
-              if (!canOpen) return;
               if (active) close();
               else panel.openAssistant();
             }}
@@ -870,11 +862,6 @@ export function AiAssistant({
                 aria-hidden="true"
               >
                 {count || '!'}
-              </span>
-            )}
-            {!canOpen && (
-              <span id={`${id}-tooltip`} role="tooltip" className={styles.tooltip}>
-                只能檢視
               </span>
             )}
           </button>,

@@ -73,7 +73,12 @@ const HELP_ITEMS: Record<AiHelpCode, AssistantHelpItem> = {
   EDIT_TRANSACTION: {
     code: 'EDIT_TRANSACTION',
     title: '修改或刪除交易',
-    steps: ['前往「交易」頁面。', '點開要調整的交易。', '修改欄位或刪除交易。', '儲存變更。'],
+    steps: [
+      '前往「交易」頁面。',
+      '點開要調整的交易。',
+      '修改欄位後按「儲存」。',
+      '要刪除時按「刪除」並確認。',
+    ],
     actionLabel: '前往交易',
     action: { kind: 'route', to: '/transactions' },
   },
@@ -113,7 +118,12 @@ const HELP_ITEMS: Record<AiHelpCode, AssistantHelpItem> = {
   SPLIT_AND_SETTLE: {
     code: 'SPLIT_AND_SETTLE',
     title: '分帳與結清',
-    steps: ['新增或點開共享帳本的交易。', '打開「分帳選項」設定分攤。', '結清請在共享帳本操作。'],
+    steps: [
+      '新增或點開共享帳本的交易。',
+      '勾選「分帳」，按旁側「›」調整分攤。',
+      '結清請前往「交易」的「借還」。',
+      '切換到「共享」分頁操作。',
+    ],
     actionLabel: '前往交易',
     action: { kind: 'route', to: '/transactions' },
   },

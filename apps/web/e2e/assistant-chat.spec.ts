@@ -80,7 +80,12 @@ test.describe('對話式助手面板（4e S3）', () => {
         (/\/transactions(\/|$)/.test(url.pathname) ||
           /\/import-batches(\/|$)/.test(url.pathname) ||
           /\/import-confirmations(\/|$)/.test(url.pathname) ||
-          /\/undo(\/|$)/.test(url.pathname))
+          /\/undos?(\/|$)/.test(url.pathname) ||
+          /\/consents?(\/|$)/.test(url.pathname) ||
+          /\/disclosures?(\/|$)/.test(url.pathname) ||
+          /\/recognize(\/|$)/.test(url.pathname) ||
+          /\/suggest-columns(\/|$)/.test(url.pathname) ||
+          /\/uploads?(\/|$)/.test(url.pathname))
       ) {
         forbiddenWrites.push(`${req.method()} ${url.pathname}`);
       }
@@ -141,6 +146,32 @@ test.describe('對話式助手面板（4e S3）', () => {
     await input.pressSequentially('推薦一部電影');
     await input.press('Enter');
     await expect(assistant.getByText('我只能處理記帳相關的事')).toBeVisible();
+
+    // 7. 記帳句子只列草稿，固定說法只聚焦對應按鈕，不觸發寫入
+    await input.focus();
+    await input.pressSequentially('午餐 120');
+    await input.press('Enter');
+    const confirmDraft = assistant.getByRole('button', { name: '確認入帳：午餐' });
+    const removeDraft = assistant.getByRole('button', { name: '移除草稿：午餐' });
+    await expect(confirmDraft).toBeVisible();
+
+    await input.focus();
+    await input.pressSequentially('全部入帳');
+    await input.press('Enter');
+    await expect(confirmDraft).toBeFocused();
+    await expect(confirmDraft).toBeVisible();
+
+    await input.focus();
+    await input.pressSequentially('撤銷上次匯入');
+    await input.press('Enter');
+    await expect(assistant.getByRole('button', { name: '匯入紀錄', exact: true })).toBeFocused();
+    await expect(confirmDraft).toBeVisible();
+
+    await input.focus();
+    await input.pressSequentially('全部刪除');
+    await input.press('Enter');
+    await expect(removeDraft).toBeFocused();
+    await expect(confirmDraft).toBeVisible();
 
     expect(forbiddenWrites).toEqual([]);
   });
@@ -241,7 +272,10 @@ test.describe('對話式助手面板（4e S3）', () => {
     userA,
     request,
   }) => {
-    await mkdir(ARTIFACT_DIR, { recursive: true });
+    const screenshotDir = process.env.ASSISTANT_CHAT_SCREENSHOT_DIR;
+    test.skip(!screenshotDir, '需設定 ASSISTANT_CHAT_SCREENSHOT_DIR 才會執行截圖');
+    const targetDir = screenshotDir ? resolve(screenshotDir) : ARTIFACT_DIR;
+    await mkdir(targetDir, { recursive: true });
     await seedChatCatalog(request, userA.token);
     await page.reload();
     await openDashboard(page);
@@ -262,7 +296,7 @@ test.describe('對話式助手面板（4e S3）', () => {
       await page.setViewportSize({ width, height: 900 });
       for (const theme of ['light', 'dark'] as const) {
         await setTheme(theme);
-        await page.screenshot({ path: resolve(ARTIFACT_DIR, `${width}-${theme}-query.png`) });
+        await page.screenshot({ path: resolve(targetDir, `${width}-${theme}-query.png`) });
       }
     }
 
@@ -271,7 +305,7 @@ test.describe('對話式助手面板（4e S3）', () => {
     await expect(assistant.getByRole('region', { name: '交易明細' })).toBeVisible();
     for (const theme of ['light', 'dark'] as const) {
       await setTheme(theme);
-      await page.screenshot({ path: resolve(ARTIFACT_DIR, `1440-${theme}-detail.png`) });
+      await page.screenshot({ path: resolve(targetDir, `1440-${theme}-detail.png`) });
     }
     await assistant.getByRole('button', { name: '返回' }).click();
 
@@ -279,7 +313,7 @@ test.describe('對話式助手面板（4e S3）', () => {
     await expect(assistant.getByRole('heading', { name: '可以做什麼' })).toBeVisible();
     for (const theme of ['light', 'dark'] as const) {
       await setTheme(theme);
-      await page.screenshot({ path: resolve(ARTIFACT_DIR, `1440-${theme}-help.png`) });
+      await page.screenshot({ path: resolve(targetDir, `1440-${theme}-help.png`) });
     }
     await assistant.getByRole('button', { name: '返回' }).click();
 
@@ -294,7 +328,7 @@ test.describe('對話式助手面板（4e S3）', () => {
     await expect(assistant.getByText('AI 記帳還沒啟用。')).toBeVisible();
     for (const theme of ['light', 'dark'] as const) {
       await setTheme(theme);
-      await page.screenshot({ path: resolve(ARTIFACT_DIR, `1440-${theme}-error.png`) });
+      await page.screenshot({ path: resolve(targetDir, `1440-${theme}-error.png`) });
     }
   });
 });

@@ -134,12 +134,25 @@ export function AssistantQueryCard({
     [sortedCategories],
   );
 
-  const [data, setData] = useState<StatisticsEntries | null>(null);
-  const [rows, setRows] = useState<StatisticsEntry[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [changedNotice, setChangedNotice] = useState(false);
+  const [result, setResult] = useState<{
+    signature: string;
+    data: StatisticsEntries | null;
+    rows: StatisticsEntry[];
+    loading: boolean;
+    loadingMore: boolean;
+    error: string | null;
+    loadMoreError: string | null;
+    changedNotice: boolean;
+  }>({
+    signature: '',
+    data: null,
+    rows: [],
+    loading: true,
+    loadingMore: false,
+    error: null,
+    loadMoreError: null,
+    changedNotice: false,
+  });
   const [reloadState, setReloadState] = useState({ token: 0, preserveNotice: false });
   const [periodOpen, setPeriodOpen] = useState(false);
   const [draftFrom, setDraftFrom] = useState(query.from);
@@ -150,9 +163,20 @@ export function AssistantQueryCard({
   const requestSeqRef = useRef(0);
   const signature = queryKey(query);
 
+  // 條件變更當下立刻隱藏舊金額、舊列與舊錯誤，避免顯示與目前條件不符的資料。
+  const isCurrent = result.signature === signature;
+  const data = isCurrent ? result.data : null;
+  const rows = isCurrent ? result.rows : [];
+  const loading = isCurrent ? result.loading : true;
+  const loadingMore = isCurrent ? result.loadingMore : false;
+  const error = isCurrent ? result.error : null;
+  const loadMoreError = isCurrent ? result.loadMoreError : null;
+  const changedNotice = isCurrent ? result.changedNotice : false;
+
   const fetchInitial = useCallback(
     async (
       active: AssistantQuery,
+      activeSignature: string,
       controller: AbortController,
       seq: number,
       preserveChangedNotice: boolean,
@@ -172,21 +196,31 @@ export function AssistantQueryCard({
           controller.signal,
         );
         if (seq !== requestSeqRef.current || controller.signal.aborted) return;
-        setData(response);
-        setRows(response.entries);
-        setError(null);
-        if (!preserveChangedNotice) setChangedNotice(false);
+        setResult({
+          signature: activeSignature,
+          data: response,
+          rows: response.entries,
+          loading: false,
+          loadingMore: false,
+          error: null,
+          loadMoreError: null,
+          changedNotice: preserveChangedNotice,
+        });
       } catch (reason) {
         if (seq !== requestSeqRef.current || controller.signal.aborted) return;
-        setError(
-          reason instanceof ApiError && reason.statusCode === 404
-            ? '找不到這本帳本'
-            : '讀取失敗，請重試',
-        );
-      } finally {
-        if (seq === requestSeqRef.current && !controller.signal.aborted) {
-          setLoading(false);
-        }
+        setResult({
+          signature: activeSignature,
+          data: null,
+          rows: [],
+          loading: false,
+          loadingMore: false,
+          error:
+            reason instanceof ApiError && reason.statusCode === 404
+              ? '找不到這本帳本'
+              : '讀取失敗，請重試',
+          loadMoreError: null,
+          changedNotice: false,
+        });
       }
     },
     [],
@@ -197,7 +231,7 @@ export function AssistantQueryCard({
     const controller = new AbortController();
     abortRef.current = controller;
     const seq = ++requestSeqRef.current;
-    void fetchInitial(query, controller, seq, reloadState.preserveNotice);
+    void fetchInitial(query, signature, controller, seq, reloadState.preserveNotice);
     return () => {
       requestSeqRef.current += 1;
       controller.abort();
@@ -207,9 +241,16 @@ export function AssistantQueryCard({
   }, [signature, reloadState, fetchInitial]);
 
   function retryInitial() {
-    setLoading(true);
-    setError(null);
-    setChangedNotice(false);
+    setResult({
+      signature,
+      data: null,
+      rows: [],
+      loading: true,
+      loadingMore: false,
+      error: null,
+      loadMoreError: null,
+      changedNotice: false,
+    });
     setReloadState((current) => ({ token: current.token + 1, preserveNotice: false }));
   }
 
@@ -219,11 +260,15 @@ export function AssistantQueryCard({
     const controller = new AbortController();
     abortRef.current = controller;
     const seq = ++requestSeqRef.current;
+    const activeSignature = signature;
     const offset = data.nextOffset;
     const version = data.version;
 
-    setLoadingMore(true);
-    setError(null);
+    setResult((current) =>
+      current.signature === activeSignature
+        ? { ...current, loadingMore: true, loadMoreError: null }
+        : current,
+    );
     try {
       const response = await fetchStatisticsEntries(
         query.ledgerId,
@@ -241,9 +286,20 @@ export function AssistantQueryCard({
         controller.signal,
       );
       if (seq !== requestSeqRef.current || controller.signal.aborted) return;
-      setChangedNotice(false);
-      setData(response);
-      setRows((current) => [...current, ...response.entries]);
+      setResult((current) =>
+        current.signature === activeSignature
+          ? {
+              signature: activeSignature,
+              data: response,
+              rows: [...current.rows, ...response.entries],
+              loading: false,
+              loadingMore: false,
+              error: null,
+              loadMoreError: null,
+              changedNotice: false,
+            }
+          : current,
+      );
     } catch (reason) {
       if (seq !== requestSeqRef.current || controller.signal.aborted) return;
       if (
@@ -252,29 +308,45 @@ export function AssistantQueryCard({
         reason.errorCode === 'STATISTICS_ENTRIES_CHANGED'
       ) {
         // 版本不符時不拼接新舊資料，直接清空並從頭重載。
-        setData(null);
-        setRows([]);
-        setLoading(true);
-        setChangedNotice(true);
+        setResult({
+          signature: activeSignature,
+          data: null,
+          rows: [],
+          loading: true,
+          loadingMore: false,
+          error: null,
+          loadMoreError: null,
+          changedNotice: true,
+        });
         setReloadState((current) => ({ token: current.token + 1, preserveNotice: true }));
         return;
       }
-      setError('讀取失敗，請重試');
-    } finally {
-      if (seq === requestSeqRef.current && !controller.signal.aborted) {
-        setLoadingMore(false);
-      }
+      setResult((current) =>
+        current.signature === activeSignature
+          ? { ...current, loadingMore: false, loadMoreError: '讀取失敗，請重試' }
+          : current,
+      );
     }
   }
 
   function updateDirection(next?: StatisticsDirection) {
     if (query.direction === next) return;
+    // 切換到特定收支方向時移除型別不符的分類；清單未載入時清空，避免送出矛盾條件。
+    const nextCategoryIds =
+      next === undefined
+        ? query.categoryIds
+        : categories.data
+          ? query.categoryIds.filter((id) => {
+              const found = categories.data.find((item) => item.id === id);
+              return found ? found.type === next : false;
+            })
+          : [];
     const base: AssistantQuery = {
       ledgerId: query.ledgerId,
       from: query.from,
       to: query.to,
       perspective: query.perspective,
-      categoryIds: query.categoryIds,
+      categoryIds: nextCategoryIds,
       includeUncategorized: query.includeUncategorized,
     };
     onQueryChange(next ? { ...base, direction: next } : base);
@@ -395,6 +467,7 @@ export function AssistantQueryCard({
         filters={filters}
         lists={lists}
         visibleGroups={CATEGORY_GROUPS}
+        fallbackLabel="已選分類"
         onChange={(next) =>
           onQueryChange({
             ...query,
@@ -454,7 +527,7 @@ export function AssistantQueryCard({
         <p className={panelStyles.notice} role="status">
           載入中…
         </p>
-      ) : error && !data ? (
+      ) : error ? (
         <div className={styles.retryRow}>
           <p className={panelStyles.notice} data-error="" role="status">
             {error}
@@ -508,6 +581,11 @@ export function AssistantQueryCard({
                       <span className={styles.entryMain}>
                         <span className={styles.entryTitle}>{label}</span>
                         <small className={styles.entryMeta}>
+                          {query.direction === undefined && (
+                            <span className={styles.directionTag} data-direction={entry.direction}>
+                              {entry.direction === 'INCOME' ? '收入' : '支出'}
+                            </span>
+                          )}
                           {entry.date} · {category}
                         </small>
                       </span>
@@ -547,10 +625,10 @@ export function AssistantQueryCard({
               </ul>
             )}
 
-            {error && data && (
+            {loadMoreError && data && (
               <div className={styles.retryRow}>
                 <p className={panelStyles.notice} data-error="" role="status">
-                  {error}
+                  {loadMoreError}
                 </p>
                 <Button type="button" variant="secondary" onClick={() => void loadMore()}>
                   重試

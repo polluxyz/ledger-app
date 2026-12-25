@@ -494,4 +494,60 @@ describe('對話式助手面板（4e 第 1 段 S3）', () => {
       mocks.apiRequest.mock.calls.filter(([path]) => path === '/ai/assistant-turns'),
     ).toHaveLength(1);
   });
+
+  it.each([
+    ['switchLedger', 'QUERY'],
+    ['switchLedger', 'DRAFTS'],
+    ['logout', 'QUERY'],
+    ['logout', 'DRAFTS'],
+  ] as const)('SC-P76 %s 後晚到的 %s 回應不顯示', async (action, kind) => {
+    const user = userEvent.setup();
+    let resolveTurn!: (value: AssistantTurnResponse) => void;
+    const baseImpl = mocks.apiRequest.getMockImplementation() as (
+      path: string,
+      options?: unknown,
+    ) => Promise<unknown>;
+    mocks.apiRequest.mockImplementation((path: string, options?: unknown) => {
+      if (path === '/ai/assistant-turns') {
+        return new Promise<AssistantTurnResponse>((resolve) => {
+          resolveTurn = resolve;
+        });
+      }
+      return baseImpl(path, options);
+    });
+
+    const harness = renderPanel(writableLedger);
+    await user.click(screen.getByRole('button', { name: 'AI 記帳' }));
+    const panel = screen.getByRole('region', { name: 'AI 記帳助手' });
+    await user.type(within(panel).getByRole('textbox', { name: '記帳或查詢' }), '午餐 120');
+    await user.click(within(panel).getByRole('button', { name: '送出' }));
+    expect(await within(panel).findByText('處理中')).toBeVisible();
+
+    if (action === 'switchLedger') harness.switchLedger(viewerLedger);
+    else harness.logout();
+
+    resolveTurn(
+      kind === 'QUERY'
+        ? {
+            kind: 'QUERY',
+            ledgerId: writableLedger.id,
+            from: '2026-12-01',
+            to: '2026-12-31',
+            perspective: 'LEDGER',
+            direction: 'EXPENSE',
+            categoryIds: [],
+            includeUncategorized: false,
+          }
+        : {
+            kind: 'DRAFTS',
+            drafts: [draftFixture],
+            hasOtherRequest: false,
+            skippedReadOnlyCount: 0,
+          },
+    );
+
+    await waitFor(() => expect(within(panel).queryByText('處理中')).not.toBeInTheDocument());
+    expect(within(panel).queryByTestId('query-primary-expense')).not.toBeInTheDocument();
+    expect(within(panel).queryByRole('button', { name: '確認入帳：午餐' })).not.toBeInTheDocument();
+  });
 });

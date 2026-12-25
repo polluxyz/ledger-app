@@ -73,4 +73,17 @@ describe('assistant-help 固定回覆目錄', () => {
     expect(OTHER_REQUEST_TEXT).toBe('其他要求請分開輸入');
     expect(skippedReadOnlyText(2)).toBe('有 2 筆的帳本只能檢視');
   });
+
+  it('修正後的分帳與修改刪除說明符合實際畫面', () => {
+    const split = getAssistantHelpItem('SPLIT_AND_SETTLE');
+    expect(split.steps.join(' ')).toContain('勾選「分帳」');
+    expect(split.steps.join(' ')).not.toContain('分帳選項');
+    expect(split.steps.join(' ')).toContain('「借還」');
+    expect(split.steps.join(' ')).toContain('「共享」');
+
+    const edit = getAssistantHelpItem('EDIT_TRANSACTION');
+    expect(edit.steps.join(' ')).toContain('按「儲存」');
+    expect(edit.steps.join(' ')).toContain('「刪除」');
+    expect(edit.steps.join(' ')).not.toContain('儲存變更');
+  });
 });

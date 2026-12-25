@@ -91,3 +91,16 @@
 - **驗收測試**：見 `apps/web/src/features/ai/assistant-help.test.ts`、`AssistantQueryCard.test.tsx`、`AssistantChat.test.tsx` 與 `apps/web/e2e/assistant-chat.spec.ts`。
 - **截圖**：1024 與 1440 像素淺／深色截圖（查詢卡、明細、說明清單、錯誤）存放於未追蹤的 `docs/artifacts/s3/`。
 - **未驗證**：螢幕報讀由人操作確認（SC-P79）；真實 LLM 呼叫由 S4（SC-P80）驗證；全套 Web e2e（含非 AI 規格）未在本次重跑。
+
+### S3 複查修正紀錄（2026-12-25）
+
+- **修正**：
+  1. `AssistantQueryCard.tsx` 以 `signature` 綁定查詢結果狀態：改條件立刻清除舊金額／舊列／舊錯誤並顯示「載入中…」；拆分首次讀取 `error` 與 `loadMoreError`；改條件同時重設 `loadingMore`。
+  2. 切換方向時過濾型別不符的分類（清單未載入時清空）；`StatisticsFilterTags` 新增選填 `fallbackLabel`，查詢卡傳入「已選分類」避免顯示分類編號。
+  3. 方向為「全部」時，每列顯示「收入」或「支出」標籤。
+  4. `e2e/assistant-chat.spec.ts` 擴充 SC-P64 涵蓋記帳草稿與固定說法（「全部入帳」「撤銷上次匯入」「全部刪除」），並補上同意／外傳／上傳路徑攔截；截圖測試改由 `ASSISTANT_CHAT_SCREENSHOT_DIR` 控制。
+  5. `AssistantChat.test.tsx` 補齊 SC-P76 切換帳本與登出丟棄晚到 `QUERY`／`DRAFTS` 回應的測試。
+  6. `assistant-help.ts` 修正「分帳與結清」（勾選「分帳」、按旁側「›」、前往「交易」的「借還」與「共享」分頁）與「修改或刪除交易」（分開「儲存」與「刪除」）。
+  7. `AiAssistant.tsx` 移除多餘的 `canOpen = true` 與不可達分支。
+  8. `e2e/import-production.isolated.mts` 更新為「記帳或查詢」與 `/api/ai/assistant-turns`（保留全部草稿與 0 筆交易斷言）。
+- **備註**：`stats.spec.ts:514` 偶發失敗不在本次範圍，未修改。55432 專庫維持開啟，未停止或刪除。
