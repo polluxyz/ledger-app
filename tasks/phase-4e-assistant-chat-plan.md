@@ -79,3 +79,15 @@
 - **驗收測試**：見 [端到端](../apps/api/test/ai-assistant-turns.e2e-spec.ts) 與 `apps/api/src/ai/` 的單元測試。
 - **協調者驗收**（`ae1c3350`）：逐行審過差異，2 輪修正後接受。API 單元 2,446 項通過，15 項既有案例略過。端對端 72 組 1,011 項通過。格式、程式碼規則、型別與建置都通過。
 - **未驗證**：沒有做真實呼叫。服務端是否接受新格式、小模型是否照提示詞回答，由 S4 驗證。
+
+## S3 實作與驗證紀錄（2026-12-25）
+
+- **實作**：桌機助手面板改呼叫 `POST /ai/assistant-turns`（保留舊端點給 900 像素以下入口與「重新檢整」）。新增 `use-assistant-turn.ts`、`use-statistics-entries.ts`、`assistant-help.ts`、`AssistantHelpList.tsx`、`AssistantQueryCard.tsx`、`AssistantQueryEntryDetail.tsx`、`AssistantTurnCards.tsx` 與 `AssistantChat.module.css`。`StatisticsFilter` 增加選填 `visibleGroups`，查詢卡只顯示分類篩選。同步修訂面板規格 PD1、AP-01 與對話規格 §3。
+- **捨棄的做法**：
+  - 保留桌機輸入框 `aria-label="用一句話記帳"`：檢視者與封存帳本不能記帳，改為依權限區分「記帳或查詢」／「查詢帳本」。
+  - 在空面板開啟時就讀取含封存的帳本清單：會多送請求並影響匯入測試，改為有草稿或查詢回合時才讀取。
+  - 在查詢明細沿用 `TransactionDetail`（含匯入來源探測）：查詢為唯讀功能，獨立成 `AssistantQueryEntryDetail.tsx` 以避免依賴匯入能力。
+  - 用 `useEffect` 同步期間編輯草稿欄位：改於打開期間編輯器時初始化，符合 React lint 規則。
+- **驗收測試**：見 `apps/web/src/features/ai/assistant-help.test.ts`、`AssistantQueryCard.test.tsx`、`AssistantChat.test.tsx` 與 `apps/web/e2e/assistant-chat.spec.ts`。
+- **截圖**：1024 與 1440 像素淺／深色截圖（查詢卡、明細、說明清單、錯誤）存放於未追蹤的 `docs/artifacts/s3/`。
+- **未驗證**：螢幕報讀由人操作確認（SC-P79）；真實 LLM 呼叫由 S4（SC-P80）驗證；全套 Web e2e（含非 AI 規格）未在本次重跑。

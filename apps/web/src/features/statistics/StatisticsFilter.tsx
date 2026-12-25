@@ -3,6 +3,7 @@ import {
   countStatsFilters,
   EMPTY_STATS_FILTERS,
   FILTER_ID_KEYS,
+  type FilterIdKey,
   type FilterKey,
   type FilterLists,
   type StatsFilters,
@@ -21,6 +22,8 @@ interface FilterProps {
   filters: StatsFilters;
   lists: FilterLists;
   onChange: (filters: StatsFilters) => void;
+  /** 限制顯示的篩選群組；統計明細端點只支援分類。 */
+  visibleGroups?: readonly FilterIdKey[];
 }
 
 function toggleOption(filters: StatsFilters, key: FilterKey, id?: string): StatsFilters {
@@ -41,11 +44,12 @@ export function StatisticsFilter({
   lists,
   onChange,
   showPeople,
+  visibleGroups = FILTER_ID_KEYS,
 }: FilterProps & { showPeople: boolean }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const [draft, setDraft] = useState<StatsFilters | null>(null);
-  const count = countStatsFilters(filters);
+  const count = countVisibleFilters(filters, visibleGroups);
   const open = draft !== null;
 
   useEffect(() => {
@@ -121,7 +125,7 @@ export function StatisticsFilter({
           <div className={styles.content}>
             <h2>篩選</h2>
             <div className={styles.options}>
-              {FILTER_ID_KEYS.map((key) => {
+              {visibleGroups.map((key) => {
                 const flag = GROUP_FLAGS[key];
                 if (key === 'personIds' && !showPeople) return null;
                 return (
@@ -182,8 +186,13 @@ export function StatisticsFilter({
 }
 
 /** 顯示網址已套用的條件，按標籤立即移除該項。 */
-export function StatisticsFilterTags({ filters, lists, onChange }: FilterProps) {
-  if (!countStatsFilters(filters)) return null;
+export function StatisticsFilterTags({
+  filters,
+  lists,
+  onChange,
+  visibleGroups = FILTER_ID_KEYS,
+}: FilterProps) {
+  if (!countVisibleFilters(filters, visibleGroups)) return null;
 
   function tag(key: FilterKey, label: string, id?: string) {
     return (
@@ -201,7 +210,7 @@ export function StatisticsFilterTags({ filters, lists, onChange }: FilterProps) 
 
   return (
     <ul className={styles.tags} aria-label="已套用的篩選">
-      {FILTER_ID_KEYS.flatMap((key) => {
+      {visibleGroups.flatMap((key) => {
         const flag = GROUP_FLAGS[key];
         const tags = filters[key].map((id) =>
           tag(key, lists[key]?.find((item) => item.id === id)?.name ?? id, id),
@@ -211,4 +220,12 @@ export function StatisticsFilterTags({ filters, lists, onChange }: FilterProps) 
       })}
     </ul>
   );
+}
+
+function countVisibleFilters(filters: StatsFilters, visibleGroups: readonly FilterIdKey[]) {
+  if (visibleGroups.length === FILTER_ID_KEYS.length) return countStatsFilters(filters);
+  return visibleGroups.reduce((total, key) => {
+    const flag = GROUP_FLAGS[key];
+    return total + filters[key].length + (flag && filters[flag] ? 1 : 0);
+  }, 0);
 }

@@ -120,6 +120,24 @@ function configureApi() {
       if (response instanceof Error) return Promise.reject(response);
       return Promise.resolve(response);
     }
+    if (path === '/ai/assistant-turns' && method === 'POST') {
+      const response: unknown = parseResponses.shift() ?? { drafts: [] };
+      if (response instanceof Error) return Promise.reject(response);
+      if (response instanceof Promise) return response;
+      if (typeof response === 'object' && response !== null && 'kind' in response) {
+        return Promise.resolve(response);
+      }
+      const drafts =
+        typeof response === 'object' && response !== null && 'drafts' in response
+          ? (response as { drafts: TransactionDraft[] }).drafts
+          : [];
+      return Promise.resolve({
+        kind: 'DRAFTS',
+        drafts,
+        hasOtherRequest: false,
+        skippedReadOnlyCount: 0,
+      });
+    }
     if (path.endsWith('/confirmations/record'))
       return Promise.resolve({ id: 'record', createdAt: '2026-12-23', groups: [] });
     if (path.includes('/import-batches') && importProbe) return importProbe();
@@ -1652,7 +1670,7 @@ describe('AI drafts on the transactions page', () => {
     await user.click(await screen.findByRole('button', { name: /^AI 記帳/ }, WAIT));
     const assistant = screen.getByRole('region', { name: 'AI 記帳助手' });
     await user.type(
-      within(assistant).getByRole('textbox', { name: '用一句話記帳' }),
+      within(assistant).getByRole('textbox', { name: '記帳或查詢' }),
       '早餐 60 現金{Enter}',
     );
     await within(assistant).findAllByRole('button', { name: /^確認入帳：/ }, WAIT);
@@ -1953,7 +1971,7 @@ describe('AI drafts on the transactions page', () => {
     render(<App />);
     await user.click(await screen.findByRole('button', { name: 'AI 記帳' }, WAIT));
     const assistant = screen.getByRole('region', { name: 'AI 記帳助手' });
-    const input = within(assistant).getByRole('textbox', { name: '用一句話記帳' });
+    const input = within(assistant).getByRole('textbox', { name: '記帳或查詢' });
     expect(input).toHaveFocus();
     await user.type(input, '早餐 60 現金、午餐 60 現金{Enter}');
     const confirm = await within(assistant).findByRole('button', { name: '確認入帳：早餐' }, WAIT);
@@ -1993,9 +2011,11 @@ describe('AI drafts on the transactions page', () => {
       toAccountId: 'acc-bank',
       note: '測試備註',
     });
-    expect(requestApi.mock.calls.filter(([path]) => path === '/ai/parse-transaction')).toHaveLength(
-      2,
-    );
+    expect(
+      requestApi.mock.calls.filter(
+        ([path]) => path === '/ai/parse-transaction' || path === '/ai/assistant-turns',
+      ),
+    ).toHaveLength(2);
   });
 
   function transferDraft(overrides: Partial<TransactionDraft> = {}) {
@@ -2030,7 +2050,14 @@ describe('AI drafts on the transactions page', () => {
     const fetchParse = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(
-        new Response(JSON.stringify({ drafts: [makeDraft({ ledgerId: sharedLedger.id })] })),
+        new Response(
+          JSON.stringify({
+            kind: 'DRAFTS',
+            drafts: [makeDraft({ ledgerId: sharedLedger.id })],
+            hasOtherRequest: false,
+            skippedReadOnlyCount: 0,
+          }),
+        ),
       )
       .mockImplementationOnce(async () => {
         const response = await pending.promise;
@@ -2038,7 +2065,9 @@ describe('AI drafts on the transactions page', () => {
       });
     vi.stubGlobal('fetch', fetchParse);
     requestApi.mockImplementation((path, options) =>
-      path === '/ai/parse-transaction' ? actual.apiRequest(path, options) : fakeApi(path, options),
+      path === '/ai/parse-transaction' || path === '/ai/assistant-turns'
+        ? actual.apiRequest(path, options)
+        : fakeApi(path, options),
     );
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
@@ -2055,13 +2084,19 @@ describe('AI drafts on the transactions page', () => {
       await user.click(switchType);
       expect(fetchParse).toHaveBeenCalledTimes(2);
       const initial = { text: '早餐 60 現金', ledgerId: personalLedger.id, today: '2026-10-23' };
-      for (const [index, body] of [initial, { ...initial, requestedType: 'TRANSFER' }].entries()) {
-        expect(fetchParse).toHaveBeenNthCalledWith(
-          index + 1,
-          expect.stringMatching(/\/ai\/parse-transaction$/),
-          expect.objectContaining({ method: 'POST', body: JSON.stringify(body) }),
-        );
-      }
+      expect(fetchParse).toHaveBeenNthCalledWith(
+        1,
+        expect.stringMatching(/\/ai\/assistant-turns$/),
+        expect.objectContaining({ method: 'POST', body: JSON.stringify(initial) }),
+      );
+      expect(fetchParse).toHaveBeenNthCalledWith(
+        2,
+        expect.stringMatching(/\/ai\/parse-transaction$/),
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ ...initial, requestedType: 'TRANSFER' }),
+        }),
+      );
 
       await resolveResponse(pending, {
         drafts: [transferDraft({ ledgerId: sharedLedger.id, amount: 8200 })],
@@ -2110,7 +2145,9 @@ describe('AI drafts on the transactions page', () => {
         ).toBeVisible();
       expect(within(assistant).queryByRole('button', { name: '自行補齊' })).toBeNull();
       expect(
-        requestApi.mock.calls.filter(([path]) => path === '/ai/parse-transaction'),
+        requestApi.mock.calls.filter(
+          ([path]) => path === '/ai/parse-transaction' || path === '/ai/assistant-turns',
+        ),
       ).toHaveLength(2);
     },
   );
@@ -2489,9 +2526,11 @@ describe('AI drafts on the transactions page', () => {
     await user.click(confirm);
     await waitFor(() => expect(transactionRequests).toHaveLength(1), WAIT);
     expect(transactionRequests[0]?.body).toMatchObject({ type: 'EXPENSE', amount: 6000 });
-    expect(requestApi.mock.calls.filter(([path]) => path === '/ai/parse-transaction')).toHaveLength(
-      2,
-    );
+    expect(
+      requestApi.mock.calls.filter(
+        ([path]) => path === '/ai/parse-transaction' || path === '/ai/assistant-turns',
+      ),
+    ).toHaveLength(2);
   });
 
   it('T17a 失敗時可自行補齊，過程不再送出請求', async () => {
@@ -2503,9 +2542,11 @@ describe('AI drafts on the transactions page', () => {
     const replacement = within(assistant).getByRole('region', { name: '已重新檢整' });
     expect(within(replacement).getByText('待補')).toBeVisible();
     expect(within(replacement).getByRole('button', { name: '確認入帳：早餐' })).toBeDisabled();
-    expect(requestApi.mock.calls.filter(([path]) => path === '/ai/parse-transaction')).toHaveLength(
-      2,
-    );
+    expect(
+      requestApi.mock.calls.filter(
+        ([path]) => path === '/ai/parse-transaction' || path === '/ai/assistant-turns',
+      ),
+    ).toHaveLength(2);
   });
 
   it.each(['取消', '取消後確認', '移除', '換帳號', '登出'])(
@@ -2578,9 +2619,11 @@ describe('AI drafts on the transactions page', () => {
     const replacement = await within(assistant).findByRole('region', { name: '已重新檢整' }, WAIT);
     expect(within(replacement).getByText('AI 轉帳')).toBeVisible();
     expect(within(assistant).queryByText('晚到結果')).toBeNull();
-    expect(requestApi.mock.calls.filter(([path]) => path === '/ai/parse-transaction')).toHaveLength(
-      3,
-    );
+    expect(
+      requestApi.mock.calls.filter(
+        ([path]) => path === '/ai/parse-transaction' || path === '/ai/assistant-turns',
+      ),
+    ).toHaveLength(3);
   });
 
   it('AP-03 keeps transaction fields and asks before replacing them with a draft', async () => {
@@ -2600,7 +2643,7 @@ describe('AI drafts on the transactions page', () => {
       expect(amount.closest('[inert]')).not.toBeNull();
       const assistant = screen.getByRole('region', { name: 'AI 記帳助手' });
       await user.type(
-        within(assistant).getByRole('textbox', { name: '用一句話記帳' }),
+        within(assistant).getByRole('textbox', { name: '記帳或查詢' }),
         '早餐 60 現金{Enter}',
       );
       await user.click(

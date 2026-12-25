@@ -196,7 +196,7 @@ function setup(realUpload = false, withSourceFailure = false) {
 }
 
 const button = (name: string) => screen.getByRole('button', { name });
-const textbox = () => screen.getByRole('textbox', { name: '用一句話記帳' });
+const textbox = () => screen.getByRole('textbox', { name: '記帳或查詢' });
 const file = new File(['fictional'], '虛構帳單.pdf', { type: 'application/pdf' });
 
 async function open() {

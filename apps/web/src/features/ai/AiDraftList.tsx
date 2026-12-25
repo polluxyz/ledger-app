@@ -25,6 +25,12 @@ import chat from './AssistantPanel.module.css';
 
 type AccountField = 'accountId' | 'toAccountId';
 
+export interface AssistantExtraTurn {
+  id: number;
+  text: string;
+  render: () => ReactNode;
+}
+
 interface AiDraftListProps {
   items: AiDraftItem[];
   currentLedgerId: string;
@@ -37,7 +43,12 @@ interface AiDraftListProps {
   onSelect: (item: AiDraftItem) => void;
   onConfirmAll: () => void;
   onUpdateDraftAccount: (key: string, field: AccountField, accountId: string) => void;
-  conversation?: { messages: AiMessage[]; pendingMessage?: AiMessage };
+  conversation?: {
+    messages: AiMessage[];
+    pendingMessage?: AiMessage;
+    extraTurns?: readonly AssistantExtraTurn[];
+    messageNotices?: ReadonlyMap<number, ReactNode>;
+  };
   onSwitch?: (item: AiDraftItem) => void;
   onCancelRetype?: (key: string) => void;
   onFillRetype?: (key: string) => void;
@@ -450,17 +461,35 @@ export function AiDraftList({
       {conversation ? (
         <>
           {[
-            ...conversation.messages,
+            ...conversation.messages.map((message) => ({ kind: 'draft' as const, message })),
+            ...(conversation.extraTurns ?? []).map((turn) => ({ kind: 'extra' as const, turn })),
             ...(conversation.pendingMessage?.text &&
-            !conversation.messages.some(({ id }) => id === conversation.pendingMessage?.id)
-              ? [conversation.pendingMessage]
+            !conversation.messages.some(({ id }) => id === conversation.pendingMessage?.id) &&
+            !(conversation.extraTurns ?? []).some(
+              ({ id }) => id === conversation.pendingMessage?.id,
+            )
+              ? [{ kind: 'draft' as const, message: conversation.pendingMessage }]
               : []),
-          ].map((message) => (
-            <div className={chat.turn} key={message.id}>
-              <MessageBubble message={message} />
-              {items.filter((item) => item.messageId === message.id).map(renderItem)}
-            </div>
-          ))}
+          ]
+            .sort((left, right) => {
+              const leftId = left.kind === 'draft' ? left.message.id : left.turn.id;
+              const rightId = right.kind === 'draft' ? right.message.id : right.turn.id;
+              return leftId - rightId;
+            })
+            .map((entry) =>
+              entry.kind === 'extra' ? (
+                <div className={chat.turn} key={`turn-${entry.turn.id}`}>
+                  <MessageBubble message={{ id: entry.turn.id, text: entry.turn.text }} />
+                  {entry.turn.render()}
+                </div>
+              ) : (
+                <div className={chat.turn} key={entry.message.id}>
+                  <MessageBubble message={entry.message} />
+                  {conversation.messageNotices?.get(entry.message.id)}
+                  {items.filter((item) => item.messageId === entry.message.id).map(renderItem)}
+                </div>
+              ),
+            )}
           {items.filter((item) => item.messageId === undefined).map(renderItem)}
           {confirmAll && <div className={chat.bulk}>{confirmAll}</div>}
         </>

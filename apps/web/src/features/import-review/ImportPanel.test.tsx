@@ -1605,7 +1605,7 @@ describe('正式桌機匯入', () => {
       absent(`核對 ${receiptDraft.title}`);
     }
     function chat(next?: string) {
-      expect(screen.getByRole('textbox', { name: '用一句話記帳' })).toBeVisible();
+      expect(screen.getByRole('textbox', { name: '記帳或查詢' })).toBeVisible();
       if (next) expect(button(next)).toBeEnabled();
       else absent('開始核對');
     }
@@ -2340,7 +2340,7 @@ describe('正式桌機匯入', () => {
     expect(await screen.findByRole('heading', { name: '核對清單' })).toBeVisible();
     expect(screen.getByRole('button', { name: '核對 鄰列' })).toHaveFocus();
     await user.click(screen.getByRole('button', { name: '返回' }));
-    expect(screen.getByRole('textbox', { name: '用一句話記帳' })).toBeVisible();
+    expect(screen.getByRole('textbox', { name: '記帳或查詢' })).toBeVisible();
   });
 
   it('F6 續辦後可從核對清單補件', async () => {
@@ -2514,7 +2514,7 @@ describe('正式桌機匯入', () => {
   async function openUpload(user: ReturnType<typeof userEvent.setup>) {
     const back = screen.queryByRole('button', { name: '返回' });
     if (back) await user.click(back);
-    else if (!screen.queryByRole('textbox', { name: '用一句話記帳' })) await openChat(user);
+    else if (!screen.queryByRole('textbox', { name: '記帳或查詢' })) await openChat(user);
     const button = await screen.findByRole('button', { name: '加入附件' });
     await waitFor(() => expect(button).toBeEnabled());
     await user.click(button);
@@ -2523,14 +2523,14 @@ describe('正式桌機匯入', () => {
 
   async function openChat(user: ReturnType<typeof userEvent.setup>) {
     await user.click(await screen.findByRole('button', { name: 'AI 記帳' }));
-    const field = await screen.findByRole('textbox', { name: '用一句話記帳' });
+    const field = await screen.findByRole('textbox', { name: '記帳或查詢' });
     return field;
   }
 
   const nextActions = ['送下一句', '加入檔案', '關閉再打開'] as const;
   type NextAction = (typeof nextActions)[number];
   const syntheticFile = new File(['fake'], '下一份文件.pdf', { type: 'application/pdf' });
-  const composer = () => screen.getByRole('textbox', { name: '用一句話記帳' });
+  const composer = () => screen.getByRole('textbox', { name: '記帳或查詢' });
   const resultCard = () => screen.queryByRole('region', { name: '對話入帳結果' });
 
   async function nextConversationAction(
@@ -2557,7 +2557,7 @@ describe('正式桌機匯入', () => {
       const path = new URL(url).pathname;
       if (path.endsWith('/users/me')) return Promise.resolve(json({ id: 'user-a' }));
       if (path.endsWith('/ledgers')) return Promise.resolve(json([ledger]));
-      if (path.endsWith('/ai/parse-transaction')) {
+      if (path.endsWith('/ai/assistant-turns')) {
         const drafts = Array.from({ length: ++parses === 1 ? total : 0 }, (_, index) => ({
           ledgerId: ledger.id,
           type: 'EXPENSE',
@@ -2571,7 +2571,9 @@ describe('正式桌機匯入', () => {
           accountCandidateIds: [],
           toAccountCandidateIds: [],
         }));
-        return Promise.resolve(json({ drafts }));
+        return Promise.resolve(
+          json({ kind: 'DRAFTS', drafts, hasOtherRequest: false, skippedReadOnlyCount: 0 }),
+        );
       }
       if (path.endsWith('/transactions') && init.method === 'POST')
         return Promise.resolve(
@@ -2702,7 +2704,7 @@ describe('正式桌機匯入', () => {
       expect(dotPlays()).toBe(2);
       resize(false);
       resize(true);
-      expect(await screen.findByRole('textbox', { name: '用一句話記帳' })).toBeVisible();
+      expect(await screen.findByRole('textbox', { name: '記帳或查詢' })).toBeVisible();
       expect(plays('transform', 'scale(.91)')).toBe(2);
       expect(dotPlays()).toBe(2);
     });
@@ -2769,16 +2771,22 @@ describe('正式桌機匯入', () => {
 
     it.each([0, 1])('解析失敗且有 %i 筆草稿時，按鈕與通知保留筆數', async (total) => {
       serveConversationText(total);
+      const base = serve.getMockImplementation()!;
       mount();
       const user = userEvent.setup();
       await openChat(user);
       if (total) await sendText(user);
+      serve.mockImplementation((url, init) =>
+        new URL(url).pathname.endsWith('/ai/assistant-turns')
+          ? Promise.resolve(json({ errorCode: 'AI_UNAVAILABLE' }, 503))
+          : base(url, init),
+      );
       await user.type(composer(), '無法解析的句子');
       await user.click(screen.getByRole('button', { name: '送出' }));
       const liveError = await waitFor(() => {
         const node = screen
           .getAllByRole('status')
-          .find((status) => status.textContent.includes('看不懂，換個說法再試。'));
+          .find((status) => status.textContent.includes('AI 暫時沒有回應，請稍後再試。'));
         expect(node).toBeDefined();
         return node;
       });
@@ -3053,7 +3061,10 @@ describe('正式桌機匯入', () => {
         );
       }
       if (path.endsWith('/confirmation-previews')) return Promise.resolve(json(nextPosting));
-      if (path.endsWith('/ai/parse-transaction')) return Promise.resolve(json({ drafts: [] }));
+      if (path.endsWith('/ai/assistant-turns'))
+        return Promise.resolve(
+          json({ kind: 'DRAFTS', drafts: [], hasOtherRequest: false, skippedReadOnlyCount: 0 }),
+        );
       if (path.endsWith('/confirmations')) {
         if (outcome === '回應遺失') return Promise.reject(new TypeError('Failed to fetch'));
         if (outcome === '失敗') return Promise.resolve(json({ errorCode: 'INTERNAL_ERROR' }, 503));
@@ -3485,9 +3496,13 @@ describe('正式桌機匯入', () => {
     const imports = serve.getMockImplementation()!;
     serve.mockImplementation((url, init) => {
       const path = new URL(url).pathname;
-      return ['/users/me', '/ledgers', '/ai/parse-transaction', '/transactions'].some((suffix) =>
-        path.endsWith(suffix),
-      )
+      return [
+        '/users/me',
+        '/ledgers',
+        '/ai/assistant-turns',
+        '/ai/parse-transaction',
+        '/transactions',
+      ].some((suffix) => path.endsWith(suffix))
         ? text(url, init)
         : imports(url, init);
     });

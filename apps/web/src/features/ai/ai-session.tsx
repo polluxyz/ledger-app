@@ -11,6 +11,8 @@ import {
 import { QueryClientContext } from '@tanstack/react-query';
 import {
   isDraftComplete,
+  type AssistantQuery,
+  type AssistantTurnResponse,
   type CreateTransactionRequest,
   type ManualTransactionType,
   type TransactionDraft,
@@ -37,6 +39,7 @@ import {
   type DraftEditFields,
 } from './ai-draft-item';
 import { useAiParse } from './use-ai-parse';
+import { useAssistantTurn } from './use-assistant-turn';
 import { rebuildDraft } from './rebuild-draft';
 import { createAssistantMotionHistory } from './assistant-motion';
 
@@ -44,6 +47,14 @@ interface ParsedMessage extends AiMessage {
   ledgerId: string;
   today: string;
   originalAmounts: TransactionDraft['amount'][];
+  hasOtherRequest?: boolean;
+  skippedReadOnlyCount?: number;
+}
+
+export interface AssistantTurnRecord extends AiMessage {
+  ledgerId: string;
+  today: string;
+  response: AssistantTurnResponse;
 }
 
 interface AiSessionState {
@@ -55,6 +66,10 @@ interface AiSessionState {
   drafts: AiDraftItem[];
   history: AiDraftItem[];
   messages: ParsedMessage[];
+  turns: AssistantTurnRecord[];
+  lastQuery: AssistantQuery | null;
+  lastQueryTurnId: number | null;
+  lastQueryScopeLedgerId: string | null;
   writingKey: string | null;
   busyKeys: ReadonlySet<string>;
   isConfirmingAll: boolean;
@@ -91,6 +106,13 @@ interface AiSessionValue extends AiSessionState {
   getIdentitySnapshot: () => AiSessionIdentitySnapshot;
   isIdentityCurrent: (snapshot: AiSessionIdentitySnapshot) => boolean;
   parse: (text: string, ledgerId: string) => Promise<boolean>;
+  sendTurn: (
+    text: string,
+    ledgerId: string,
+    options?: { canStartNewConversation?: boolean },
+  ) => Promise<AssistantTurnResponse | null>;
+  cancelTurn: () => void;
+  updateTurnQuery: (turnId: number, query: AssistantQuery) => void;
   confirmDraft: (key: string, editingKey?: string | null) => Promise<boolean>;
   confirmAll: (editingKey: string | null, candidateKeys: readonly string[]) => Promise<void>;
   updateDraftAccount: (key: string, field: 'accountId' | 'toAccountId', accountId: string) => void;
@@ -114,6 +136,10 @@ const EMPTY_STATE: AiSessionState = {
   drafts: [],
   history: [],
   messages: [],
+  turns: [],
+  lastQuery: null,
+  lastQueryTurnId: null,
+  lastQueryScopeLedgerId: null,
   writingKey: null,
   busyKeys: new Set<string>(),
   isConfirmingAll: false,
@@ -139,6 +165,7 @@ export function AiSessionProvider({
   const ledgerAccess = activeLedger ? `${activeLedger.role}:${activeLedger.archivedAt}` : undefined;
   const currentUser = useCurrentUser();
   const { parse: requestParse } = useAiParse();
+  const { submit: requestAssistantTurn } = useAssistantTurn();
   const createTransaction = useCreateTransactionForLedger();
   const [state, setState] = useState<AiSessionState>(EMPTY_STATE);
   const [assistantMotionHistory] = useState(createAssistantMotionHistory);
@@ -227,6 +254,7 @@ export function AiSessionProvider({
     parseScopeRef.current = { ledgerId, ledgerAccess };
     if (previous.ledgerId === ledgerId && previous.ledgerAccess === ledgerAccess) return;
     // 用請求序號隔離「切走再切回」；舊請求即使比取消先完成也寫不回。
+    // 換帳本後不沿用上一個查詢條件（決策 566）。
     parseRequestIdRef.current += 1;
     parseLockRef.current = false;
     parseAbortRef.current?.abort();
@@ -238,6 +266,9 @@ export function AiSessionProvider({
       error: null,
       isParsing: false,
       pendingMessageId: null,
+      lastQuery: null,
+      lastQueryTurnId: null,
+      lastQueryScopeLedgerId: null,
     }));
   }, [ledgerId, ledgerAccess, updateState]);
 
@@ -351,6 +382,193 @@ export function AiSessionProvider({
       }
     },
     [isCurrentSession, requestParse, updateState],
+  );
+
+  const cancelTurn = useCallback(() => {
+    if (!parseAbortRef.current && !parseLockRef.current) return;
+    parseRequestIdRef.current += 1;
+    parseLockRef.current = false;
+    parseAbortRef.current?.abort();
+    parseAbortRef.current = null;
+    updateState((current) => ({
+      ...current,
+      isParsing: false,
+      pendingMessageId: null,
+    }));
+  }, [updateState]);
+
+  const updateTurnQuery = useCallback(
+    (turnId: number, query: AssistantQuery) => {
+      const normalized: AssistantQuery = {
+        ledgerId: query.ledgerId,
+        from: query.from,
+        to: query.to,
+        perspective: query.perspective,
+        ...(query.direction !== undefined ? { direction: query.direction } : {}),
+        categoryIds: [...query.categoryIds],
+        includeUncategorized: query.includeUncategorized,
+      };
+      updateState((current) => ({
+        ...current,
+        turns: current.turns.map((turn) =>
+          turn.id === turnId && turn.response.kind === 'QUERY'
+            ? { ...turn, response: { kind: 'QUERY', ...normalized } }
+            : turn,
+        ),
+        lastQuery: current.lastQueryTurnId === turnId ? normalized : current.lastQuery,
+      }));
+    },
+    [updateState],
+  );
+
+  const sendTurn = useCallback(
+    async (
+      text: string,
+      targetLedgerId: string,
+      options: { canStartNewConversation?: boolean } = {},
+    ): Promise<AssistantTurnResponse | null> => {
+      const sentence = text.trim();
+      const identity = identityRef.current;
+      if (parseLockRef.current || sentence === '' || !identity.token || !identity.userId) {
+        return null;
+      }
+
+      parseLockRef.current = true;
+      const requestId = ++parseRequestIdRef.current;
+      const request = new AbortController();
+      parseAbortRef.current = request;
+      const snapshot = { ...identity };
+      const currentSnapshot = stateRef.current;
+      const previousQuery =
+        currentSnapshot.lastQuery && currentSnapshot.lastQueryScopeLedgerId === targetLedgerId
+          ? currentSnapshot.lastQuery
+          : undefined;
+      const source = {
+        text: sentence,
+        ledgerId: targetLedgerId,
+        today: toDateInputValue(),
+        ...(previousQuery ? { previousQuery } : {}),
+      };
+      if (stateRef.current.text !== sentence) textVersionRef.current += 1;
+      updateState((current) => ({
+        ...current,
+        text: sentence,
+        error: null,
+        isParsing: true,
+        pendingMessageId: requestId,
+      }));
+
+      try {
+        const response = await requestAssistantTurn(source, request.signal);
+        if (!isCurrentSession(snapshot) || parseRequestIdRef.current !== requestId) return null;
+        if (stateRef.current.text !== '') textVersionRef.current += 1;
+
+        if (response.kind === 'DRAFTS' && response.drafts.length > 0) {
+          const items = response.drafts.map((draft, messagePosition) => {
+            draftSequenceRef.current += 1;
+            return {
+              key: `ai-draft-${draftSequenceRef.current}`,
+              idempotencyKey: createIdempotencyKey(),
+              draft,
+              messageId: requestId,
+              messagePosition,
+            };
+          });
+          updateState((current) => {
+            const shouldReset =
+              options.canStartNewConversation !== false &&
+              current.drafts.length === 0 &&
+              current.history.length === 0 &&
+              current.turns.length > 0;
+            const baseTurns = shouldReset ? [] : current.turns;
+            const baseMessages = shouldReset ? [] : current.messages;
+            const conversationNumber = shouldReset
+              ? current.conversationNumber + 1
+              : current.conversationNumber;
+            if (shouldReset) {
+              assistantMotionHistory.seen.clear();
+              assistantMotionHistory.seenFiles = new WeakSet();
+            }
+            return {
+              ...current,
+              conversationNumber,
+              text: '',
+              error: null,
+              drafts: [...current.drafts, ...items],
+              turns: baseTurns,
+              messages: [
+                ...baseMessages,
+                {
+                  id: requestId,
+                  text: sentence,
+                  ledgerId: targetLedgerId,
+                  today: source.today,
+                  originalAmounts: response.drafts.map(({ amount }) => amount),
+                  hasOtherRequest: response.hasOtherRequest,
+                  skippedReadOnlyCount: response.skippedReadOnlyCount,
+                },
+              ],
+              lastQuery: shouldReset ? null : current.lastQuery,
+              lastQueryTurnId: shouldReset ? null : current.lastQueryTurnId,
+              lastQueryScopeLedgerId: shouldReset ? null : current.lastQueryScopeLedgerId,
+            };
+          });
+          return response;
+        }
+
+        const nextQuery: AssistantQuery | null =
+          response.kind === 'QUERY'
+            ? {
+                ledgerId: response.ledgerId,
+                from: response.from,
+                to: response.to,
+                perspective: response.perspective,
+                ...(response.direction !== undefined ? { direction: response.direction } : {}),
+                categoryIds: [...response.categoryIds],
+                includeUncategorized: response.includeUncategorized,
+              }
+            : null;
+        updateState((current) => ({
+          ...current,
+          text: '',
+          error: null,
+          turns: [
+            ...current.turns,
+            {
+              id: requestId,
+              text: sentence,
+              ledgerId: targetLedgerId,
+              today: source.today,
+              response,
+            },
+          ],
+          ...(nextQuery
+            ? {
+                lastQuery: nextQuery,
+                lastQueryTurnId: requestId,
+                lastQueryScopeLedgerId: targetLedgerId,
+              }
+            : {}),
+        }));
+        return response;
+      } catch (error) {
+        if (!isCurrentSession(snapshot) || parseRequestIdRef.current !== requestId) return null;
+        if (stateRef.current.text !== sentence) textVersionRef.current += 1;
+        updateState((current) => ({
+          ...current,
+          text: sentence,
+          error: getParseErrorMessage(error),
+        }));
+        return null;
+      } finally {
+        if (parseRequestIdRef.current === requestId) {
+          parseAbortRef.current = null;
+          parseLockRef.current = false;
+          updateState((current) => ({ ...current, isParsing: false, pendingMessageId: null }));
+        }
+      }
+    },
+    [assistantMotionHistory, isCurrentSession, requestAssistantTurn, updateState],
   );
 
   const acquireWriteLock = useCallback(
@@ -806,6 +1024,9 @@ export function AiSessionProvider({
       getIdentitySnapshot,
       isIdentityCurrent: isCurrentSession,
       parse,
+      sendTurn,
+      cancelTurn,
+      updateTurnQuery,
       confirmDraft,
       confirmAll,
       updateDraftAccount,
@@ -829,6 +1050,9 @@ export function AiSessionProvider({
       getIdentitySnapshot,
       isCurrentSession,
       parse,
+      sendTurn,
+      cancelTurn,
+      updateTurnQuery,
       confirmDraft,
       confirmAll,
       updateDraftAccount,

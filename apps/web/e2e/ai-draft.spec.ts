@@ -102,7 +102,10 @@ test.describe('AI 文字記帳草稿', () => {
     const { personal } = await createAiDraftCatalog(request, userA.token);
     const parseRequests: ParseTransactionRequest[] = [];
     page.on('request', (sent) => {
-      if (sent.method() === 'POST' && sent.url().endsWith('/ai/parse-transaction')) {
+      if (
+        sent.method() === 'POST' &&
+        (sent.url().endsWith('/ai/parse-transaction') || sent.url().endsWith('/ai/assistant-turns'))
+      ) {
         parseRequests.push(sent.postDataJSON() as ParseTransactionRequest);
       }
     });
@@ -111,7 +114,7 @@ test.describe('AI 文字記帳草稿', () => {
     const star = page.getByRole('button', { name: /^AI 記帳/ });
     await star.press('Enter');
     const assistant = page.getByRole('region', { name: 'AI 記帳助手' });
-    const text = assistant.getByRole('textbox', { name: '用一句話記帳' });
+    const text = assistant.getByRole('textbox', { name: '記帳或查詢' });
     await expect(text).toBeFocused();
     await text.pressSequentially('早餐 60 現金、午餐 120 刷卡');
     await text.press('Enter');
@@ -165,7 +168,7 @@ test.describe('AI 文字記帳草稿', () => {
       observer.observe(panel, { attributes: true, attributeFilter: ['data-open'] });
     });
     await page.getByRole('button', { name: /^AI 記帳/ }).press('Enter');
-    const text = page.getByRole('textbox', { name: '用一句話記帳' });
+    const text = page.getByRole('textbox', { name: '記帳或查詢' });
     await expect(text).toBeFocused();
     const firstFrame = await column.evaluate((panel) => {
       const transition = panel
@@ -223,7 +226,7 @@ test.describe('AI 文字記帳草稿', () => {
       await openTransactions(page);
       const requested = page.waitForRequest((req) => req.url().includes('/import-batches?'));
       await page.getByRole('button', { name: /^AI 記帳/ }).press('Enter');
-      const text = page.getByRole('textbox', { name: '用一句話記帳' });
+      const text = page.getByRole('textbox', { name: '記帳或查詢' });
       const firstField = await text.elementHandle();
       const ime = composing ? await page.context().newCDPSession(page) : null;
       await requested;
@@ -268,7 +271,7 @@ test.describe('AI 文字記帳草稿', () => {
     });
     await openTransactions(page);
     await page.getByRole('button', { name: /^AI 記帳/ }).press('Enter');
-    const text = page.getByRole('textbox', { name: '用一句話記帳' });
+    const text = page.getByRole('textbox', { name: '記帳或查詢' });
     await text.evaluate((field) => {
       const { respondAfterFirstInput } = window as Window & {
         respondAfterFirstInput?: () => Promise<void>;
@@ -583,7 +586,7 @@ async function submitAiText(page: import('@playwright/test').Page, text: string)
   await page.reload();
   await openTransactions(page);
   await page.getByRole('button', { name: 'AI 記帳', exact: true }).click();
-  await page.getByRole('textbox', { name: '用一句話記帳' }).fill(text);
+  await page.getByRole('textbox', { name: '記帳或查詢' }).fill(text);
   await page.getByRole('button', { name: '送出', exact: true }).click();
 }
 
