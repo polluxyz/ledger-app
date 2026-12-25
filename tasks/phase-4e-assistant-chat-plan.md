@@ -113,3 +113,15 @@
   3. `AiAssistant.tsx` 移除 `const active = isAssistantOpen;` 別名，改用解構重新命名並將決策 567 註解移到 `writable` 判斷處；`AssistantPanel.module.css` 移除已無人使用的 `.tooltip` 與 `.launcher:is(:hover, :focus-visible) .tooltip`（`AiEntry.tsx` 使用的是 `AiEntry.module.css` 自己的 `.tooltip`）。
 - **重現證據**：新測試在 `9a85e80a` 上於第 2 張查詢卡（「那上個月呢」）失敗：`amountBottom` 為 `743`，超過對話區底端 `735.5`。
 - **未驗證**：螢幕報讀人工確認（SC-P79）、S4 真實模型呼叫（SC-P80）、其他非 AI 端對端測試本次未重跑。
+
+### S3 修正 3 紀錄（2026-12-25）
+
+- **修正**：
+  1. `AiAssistant.tsx` 新增 `programmaticScrollTop` 與 `applyScrollTop`，將 `chat.current.scrollTop` 的程式寫入統一經過 `applyScrollTop`（`useLayoutEffect` 捲底、`scrollQueryTurnIntoView`、`overlayRestore`）。只在 `scrollTop` 實際移動超過 `0.5px` 時記錄目標位置；`onScroll` 若收到與目標誤差 `<= 2px` 的事件就略過，避免程式捲動把 `atBottom` 誤設成 `false`。
+  2. `submit()` 在送出文字與附件時重設 `atBottom.current = true`，確保新問題與新回答進入畫面；送出後等待期間使用者自行往上捲時仍由 `onScroll` 解除跟隨。`clearConversation()` 一併重設 `programmaticScrollTop.current = null`。未新增任何 `setTimeout`。
+  3. `e2e/assistant-chat.spec.ts` 新增 2 個案例：`1440x620` 連問 3 句再送「午餐 120」、`1440x900` 按「顯示更多」後滾輪捲 `5px` 再連問 3 句與「午餐 120」，驗證每張金額與「確認入帳：午餐」都在對話區可見範圍內。既有「等待時往上捲」與「顯示更多」捲動測試未放寬。
+- **重現證據**（起點 `13aa0507`，對照 `55445` 暫存庫）：
+  - `1440x620` 案例失敗：`targetBottom` 期望 `<= 472.5`，實際 `977`（`e2e/assistant-chat.spec.ts:398`）。
+  - `1440x900` 案例失敗：`targetBottom` 期望 `<= 735.5`，實際 `1072.5`（`e2e/assistant-chat.spec.ts:458`）。
+- **驗證**：`pnpm format:check`、`pnpm lint`、`pnpm typecheck`、`pnpm build` 通過；`e2e/assistant-chat.spec.ts` 與 `e2e/ai-draft.spec.ts` 23 項通過、1 項略過（截圖需環境變數啟用）；Web 單元測試 156 檔 2,101 項通過；暫存資料庫 55445 已停止並刪除。
+- **未驗證**：螢幕報讀人工確認（SC-P79）、S4 真實模型呼叫（SC-P80）、其他非 AI 端對端測試本次未重跑。

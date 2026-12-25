@@ -361,6 +361,137 @@ test.describe('對話式助手面板（4e S3）', () => {
     }
   });
 
+  test('1440x620：連問 3 句後再送午餐 120，每張金額與確認入帳按鈕都在可見範圍', async ({
+    signedInPage: page,
+    userA,
+    request,
+  }) => {
+    await seedChatCatalog(request, userA.token);
+    await page.setViewportSize({ width: 1440, height: 620 });
+    await page.reload();
+    await openDashboard(page);
+    await page.getByRole('button', { name: 'AI 記帳', exact: true }).click();
+
+    const assistant = page.getByRole('region', { name: 'AI 記帳助手' });
+    const chatArea = assistant.getByLabel('記帳對話');
+    const input = assistant.getByRole('textbox', { name: '記帳或查詢' });
+
+    const expectVisibleInChat = async (locator: import('@playwright/test').Locator) => {
+      await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => done())));
+      const bounds = await page.evaluate(
+        ({ chatEl, targetEl }) => {
+          const chatRect = chatEl.getBoundingClientRect();
+          const targetRect = targetEl.getBoundingClientRect();
+          return {
+            chatTop: chatRect.top,
+            chatBottom: chatRect.bottom,
+            targetTop: targetRect.top,
+            targetBottom: targetRect.bottom,
+          };
+        },
+        {
+          chatEl: await chatArea.elementHandle(),
+          targetEl: await locator.elementHandle(),
+        },
+      );
+      expect(bounds.targetTop).toBeGreaterThanOrEqual(bounds.chatTop);
+      expect(bounds.targetBottom).toBeLessThanOrEqual(bounds.chatBottom);
+    };
+
+    const prompts = [
+      ['這個月吃飯花多少', '$2,100'],
+      ['那上個月呢', '$250'],
+      ['這個月花多少', '$2,100'],
+    ] as const;
+    for (const [index, [text, amountText]] of prompts.entries()) {
+      await input.fill(text);
+      await input.press('Enter');
+      const amount = assistant
+        .getByRole('region', { name: '查詢結果' })
+        .nth(index)
+        .getByTestId('query-primary-expense');
+      await expect(amount).toHaveText(amountText);
+      await expectVisibleInChat(amount);
+    }
+
+    await input.fill('午餐 120');
+    await input.press('Enter');
+    const confirmDraft = assistant.getByRole('button', { name: '確認入帳：午餐' });
+    await expect(confirmDraft).toBeVisible();
+    await expectVisibleInChat(confirmDraft);
+  });
+
+  test('1440x900 顯示更多後滾輪捲 5px，再連問 3 句與午餐 120 仍在可見範圍', async ({
+    signedInPage: page,
+    userA,
+    request,
+  }) => {
+    await seedChatCatalog(request, userA.token);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.reload();
+    await openDashboard(page);
+    await page.getByRole('button', { name: 'AI 記帳', exact: true }).click();
+
+    const assistant = page.getByRole('region', { name: 'AI 記帳助手' });
+    const chatArea = assistant.getByLabel('記帳對話');
+    const input = assistant.getByRole('textbox', { name: '記帳或查詢' });
+
+    const expectVisibleInChat = async (locator: import('@playwright/test').Locator) => {
+      await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => done())));
+      const bounds = await page.evaluate(
+        ({ chatEl, targetEl }) => {
+          const chatRect = chatEl.getBoundingClientRect();
+          const targetRect = targetEl.getBoundingClientRect();
+          return {
+            chatTop: chatRect.top,
+            chatBottom: chatRect.bottom,
+            targetTop: targetRect.top,
+            targetBottom: targetRect.bottom,
+          };
+        },
+        {
+          chatEl: await chatArea.elementHandle(),
+          targetEl: await locator.elementHandle(),
+        },
+      );
+      expect(bounds.targetTop).toBeGreaterThanOrEqual(bounds.chatTop);
+      expect(bounds.targetBottom).toBeLessThanOrEqual(bounds.chatBottom);
+    };
+
+    await input.fill('這個月吃飯花多少');
+    await input.press('Enter');
+    const firstCard = assistant.getByRole('region', { name: '查詢結果' }).first();
+    await expect(firstCard.getByTestId('query-primary-expense')).toHaveText('$2,100');
+    await firstCard.getByRole('button', { name: '顯示更多' }).click();
+    await expect(firstCard.getByRole('button', { name: /本月餐飲/ })).toHaveCount(6);
+
+    const chatBox = (await chatArea.boundingBox())!;
+    await page.mouse.move(chatBox.x + chatBox.width / 2, chatBox.y + chatBox.height / 2);
+    await page.mouse.wheel(0, 5);
+    await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => done())));
+
+    const followUps = [
+      ['那上個月呢', '$250', 1],
+      ['這個月花多少', '$2,100', 2],
+    ] as const;
+    for (const [text, amountText, index] of followUps) {
+      await input.fill(text);
+      await input.press('Enter');
+      const amount = assistant
+        .getByRole('region', { name: '查詢結果' })
+        .nth(index)
+        .getByTestId('query-primary-expense');
+      await expect(amount).toHaveText(amountText);
+      await expectVisibleInChat(amount);
+    }
+
+    await input.fill('午餐 120');
+    await input.press('Enter');
+    const confirmDraft = assistant.getByRole('button', { name: '確認入帳：午餐' });
+    await expect(confirmDraft).toBeVisible();
+    await expectVisibleInChat(confirmDraft);
+  });
+
   test('擷取 1024／1440 淺深色截圖（查詢卡、明細、說明清單、錯誤）', async ({
     signedInPage: page,
     userA,

@@ -172,6 +172,15 @@ export function AiAssistant({
   const launcherHandlers = useAssistantLauncher(motion, star);
   const closeButton = useRef<HTMLButtonElement>(null);
   const atBottom = useRef(true);
+  // 記錄程式主動捲動後的目標位置，避免隨後的非同步 onScroll 誤判成使用者往上捲。
+  const programmaticScrollTop = useRef<number | null>(null);
+  function applyScrollTop(container: HTMLElement, nextScrollTop: number) {
+    const previous = container.scrollTop;
+    container.scrollTop = nextScrollTop;
+    if (Math.abs(container.scrollTop - previous) > 0.5) {
+      programmaticScrollTop.current = container.scrollTop;
+    }
+  }
   const returnTo = useRef<{ id: string; trigger?: HTMLElement } | null>(null);
   const voiceFocusPending = useRef(false);
   const submitFocusPending = useRef(false);
@@ -283,7 +292,7 @@ export function AiAssistant({
     const overlayBack = overlayRestore.current;
     if (overlayBack) {
       overlayRestore.current = null;
-      if (chat.current) chat.current.scrollTop = overlayBack.scroll;
+      if (chat.current) applyScrollTop(chat.current, overlayBack.scroll);
       const byRow = overlayBack.rowKey
         ? root.current?.querySelector<HTMLElement>(`[data-query-entry="${overlayBack.rowKey}"]`)
         : null;
@@ -370,7 +379,7 @@ export function AiAssistant({
   }, [session.text, voice.status]);
 
   useLayoutEffect(() => {
-    if (atBottom.current && chat.current) chat.current.scrollTop = chat.current.scrollHeight;
+    if (atBottom.current && chat.current) applyScrollTop(chat.current, chat.current.scrollHeight);
   }, [
     active,
     session.drafts,
@@ -588,6 +597,7 @@ export function AiAssistant({
     handledEntryActionId.current = null;
     submitFocusPending.current = false;
     atBottom.current = true;
+    programmaticScrollTop.current = null;
   }
 
   const scrollQueryTurnIntoView = useEffectEvent((turnId: number) => {
@@ -602,18 +612,21 @@ export function AiAssistant({
     const turnRect = turnEl.getBoundingClientRect();
     if (turnRect.height <= chatRect.height) {
       if (turnRect.bottom > chatRect.bottom) {
-        container.scrollTop += turnRect.bottom - chatRect.bottom;
+        applyScrollTop(container, container.scrollTop + turnRect.bottom - chatRect.bottom);
       }
       return;
     }
     // 卡片超過對話區高度時從使用者句子開始顯示，若金額仍被切到再微調到金額完整可見。
-    container.scrollTop += turnRect.top - chatRect.top;
+    applyScrollTop(container, container.scrollTop + turnRect.top - chatRect.top);
     const amountEl = turnEl.querySelector<HTMLElement>('[data-testid^="query-primary-"]');
     if (!amountEl) return;
     const updatedChatRect = container.getBoundingClientRect();
     const amountRect = amountEl.getBoundingClientRect();
     if (amountRect.bottom > updatedChatRect.bottom) {
-      container.scrollTop += amountRect.bottom - updatedChatRect.bottom + 8;
+      applyScrollTop(
+        container,
+        container.scrollTop + amountRect.bottom - updatedChatRect.bottom + 8,
+      );
     }
   });
   const [settledQueryTurn, setSettledQueryTurn] = useState<{ turnId: number; seq: number } | null>(
@@ -712,7 +725,10 @@ export function AiAssistant({
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (hasAttachments) {
-      if (attachment.canOperate && !attachDisabled) attachment.workspace?.submitFiles();
+      if (attachment.canOperate && !attachDisabled) {
+        atBottom.current = true;
+        attachment.workspace?.submitFiles();
+      }
       return;
     }
     if (inputDisabled || !text.trim()) return;
@@ -721,6 +737,8 @@ export function AiAssistant({
       return;
     }
     if (completed) clearConversation();
+    // 送出新句子代表使用者要看新內容，恢復跟隨；若等待中再往上捲，仍由 onScroll 解除。
+    atBottom.current = true;
     setLengthError(null);
     setTypeAnnouncement('');
     voice.clearError();
@@ -1045,6 +1063,11 @@ export function AiAssistant({
                 aria-label="記帳對話"
                 onScroll={(event) => {
                   const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
+                  if (programmaticScrollTop.current !== null) {
+                    const expected = programmaticScrollTop.current;
+                    programmaticScrollTop.current = null;
+                    if (Math.abs(scrollTop - expected) <= 2) return;
+                  }
                   atBottom.current = scrollHeight - scrollTop - clientHeight < 48;
                 }}
               >
