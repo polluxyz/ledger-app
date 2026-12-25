@@ -1,3 +1,4 @@
+import { AI_ASSISTANT_CODE_VALUES } from './ai-assistant-wire-format';
 import type { LlmRequest } from './llm-provider';
 
 const REMOVED_KEYWORDS = new Set(['maxItems', 'minItems', 'maxLength', 'minLength']);
@@ -30,6 +31,12 @@ export function createAnthropicOutputSchema(
     'drafts.items.toAccount': accountEnum,
     'drafts.items.accountType': ['CASH', 'BANK', 'CREDIT_CARD', 'STORED_VALUE', null],
     'drafts.items.toAccountType': ['CASH', 'BANK', 'CREDIT_CARD', 'STORED_VALUE', null],
+    // 以下路徑只有助手格式有；草稿格式沒有同名欄位，輸出不受影響。
+    ledger: ledgerEnum,
+    perspective: ['LEDGER', 'MINE', null],
+    direction: ['EXPENSE', 'INCOME', null],
+    'categories.items': [...numberedCodes('C', codes.categories.length), 'NONE'],
+    code: [...AI_ASSISTANT_CODE_VALUES],
   };
 
   function transform(node: Record<string, unknown>, path: string): Record<string, unknown> {
