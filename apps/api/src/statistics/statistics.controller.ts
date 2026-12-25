@@ -1,13 +1,28 @@
 import { Controller, Get, Param, Query, UseGuards } from '@nestjs/common';
-import { ApiBearerAuth, ApiOkResponse, ApiTags } from '@nestjs/swagger';
-import type { JwtPayload, LedgerStatistics, StatisticsTrend } from '@ledger/shared';
+import {
+  ApiBadRequestResponse,
+  ApiBearerAuth,
+  ApiConflictResponse,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiTags,
+  ApiUnauthorizedResponse,
+} from '@nestjs/swagger';
+import type {
+  JwtPayload,
+  LedgerStatistics,
+  StatisticsEntries,
+  StatisticsTrend,
+} from '@ledger/shared';
 import { AllowOnArchived } from '../common/decorators/allow-on-archived.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { RequireLedgerRole } from '../common/decorators/require-ledger-role.decorator';
 import { LedgerAccessGuard } from '../ledgers/guards/ledger-access.guard';
+import { GetStatisticsEntriesDto } from './dto/get-statistics-entries.dto';
 import { GetLedgerStatisticsDto, GetStatisticsTrendDto } from './dto/get-statistics.dto';
 import {
   LedgerStatisticsResponseDto,
+  StatisticsEntriesResponseDto,
   StatisticsTrendResponseDto,
 } from './dto/statistics-response.dto';
 import { StatisticsService } from './statistics.service';
@@ -30,6 +45,20 @@ export class StatisticsController {
     @Query() query: GetLedgerStatisticsDto,
   ): Promise<LedgerStatistics> {
     return this.statistics.getStatistics(user.sub, ledgerId, query);
+  }
+
+  @Get('entries')
+  @ApiOkResponse({ type: StatisticsEntriesResponseDto })
+  @ApiBadRequestResponse({ description: '查詢條件無效。' })
+  @ApiUnauthorizedResponse({ description: '需要登入。' })
+  @ApiNotFoundResponse({ description: '帳本不存在或無法讀取。' })
+  @ApiConflictResponse({ description: 'STATISTICS_ENTRIES_CHANGED' })
+  getEntries(
+    @CurrentUser() user: JwtPayload,
+    @Param('ledgerId') ledgerId: string,
+    @Query() query: GetStatisticsEntriesDto,
+  ): Promise<StatisticsEntries> {
+    return this.statistics.getEntries(user.sub, ledgerId, query);
   }
 
   @Get('trend')
