@@ -270,6 +270,10 @@ describe('AI entry', () => {
     [new ApiError(429, ErrorCode.TOO_MANY_REQUESTS, 'private'), '太頻繁了，等一分鐘再試。'],
     [new ApiError(503, ErrorCode.AI_NOT_CONFIGURED, 'private'), 'AI 記帳還沒啟用。'],
     [new ApiError(503, ErrorCode.AI_UNAVAILABLE, 'private'), 'AI 暫時沒有回應，請稍後再試。'],
+    [
+      new ApiError(503, ErrorCode.AI_SUBSCRIPTION_LIMIT, 'private'),
+      'Claude 額度用完了，請先手動記帳',
+    ],
     [new Error('private provider detail'), 'AI 暫時沒有回應，請稍後再試。'],
   ])(
     'keeps the sentence for retry and maps provider errors to safe UI text',

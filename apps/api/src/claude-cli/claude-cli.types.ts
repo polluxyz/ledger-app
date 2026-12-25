@@ -12,6 +12,8 @@ export interface ClaudeCliInput {
   maxOutputTokens: number;
   signal: AbortSignal;
   allowedEnv: Readonly<Record<string, string | undefined>>;
+  /** 僅在確認無程序執行，但本次的目錄清理未能確認時提供。 */
+  onCleanupRequired?: (recover: () => Promise<boolean>) => void;
 }
 
 export type ClaudeCliContent =

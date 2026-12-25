@@ -18,7 +18,7 @@ const dailyPageLimitSchema = z
       .transform(Number)
       .pipe(z.int().positive()),
   );
-const allowedSchema = z
+export const allowedUserIdsSchema = z
   .string()
   .default('')
   .transform((value) => (value.trim() ? value.split(',').map((id) => id.trim()) : []))
@@ -41,7 +41,7 @@ export function readImportSettings(config: Record<string, unknown>): ImportSetti
   const root = rootSchema.safeParse(config.IMPORT_STAGING_ROOT);
   const generation = generationSchema.safeParse(config.IMPORT_STAGING_GENERATION);
   const enabled = enabledSchema.safeParse(config.IMPORT_ENABLED);
-  const allowed = allowedSchema.safeParse(config.IMPORT_ALLOWED_USER_IDS);
+  const allowed = allowedUserIdsSchema.safeParse(config.IMPORT_ALLOWED_USER_IDS);
   const dailyPageLimit = dailyPageLimitSchema.safeParse(config.IMPORT_DAILY_PAGE_LIMIT);
   const disk =
     root.success && generation.success

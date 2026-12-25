@@ -9,6 +9,7 @@ import {
 
 const request = {
   version: 1,
+  deadlineAtMs: 100_000,
   system: '本次可用帳本',
   user: '午餐拉麵 220 元',
   schema: AI_WIRE_JSON_SCHEMA,
@@ -20,10 +21,10 @@ const request = {
 describe('Claude 文字服務的第 1 版格式', () => {
   it('固定使用 Haiku 及 low，並沿用現有草稿格式轉換', () => {
     const signal = new AbortController().signal;
-    const deadlineAtMs = Date.now() + 60_000;
-    const runtime = { executable: process.execPath, allowedEnv: {}, signal, deadlineAtMs };
+    const runtime = { executable: process.execPath, allowedEnv: {}, signal };
     expect(toClaudeTextCliInput(claudeTextRequestSchema.parse(request), runtime)).toEqual({
       ...runtime,
+      deadlineAtMs: request.deadlineAtMs,
       model: 'claude-haiku-5-5',
       effort: 'low',
       systemPrompt: request.system,
@@ -36,6 +37,7 @@ describe('Claude 文字服務的第 1 版格式', () => {
 
   it.each([
     { version: 2 },
+    { deadlineAtMs: -1 },
     { model: 'other' },
     { user: '' },
     { user: '字'.repeat(43_691) },
@@ -83,7 +85,6 @@ describe('Claude 文字服務的第 1 版格式', () => {
       executable: process.execPath,
       allowedEnv: {},
       signal: AbortSignal.abort(),
-      deadlineAtMs: 1,
     };
     const converted = toClaudeTextCliInput(
       claudeTextRequestSchema.parse({ ...request, codes }),
