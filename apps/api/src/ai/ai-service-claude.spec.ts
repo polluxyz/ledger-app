@@ -3,6 +3,7 @@ import type { PrismaService } from '../prisma/prisma.service';
 import type { UsersService } from '../users/users.service';
 import type { AiQuotaService } from './ai-quota.service';
 import { AiService } from './ai.service';
+import { AI_WIRE_JSON_SCHEMA } from './ai-wire-format';
 import type { LLMProvider, LlmRequestContext } from './llm-provider';
 import { Logger } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
@@ -431,6 +432,7 @@ describe('Claude 收件和用量的傳輸邊界', () => {
     ['success', 'none', 'success'],
     ['refusal', 'none', 'refusal'],
     ['truncated', 'none', 'truncated'],
+    ['output_too_large', 'none', 'truncated'],
     ['aborted', 'none', 'aborted'],
     ['timeout', 'none', 'timeout'],
     ['cleanup_failed', 'none', 'cleanup_failed'],
@@ -492,6 +494,57 @@ describe('Claude 收件和用量的傳輸邊界', () => {
     if (outcome === 'aborted')
       expect(log).toHaveBeenCalledWith(expect.stringContaining('drafts=0 '));
     expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['direct', 'socket'] as const)(
+    '%s 輸出過大回 0 筆草稿、照記用量，下一句可取得名額',
+    async (kind) => {
+      if (kind === 'socket') await listen();
+      run.mockResolvedValueOnce({ kind: 'output_too_large', durationMs: 1, usage });
+      const { service, quota } = client(kind);
+      await expect(service.parseTransaction('me', dto)).resolves.toEqual({ drafts: [] });
+      expect(quota.record).toHaveBeenCalledWith('me', '2040-01-01', recordedUsage);
+      await expect(service.parseTransaction('me', dto)).resolves.toMatchObject({
+        drafts: [{ type: 'EXPENSE' }],
+      });
+      expect(quota.reserve).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('provider 把輸出過大回成截斷，並保留用量', async () => {
+    run.mockResolvedValueOnce({ kind: 'output_too_large', durationMs: 1, usage });
+    const { actualProvider } = client('direct');
+    await expect(
+      actualProvider.complete({
+        system: '虛構提示',
+        user: '虛構句子',
+        schema: AI_WIRE_JSON_SCHEMA,
+        maxOutputTokens: 4096,
+      }),
+    ).resolves.toEqual({ content: null, truncated: true, usage: recordedUsage });
+  });
+
+  it.each([
+    ['auth_failed', 'AI_UNAVAILABLE'],
+    ['not_subscription', 'AI_UNAVAILABLE'],
+    ['timeout', 'AI_UNAVAILABLE'],
+    ['aborted', 'AI_UNAVAILABLE'],
+    ['invalid_output', 'AI_UNAVAILABLE'],
+    ['model_mismatch', 'AI_UNAVAILABLE'],
+    ['extra_usage', 'AI_UNAVAILABLE'],
+    ['process_failed', 'AI_UNAVAILABLE'],
+    ['termination_unconfirmed', 'AI_UNAVAILABLE'],
+    ['cleanup_failed', 'AI_UNAVAILABLE'],
+    ['subscription_limit', 'AI_SUBSCRIPTION_LIMIT'],
+  ] as const)('監督器回 %s 時仍是 503 %s', async (kind, errorCode) => {
+    run.mockResolvedValueOnce({ kind, durationMs: 1, usage });
+    const { service } = client('direct');
+    await expect(
+      service.parseTransaction('me', dto, {
+        deadlineAtMs: Date.now() + 60_000,
+        signal: new AbortController().signal,
+      }),
+    ).rejects.toMatchObject({ status: 503, errorCode });
   });
 
   it.each(['dropped', 'late'] as const)('回應 %s 後只由原監督器核發新名額', async (mode) => {

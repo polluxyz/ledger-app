@@ -3,6 +3,7 @@ import { Test } from '@nestjs/testing';
 import type { FactoryProvider, Provider } from '@nestjs/common';
 import type { Env } from '../config/env.validation';
 import { AiModule } from './ai.module';
+import { AI_QUOTA_LIMITS, type AiQuotaLimits } from './ai-quota.tokens';
 import {
   unavailableTokenSource,
   VERTEX_TOKEN_SOURCE,
@@ -53,4 +54,16 @@ describe('AiModule token source', () => {
       }
     },
   );
+});
+
+/** 不經環境驗證，只確認模組自己的後備值。 */
+describe('AiModule quota limits', () => {
+  it('uses 4096 output tokens when the setting is absent', () => {
+    const providers = Reflect.getMetadata('providers', AiModule) as Provider[];
+    const limits = providers.find(
+      (entry) =>
+        typeof entry === 'object' && 'provide' in entry && entry.provide === AI_QUOTA_LIMITS,
+    ) as FactoryProvider<AiQuotaLimits>;
+    expect(limits.useFactory({ get: () => undefined })).toMatchObject({ maxOutputTokens: 4096 });
+  });
 });
