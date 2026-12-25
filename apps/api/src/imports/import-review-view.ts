@@ -18,6 +18,7 @@ export const filters = {
   issue: 'RECONCILIATION_ISSUE',
   skipped: 'SKIPPED',
   booked: 'POSTED',
+  undone: 'UNDONE',
 } as const;
 
 const filterLabels = {
@@ -29,6 +30,7 @@ const filterLabels = {
   issue: '核對異常',
   skipped: '已略過',
   booked: '已入帳',
+  undone: '已撤銷',
 };
 
 type Scope = ReviewViewScope;
@@ -184,7 +186,12 @@ export function reviewRowView(review: DesktopReview, row: SessionReviewRow) {
   const category = review.matching.categoryOptions.find(({ id }) => id === draft?.categoryId);
   const receipt = review.receipts.get(row.documentId);
   const receiptAnchor = receipt?.anchor === row.ordinal ? receipt : undefined;
-  const editable = !receipt && row.drafts.length === 1 && !row.exclusion && row.status !== 'POSTED';
+  const editable =
+    !receipt &&
+    row.drafts.length === 1 &&
+    !row.exclusion &&
+    row.status !== 'POSTED' &&
+    row.status !== 'UNDONE';
   // 失效的複核會擋住入帳，即使總額相符也須能重做。其他決定的衝突不受影響。
   const staleReview = review.decisionConflicts.some(
     (decision) =>

@@ -393,7 +393,11 @@ export class ImportReviewViewService {
       rows,
       counts: filterCounts(current),
       statusCounts: current.statusCounts,
-      batchTotals: { ...current.batch, booked: current.statusCounts.POSTED },
+      batchTotals: {
+        ...current.batch,
+        booked: current.statusCounts.POSTED,
+        undone: current.statusCounts.UNDONE,
+      },
       bulkCount: current.bulkCount,
       canMatch: current.matching.groups.length > 0,
       accounts: current.matching.accountOptions.map(({ name }) => name),
@@ -480,6 +484,7 @@ export class ImportReviewViewService {
           row.drafts.length !== 1 ||
           (row.exclusion && !receiptSkip) ||
           row.status === 'POSTED' ||
+          row.status === 'UNDONE' ||
           (receipt && !receiptSkip)
         )
           throw invalidDesktop('請選擇目前頁面可修正的草稿');

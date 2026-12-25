@@ -164,7 +164,8 @@ export function reviewReceipts(
       itemOrdinal: saved ? assignments.get(row.ordinal) : row.sourceItemOrdinal,
     }));
     const draft = documentRows.flatMap(({ drafts }) => drafts).find(({ id }) => id === draftId);
-    const posted = documentRows.some(({ status }) => status === 'POSTED');
+    const undone = documentRows.some(({ status }) => status === 'UNDONE');
+    const posted = undone || documentRows.some(({ status }) => status === 'POSTED');
     const issues = [...evidence.issues];
     const canEdit = issues.length === 0 && !posted;
     const unresolved = adjustments.some(({ itemOrdinal }) => itemOrdinal === undefined);
@@ -197,7 +198,7 @@ export function reviewReceipts(
       items.some(({ categoryId }) => !categoryId)
     )
       issues.push('請核對每個品項的分類');
-    if (posted) issues.push('收據已入帳');
+    if (posted) issues.push(undone ? '收據已撤銷' : '收據已入帳');
     receipts.set(doc.documentId, {
       anchor,
       draftId,

@@ -20,6 +20,7 @@ export const REVIEW_FILTERS = {
   issue: '核對異常',
   skipped: '已略過',
   booked: '已入帳',
+  undone: '已撤銷',
 } as const;
 
 export type ReviewFilter = keyof typeof REVIEW_FILTERS;
@@ -158,7 +159,7 @@ export interface ReviewView {
   reviewVersion?: PostingApproval['review'];
   scope: ReviewScope;
   documents: ReviewDocument[];
-  batchTotals: { sourceRows: number; drafts: number; booked: number };
+  batchTotals: { sourceRows: number; drafts: number; booked: number; undone: number };
   counts: Record<ReviewFilter, number>;
   rows: ReviewDraft[];
   pages: number;

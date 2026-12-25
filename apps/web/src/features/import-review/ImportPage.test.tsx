@@ -42,8 +42,18 @@ const view: ReviewView = {
   canMatch: false,
   accounts: [],
   categories: [],
-  batchTotals: { sourceRows: 2, drafts: 2, booked: 0 },
-  counts: { all: 2, ready: 2, missing: 0, issue: 0, duplicate: 0, match: 0, skipped: 0, booked: 0 },
+  batchTotals: { sourceRows: 2, drafts: 2, booked: 0, undone: 0 },
+  counts: {
+    all: 2,
+    ready: 2,
+    missing: 0,
+    issue: 0,
+    duplicate: 0,
+    match: 0,
+    skipped: 0,
+    booked: 0,
+    undone: 0,
+  },
   selection: {
     selected: 2,
     remaining: 0,
@@ -160,7 +170,7 @@ function receiptView(
   version: string,
   status: ReviewDraft['status'] = 'ready',
 ): ReviewView {
-  const canSummarize = detail.issues.length === 0 && status !== 'booked';
+  const canSummarize = detail.issues.length === 0 && status !== 'booked' && status !== 'undone';
   return {
     ...view,
     version,
@@ -1102,6 +1112,43 @@ describe('正式桌機匯入', () => {
       expect(requestCount('/confirmations')).toBe(0);
     },
   );
+
+  it('已撤銷列顯示標籤與篩選筆數，不能選取或修正', async () => {
+    const user = userEvent.setup();
+    const current: ReviewView = {
+      ...view,
+      batchTotals: { sourceRows: 1, drafts: 1, booked: 0, undone: 1 },
+      counts: { ...view.counts, all: 1, ready: 0, undone: 1 },
+      rows: [
+        {
+          ...receiptDraft,
+          status: 'undone',
+          selection: 'none',
+          selected: false,
+          canEdit: false,
+          canSkip: false,
+        },
+      ],
+      selection: { ...view.selection, selected: 0, expected: 0, canSummarize: false },
+    };
+    serve.mockImplementation((url: string, init: RequestInit) =>
+      Promise.resolve(
+        new URL(url).pathname.endsWith('/reviews') ? json(current) : offlineResponse(url, init),
+      ),
+    );
+    mount();
+    await openBatch(user);
+    expect(screen.getByRole('button', { name: '已撤銷 1' })).toBeInTheDocument();
+    const table = screen.getByRole('table', { name: '逐列草稿' });
+    expect(within(table).getByText('已撤銷')).toBeInTheDocument();
+    expect(within(table).getByRole('checkbox', { name: /^選取 / })).toBeDisabled();
+    expect(
+      within(table).getByRole('checkbox', { name: '選取本頁可批次選取的草稿' }),
+    ).toBeDisabled();
+    await user.click(within(table).getByRole('button', { name: /^核對 / }));
+    expect(screen.queryByRole('button', { name: '修正草稿' })).not.toBeInTheDocument();
+    expect(requestCount('/decisions')).toBe(0);
+  });
 
   it.each(['已入帳', '缺草稿識別碼'] as const)('%s時仍可追查收據，但無法改記', async (state) => {
     const user = userEvent.setup();

@@ -112,7 +112,7 @@ export function prepareSelection(
   const postedDraftIds = new Set(
     review.rows.flatMap(({ drafts }) =>
       drafts
-        .filter(({ status }) => status === 'POSTED' || status === 'IMPORTED')
+        .filter(({ status }) => ['POSTED', 'IMPORTED', 'UNDONE'].includes(status ?? ''))
         .map(({ id }) => id),
     ),
   );

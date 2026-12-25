@@ -852,6 +852,67 @@ describe('T08 離線逐列核對', () => {
     expect(both.entries).toHaveLength(0);
   });
 
+  it('已撤銷的來源只列為已撤銷，不讓其他列出現重複提示或轉帳候選', async () => {
+    const documents = [
+      document('first', { rows: [row(1, '-12500')], drafts: [draft('undone', 1, '-12500')] }),
+      document('second', { rows: [row(1, '-12500')], drafts: [draft('pending', 1, '-12500')] }),
+      document('debit-doc', { rows: [row(1, '-9000')], drafts: [draft('debit', 1, '-9000')] }),
+      document('credit-doc', { rows: [row(1, '9000')], drafts: [draft('credit', 1, '9000')] }),
+    ];
+    const options = {
+      details: {
+        undone: { accountId: 'cash', categoryId: 'food', merchant: '同店' },
+        pending: { accountId: 'cash', categoryId: 'food', merchant: '同店' },
+        debit: { accountId: 'bank', kind: 'TRANSFER' },
+        credit: { accountId: 'card', kind: 'TRANSFER' },
+      },
+    } as const;
+    const service = openService();
+    const before = await service.review(scope, { scope, documents }, options);
+    expect(before.rows[1]?.statuses).toContain('DUPLICATE');
+    expect(before.rows[3]?.transferCandidates).toEqual(['debit']);
+
+    const after = await service.review(
+      scope,
+      { scope, documents },
+      {
+        ...options,
+        undoneSourceUnits: new Set(
+          ['first', 'debit-doc'].map((documentId) => sourceUnit({ documentId, ordinal: 1 })),
+        ),
+      },
+    );
+    expect(after.rows[0]).toMatchObject({ status: 'UNDONE', statuses: ['UNDONE'], duplicates: [] });
+    expect(after.rows[1]).toMatchObject({ duplicates: [] });
+    expect(after.rows[1]?.statuses).not.toContain('DUPLICATE');
+    expect(after.rows[3]?.transferCandidates).toEqual([]);
+    expect(after.statusCounts.UNDONE).toBe(2);
+    expect(after.entries.flatMap(({ draftIds }) => draftIds)).not.toContain('undone');
+  });
+
+  it('已撤銷的單列轉帳不讓另一端的明細提示重複', async () => {
+    const app = await appTransfer();
+    const bank = document('bank-doc', {
+      rows: [row(1, '-300000')],
+      drafts: [draft('bank-leg', 1, '-300000', { date: '2023-03-02' })],
+    });
+    const snapshot = { scope, documents: [app.docs, bank] };
+    const options: ReconciliationOptions = {
+      controls: app.controls,
+      details: { 'bank-leg': { accountId: 'cash', kind: 'TRANSFER' } },
+    };
+    const service = openService();
+    const before = await service.review(scope, snapshot, options);
+    expect(before.rows.at(-1)?.statuses).toContain('DUPLICATE');
+    const after = await service.review(scope, snapshot, {
+      ...options,
+      undoneSourceUnits: new Set([
+        sourceUnit({ documentId: app.docs.documentId, ordinal: app.ordinal }),
+      ]),
+    });
+    expect(after.rows.at(-1)).toMatchObject({ duplicates: [] });
+  });
+
   it('跨頁採第一段說明，依來源說明配對退款，保留兩種日期', async () => {
     const first = {
       page: 1,

@@ -48,6 +48,7 @@ const filters: readonly ReviewStatus[] = [
   'RECONCILIATION_ISSUE',
   'SKIPPED',
   'POSTED',
+  'UNDONE',
 ];
 
 export interface ReviewSessionInputs extends Omit<ReviewInputs, 'references'> {
@@ -314,7 +315,7 @@ export class ImportReviewSession {
     if (receiptDocs.size) {
       const posted = new Set(
         context.reconciliation.rows.flatMap(({ documentId, status }) =>
-          status === 'POSTED' ? [documentId] : [],
+          status === 'POSTED' || status === 'UNDONE' ? [documentId] : [],
         ),
       );
       for (const documentId of receiptDocs)
@@ -476,13 +477,19 @@ export class ImportReviewSession {
     }
 
     const related = relatedDecisions(basis, ordinary);
-    const postedSourceUnits = new Set(
-      sourceClaims.filter(({ undone }) => !undone).map(({ sourceUnitId }) => sourceUnitId),
-    );
+    const claimedUnits = (wasUndone: boolean) =>
+      new Set(
+        sourceClaims
+          .filter(({ undone }) => undone === wasUndone)
+          .map(({ sourceUnitId }) => sourceUnitId),
+      );
+    const postedSourceUnits = claimedUnits(false);
+    const undoneSourceUnits = claimedUnits(true);
     const optionsFor = (records: readonly SavedReviewDecision[]) => ({
       ...applyReviewDecisions(records.map(({ decision }) => decision)),
       selectedDraftIds: [...matching.expiries.keys()],
       postedSourceUnits,
+      undoneSourceUnits,
     });
     // 待重核的決定只影響保留、略過及複核，兩次核對共用相同的既有交易。
     let references: Promise<readonly ReconciliationReference[]> | undefined;
@@ -511,15 +518,22 @@ export class ImportReviewSession {
     )
       ? await reconcile(optionsFor(ordinary))
       : undefined;
+    // 撤銷前存下的「保留兩筆」仍含已撤銷的對象。對象只因撤銷而減少時，舊決定照樣有效。
+    const beforeUndo =
+      duplicateCheck && undoneSourceUnits.size
+        ? await reconcile({ ...optionsFor(ordinary), undoneSourceUnits: new Set<string>() })
+        : undefined;
     for (const record of attestations) {
       const { decision } = record;
       if (decision.kind !== 'REVIEWED' && decision.kind !== 'DUPLICATE') continue;
       const attestation = basis.attestation(decision, related.get(decision.draftId) ?? []);
-      const digest =
+      const digests =
         attestation && duplicateCheck && decision.kind === 'DUPLICATE' && decision.keep
-          ? duplicateBasis(attestation, decision.draftId, duplicateCheck)
-          : attestation;
-      if (digest === record.basisDigest) accepted.push(record);
+          ? [duplicateCheck, beforeUndo].flatMap((check) =>
+              check ? [duplicateBasis(attestation, decision.draftId, check)] : [],
+            )
+          : [attestation];
+      if (digests.includes(record.basisDigest)) accepted.push(record);
       else conflict(record);
     }
     const options = optionsFor(accepted);
