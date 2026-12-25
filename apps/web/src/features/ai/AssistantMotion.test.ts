@@ -58,16 +58,16 @@ describe('AP-21 助手 CSS 過渡', () => {
     expect(getComputedStyle(progress).transition).toBe('none');
   });
 
-  it('只有面板開著時十字與小圓才閃爍，設定關閉時停用', () => {
+  it('只有面板開著時才逐格閃爍，設定關閉時停用', () => {
     attachStyles('./AssistantMotion.module.css');
     const launcher = document.createElement('button');
     const glyph = document.createElement('span');
     launcher.className = 'launcher';
     launcher.dataset.testMotion = '';
     glyph.className = 'glyph';
-    const sparks = ['cross', 'ring'].map((part) => {
+    const sparks = ['base', 'mid', 'full', 'dot'].map((part) => {
       const node = document.createElement('span');
-      node.dataset.spark = part;
+      node.dataset[part === 'base' ? 'spark' : 'twinkle'] = part;
       glyph.append(node);
       return node;
     });
@@ -77,8 +77,8 @@ describe('AP-21 助手 CSS 過渡', () => {
     launcher.setAttribute('aria-expanded', 'false');
     for (const value of animations()) expect(value).not.toContain('twinkle');
     launcher.setAttribute('aria-expanded', 'true');
-    expect(animations()[0]).toMatch(/twinkle-cross.*infinite/);
-    expect(animations()[1]).toMatch(/twinkle-ring.*infinite/);
+    for (const [index, part] of ['base', 'mid', 'full', 'dot'].entries())
+      expect(animations()[index]).toMatch(new RegExp(`twinkle-${part}.*step-end.*infinite`));
     document.documentElement.dataset.motion = 'off';
     for (const value of animations()) expect(value).not.toContain('twinkle');
   });

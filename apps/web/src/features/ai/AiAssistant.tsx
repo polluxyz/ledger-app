@@ -56,6 +56,7 @@ import {
 import { AssistantCheck } from './AssistantCheck';
 import chatStyles from './AssistantChat.module.css';
 import motionStyles from './AssistantMotion.module.css';
+import { AssistantTwinkle } from './AssistantTwinkle';
 import styles from './AssistantPanel.module.css';
 
 function CompletionAction({ id, children }: { id: string; children: React.ReactNode }) {
@@ -906,7 +907,9 @@ export function AiAssistant({
           >
             <span data-assistant-shade className={motionStyles.shade} aria-hidden="true" />
             <span data-assistant-glyph className={motionStyles.glyph}>
-              <Icon name="assistant" size={21} />
+              <Icon name="assistant" size={21}>
+                {active && <AssistantTwinkle />}
+              </Icon>
             </span>
             {!active && (error || count > 0) && (
               <span

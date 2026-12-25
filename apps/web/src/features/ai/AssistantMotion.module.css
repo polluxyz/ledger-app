@@ -20,60 +20,79 @@
   transform: scale(0.91);
 }
 
-/* SVG 預設以整張畫布的左上角變形，改成以各部分自己的中心。 */
-.glyph [data-spark] {
-  transform-box: fill-box;
-  transform-origin: center;
+.twinkle > * {
+  opacity: 0;
 }
 
-/* 面板開著時，十字與小圓輪流閃爍。兩者週期相同，只錯開時間點。 */
-.launcher[aria-expanded='true'] [data-spark='cross'] {
-  animation: twinkle-cross var(--motion-assistant-twinkle) var(--motion-ease) infinite;
+/* 面板開著時，十字與小圓在同一瞬間逐格換形狀，不淡入淡出，也沒有空白的一格。
+   順序：原形、中、滿、中、原形、小點。滿與小點停 300 毫秒，其餘各 180 毫秒。 */
+.launcher[aria-expanded='true'] [data-spark] {
+  animation: twinkle-base var(--motion-assistant-twinkle) step-end infinite;
 }
 
-.launcher[aria-expanded='true'] [data-spark='ring'] {
-  animation: twinkle-ring var(--motion-assistant-twinkle) var(--motion-ease) infinite;
+.launcher[aria-expanded='true'] [data-twinkle='mid'] {
+  animation: twinkle-mid var(--motion-assistant-twinkle) step-end infinite;
 }
 
-:global(:root[data-motion='off']) .launcher [data-spark] {
+.launcher[aria-expanded='true'] [data-twinkle='full'] {
+  animation: twinkle-full var(--motion-assistant-twinkle) step-end infinite;
+}
+
+.launcher[aria-expanded='true'] [data-twinkle='dot'] {
+  animation: twinkle-dot var(--motion-assistant-twinkle) step-end infinite;
+}
+
+:global(:root[data-motion='off']) .launcher :is([data-spark], [data-twinkle]) {
   animation: none;
 }
 
-@keyframes twinkle-cross {
+@keyframes twinkle-base {
   0%,
-  55%,
+  63.6% {
+    opacity: 1;
+  }
+
+  13.6%,
+  77.3%,
   100% {
-    opacity: 1;
-    transform: none;
-  }
-
-  20% {
     opacity: 0;
-    transform: scale(0.2);
-  }
-
-  40% {
-    opacity: 1;
-    transform: scale(1.4);
   }
 }
 
-@keyframes twinkle-ring {
+@keyframes twinkle-mid {
+  13.6%,
+  50% {
+    opacity: 1;
+  }
+
+  0%,
+  27.3%,
+  63.6%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes twinkle-full {
+  27.3% {
+    opacity: 1;
+  }
+
   0%,
   50%,
   100% {
-    opacity: 1;
-    transform: none;
-  }
-
-  70% {
     opacity: 0;
-    transform: scale(0.2);
+  }
+}
+
+@keyframes twinkle-dot {
+  77.3%,
+  100% {
+    opacity: 1;
   }
 
-  90% {
-    opacity: 1;
-    transform: scale(1.4);
+  0% {
+    opacity: 0;
   }
 }
 
