@@ -20,15 +20,10 @@
   transform: scale(0.91);
 }
 
-.dot {
-  position: absolute;
-  inset-block-end: 1px;
-  inset-inline-start: calc(50% - 2.5px);
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: currentColor;
-  pointer-events: none;
+/* SVG 預設以整張畫布的左上角變形，改成以各部分自己的中心。 */
+.glyph [data-spark] {
+  transform-box: fill-box;
+  transform-origin: center;
 }
 
 .shade {

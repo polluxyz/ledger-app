@@ -2690,23 +2690,25 @@ describe('正式桌機匯入', () => {
       expect(endings.filter((value) => value === 'scale(.91)')).toHaveLength(2);
     });
 
-    it('M3 每次打開都回正圖示與淡入小點，換斷點不播放', async () => {
+    it('M3 每次打開都回正圖示並播放星星、十字與小圓，換斷點不播放', async () => {
       const resize = controlDesktop();
       mount(undefined, true);
       const user = userEvent.setup();
       await openChat(user);
       await nextConversationAction(user, '關閉再打開');
       expect(plays('transform', 'scale(.91)')).toBe(2);
-      const dotPlays = () =>
-        animate.mock.contexts.filter(
-          (target) => target instanceof Element && target.hasAttribute('data-assistant-dot'),
-        ).length;
-      expect(dotPlays()).toBe(2);
+      const sparkPlays = () =>
+        animate.mock.contexts.flatMap((target) => {
+          const part = target instanceof Element && target.getAttribute('data-spark');
+          return part ? [part] : [];
+        });
+      const twice = ['star', 'cross', 'ring', 'star', 'cross', 'ring'];
+      expect(sparkPlays()).toEqual(twice);
       resize(false);
       resize(true);
       expect(await screen.findByRole('textbox', { name: '記帳或查詢' })).toBeVisible();
       expect(plays('transform', 'scale(.91)')).toBe(2);
-      expect(dotPlays()).toBe(2);
+      expect(sparkPlays()).toEqual(twice);
     });
 
     it('M3 從縮小開始，結尾沿用圖示當下的樣式', async () => {

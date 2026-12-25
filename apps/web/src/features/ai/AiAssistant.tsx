@@ -549,13 +549,16 @@ export function AiAssistant({
     const dialogue = element.querySelector('[data-assistant-part="chat"]:not([hidden])');
     const composer = element.querySelector('[data-assistant-part="input"]:not([hidden])');
     const glyph = star.current?.querySelector('[data-assistant-glyph]');
-    const dot = star.current?.querySelector('[data-assistant-dot]');
+    const sparks = (['star', 'cross', 'ring'] as const).map((part) => {
+      const node = glyph?.querySelector(`[data-spark="${part}"]`);
+      return node ? motion.interact(node, part) : undefined;
+    });
     const animations = [
       motion.interact(element, 'open'),
       dialogue ? motion.interact(dialogue, 'chat') : undefined,
       composer ? motion.interact(composer, 'input') : undefined,
       glyph ? motion.interact(glyph, 'opened') : undefined,
-      dot ? motion.interact(dot, 'dot') : undefined,
+      ...sparks,
     ];
     return () => {
       for (const stop of animations) stop?.();
@@ -910,7 +913,6 @@ export function AiAssistant({
             <span data-assistant-glyph className={motionStyles.glyph}>
               <Icon name="assistant" size={21} />
             </span>
-            {active && <span data-assistant-dot className={motionStyles.dot} aria-hidden="true" />}
             {!active && (error || count > 0) && (
               <span
                 className={styles.launcherBadge}
