@@ -113,6 +113,29 @@
 - 其他種類只要有 1 項不合格，整句回 `UNCLEAR`，不猜測。
 - 非成員的帳本編號沿用現有的 404，不透露帳本是否存在。
 
+#### 代號與細部規則（S2 實作時補充）
+
+回應的欄位名稱與固定代號定義在 `packages/shared/src/types/ai-assistant.ts`。
+
+- `HELP` 的 `code`：`RECORD_ENTRY`、`IMPORT_FILE`、`IMPORT_HISTORY`、`EDIT_TRANSACTION`、`VIEW_STATISTICS`、`MANAGE_CATEGORIES`、`MANAGE_ACCOUNTS`、`MANAGE_LEDGERS`、`SPLIT_AND_SETTLE`、`DEBTS`。
+- `UNSUPPORTED` 的 `code`：
+  - 第 1b 段：`NAME_QUERY`、`ACCOUNT_BALANCE`、`DEBT_BALANCE`。
+  - 第 2 段：`EDIT_DRAFT`。第 3 段：`IMPORT_RULES`。
+  - 範圍外：`EDIT_TRANSACTION`、`SPLIT_OR_DEBT`、`STATISTICS_ANALYSIS`、`MANAGE_CATEGORIES`、`MANAGE_ACCOUNTS`、`MANAGE_LEDGERS`。
+- 問「怎麼做」回 `HELP`。要求助手代為執行回 `UNSUPPORTED`。
+- `ENTRY_ACTION` 的 `action`：`CONFIRM`、`UNDO`、`DELETE`。
+- `NOT_FOUND` 的 `target`：`LEDGER`、`CATEGORY`。詞放在 `term`。
+- `REJECTED` 的 `reason`：`RANGE_TOO_LONG`、`LEDGER_AMBIGUOUS`、`LEDGER_READ_ONLY`、`LEDGER_ARCHIVED`。帳本名稱放在 `ledgerName`。
+- 固定說法（去掉空白與句尾標點後整句相同）：
+  - `CONFIRM`：全部入帳、全部確認、全部確認入帳、確認入帳、全部都入帳。
+  - `UNDO`：撤銷、復原、撤銷匯入、撤銷上次匯入。
+  - `DELETE`：刪除、全部刪除。
+- `previousQuery` 是 `QUERY` 回應去掉 `kind`。多帶欄位回 400。
+- 期間：模型可寫 `YYYY-MM`，由程式換成月初與月底。起訖只寫 1 個，或起日晚於訖日，回 `UNCLEAR`。
+- 接續提問換帳本時，若上一個查詢有分類條件，回 `UNCLEAR`。
+- 分類條件超過 50 個，回 `UNCLEAR`。
+- 草稿沒寫帳本、但模型在最外層寫了帳本時，套用該帳本。
+
 ### 4.2 `GET /ledgers/{ledgerId}/statistics/entries`
 
 需要檢視以上，封存帳本可讀。不呼叫 AI。

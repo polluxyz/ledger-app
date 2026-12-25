@@ -1,8 +1,10 @@
-import { Module } from '@nestjs/common';
+import { Module, RequestMethod, type MiddlewareConsumer, type NestModule } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { UsersService } from '../users/users.service';
 import { AiController } from './ai.controller';
 import { AiService } from './ai.service';
+import { AssistantTurnService } from './assistant-turn.service';
+import { markAiRequestDeadline } from './ai-request-context';
 import { AiUserThrottleGuard } from './ai-user-throttle.guard';
 import { unavailableTokenSource, VERTEX_TOKEN_SOURCE } from './access-token-source';
 import { LLM_PROVIDER } from './llm-provider';
@@ -17,6 +19,7 @@ import { GoogleAccessTokenSource } from './google-access-token-source';
   controllers: [AiController],
   providers: [
     AiService,
+    AssistantTurnService,
     AiQuotaService,
     UsersService,
     AiUserThrottleGuard,
@@ -47,4 +50,11 @@ import { GoogleAccessTokenSource } from './google-access-token-source';
     },
   ],
 })
-export class AiModule {}
+export class AiModule implements NestModule {
+  /** 助手端點的期限從請求進來時起算；記帳端點的同一件事在 `main.ts`。 */
+  configure(consumer: MiddlewareConsumer): void {
+    consumer
+      .apply(markAiRequestDeadline)
+      .forRoutes({ path: 'ai/assistant-turns', method: RequestMethod.POST });
+  }
+}
