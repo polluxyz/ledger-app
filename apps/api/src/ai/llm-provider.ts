@@ -7,6 +7,7 @@
  * 這一層只負責「送出去、拿回 JSON」。拿回來的東西一律當成不可信的 `unknown`，
  * 由 `ai-draft-validation.ts` 逐欄檢查。
  */
+import type { ClaudeCliFailure } from '../claude-cli/claude-cli.types';
 
 /** 注入用的 token。測試用 `overrideProvider(LLM_PROVIDER)` 換成 stub。 */
 export const LLM_PROVIDER = Symbol('LLM_PROVIDER');
@@ -86,14 +87,36 @@ export interface LlmProviderDescriptor {
 
 export interface LLMProvider {
   readonly descriptor: LlmProviderDescriptor;
+  readonly claudeText?: {
+    allows(userId: string): boolean;
+    acquire(context: LlmRequestContext): Promise<LlmReservation | undefined>;
+  };
+  complete(request: LlmRequest, context?: LlmRequestContext): Promise<LlmResponse>;
+}
+
+export interface LlmRequestContext {
+  deadlineAtMs: number;
+  signal: AbortSignal;
+}
+
+/** 取得後才可扣次數。連線提早消失時， signal 會通知仍在等待的扣次數操作。 */
+export interface LlmReservation {
+  readonly signal: AbortSignal;
+  hasTime(): boolean;
   complete(request: LlmRequest): Promise<LlmResponse>;
+  release(): void;
 }
 
 /**
  * `auth`：拿不到 access token（Vertex 決策 341 (c)）。`AiService` 直接把 kind 當成日誌的
  * 結果分類，所以不必另外處理。
  */
-export type LlmProviderErrorKind = 'http' | 'timeout' | 'network' | 'auth';
+export type LlmProviderErrorKind =
+  | 'http'
+  | 'network'
+  | 'auth'
+  | 'response_lost'
+  | Exclude<ClaudeCliFailure, 'refusal' | 'truncated'>;
 
 /**
  * provider 呼叫失敗（HTTP 錯誤、逾時、網路錯誤、拿不到 token）。`AiService` 只把這一種錯誤轉成
@@ -110,6 +133,7 @@ export class LlmProviderError extends Error {
     readonly status: number | null,
     readonly durationMs: number,
     readonly timings?: LlmTimings,
+    readonly usage?: LlmUsage,
   ) {
     super(`LLM provider ${kind} error (status ${status ?? 'none'}, ${durationMs}ms)`);
     this.name = 'LlmProviderError';

@@ -16,6 +16,7 @@ import { useImportCapability } from './use-import-capability';
 export default function ImportPage() {
   const { ledger, isLoading } = useActiveLedger();
   const { available, status, token, desktop } = useImportCapability(ledger ?? undefined);
+  const checking = isLoading || available === undefined;
   const importClosed = status === 'not-open';
   const queryClient = useQueryClient();
   const [params, setParams] = useSearchParams();
@@ -43,11 +44,12 @@ export default function ImportPage() {
     return (
       <PageContent>
         <PageHeader title="交易匯入" />
-        {desktop && <LedgerSwitcher />}
+        {/* 工作區掛載時會換掉這個選單。等檢查完成，避免打開的選單突然消失。 */}
+        {desktop && !checking && <LedgerSwitcher />}
         <p role="status">
           {!desktop
             ? '請使用桌機開啟匯入審核。'
-            : isLoading || available === undefined
+            : checking
               ? '讀取匯入服務中。'
               : '這本帳本目前無法使用交易匯入。'}
         </p>

@@ -10,7 +10,13 @@ import type {
   UndoPreview,
   UndoResult,
 } from '../src/features/import-review/import-accounting';
-import { book, login, observe, startProductionImport } from './import-production-harness.mjs';
+import {
+  book,
+  login,
+  observe,
+  startProductionImport,
+  waitForImportAction,
+} from './import-production-harness.mjs';
 
 async function assistant(page: Page) {
   await page.goto(new URL('/transactions', page.url()).href);
@@ -133,12 +139,7 @@ test('桌機上傳、重啟續辦、入帳、回查、撤銷及停用', async ({
     expect(await harness.stagedFiles()).toContain('staging.sqlite');
 
     const previewButton = page.getByRole('button', { name: /^預覽/ });
-    await expect(async () => {
-      if (!(await previewButton.isVisible())) {
-        await page.getByRole('button', { name: '重新讀取進度' }).click();
-      }
-      await expect(previewButton).toBeVisible({ timeout: 500 });
-    }).toPass({ timeout: 7000 });
+    await waitForImportAction(page, previewButton);
     await previewButton.click();
     let dialog = page.getByRole('dialog');
     const checkedPage = dialog.getByLabel('已檢查這一頁');
@@ -415,11 +416,7 @@ for (const protect of [false, true]) {
       expect(items).toHaveLength(1);
       const batch = `${batches}/${items[0]!.id}`;
       const previewButton = page.getByRole('button', { name: /^預覽/ });
-      await expect(async () => {
-        if (!(await previewButton.isVisible()))
-          await page.getByRole('button', { name: '重新讀取進度' }).click();
-        await expect(previewButton).toBeVisible({ timeout: 500 });
-      }).toPass({ timeout: 7000 });
+      await waitForImportAction(page, previewButton);
       await previewButton.click();
       const dialog = page.getByRole('dialog');
       const checkedPage = dialog.getByLabel('已檢查這一頁');

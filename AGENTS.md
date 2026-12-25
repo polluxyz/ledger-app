@@ -91,7 +91,7 @@ At stage end, report work done, actual verification numbers, deviations and open
 
 ### Sessions
 
-After a complete work unit merges, start a fresh session subject to the [handoff conditions](docs/multi-agent-handoff.md#63-switch-when-a-work-unit-finishes). Above about 120,000 context tokens, update the plan or handoff with decisions, approvals and ongoing operations. The bundled Claude template sets `autoCompactWindow` to 150,000; the project's settings give the actual value. After compaction use live branch, PR and worker values from the hook. Log each completed long-operation step (e.g., deployments, walkthroughs) in the plan or runbook.
+After a complete work unit merges, start a fresh session subject to the [handoff conditions](docs/multi-agent-handoff.md#63-switch-when-a-work-unit-finishes). Above about 120,000 context tokens, update the plan or handoff with decisions, approvals and ongoing operations. The bundled Claude template sets `autoCompactWindow` to 250,000; the project's settings give the actual value. After compaction use live branch, PR and worker values from the hook. Log each completed long-operation step (e.g., deployments, walkthroughs) in the plan or runbook.
 <!-- workflow:end 5 -->
 
 - Plans also record alternatives and rationale. Submit the plan and task list for review together.

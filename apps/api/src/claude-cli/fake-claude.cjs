@@ -232,6 +232,31 @@ async function run() {
   process.stdout.write(event(start));
 
   switch (mode) {
+    case 'textDraft':
+      return process.stdout.write(
+        event({
+          ...result,
+          structured_output: {
+            drafts: [
+              {
+                type: 'EXPENSE',
+                ledger: null,
+                amountYuan: '42',
+                date: null,
+                title: '虛構餐點',
+                category: null,
+                newCategory: null,
+                account: null,
+                accountType: null,
+                accountInstitution: null,
+                toAccount: null,
+                toAccountType: null,
+                toAccountInstitution: null,
+              },
+            ],
+          },
+        }),
+      );
     case 'slow':
       return stayAlive();
     case 'tree':

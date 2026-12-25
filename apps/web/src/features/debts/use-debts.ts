@@ -43,16 +43,28 @@ import {
 /** 對象與往來紀錄的共同前綴：清單、單一對象、往來紀錄一次失效。 */
 export const COUNTERPARTIES_KEY = ['counterparties'] as const;
 
-const counterpartyListKey = (query: ListCounterpartiesQuery) =>
+export const counterpartyListKey = (query: ListCounterpartiesQuery) =>
   [...COUNTERPARTIES_KEY, 'list', query] as const;
-const counterpartyKey = (id: string) => [...COUNTERPARTIES_KEY, 'detail', id] as const;
+export const counterpartyKey = (id: string) => [...COUNTERPARTIES_KEY, 'detail', id] as const;
 const entriesKey = (id: string, query: ListDebtEntriesQuery) =>
   [...COUNTERPARTIES_KEY, 'entries', id, query] as const;
-const entryPagesKey = (id: string, section: DebtEntrySection) =>
+export const entryPagesKey = (id: string, section: DebtEntrySection) =>
   [...COUNTERPARTIES_KEY, 'entry-pages', id, section] as const;
 
 /** 「載入更多」每次多拿幾筆往來紀錄（3g 決策 155）。 */
 export const DEBT_ENTRY_PAGE_SIZE = 20;
+
+/** 跨頁更新可能讓同一筆出現兩次，後面的頁面採用較晚載入的內容。 */
+export function mergeDebtEntryPages(pages: readonly Paginated<DebtEntry>[]): DebtEntry[] {
+  const entriesById = new Map<string, DebtEntry>();
+  for (const page of pages) {
+    for (const entry of page.items) {
+      entriesById.delete(entry.id);
+      entriesById.set(entry.id, entry);
+    }
+  }
+  return [...entriesById.values()];
+}
 
 function toQueryString(query: ListCounterpartiesQuery | ListDebtEntriesQuery): string {
   const params = new URLSearchParams();
