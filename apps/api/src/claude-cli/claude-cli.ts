@@ -127,6 +127,7 @@ async function removeBeforeDeadline(
 async function inEmptyDirectory(
   deadline: number,
   run: (cwd: string) => Promise<ClaudeCliFailure | undefined>,
+  onCleanupRequired: ClaudeCliInput['onCleanupRequired'],
   fileToRemoveFirst?: string,
 ): Promise<ClaudeCliFailure | undefined> {
   // 在共同期限內保留最後一次定時器與結果的排程時間，Windows 的定時器刻度較粗。
@@ -138,10 +139,12 @@ async function inEmptyDirectory(
   let timedOut = false;
   let stage: 'creating' | 'running' | 'cleaning' = 'creating';
   let failure: ClaudeCliFailure | undefined;
+  let directory: string | undefined;
   const work = async (): Promise<ClaudeCliFailure | undefined> => {
     let cwd: string;
     try {
       cwd = await mkdtemp(join(tmpdir(), 'ledger-claude-'));
+      directory = cwd;
     } catch {
       return 'process_failed';
     }
@@ -166,8 +169,9 @@ async function inEmptyDirectory(
       : 'cleanup_failed';
   };
   let timer: NodeJS.Timeout | undefined;
+  const pending = work();
   const result = await Promise.race([
-    work(),
+    pending,
     new Promise<ClaudeCliFailure>((resolve) => {
       timer = setTimeout(
         () => {
@@ -183,6 +187,20 @@ async function inEmptyDirectory(
     }),
   ]);
   clearTimeout(timer);
+  if (result === 'cleanup_failed') {
+    // 等原本的檔案操作結束後，才重查本次建立的目錄。其他請求的目錄不碰。
+    onCleanupRequired?.(async () => {
+      if ((await pending) === 'termination_unconfirmed') return false;
+      if (!directory) return true;
+      const until = performance.now() + 1_000;
+      if (fileToRemoveFirst) {
+        const file = join(directory, fileToRemoveFirst);
+        if (!(await removeBeforeDeadline(() => unlink(file), until))) return false;
+      }
+      const cwd = directory;
+      return removeBeforeDeadline(() => rm(cwd, { recursive: true, force: true }), until);
+    });
+  }
   return result;
 }
 
@@ -231,25 +249,29 @@ export async function runClaudeCli(input: ClaudeCliInput): Promise<ClaudeCliResu
   const { executable, signal } = input;
   const env = buildEnvironment(input);
   const options = { executable, env, signal, stopAt, confirmBy };
-  const authFailure = await inEmptyDirectory(deadline, async (cwd) => {
-    const data: Buffer[] = [];
-    const auth = await runCliProcess({
-      ...options,
-      cwd,
-      args: ['auth', 'status', '--json'],
-      input: '',
-      maxRawOutputBytes: 32 * 1024,
-      onOutput: (chunk) => {
-        data.push(chunk);
-        return undefined;
-      },
-    });
-    if (auth.stopped === 'process_failed' || auth.stopped === 'output_too_large')
-      return 'auth_failed';
-    if (auth.stopped) return auth.stopped;
-    const failure = parseAuthStatus(data, Boolean(env.CLAUDE_CODE_OAUTH_TOKEN?.trim()));
-    return auth.code === 0 || failure === 'not_subscription' ? failure : 'auth_failed';
-  });
+  const authFailure = await inEmptyDirectory(
+    deadline,
+    async (cwd) => {
+      const data: Buffer[] = [];
+      const auth = await runCliProcess({
+        ...options,
+        cwd,
+        args: ['auth', 'status', '--json'],
+        input: '',
+        maxRawOutputBytes: 32 * 1024,
+        onOutput: (chunk) => {
+          data.push(chunk);
+          return undefined;
+        },
+      });
+      if (auth.stopped === 'process_failed' || auth.stopped === 'output_too_large')
+        return 'auth_failed';
+      if (auth.stopped) return auth.stopped;
+      const failure = parseAuthStatus(data, Boolean(env.CLAUDE_CODE_OAUTH_TOKEN?.trim()));
+      return auth.code === 0 || failure === 'not_subscription' ? failure : 'auth_failed';
+    },
+    input.onCleanupRequired,
+  );
   if (authFailure) return result({ kind: authFailure });
 
   const failure = await inEmptyDirectory(
@@ -272,7 +294,7 @@ export async function runClaudeCli(input: ClaudeCliInput): Promise<ClaudeCliResu
           '--effort',
           input.effort,
           '--system-prompt-file',
-          promptFile.path,
+          promptFilename,
           '-p',
           '--json-schema',
           JSON.stringify(input.jsonSchema),
@@ -291,6 +313,7 @@ export async function runClaudeCli(input: ClaudeCliInput): Promise<ClaudeCliResu
       });
       return reply.stopped ?? stream.finish(reply.code);
     },
+    input.onCleanupRequired,
     promptFilename,
   );
   if (failure) return result({ kind: failure });

@@ -4,7 +4,8 @@ import { Prisma } from '../generated/prisma/client';
 import { AppException } from '../common/exceptions/app.exception';
 import { PrismaService } from '../prisma/prisma.service';
 import { AI_CLOCK, AI_QUOTA_LIMITS, type AiClock, type AiQuotaLimits } from './ai-quota.tokens';
-import type { LlmUsage } from './llm-provider';
+import type { LlmRequestContext, LlmUsage } from './llm-provider';
+import { aiUnavailable } from './ai-request-context';
 
 /** 個人與全站固定依序寫入同一個短交易，避免超扣與互相等待。 */
 @Injectable()
@@ -22,7 +23,7 @@ export class AiQuotaService {
     @Inject(AI_CLOCK) private readonly clock: AiClock,
   ) {}
 
-  async reserve(userId: string): Promise<{ day: string }> {
+  async reserve(userId: string, context?: LlmRequestContext): Promise<{ day: string }> {
     const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei' }).format(this.clock());
     const { perUserDaily, globalDaily } = this.limits;
     // INSERT 分支沒有上限條件，停用時必須在接觸資料庫前擋下。
@@ -30,6 +31,7 @@ export class AiQuotaService {
     if (globalDaily === 0) throw this.globalLimit();
     try {
       await this.prisma.$transaction(async (tx) => {
+        this.requireActive(context);
         const personal = await tx.$queryRaw<{ calls: number }[]>`
           INSERT INTO "AiParseDailyUsage" ("userId", "day", "calls", "usageUnknownCalls", "updatedAt")
           VALUES (${userId}, ${day}::date, 1, 1, now())
@@ -40,6 +42,7 @@ export class AiQuotaService {
           WHERE "AiParseDailyUsage"."calls" < ${perUserDaily}
           RETURNING "calls"`;
         if (personal.length === 0) throw this.userLimit();
+        this.requireActive(context);
         const global = await tx.$queryRaw<{ calls: number }[]>`
           INSERT INTO "AiDailyUsage" ("day", "calls", "usageUnknownCalls", "updatedAt")
           VALUES (${day}::date, 1, 1, now())
@@ -50,6 +53,7 @@ export class AiQuotaService {
           WHERE "AiDailyUsage"."calls" < ${globalDaily}
           RETURNING "calls"`;
         if (global.length === 0) throw this.globalLimit();
+        this.requireActive(context);
       }, this.transactionOptions);
       return { day };
     } catch (error: unknown) {
@@ -61,6 +65,12 @@ export class AiQuotaService {
         ErrorCode.INTERNAL_ERROR,
         'Internal server error',
       );
+    }
+  }
+
+  private requireActive(context?: LlmRequestContext): void {
+    if (context && (context.signal.aborted || Date.now() >= context.deadlineAtMs)) {
+      throw aiUnavailable();
     }
   }
 
