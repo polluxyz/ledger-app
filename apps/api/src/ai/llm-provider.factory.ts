@@ -9,6 +9,7 @@ import type { LLMProvider } from './llm-provider';
 import { unavailableTokenSource, type AccessTokenSource } from './access-token-source';
 import { OpenAiCompatibleLlmProvider } from './openai-compatible-llm.provider';
 import { AnthropicVertexLlmProvider } from './anthropic-vertex-llm.provider';
+import { ClaudeCliLlmProvider } from './claude-cli-llm.provider';
 
 /**
  * 依 `LLM_PROVIDER` 選模型。設定不完整只影響 AI 請求，不能阻止其他記帳功能啟動，
@@ -20,6 +21,10 @@ export function createLlmProvider(
 ): LLMProvider {
   const selected = config.get('LLM_PROVIDER', { infer: true });
   if (selected === 'fake') return new FakeLlmProvider();
+  if (selected === 'claude-cli') {
+    const settings = config.get('aiTextSettings', { infer: true });
+    return settings ? new ClaudeCliLlmProvider(settings) : unconfiguredProvider(selected);
+  }
   if (selected === 'vertex-anthropic') {
     const project = config.get('VERTEX_PROJECT_ID', { infer: true })?.trim();
     // model 不 trim：含空白就不是合法的單一路徑片段，不能悄悄修正後送出。
@@ -56,6 +61,7 @@ export function createLlmProvider(
       timeoutMs: 60_000,
     });
   }
+  if (selected !== 'glm') return unconfiguredProvider('disabled');
   const apiKey = config.get('GLM_API_KEY', { infer: true })?.trim();
   const model = config.get('GLM_MODEL', { infer: true })?.trim();
   if (apiKey && model) {

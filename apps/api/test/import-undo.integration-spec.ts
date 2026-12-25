@@ -78,9 +78,10 @@ describe('正式匯入撤銷 IMP-11、IMP-13', () => {
     await expect(
       fixture.decide({ documentId, kind: 'RECEIPT', receipt: { ...receipt, mode: nextMode } }),
     ).rejects.toMatchObject({ status: 409, errorCode: 'IMPORT_SOURCE_ALREADY_POSTED' });
+    // 撤銷後的列不可選取，與已入帳列一樣在選取時就拒絕。
     await expect(fixture.pick(sources)).rejects.toMatchObject({
-      status: 409,
-      errorCode: 'IMPORT_SNAPSHOT_CHANGED',
+      status: 400,
+      errorCode: 'IMPORT_REVIEW_SELECTION_INVALID',
     });
     await expect(fixture.confirm(preview, key)).resolves.toMatchObject({
       confirmationId: booked.confirmationId,

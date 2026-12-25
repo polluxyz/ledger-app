@@ -522,7 +522,7 @@ function DraftInspection({
             draftId={row.draftId}
             document={document}
             documentName={document?.name}
-            booked={row.status === 'booked'}
+            booked={row.status === 'booked' || row.status === 'undone'}
             busy={busy}
             skipOnly={Boolean(duplicateReceipt)}
             onAction={onAction}

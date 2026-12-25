@@ -12,7 +12,12 @@ import { PrismaService } from '../prisma/prisma.service';
 import { ImportDocumentReview, type PageChange } from './import-document-review';
 import type { ApplyMatching } from './import-matching.service';
 import type { ColumnFields, ReviewViewAction, ReviewViewScope } from './import-review-view.types';
-import { hasPostedReceiptSource, postingCatalog, postingReferences } from './import-posting-data';
+import {
+  formalSourceClaims,
+  hasPostedReceiptSource,
+  postingCatalog,
+  postingReferences,
+} from './import-posting-data';
 import type { RecognitionAuthorization } from './import-recognition';
 import { createStagedReviewSession } from './import-review-staging';
 import { ImportReviewViewService, matchingView } from './import-review-view.service';
@@ -72,6 +77,7 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
       // 與 T10 共用目錄與可見交易查詢，人工核對及入帳使用同一份版本依據。
       readCatalog: (scope) => postingCatalog(prisma, scope),
       readLedgerCurrency: ledgerCurrency,
+      readSourceClaims: (scope) => formalSourceClaims(prisma, scope),
       references: async (scope, drafts, currency) =>
         (await postingReferences(prisma, scope, currency, drafts)).references,
       hasPostedReceiptSource: (scope, documentId) =>

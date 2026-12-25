@@ -65,8 +65,18 @@ const view: ReviewView = {
   canMatch: false,
   accounts: [],
   categories: [],
-  batchTotals: { sourceRows: 2, drafts: 2, booked: 0 },
-  counts: { all: 2, ready: 2, missing: 0, issue: 0, duplicate: 0, match: 0, skipped: 0, booked: 0 },
+  batchTotals: { sourceRows: 2, drafts: 2, booked: 0, undone: 0 },
+  counts: {
+    all: 2,
+    ready: 2,
+    missing: 0,
+    issue: 0,
+    duplicate: 0,
+    match: 0,
+    skipped: 0,
+    booked: 0,
+    undone: 0,
+  },
   selection: {
     selected: 2,
     remaining: 0,
@@ -183,7 +193,7 @@ function receiptView(
   version: string,
   status: ReviewDraft['status'] = 'ready',
 ): ReviewView {
-  const canSummarize = detail.issues.length === 0 && status !== 'booked';
+  const canSummarize = detail.issues.length === 0 && status !== 'booked' && status !== 'undone';
   return {
     ...view,
     version,
@@ -3107,6 +3117,266 @@ describe('正式桌機匯入', () => {
     },
   );
 
+  it('分 2 次入帳，全部處理完後要顯示完成', async () => {
+    const docA = { ...reviewDocument, id: 'doc-a', name: '文件一.pdf' };
+    const docB = { ...reviewDocument, id: 'doc-b', name: '文件二.pdf' };
+    let postedCount = 0;
+    const statusFor = (count: number) => ({
+      READY: 2 - count,
+      NEEDS_DATA: 0,
+      DUPLICATE: 0,
+      NEEDS_MATCH: 0,
+      RECONCILIATION_ISSUE: 0,
+      SKIPPED: 0,
+      POSTED: count,
+      UNDONE: 0,
+    });
+    serve.mockImplementation((url, init) => {
+      const parsed = new URL(url);
+      const path = parsed.pathname;
+      if (path.endsWith('/reviews')) {
+        const docId = parsed.searchParams.get('documentId') ?? '';
+        const docBooked =
+          docId === 'doc-a'
+            ? Number(postedCount >= 1)
+            : docId === 'doc-b'
+              ? Number(postedCount >= 2)
+              : postedCount;
+        const docTotal = docId ? 1 : 2;
+        return Promise.resolve(
+          json({
+            ...view,
+            version: `v-${postedCount}-${docId || 'all'}`,
+            reviewVersion: {
+              filter: 'ALL',
+              version: `acc-${postedCount}`,
+              ...(docId ? { documentId: docId } : {}),
+            },
+            scope: { ...view.scope, documentId: docId },
+            documents: [docA, docB],
+            statusCounts: statusFor(postedCount),
+            batchTotals: { sourceRows: 2, drafts: 2, booked: postedCount, undone: 0 },
+            counts: {
+              ...view.counts,
+              all: docTotal,
+              ready: docTotal - docBooked,
+              booked: docBooked,
+              undone: 0,
+            },
+            selection: {
+              ...view.selection,
+              selected: docTotal - docBooked,
+              expected: docTotal - docBooked,
+            },
+          }),
+        );
+      }
+      if (path.endsWith('/confirmation-previews')) {
+        return Promise.resolve(
+          json({
+            approval: { ...postingApproval, groupIds: [postedCount === 0 ? 'first' : 'second'] },
+            summary: {
+              ...posting.summary,
+              counts: {
+                ...posting.summary.counts,
+                sourceRows: 1,
+                drafts: 1,
+                remainingDrafts: 1 - postedCount,
+              },
+            },
+          }),
+        );
+      }
+      if (path.endsWith('/confirmations')) {
+        postedCount += 1;
+        return Promise.resolve(
+          json(
+            {
+              confirmationId: `record-${postedCount}`,
+              progressSynced: true,
+              groups: [
+                {
+                  groupId: postedCount === 1 ? 'first' : 'second',
+                  status: 'POSTED',
+                  transactionIds: [`txn-${postedCount}`],
+                },
+              ],
+            },
+            201,
+          ),
+        );
+      }
+      return Promise.resolve(offlineResponse(url, init));
+    });
+    mount();
+    const user = userEvent.setup();
+    await openBatch(user);
+    await user.selectOptions(screen.getByLabelText('來源文件篩選'), 'doc-a');
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: '查看確認前摘要' })).toBeEnabled(),
+    );
+    await user.click(screen.getByRole('button', { name: '查看確認前摘要' }));
+    await user.click(await screen.findByRole('button', { name: '確認入帳' }));
+    await user.click(await screen.findByRole('button', { name: '返回審核' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '返回' })).toBeEnabled());
+    await user.click(screen.getByRole('button', { name: '返回' }));
+    expect(resultCard()).toBeNull();
+    await user.click(screen.getByRole('button', { name: '開始核對' }));
+    await user.selectOptions(screen.getByLabelText('來源文件篩選'), 'doc-b');
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: '查看確認前摘要' })).toBeEnabled(),
+    );
+    await user.click(screen.getByRole('button', { name: '查看確認前摘要' }));
+    await user.click(await screen.findByRole('button', { name: '確認入帳' }));
+    await leavePostingResult(user);
+    expect(resultCard()).toHaveTextContent('已處理完成');
+  }, 15000);
+
+  it('切換篩選後仍要顯示完成', async () => {
+    const docA = { ...reviewDocument, id: 'doc-a', name: '文件一.pdf' };
+    const docB = { ...reviewDocument, id: 'doc-b', name: '文件二.pdf' };
+    let posted = false;
+    serve.mockImplementation((url, init) => {
+      const parsed = new URL(url);
+      const path = parsed.pathname;
+      if (path.endsWith('/reviews')) {
+        const docId = parsed.searchParams.get('documentId') ?? '';
+        const filter = (parsed.searchParams.get('filter') ??
+          'all') as ReviewView['scope']['filter'];
+        const docTotal = docId ? 1 : 2;
+        const docBooked = posted ? docTotal : 0;
+        return Promise.resolve(
+          json({
+            ...view,
+            version: `v-${posted ? 1 : 0}-${docId || 'all'}-${filter}`,
+            scope: { ...view.scope, filter, documentId: docId },
+            documents: [docA, docB],
+            statusCounts: {
+              READY: posted ? 0 : 2,
+              NEEDS_DATA: 0,
+              DUPLICATE: 0,
+              NEEDS_MATCH: 0,
+              RECONCILIATION_ISSUE: 0,
+              SKIPPED: 0,
+              POSTED: posted ? 2 : 0,
+              UNDONE: 0,
+            },
+            batchTotals: { sourceRows: 2, drafts: 2, booked: posted ? 2 : 0, undone: 0 },
+            counts: {
+              ...view.counts,
+              all: docTotal,
+              ready: docTotal - docBooked,
+              booked: docBooked,
+              undone: 0,
+            },
+            selection: {
+              ...view.selection,
+              selected: docTotal - docBooked,
+              expected: docTotal - docBooked,
+            },
+          }),
+        );
+      }
+      if (path.endsWith('/confirmation-previews')) return Promise.resolve(json(posting));
+      if (path.endsWith('/confirmations')) {
+        posted = true;
+        return Promise.resolve(
+          json(
+            {
+              confirmationId: 'record',
+              progressSynced: true,
+              groups: [
+                { groupId: 'first', status: 'POSTED', transactionIds: ['txn-1'] },
+                { groupId: 'second', status: 'POSTED', transactionIds: ['txn-2'] },
+              ],
+            },
+            201,
+          ),
+        );
+      }
+      return Promise.resolve(offlineResponse(url, init));
+    });
+    mount();
+    const user = userEvent.setup();
+    await postConversationImport(user);
+    await user.click(await screen.findByRole('button', { name: '返回審核' }));
+    await waitFor(() => expect(screen.getByLabelText('來源文件篩選')).toBeEnabled());
+    await user.selectOptions(screen.getByLabelText('來源文件篩選'), 'doc-a');
+    await waitFor(() => expect(screen.getByRole('button', { name: '返回' })).toBeEnabled());
+    await user.click(screen.getByRole('button', { name: '返回' }));
+    expect(resultCard()).toHaveTextContent('已處理完成');
+  }, 15000);
+
+  it('別的分頁撤銷整批後，不可再顯示完成', async () => {
+    let undoneInOtherTab = false;
+    serve.mockImplementation((url, init) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith('/reviews')) {
+        return Promise.resolve(
+          json({
+            ...view,
+            // 故意沿用原版本，確認撤銷狀態本身就能讓完成判定失效。
+            version: view.version,
+            documents: [reviewDocument],
+            statusCounts: {
+              READY: undoneInOtherTab ? 0 : 2,
+              NEEDS_DATA: 0,
+              DUPLICATE: 0,
+              NEEDS_MATCH: 0,
+              RECONCILIATION_ISSUE: 0,
+              SKIPPED: 0,
+              POSTED: 0,
+              UNDONE: undoneInOtherTab ? 2 : 0,
+            },
+            batchTotals: {
+              sourceRows: 2,
+              drafts: 2,
+              booked: 0,
+              undone: undoneInOtherTab ? 2 : 0,
+            },
+            counts: {
+              ...view.counts,
+              all: 2,
+              ready: undoneInOtherTab ? 0 : 2,
+              booked: 0,
+              undone: undoneInOtherTab ? 2 : 0,
+            },
+          }),
+        );
+      }
+      if (path.endsWith('/confirmation-previews')) return Promise.resolve(json(posting));
+      if (path.endsWith('/confirmations')) {
+        return Promise.resolve(
+          json(
+            {
+              confirmationId: 'record',
+              progressSynced: true,
+              groups: [
+                { groupId: 'first', status: 'POSTED', transactionIds: ['txn-1'] },
+                { groupId: 'second', status: 'POSTED', transactionIds: ['txn-2'] },
+              ],
+            },
+            201,
+          ),
+        );
+      }
+      return Promise.resolve(offlineResponse(url, init));
+    });
+    mount();
+    const user = userEvent.setup();
+    await postConversationImport(user);
+    await user.click(await screen.findByRole('button', { name: '返回審核' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '已撤銷 0' })).toBeEnabled());
+    undoneInOtherTab = true;
+    await user.click(screen.getByRole('button', { name: '已撤銷 0' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '已撤銷 2' })).toBeVisible());
+    await user.click(screen.getByRole('button', { name: '返回' }));
+    expect(resultCard()).toBeNull();
+    await nextConversationAction(user, '關閉再打開');
+    expect(resultCard()).toBeNull();
+    expect(screen.getByRole('button', { name: '開始核對' })).toBeVisible();
+  });
+
   it('第 11 輪：全批只有所選文件時，單筆入帳後完成', async () => {
     serveConversationImport('成功', '單一文件');
     mount();
@@ -3912,6 +4182,41 @@ describe('正式桌機匯入', () => {
       expect(requestCount('/confirmations')).toBe(0);
     },
   );
+
+  it('已撤銷列顯示標籤與篩選筆數，不能選取或修正', async () => {
+    const user = userEvent.setup();
+    const current: ReviewView = {
+      ...view,
+      documents: [reviewDocument],
+      batchTotals: { sourceRows: 2, drafts: 2, booked: 0, undone: 1 },
+      counts: { ...view.counts, all: 2, ready: 1, undone: 1 },
+      rows: [
+        {
+          ...receiptDraft,
+          status: 'undone',
+          selection: 'none',
+          selected: false,
+          canEdit: false,
+          canSkip: false,
+        },
+      ],
+      selection: { ...view.selection, selected: 0, expected: 0, canSummarize: false },
+    };
+    serveReceipt(current);
+    mount();
+    await openBatch(user);
+    await user.click(screen.getByRole('button', { name: '展開' }));
+    expect(screen.getByRole('button', { name: '已撤銷 1' })).toBeInTheDocument();
+    const table = screen.getByRole('table', { name: '逐列草稿' });
+    expect(within(table).getByText('已撤銷')).toBeInTheDocument();
+    expect(within(table).getByRole('checkbox', { name: /^選取 / })).toBeDisabled();
+    expect(
+      within(table).getByRole('checkbox', { name: '選取本頁可批次選取的草稿' }),
+    ).toBeDisabled();
+    await user.click(within(table).getByRole('button', { name: /^核對 / }));
+    expect(screen.queryByRole('button', { name: '修正草稿' })).not.toBeInTheDocument();
+    expect(requestCount('/decisions')).toBe(0);
+  });
 
   it.each(['已入帳', '缺草稿識別碼'] as const)('%s時仍可追查收據，但無法改記', async (state) => {
     const user = userEvent.setup();

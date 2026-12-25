@@ -147,16 +147,34 @@ function coversBatch(view: ReviewView) {
   return documents.length === 1 && documents[0]?.id === view.scope.documentId;
 }
 
+/** 優先使用不受篩選影響的整批狀態計數；缺少時才退回文件範圍計數。 */
+function settledCounts(view: ReviewView) {
+  if (view.statusCounts) {
+    return {
+      total: view.batchTotals.sourceRows,
+      booked: view.statusCounts.POSTED,
+      skipped: view.statusCounts.SKIPPED,
+      undone: view.statusCounts.UNDONE,
+    };
+  }
+  if (!coversBatch(view)) return null;
+  const { all, booked, skipped, undone } = view.counts;
+  return { total: all, booked, skipped, undone };
+}
+
 function checkConversationBatch(batch: ConversationBatch, view: ReviewView): ConversationBatch {
-  // 入帳證據僅適用於原核對版本。版本改變時，改用新快照的來源列狀態。
+  const counts = settledCounts(view);
+  const hasUndone =
+    view.batchTotals.undone > 0 || (counts ? counts.undone > 0 : view.counts.undone > 0);
+  // 入帳證據僅適用於原核對版本。版本改變或已有撤銷列時，改用新快照的來源列狀態。
   const posting =
-    batch.posting?.version && batch.posting.version !== view.version
-      ? { confirmationId: batch.posting.confirmationId }
+    hasUndone || (batch.posting?.version && batch.posting.version !== view.version)
+      ? batch.posting && { confirmationId: batch.posting.confirmationId }
       : batch.posting;
-  const { all, booked, skipped } = view.counts;
   const covered =
-    Boolean(posting?.version && posting.version === view.version) ||
-    (coversBatch(view) && all > 0 && all === booked + skipped);
+    !hasUndone &&
+    (Boolean(posting?.version && posting.version === view.version) ||
+      Boolean(counts && counts.total > 0 && counts.total === counts.booked + counts.skipped));
   return {
     ...batch,
     posting,
@@ -1008,13 +1026,15 @@ export function useSessionState({
               ) &&
               result.groups.every(({ status }) => status === 'POSTED');
             const summary = preview.data.posting?.counts;
-            const { all, booked, skipped } = view.counts;
+            const counts = settledCounts(view);
             // 沒有草稿的來源列也須處理，故以全批來源列核對涵蓋範圍。
             const covered =
               summary &&
-              coversBatch(view) &&
+              counts &&
+              counts.undone === 0 &&
+              view.batchTotals.undone === 0 &&
               summary.sourceRows > 0 &&
-              summary.sourceRows + booked + skipped === all;
+              summary.sourceRows + counts.booked + counts.skipped === counts.total;
             return new Map(current).set(
               view.batch.id,
               checkConversationBatch(
@@ -1613,6 +1633,8 @@ export function useSessionState({
         snapshot?.batchTotals.drafts,
         snapshot?.counts.skipped,
         snapshot?.counts.booked,
+        snapshot?.counts.undone,
+        snapshot?.batchTotals.undone,
         snapshot?.counts.match,
         snapshot?.documents.every(({ state }) => state === 'ready'),
         uploadReceipt?.partialCount ? [uploadReceipt.batchId, uploadReceipt.partialCount] : null,

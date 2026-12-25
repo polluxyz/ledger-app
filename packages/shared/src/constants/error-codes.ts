@@ -162,12 +162,15 @@ export const ErrorCode = {
   COUNTERPARTY_NOT_LINKED: 'COUNTERPARTY_NOT_LINKED',
   /** AI 記帳沒設定好：`LLM_PROVIDER=glm` 卻缺金鑰或模型（4a 決策 249）。503。 */
   AI_NOT_CONFIGURED: 'AI_NOT_CONFIGURED',
+  AI_SUBSCRIPTION_LIMIT: 'AI_SUBSCRIPTION_LIMIT',
   /** AI 的 provider 回錯誤、連不上或逾時（4a 決策 248）。不帶 provider 的原始錯誤。503。 */
   AI_UNAVAILABLE: 'AI_UNAVAILABLE',
   /** 超過每人每日的 AI 記帳解析次數（4a 額度決策 296）。429。 */
   AI_DAILY_LIMIT: 'AI_DAILY_LIMIT',
   /** 匯入目前不開放給此請求。403。 */
   IMPORT_NOT_OPEN: 'IMPORT_NOT_OPEN',
+  /** 統計明細已更新，請重新載入。409。 */
+  STATISTICS_ENTRIES_CHANGED: 'STATISTICS_ENTRIES_CHANGED',
   /** 防重複送出的鍵缺少、空白、不是 UUID 或有多個值（R1 決策 363）。這時什麼都不寫入。400。 */
   IDEMPOTENCY_KEY_INVALID: 'IDEMPOTENCY_KEY_INVALID',
   /** 同一把鍵已用在別的端點、別的帳本或對象、或不同的內容（R1 決策 366 (a)）。409。 */

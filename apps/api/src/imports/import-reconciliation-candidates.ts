@@ -1,6 +1,7 @@
 /** 比對重複、轉帳及退款。只讀本批與取得權限的既有交易。 */
 import type { BatchScope, DraftValues, SourceRow } from './import-staging.types';
 import { absolute, money } from './import-reconciliation-amounts';
+import { undone } from './import-reconciliation-drafts';
 import type {
   CheckedDraft,
   DuplicateCandidate,
@@ -153,6 +154,8 @@ export function findCandidates(drafts: CheckedDraft[], history: ReconciliationRe
       ],
     };
     byDraft.set(data.id, candidate);
+    // 已撤銷的列沒有正式交易，不提供任何比對對象。
+    if (undone(draft)) continue;
     if (data.kind !== 'TRANSFER') add(candidate);
     else if (amount !== undefined && amount !== 0n && data.currency && data.date && data.accountId)
       put(transfers, JSON.stringify([data.currency, data.date, amount.toString()]), draft);
@@ -169,6 +172,7 @@ export function findCandidates(drafts: CheckedDraft[], history: ReconciliationRe
   }
 
   for (const draft of drafts) {
+    if (undone(draft)) continue;
     const { data, amount, documentId } = draft;
     const candidate = byDraft.get(data.id)!;
     const matches = new Map<Candidate, Pick<DuplicateCandidate, 'reasons' | 'details'>>();

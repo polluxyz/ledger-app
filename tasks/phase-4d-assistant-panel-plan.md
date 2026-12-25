@@ -66,6 +66,8 @@ T17c2 是既有缺陷。4d §3.2 允許疑似重複保留兩筆，但 `import-re
 - **第 5 次複查驗收**：基準 10 項失敗，修正後全過。移除送出前的續辦保護時，測試抓到多送 1 次確認。網頁 1,958 項、正式匯入 4 項、隔離匯入 14 項通過。
 - **第 6 次複查**：同帳本保留交易表單，等待查明時暫停操作；空白帳本參數視為未指定。補驗入帳結果關閉、撤銷、重讀與回核對的請求。
 - **第 6 次複查驗收**：基準 8 項失敗，修正後通過。4 項入帳結果測試各能抓到移除保護的錯誤。網頁 1,968 項、正式匯入 4 項、隔離匯入 14 項通過。
+- **併入 main（2026-12-25）**：開發者核可併入 `main`（含 #322 與 #329），採 1 個合併 commit，不改寫歷史。衝突處維持刪除 `ImportPage.tsx`／`ImportPage.test.tsx`；#322 的帳本選單延後掛載不適用面板（`LedgerSwitcher` 已由頁面層擁有，不再隨能力檢查卸載），#329 的「已撤銷」標籤、篩選筆數、停用勾選與禁止修正已補入 `ImportPanel.test.tsx` 與 `ReviewWorkspace.tsx`。3 份正式匯入端到端測試以面板版為準，保留 #322 的重讀進度輔助函式。另修正 #327 的 `CounterpartyDetail.test.tsx` 補上 `reopened.close()` 以配合面板版 `Dialog.tsx` 檢查 `!event.currentTarget.open`。
+- **完成判定與 #329 簡化（2026-12-25）**：利用 #329 回傳的整批主狀態計數 `statusCounts`（不受 `filter` 與 `documentId` 篩選影響）與獨立 `UNDONE`／`undone` 狀態，調整 `use-import-review-session-state.ts` 的 `settledCounts`／`checkConversationBatch`／`post`（缺少 `statusCounts` 的測試替身仍退回 `coversBatch` 與 `counts`）。修妥 3 項情境並先補失敗測試：多文件分 2 次入帳後顯示完成、切換來源文件篩選後仍顯示完成、別的分頁撤銷整批後（即使版本相同）立即失效不再顯示完成。`inventoryKey` 納入 `undone` 筆數。`e2e/import-production.isolated.mts` 恢復分 2 次入帳後的「已處理完成」與「查看紀錄」預期。
 
 ## 未採用的作法
 

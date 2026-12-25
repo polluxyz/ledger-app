@@ -14,6 +14,8 @@ import type { Prisma } from '../src/generated/prisma/client';
 import type { ImportPostingService, PostingApproval } from '../src/imports/import-posting.service';
 import type { ImportUndoService } from '../src/imports/import-undo.service';
 import { IMPORT_RELEASE_CONFIRMATION, manageImportPermit } from '../src/imports/import-boot-permit';
+import { ImportIntakeService } from '../src/imports/import-intake.service';
+import { sourceUnit } from '../src/imports/import-review-session-digest';
 import { initializeGenerationMarker } from '../src/imports/import-staging-disk';
 import { ImportAccountingFixture } from './import-accounting.fixture';
 
@@ -595,6 +597,45 @@ describe('S5c1 正式匯入帳務 API', () => {
     const key = randomUUID();
     const posted = await post(batch, approval, key);
     const history = `${route}/confirmations/${posted.confirmationId}`;
+    const intake = new ImportIntakeService(fixture.staging, fixture.prisma, {
+      staging: { root: '', generation: '', clock: () => fixture.now },
+    });
+    const reviews = { filter: 'booked', documentId: '', page: 1 } as const;
+    const bookedReview = await intake.review(batch.scope, reviews);
+    expect(bookedReview).toMatchObject({
+      counts: { booked: 1, ready: 0 },
+      batchTotals: { booked: 1 },
+      rows: [{ status: 'booked', selection: 'none' }],
+    });
+    for (const actor of [editor, outsider])
+      await expect(
+        intake.review({ ...batch.scope, uploaderId: actor.userId }, reviews),
+      ).rejects.toMatchObject({ errorCode: 'NOT_FOUND' });
+    const editorBatch = await fixture.prepare(editor.userId, 1);
+    const all = { ...reviews, filter: 'all' } as const;
+    expect(await intake.review(editorBatch.scope, all)).toMatchObject({
+      counts: { booked: 0, ready: 1 },
+      batchTotals: { booked: 0 },
+    });
+    const personal = await fixture.prisma.ledger.findFirstOrThrow({
+      where: { kind: 'PERSONAL', members: { some: { userId: uploader.userId } } },
+    });
+    const personalBatch = await fixture.prepare(uploader.userId, 1, personal.id);
+    const target = await intake.review(personalBatch.scope, all);
+    const documentId = target.rows[0]!.documentId;
+    // 來源鍵只有文件識別碼與列號。另一帳本即使有相同鍵，也不能標記這列。
+    await fixture.prisma.importSourceClaim.create({
+      data: {
+        ledgerId: batch.scope.ledgerId,
+        batchId: batch.scope.batchId,
+        groupId: posted.groups[0]!.groupId,
+        sourceUnitId: sourceUnit({ documentId, ordinal: 1 }),
+      },
+    });
+    expect(await intake.review(personalBatch.scope, all)).toMatchObject({
+      counts: { booked: 0, ready: 1 },
+      batchTotals: { booked: 0 },
+    });
     await read(history, editor).expect(404);
     await read(`${ledgerPath}/import-confirmations`, editor).expect(200, {
       page: 1,
@@ -647,6 +688,38 @@ describe('S5c1 正式匯入帳務 API', () => {
     const revoked = await fixture.login();
     await write('/api/auth/logout', revoked).expect(204);
     await read(history, revoked).expect(401);
+  });
+
+  it('匯入 JSON 上限為 1 MiB，其他請求仍為 100 KiB，權限通過後才解析', async () => {
+    const batch = await fixture.prepare(uploader.userId, 1);
+    const route = `${batchPath(batch)}/confirmation-previews`;
+    const general = `${ledgerPath}/transactions`;
+    const importLimit = 1024 * 1024;
+    const defaultLimit = 100 * 1024;
+    // JSON 尾端可接空白，藉此把請求補到指定的位元組數。
+    const sized = (body: object, bytes: number) => JSON.stringify(body).padEnd(bytes, ' ');
+    const json = (path: string, body: string, actor = uploader) =>
+      write(path, actor).type('json').send(body);
+
+    await json(route, sized(batch.review, importLimit - 1)).expect(200);
+    await json(route, sized(batch.review, importLimit)).expect(200);
+    await json(route, sized(batch.review, importLimit + 1)).expect(413);
+    await write(route)
+      .type('form')
+      .send(`filter=${'A'.repeat(defaultLimit)}`)
+      .expect(413);
+
+    // 空物件會在欄位驗證回 400，代表解析器已接受內容。
+    await json(general, sized({}, defaultLimit)).expect(400);
+    // 一般端點目前把解析器的超量錯誤回成 500。這裡只確認超量仍被拒絕。
+    const oversized = await json(general, sized({}, defaultLimit + 1));
+    expect([413, 500]).toContain(oversized.status);
+
+    // 壞掉的 JSON 一經解析就回 400。守衛先拒絕時回 401 或 404，代表沒有解析。
+    // 用小內容，避免伺服器提早回應時中斷仍在傳送的大請求。
+    await json(route, '{').expect(400);
+    await fixture.http().post(route).type('json').send('{').expect(401);
+    await json(route, '{', outsider).expect(404);
   });
 
   it('嚴格驗證欄位和防重鍵，拒絕舊版入帳及撤銷', async () => {

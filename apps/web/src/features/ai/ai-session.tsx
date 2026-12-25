@@ -888,5 +888,6 @@ function getParseErrorMessage(error: unknown): string {
   }
   if (error.errorCode === ErrorCode.AI_NOT_CONFIGURED) return 'AI 記帳還沒啟用。';
   if (error.errorCode === ErrorCode.AI_UNAVAILABLE) return 'AI 暫時沒有回應，請稍後再試。';
+  if (error.errorCode === ErrorCode.AI_SUBSCRIPTION_LIMIT) return 'Claude 額度用完了，請先手動記帳';
   return '送出失敗，請稍後再試。';
 }

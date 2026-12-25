@@ -311,6 +311,12 @@ export function checkFeeLink(draft: CheckedDraft, byId: ReadonlyMap<string, Chec
     draft.issues.set('SEPARATE_FEE_SOURCE_REQUIRED', 'NEEDS_DATA');
 }
 
+/** 來源曾正式入帳。撤銷後占用仍在，所以一樣不得再選取或配對。 */
 export function posted(draft: CheckedDraft): boolean {
-  return draft.data.status === 'POSTED' || draft.data.status === 'IMPORTED';
+  return draft.data.status === 'POSTED' || draft.data.status === 'IMPORTED' || undone(draft);
+}
+
+/** 入帳後已撤銷。交易已不存在，不得再當成其他列的重複或轉帳對象。 */
+export function undone(draft: CheckedDraft): boolean {
+  return draft.data.status === 'UNDONE';
 }

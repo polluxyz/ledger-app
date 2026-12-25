@@ -1,5 +1,6 @@
 import { Prisma } from '../generated/prisma/client';
 import type { PrismaService } from '../prisma/prisma.service';
+import { GetStatisticsEntriesDto } from './dto/get-statistics-entries.dto';
 import { GetLedgerStatisticsDto, GetStatisticsTrendDto } from './dto/get-statistics.dto';
 import { StatisticsService } from './statistics.service';
 import { INVALID_STATISTICS_FILTER } from './dto/get-statistics.dto';
@@ -19,6 +20,13 @@ describe('StatisticsService', () => {
   const statisticsQuery = () =>
     Object.assign(new GetLedgerStatisticsDto(), { from: '2026-10-01', to: '2026-10-31' });
   const trendQuery = () => Object.assign(new GetStatisticsTrendDto(), { endMonth: '2026-10' });
+  const entriesQuery = () =>
+    Object.assign(new GetStatisticsEntriesDto(), {
+      from: '2026-10-01',
+      to: '2026-10-31',
+      perspective: 'LEDGER' as const,
+      limit: 5,
+    });
 
   beforeEach(() => {
     jest.resetAllMocks();
@@ -28,14 +36,16 @@ describe('StatisticsService', () => {
     tx.transaction.findFirst.mockResolvedValue(null);
   });
 
-  it.each(['statistics', 'trend'])(
+  it.each(['statistics', 'trend', 'entries'] as const)(
     'rejects a non-member before %s SQL, even without a guard',
     async (endpoint) => {
       tx.ledgerMember.findUnique.mockResolvedValue(null);
-      const call =
-        endpoint === 'statistics'
-          ? service.getStatistics('other', 'secret', statisticsQuery())
-          : service.getTrend('other', 'secret', trendQuery());
+      const read = {
+        statistics: () => service.getStatistics('other', 'secret', statisticsQuery()),
+        trend: () => service.getTrend('other', 'secret', trendQuery()),
+        entries: () => service.getEntries('other', 'secret', entriesQuery()),
+      };
+      const call = read[endpoint]();
       await expect(call).rejects.toMatchObject({ status: 404, message: 'Ledger not found.' });
       expect(tx.ledgerMember.findUnique).toHaveBeenCalledWith({
         where: { ledgerId_userId: { ledgerId: 'secret', userId: 'other' } },
@@ -47,6 +57,54 @@ describe('StatisticsService', () => {
       });
     },
   );
+
+  it('reads the entries summary and page once in the membership snapshot', async () => {
+    tx.$queryRaw.mockResolvedValueOnce([
+      {
+        ledgerIncome: 14n,
+        ledgerExpense: 7n,
+        mineIncome: 10n,
+        mineExpense: 3n,
+        count: 2n,
+        entries: [],
+        version: 'version',
+      },
+    ]);
+    const result = await service.getEntries('me', 'ledger', entriesQuery());
+    expect(result).toMatchObject({
+      totals: {
+        ledger: { income: 14, expense: 7, net: 7 },
+        mine: { income: 10, expense: 3, net: 7 },
+      },
+      count: 2,
+      version: 'version',
+    });
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(tx.ledgerMember.findUnique.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.$queryRaw.mock.invocationCallOrder[0]!,
+    );
+    expect(transaction).toHaveBeenCalledWith(expect.any(Function), {
+      isolationLevel: 'RepeatableRead',
+    });
+  });
+
+  it('rejects unsafe integer amounts in the entries response', async () => {
+    tx.$queryRaw.mockResolvedValueOnce([
+      {
+        version: 'version',
+        count: 1n,
+        ledgerIncome: 0n,
+        ledgerExpense: 0n,
+        mineIncome: 0n,
+        mineExpense: 0n,
+        entries: [{ amount: '9007199254740992' }],
+      },
+    ]);
+    await expect(service.getEntries('me', 'ledger', entriesQuery())).rejects.toMatchObject({
+      status: 500,
+      message: 'Statistics could not be calculated.',
+    });
+  });
 
   it('reads membership and all three aggregates through the transaction client', async () => {
     await service.getStatistics('me', 'ledger', statisticsQuery());

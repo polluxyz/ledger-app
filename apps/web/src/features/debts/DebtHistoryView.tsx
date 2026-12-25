@@ -15,7 +15,13 @@ import { AnimatedDisclosure } from './AnimatedDisclosure';
 import { DebtEntriesList } from './DebtEntriesList';
 import rowStyles from './DebtRow.module.css';
 import { MiniOweArrow } from './MiniOweArrow';
-import { useCounterparties, useCounterpartyEntryPages } from './use-debts';
+import {
+  counterpartyListKey,
+  entryPagesKey,
+  mergeDebtEntryPages,
+  useCounterparties,
+  useCounterpartyEntryPages,
+} from './use-debts';
 import styles from './DebtHistoryView.module.css';
 
 interface DebtHistoryViewProps {
@@ -23,9 +29,11 @@ interface DebtHistoryViewProps {
   onEditSplit: (splitId: string) => void;
 }
 
+const historyCounterpartyFilter = { hasHistory: true } as const;
+
 /** 借還歷史分成個人往來與共享結清兩段，分組和紀錄範圍都由 API 回應決定。 */
 export function DebtHistoryView({ onEditSplit }: DebtHistoryViewProps) {
-  const counterparties = useCounterparties({ hasHistory: true });
+  const counterparties = useCounterparties(historyCounterpartyFilter);
   const ledgerGroups = useLedgerGroups({ hasSettlements: true });
   const ledgers = useLedgers(true);
   const [expandedPersonId, setExpandedPersonId] = useState<string | null>(null);
@@ -97,6 +105,7 @@ export function DebtHistoryView({ onEditSplit }: DebtHistoryViewProps) {
                   <AnimatedDisclosure id={detailsId} open={expanded}>
                     <PersonHistoryDetail
                       person={person}
+                      balanceQuery={counterparties}
                       avatarLabels={avatarLabels}
                       writableLedgerIds={writableLedgerIds}
                       onEditSplit={onEditSplit}
@@ -148,11 +157,13 @@ export function DebtHistoryView({ onEditSplit }: DebtHistoryViewProps) {
 
 function PersonHistoryDetail({
   person,
+  balanceQuery,
   avatarLabels,
   writableLedgerIds,
   onEditSplit,
 }: {
   person: Counterparty;
+  balanceQuery: ReturnType<typeof useCounterparties>;
   avatarLabels: ReadonlyMap<string, string>;
   writableLedgerIds: ReadonlySet<string>;
   onEditSplit: (splitId: string) => void;
@@ -162,33 +173,36 @@ function PersonHistoryDetail({
   if (entriesQuery.isLoading) {
     return <p className={styles.status}>載入中…</p>;
   }
-  if (entriesQuery.error) {
-    return <FormError error={entriesQuery.error} />;
-  }
-
-  const entries = entriesQuery.data?.pages.flatMap((page) => page.items) ?? [];
-  if (entries.length === 0) {
-    return <p className={styles.empty}>沒有歷史紀錄</p>;
-  }
+  const entries = mergeDebtEntryPages(entriesQuery.data?.pages ?? []);
+  const undoReading = balanceQuery.fetchStatus !== 'idle' || entriesQuery.fetchStatus !== 'idle';
 
   return (
     <div className={styles.personHistoryDetail}>
+      {entriesQuery.error ? (
+        <FormError error={entriesQuery.error} />
+      ) : entries.length === 0 ? (
+        <p className={styles.empty}>沒有歷史紀錄</p>
+      ) : null}
       <DebtEntriesList
         entries={entries}
         balance={person.balance}
+        undoReads={[
+          { queryKey: counterpartyListKey(historyCounterpartyFilter), data: balanceQuery.data },
+          { queryKey: entryPagesKey(person.id, 'history'), data: entriesQuery.data },
+        ]}
         displayName={person.displayName}
         avatarLabels={avatarLabels}
         editable
         writableLedgerIds={writableLedgerIds}
         onEditSplit={onEditSplit}
       />
-      {entriesQuery.hasNextPage && (
+      {!entriesQuery.isError && entriesQuery.hasNextPage && (
         <div className={styles.loadMore}>
           <Button
             type="button"
             variant="secondary"
-            disabled={entriesQuery.isFetchingNextPage}
-            onClick={() => void entriesQuery.fetchNextPage()}
+            disabled={undoReading}
+            onClick={() => void entriesQuery.fetchNextPage({ cancelRefetch: false })}
           >
             {entriesQuery.isFetchingNextPage ? '載入中…' : '載入更多'}
           </Button>

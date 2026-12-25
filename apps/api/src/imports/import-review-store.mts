@@ -182,6 +182,7 @@ const filters = [
   'RECONCILIATION_ISSUE',
   'SKIPPED',
   'POSTED',
+  'UNDONE',
   'ALL',
 ];
 

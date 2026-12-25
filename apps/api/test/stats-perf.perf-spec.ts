@@ -6,6 +6,7 @@ import * as bcrypt from 'bcrypt';
 import request from 'supertest';
 import { Prisma } from '../src/generated/prisma/client';
 import type { PrismaService } from '../src/prisma/prisma.service';
+import { statisticsEntriesSql } from '../src/statistics/statistics-entries-sql';
 import {
   statisticsGroupsSql,
   statisticsPeopleSql,
@@ -524,18 +525,20 @@ async function logExplainPlan(
   client: PrismaService,
   label: string,
   query: Prisma.Sql,
+  full = false,
 ): Promise<void> {
   const rows = await client.$queryRawUnsafe<Array<{ 'QUERY PLAN': string }>>(
     `EXPLAIN (ANALYZE, BUFFERS) ${query.text}`,
     ...query.values,
   );
-  const highlights = rows
-    .map((row) => row['QUERY PLAN'])
-    .filter((line) =>
-      /Execution Time|Planning Time|Seq Scan|Index Scan|Bitmap|Rows Removed|Buffers:|HashAggregate|GroupAggregate/.test(
-        line,
-      ),
-    );
+  const plan = rows.map((row) => row['QUERY PLAN']);
+  const highlights = full
+    ? plan
+    : plan.filter((line) =>
+        /Execution Time|Planning Time|Seq Scan|Index Scan|Bitmap|Rows Removed|Buffers:|HashAggregate|GroupAggregate/.test(
+          line,
+        ),
+      );
   console.log(`[stats-perf] EXPLAIN ANALYZE ${label}:\n${highlights.join('\n')}`);
 }
 
@@ -596,18 +599,13 @@ let prisma: PrismaService;
  * 再沿用正式服務會寫出的共享帳本、分帳、借還分支與軟刪除形態。
  */
 describe('Statistics performance (manual)', () => {
+  let seeded: Awaited<ReturnType<typeof seedPerformanceData>>;
+
   beforeAll(async () => {
     assertTestDatabase();
     ({ app, prisma } = await createE2EApp());
     await resetDb(prisma);
-  });
-
-  afterAll(async () => {
-    if (app) await app.close();
-  });
-
-  it('measures three statistics endpoints on the fixed 10,000 transaction dataset', async () => {
-    const seeded = await seedPerformanceData(prisma);
+    seeded = await seedPerformanceData(prisma);
     console.log(`[stats-perf] 資料形態筆數：\n  ${seeded.counts.join('\n  ')}`);
 
     const cpuList = cpus();
@@ -618,7 +616,13 @@ describe('Statistics performance (manual)', () => {
         `PostgreSQL ${pgVersionRows[0]?.version ?? 'unknown'}；CPU ${cpuList[0]?.model ?? 'unknown'}；` +
         `${cpuList.length} 核心；記憶體 ${(totalmem() / 1024 ** 3).toFixed(1)} GiB；平台 ${platform()}`,
     );
+  }, 300_000);
 
+  afterAll(async () => {
+    if (app) await app.close();
+  });
+
+  it('measures three statistics endpoints on the fixed 10,000 transaction dataset', async () => {
     const server = httpServer(app!);
     const auth = `Bearer ${seeded.token}`;
     const call = (path: string) => async () =>
@@ -646,5 +650,26 @@ describe('Statistics performance (manual)', () => {
     for (const measurement of measurements) {
       expect(measurement.p95).toBeLessThan(500);
     }
+  }, 300_000);
+
+  it('AT-16: measures statistics entries including the full-year version', async () => {
+    const { ledgerId, userId, token } = seeded;
+    const query = { from: PERF_FROM, to: PERF_TO, perspective: 'LEDGER', limit: 5 } as const;
+    const server = httpServer(app!);
+    const measurement = await measureEndpoint(
+      'GET /api/ledgers/:id/statistics/entries（2026 曆年）',
+      async () =>
+        (
+          await request(server)
+            .get(`/api/ledgers/${ledgerId}/statistics/entries`)
+            .set('Authorization', `Bearer ${token}`)
+            .query(query)
+        ).status,
+    );
+    if (measurement.p95 >= 500) {
+      const scope = { ledgerId, userId, ...taipeiDatePeriod(query.from, query.to) };
+      await logExplainPlan(prisma, 'statistics entries', statisticsEntriesSql(scope, query), true);
+    }
+    expect(measurement.p95).toBeLessThan(500);
   }, 300_000);
 });

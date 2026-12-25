@@ -142,3 +142,41 @@ export interface StatisticsFilters {
   includeUncategorized?: boolean;
   includeOtherAccounts?: boolean;
 }
+
+/** 助手明細與統計採用相同的收支方向。 */
+export type StatisticsDirection = 'INCOME' | 'EXPENSE';
+
+/** `GET /ledgers/{ledgerId}/statistics/entries` 的查詢參數。 */
+export interface GetStatisticsEntriesQuery extends Pick<
+  GetLedgerStatisticsQuery,
+  'from' | 'to' | 'categoryIds' | 'includeUncategorized'
+> {
+  perspective: StatisticsPerspective;
+  direction?: StatisticsDirection;
+  limit: number;
+  /** 由上一頁取得，必須與 version 一起傳。 */
+  offset?: number;
+  version?: string;
+}
+
+/** 同一交易的多位歸屬人只形成一列。 */
+export interface StatisticsEntry {
+  /** 台灣曆日，格式為 YYYY-MM-DD。 */
+  date: string;
+  title: string | null;
+  category: { id: string; name: string } | null;
+  groupKind: StatisticsGroupKind;
+  direction: StatisticsDirection;
+  amount: Cents;
+  /** 只有交易清單能點開的列有交易編號。 */
+  transactionId?: string;
+}
+
+/** 同一份快照的總額、筆數、版本與一頁明細。 */
+export interface StatisticsEntries {
+  totals: { ledger: StatisticsTotals; mine: StatisticsTotals };
+  count: number;
+  entries: StatisticsEntry[];
+  nextOffset: number | null;
+  version: string;
+}

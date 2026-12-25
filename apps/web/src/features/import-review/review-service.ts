@@ -20,6 +20,7 @@ export const REVIEW_FILTERS = {
   issue: '核對異常',
   skipped: '已略過',
   booked: '已入帳',
+  undone: '已撤銷',
 } as const;
 
 export type ReviewFilter = keyof typeof REVIEW_FILTERS;
@@ -159,14 +160,26 @@ export interface ReviewDraft extends DraftFields {
   settlementCurrency?: string;
 }
 
+export type ReviewStatusCode =
+  | 'READY'
+  | 'NEEDS_DATA'
+  | 'DUPLICATE'
+  | 'NEEDS_MATCH'
+  | 'RECONCILIATION_ISSUE'
+  | 'SKIPPED'
+  | 'POSTED'
+  | 'UNDONE';
+
 export interface ReviewView {
   batch: ReviewBatch;
   version: string;
   reviewVersion?: PostingApproval['review'];
   scope: ReviewScope;
   documents: ReviewDocument[];
-  batchTotals: { sourceRows: number; drafts: number; booked: number };
+  batchTotals: { sourceRows: number; drafts: number; booked: number; undone: number };
   counts: Record<ReviewFilter, number>;
+  /** 整批各主狀態筆數，不受篩選與文件條件影響。 */
+  statusCounts?: Record<ReviewStatusCode, number>;
   rows: ReviewDraft[];
   pages: number;
   bulkCount: number;
