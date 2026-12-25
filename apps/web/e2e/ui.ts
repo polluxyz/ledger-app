@@ -103,26 +103,49 @@ export async function waitForLoadedHomeCards(page: Page): Promise<void> {
   await expect(cards.filter({ hasText: /載入中/ })).toHaveCount(0);
 
   // 內容變動後，MutationObserver 會排到下一個 frame 量測，再由 React 更新列高。
-  // 跨 3 個 frame 比對完整方框，避免把尚未重新量測的高度當成基準。
+  // 視窗跨過 900px 時，右側欄等元素也有有限寬度過渡；先等有限動畫結束，
+  // 再跨 3 個 frame 確認完整方框與動畫狀態都已穩定。
   await expect(async () => {
     const snapshots = await page.evaluate(async () => {
-      const readRects = () =>
-        Array.from(document.querySelectorAll('[data-home-card-id]'), (card) => {
-          const { x, y, width, height } = card.getBoundingClientRect();
-          return { id: card.getAttribute('data-home-card-id'), x, y, width, height };
+      const getActiveFiniteAnimations = () =>
+        document.getAnimations().filter((animation) => {
+          if (animation.playState === 'paused' || animation.playState === 'idle') {
+            return false;
+          }
+          if (animation.playState === 'finished' && !animation.pending) {
+            return false;
+          }
+          const endTime = animation.effect?.getComputedTiming().endTime;
+          return typeof endTime === 'number' && Number.isFinite(endTime);
         });
 
-      const frames = [readRects()];
+      const pendingAnimations = getActiveFiniteAnimations();
+      if (pendingAnimations.length > 0) {
+        await Promise.allSettled(pendingAnimations.map((animation) => animation.finished));
+      }
+
+      const readSnapshot = () => ({
+        rects: Array.from(document.querySelectorAll('[data-home-card-id]'), (card) => {
+          const { x, y, width, height } = card.getBoundingClientRect();
+          return { id: card.getAttribute('data-home-card-id'), x, y, width, height };
+        }),
+        activeFiniteAnimationCount: getActiveFiniteAnimations().length,
+      });
+
+      const frames = [readSnapshot()];
       for (let frame = 0; frame < 3; frame += 1) {
         await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-        frames.push(readRects());
+        frames.push(readSnapshot());
       }
       return frames;
     });
     const [first, ...following] = snapshots;
-    expect(first).toHaveLength(8);
+    expect(first).toBeDefined();
+    expect(first!.activeFiniteAnimationCount).toBe(0);
+    expect(first!.rects).toHaveLength(8);
     for (const snapshot of following) {
-      expect(snapshot).toEqual(first);
+      expect(snapshot.activeFiniteAnimationCount).toBe(0);
+      expect(snapshot.rects).toEqual(first!.rects);
     }
   }).toPass({ timeout: 5_000 });
 }
@@ -140,29 +163,62 @@ export async function expectHomeSectionOrder(page: Page, viewportWidth: number):
     'debts',
   ] as const;
   const pageHeading = page.getByRole('heading', { level: 2, name: '總覽' });
-  const layout = page.locator(
-    viewportWidth <= 900 ? '[data-home-layout="narrow"]' : '[data-home-layout="tree"]',
-  );
+  const layoutSelector =
+    viewportWidth <= 900 ? '[data-home-layout="narrow"]' : '[data-home-layout="tree"]';
+  const layout = page.locator(layoutSelector);
   await expect(pageHeading).toBeVisible();
   await expect(layout).toBeVisible();
+  await waitForLoadedHomeCards(page);
 
-  const actualCardIds = await layout
-    .locator('[data-home-card-id]')
-    .evaluateAll((elements) =>
-      elements.map((element) => element.getAttribute('data-home-card-id')),
-    );
-  expect(actualCardIds).toEqual(cardIds);
-  const cards = Object.fromEntries(
-    await Promise.all(
-      cardIds.map(
-        async (cardId) =>
-          [
-            cardId,
-            await requiredBoundingBox(layout.locator(`[data-home-card-id="${cardId}"]`)),
-          ] as const,
-      ),
-    ),
-  ) as Record<(typeof cardIds)[number], NonNullable<Awaited<ReturnType<Locator['boundingBox']>>>>;
+  // 在同一次 evaluate 內讀取卡片順序、所有卡片方框與 pending 卡片，避免跨時間點量測。
+  const snapshot = await page.evaluate(
+    ({ selector, ids }) => {
+      const readBox = (element: Element | null) => {
+        if (!element || element.getClientRects().length === 0) return null;
+        const { x, y, width, height } = element.getBoundingClientRect();
+        return { x, y, width, height };
+      };
+      const isElementVisible = (element: Element | null) =>
+        Boolean(
+          element &&
+          element.getClientRects().length > 0 &&
+          getComputedStyle(element).visibility === 'visible',
+        );
+
+      const layoutElement = document.querySelector(selector);
+      const cardElements = Array.from(layoutElement?.querySelectorAll('[data-home-card-id]') ?? []);
+      const actualCardIds = cardElements.map((element) =>
+        element.getAttribute('data-home-card-id'),
+      );
+      const boxes: Record<string, { x: number; y: number; width: number; height: number } | null> =
+        {};
+      for (const cardId of ids) {
+        const cardElement = layoutElement?.querySelector(`[data-home-card-id="${cardId}"]`) ?? null;
+        boxes[cardId] = readBox(cardElement);
+      }
+      const pendingElement = document.querySelector(
+        'section[aria-labelledby="pending-card-heading"]',
+      );
+      return {
+        actualCardIds,
+        boxes,
+        pendingBox: isElementVisible(pendingElement) ? readBox(pendingElement) : null,
+      };
+    },
+    { selector: layoutSelector, ids: cardIds },
+  );
+
+  expect(snapshot.actualCardIds).toEqual(cardIds);
+  const cards = {} as Record<
+    (typeof cardIds)[number],
+    { x: number; y: number; width: number; height: number }
+  >;
+  for (const cardId of cardIds) {
+    const box = snapshot.boxes[cardId];
+    expect(box).not.toBeNull();
+    if (!box) throw new Error('首頁版面驗收找不到區塊方框。');
+    cards[cardId] = box;
+  }
 
   if (viewportWidth <= 900) {
     for (let index = 1; index < cardIds.length; index += 1) {
@@ -189,28 +245,15 @@ export async function expectHomeSectionOrder(page: Page, viewportWidth: number):
     previousCard = current;
   }
 
-  const pendingCard = page.locator('section[aria-labelledby="pending-card-heading"]');
-  if ((await pendingCard.count()) > 0 && (await pendingCard.isVisible())) {
-    const pendingBox = await requiredBoundingBox(pendingCard);
+  if (snapshot.pendingBox) {
     const firstRowBottom = Math.max(
       ...cardIds.slice(0, 3).map((cardId) => cards[cardId].y + cards[cardId].height),
     );
-    expect(pendingBox.y).toBeGreaterThanOrEqual(firstRowBottom - 2);
-    expect(cards.trend.y).toBeGreaterThanOrEqual(pendingBox.y + pendingBox.height - 2);
+    expect(snapshot.pendingBox.y).toBeGreaterThanOrEqual(firstRowBottom - 2);
+    expect(cards.trend.y).toBeGreaterThanOrEqual(
+      snapshot.pendingBox.y + snapshot.pendingBox.height - 2,
+    );
   }
-}
-
-async function requiredBoundingBox(locator: Locator) {
-  let box = await locator.boundingBox();
-  await expect
-    .poll(async () => {
-      box = await locator.boundingBox();
-      return box !== null;
-    })
-    .toBe(true);
-  expect(box).not.toBeNull();
-  if (!box) throw new Error('首頁版面驗收找不到區塊方框。');
-  return box;
 }
 
 /**
