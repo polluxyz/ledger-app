@@ -1,0 +1,18 @@
+# 安裝位置：/etc/systemd/system/ledger-import-recognizer.socket
+[Unit]
+Description=Ledger import recognizer socket
+BindsTo=nftables.service ledger-upload-gate-control.socket ledger-upload-gate-data.socket
+After=nftables.service ledger-upload-gate-control.socket ledger-upload-gate-data.socket
+
+[Socket]
+ListenStream=/run/ledger-import-recognizer/recognizer.sock
+DirectoryMode=0711
+SocketUser=ledger
+SocketMode=0600
+Accept=yes
+MaxConnections=1
+RemoveOnStop=yes
+# 忙碌時關閉多餘連線。事件過多時短暫延後處理，連線檔繼續服務。
+TriggerLimitIntervalSec=0
+PollLimitIntervalSec=2s
+PollLimitBurst=150

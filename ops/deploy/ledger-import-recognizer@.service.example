@@ -1,0 +1,61 @@
+# 安裝位置：/etc/systemd/system/ledger-import-recognizer@.service
+[Unit]
+Description=Ledger import recognizer instance
+PartOf=ledger-import-recognizer.socket
+CollectMode=inactive-or-failed
+
+[Service]
+Type=exec
+User=ledger-import-recognizer
+Group=ledger-import-recognizer
+Slice=system-ledgerrecognizer.slice
+ExitType=cgroup
+WorkingDirectory=/opt/ledger/current/apps/api
+StandardInput=socket
+StandardOutput=null
+StandardError=journal
+# 停止逾時可能提早釋放名額。前一個實例仍有程序時拒絕啟動模型。
+ExecCondition=/bin/sh -ec '\
+  IFS= read -r self </proc/self/cgroup; \
+  root=/sys/fs/cgroup/system.slice/system-ledgerrecognizer.slice; \
+  case "$$self" in 0::/system.slice/system-ledgerrecognizer.slice/ledger-import-recognizer@*.service) ;; *) exit 1 ;; esac; \
+  own="/sys/fs/cgroup/$${self#0::/}"; \
+  test -r "$$own/cgroup.events"; \
+  while IFS= read -r pid; do test "$$pid" = "$$$$" || exit 1; done <"$$own/cgroup.procs"; \
+  for events in "$$root"/ledger-import-recognizer@*.service/cgroup.events; do \
+    test "$$events" = "$$own/cgroup.events" || /usr/bin/grep -Fxq "populated 0" "$$events" || exit 1; \
+  done'
+ExecStart=/opt/node/bin/node dist/import-recognizer.js
+RuntimeMaxSec=300
+KillMode=control-group
+TimeoutStopSec=5s
+Restart=no
+MemoryMax=1G
+MemorySwapMax=0
+LimitCORE=0
+
+# fd 0 是 API 的連線。模型的本機代理使用實例自己的迴路介面。
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+PrivateIPC=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+NoNewPrivileges=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+InaccessiblePaths=/etc/ledger /run/postgresql /run/dbus /run/systemd/resolve /dev/shm /var/tmp
+InaccessiblePaths=-/var/lib/ledger-import /run/ledger-upload-gate/control.sock
+TemporaryFileSystem=/tmp:mode=1777,size=128M,noswap,nodev,nosuid
+Environment=HOME=/tmp TMPDIR=/tmp CLAUDE_CONFIG_DIR=/tmp
+Environment=PATH=/opt/node/bin:/usr/bin:/bin
+UnsetEnvironment=NODE_DEBUG
+LoadCredential=claude-oauth-token:/etc/ledger/claude-oauth-token

@@ -6,6 +6,7 @@
 # 443 與 80 只放行家中區網與 WireGuard 網段，B 段才取消註解。
 # 實際位址只寫在 VM 上，repo 只放預留位置（決策 532 (e)）。
 #
+# 先建立 ledger-import-recognizer 與 ledger-upload-gate 系統帳號。
 # 套用前先檢查語法：nft -c -f /etc/nftables.conf
 # 套用：systemctl enable --now nftables
 # 設錯被鎖在 SSH 外時，從 Proxmox 主控台登入修正。
@@ -18,6 +19,29 @@ define ADMIN_HOSTS = { <開發者電腦的位址> }
 define WEB_NETS = { <家中區網網段>, <WireGuard 網段> }
 
 table inet filter {
+  set upload_dns_v4 {
+    type ipv4_addr
+    # elements = { <核可的 IPv4 DNS 解析器> }
+  }
+
+  set upload_dns_v6 {
+    type ipv6_addr
+    # elements = { <核可的 IPv6 DNS 解析器> }
+  }
+
+  # 補列實際內網使用的全球單播網段，包括 WireGuard 路由。
+  set upload_internal_v4 {
+    type ipv4_addr
+    flags interval
+    # elements = { <內網使用的可公開路由 IPv4 網段> }
+  }
+
+  set upload_internal_v6 {
+    type ipv6_addr
+    flags interval
+    # elements = { <內網使用的可公開路由 IPv6 網段> }
+  }
+
   chain input {
     type filter hook input priority filter; policy drop;
 
@@ -40,5 +64,33 @@ table inet filter {
 
   chain output {
     type filter hook output priority filter; policy accept;
+
+    # 帳號規則必須先於任何全域 lo 或既有連線放行規則。
+    meta skuid "ledger-import-recognizer" counter drop
+    meta skuid "ledger-upload-gate" jump upload_gate_output
+  }
+
+  chain upload_gate_output {
+    # 指定解析器可能在內網。只豁免這個位址的 UDP 與 TCP 53。
+    ip daddr @upload_dns_v4 meta l4proto { udp, tcp } th dport 53 counter accept
+    ip6 daddr @upload_dns_v6 meta l4proto { udp, tcp } th dport 53 counter accept
+
+    oifname "lo" counter drop
+    fib daddr type local counter drop
+    ip daddr @upload_internal_v4 counter drop
+    ip6 daddr @upload_internal_v6 counter drop
+    ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8,
+               169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.0.2.0/24,
+               192.31.196.0/24, 192.52.193.0/24, 192.88.99.0/24, 192.168.0.0/16,
+               192.175.48.0/24, 198.18.0.0/15, 198.51.100.0/24, 203.0.113.0/24,
+               224.0.0.0/4, 240.0.0.0/4 } counter drop
+    ip6 daddr { ::/128, ::1/128, ::ffff:0:0/96, fc00::/7, fe80::/10, ff00::/8 } counter drop
+    # 只留全球單播，另外擋其中的特殊用途網段。
+    ip6 daddr != 2000::/3 counter drop
+    ip6 daddr { 2001::/23, 2001:db8::/32, 2002::/16, 2620:4f:8000::/48,
+                3fff::/20 } counter drop
+
+    tcp dport 443 counter accept
+    counter drop
   }
 }

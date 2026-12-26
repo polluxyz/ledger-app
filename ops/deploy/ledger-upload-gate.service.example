@@ -1,0 +1,48 @@
+# 安裝位置：/etc/systemd/system/ledger-upload-gate.service
+[Unit]
+Description=Ledger upload gate
+BindsTo=nftables.service ledger-upload-gate-control.socket ledger-upload-gate-data.socket
+After=nftables.service ledger-upload-gate-control.socket ledger-upload-gate-data.socket
+StartLimitIntervalSec=60s
+StartLimitBurst=5
+
+[Service]
+Type=exec
+User=ledger-upload-gate
+Group=ledger-upload-gate
+WorkingDirectory=/opt/ledger/current/apps/api
+Sockets=ledger-upload-gate-control.socket ledger-upload-gate-data.socket
+ExecStart=/opt/node/bin/node dist/upload-gate.js
+StandardInput=null
+StandardOutput=null
+StandardError=journal
+# 程式重啟時沒有任何額度。
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=5s
+KillMode=control-group
+MemorySwapMax=0
+LimitCORE=0
+
+PrivateIPC=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+NoNewPrivileges=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+UnsetEnvironment=NODE_DEBUG
+InaccessiblePaths=/etc/ledger /run/postgresql /run/dbus /dev/shm /tmp /var/tmp
+InaccessiblePaths=/run/credentials /run/nscd /run/systemd/resolve -/var/lib/ledger-import
+# 只用本服務的 DNS 設定，避免透過主機的名稱查詢服務轉送。
+BindReadOnlyPaths=/etc/ledger-upload-gate/resolv.conf:/etc/resolv.conf
+BindReadOnlyPaths=/etc/ledger-upload-gate/nsswitch.conf:/etc/nsswitch.conf

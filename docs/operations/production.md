@@ -101,6 +101,8 @@
 
 ### 1.4 防火牆（決策 532 (b)）
 
+先建立防火牆規則引用的 [2 個匯入服務帳號](import-recognizer.md#服務帳號)。這一步不啟用辨識。
+
 ```sh
 sudo apt install nftables
 sudo install -o root -g root -m 644 ~/ledger-src/ops/deploy/nftables.conf.example /etc/nftables.conf
@@ -625,6 +627,8 @@ C 段用這一章驗證文件（決策 542）。照下面的順序，只看這�
 | ---- | ---- | ----------- | ------------ | ---------------- | -------- | ---- |
 
 ## 9. 交易匯入的磁碟與開機放行
+
+辨識服務與上傳量限制程式的設定、憑證及 T15e 檢查，見[辨識服務手冊](import-recognizer.md)。
 
 安裝、套用範本與操作正式主機須另案核可（T15e）。這批可本機讀取固定欄位及手動選欄的表格。PDF 與圖片可預覽，辨識停在等待狀態。
 
