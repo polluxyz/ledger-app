@@ -11,6 +11,7 @@ import {
   ImportRecognitionFailure,
   ImportRecognitionTurn,
   hasRecognitionDeadline,
+  waitUnlessAborted,
   type OfflineRecognitionAuthorization,
 } from './import-recognition';
 import { claimRecognition, prepareRecognitionDocument } from './import-recognizer-delivery';
@@ -22,6 +23,7 @@ import type {
   DocumentTurn,
   ImportStagingService,
   OfflineProcessor,
+  PublicationGuard,
 } from './import-staging.service';
 import { convertImportTable, readLocalImportTable } from './import-table';
 import {
@@ -231,10 +233,10 @@ export class ImportDocumentService {
     this.revokeConsent(scope);
   }
 
-  async advanceInterruptedPreview(scope: DocumentScope): Promise<number> {
-    if (!this.reviews.get(documentKey(scope))?.interrupted) return 0;
+  async advanceInterruptedPreview(scope: DocumentScope): Promise<number | undefined> {
+    if (!this.reviews.get(documentKey(scope))?.interrupted) return;
     const state = await this.reviewFor(scope);
-    if (!state?.review.interrupted) return 0;
+    if (!state?.review.interrupted) return;
     const { review, document } = state;
     const skipped = document.pagesDone - review.offset;
     review.preview?.skipPublishedPages(skipped);
@@ -301,6 +303,7 @@ export class ImportDocumentService {
     stillAuthorized?: OfflineRecognitionAuthorization,
     sizes?: readonly number[],
   ): Promise<boolean> {
+    if (review.interrupted) return false;
     if (
       this.reviews.get(documentKey(scope)) !== review ||
       document.contentVersion !== review.contentVersion
@@ -651,7 +654,7 @@ export class ImportDocumentService {
       (!approval.stop.signal.aborted &&
         hasRecognitionDeadline(stillAuthorized) &&
         this.clock() < stillAuthorized.sessionExpiresAt);
-    if (stillAuthorized)
+    if (stillAuthorized && (!this.recognizer || !approval.plan))
       input.setPublishAuthorization?.(async () => {
         if (approvalCurrent() && (await stillAuthorized()) && approvalCurrent()) return true;
         if (!review.interrupted) revoke();
@@ -661,7 +664,7 @@ export class ImportDocumentService {
     let release: (() => void) | undefined;
     try {
       release = await this.acquirePixels(review, original);
-      if (release) yield* this.recognizeReviewed(job, signal, document, review, approval, report);
+      if (release) yield* this.recognizeReviewed(job, input, document, review, approval, report);
     } finally {
       release?.();
       signal.removeEventListener('abort', revoke);
@@ -673,7 +676,7 @@ export class ImportDocumentService {
 
   private async *recognizeReviewed(
     job: ImportJob,
-    signal: AbortSignal,
+    { signal, setPublishAuthorization }: Parameters<OfflineProcessor>[0],
     document: StagedRecognitionDocument,
     review: DocumentReview,
     approval: NonNullable<DocumentReview['approved']>,
@@ -691,17 +694,25 @@ export class ImportDocumentService {
       (!this.recognizer ||
         (hasRecognitionDeadline(stillAuthorized) &&
           this.clock() < stillAuthorized.sessionExpiresAt));
-    const canPublish = async () => {
-      if (!current()) return false;
+    const canPublish = async (guard?: PublicationGuard) => {
+      const isCurrent = guard ? () => guard.current() : current;
+      if (!isCurrent()) return false;
       try {
-        if (!approval.stillAuthorized || (await approval.stillAuthorized())) {
-          await this.checkAccess(job);
-          return current();
+        const session = stillAuthorized?.();
+        const authorized =
+          !session || (guard ? await waitUnlessAborted(session, guard.signal) : await session);
+        if (authorized && isCurrent()) {
+          const access = this.checkAccess(job);
+          if (guard) await waitUnlessAborted(access, guard.signal);
+          else await access;
+          return isCurrent();
         }
       } catch (error) {
+        if (guard && !isCurrent()) return false;
         if (!accessLost(error)) throw error;
       }
-      if (this.reviews.get(key) === review) this.forget(key);
+      if (this.reviews.get(key) === review && (!guard || review.approved === approval))
+        this.forget(key);
       return false;
     };
     let pages: readonly Buffer[] | undefined;
@@ -747,6 +758,7 @@ export class ImportDocumentService {
           : undefined;
         if (remaining !== undefined && remaining <= 0) return;
         const deadlineAtMs = remaining === undefined ? undefined : Date.now() + remaining;
+        const deadline = remaining === undefined ? Infinity : performance.now() + remaining;
         const turnSignal =
           remaining === undefined
             ? deliverySignal
@@ -815,11 +827,20 @@ export class ImportDocumentService {
           slot?.release();
           releaseTurn();
         }
-        if (!(await canPublish())) return;
+        const guard =
+          deadlineAtMs === undefined
+            ? undefined
+            : {
+                signal: turnSignal,
+                current: () => current() && !turnSignal.aborted && performance.now() < deadline,
+              };
+        if (guard && stillAuthorized) setPublishAuthorization?.(stillAuthorized, guard);
+        if (!(await canPublish(guard))) return;
         let result: ImportPage[];
         try {
           result = convertBatchPages(reply, start, copies, rowsDone);
         } catch {
+          if (guard && !guard.current()) return;
           const failure = new ImportRecognitionFailure('INVALID_FORMAT');
           report(job, failure);
           throw failure;

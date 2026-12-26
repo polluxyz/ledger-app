@@ -907,6 +907,445 @@ describe('T15b 正式審核與每日頁數', () => {
     return first.revision;
   }
 
+  it.each(['遮蔽右界無效', '排程內版本過期'] as const)(
+    '第 2 次修正：%s中止後，重開可用新版本同意且保留遮蔽',
+    async (reason) => {
+      now += DAY;
+      const sends = jest.fn();
+      const service = await scriptRecognizer((socket) =>
+        ready(socket, (value) => {
+          sends(value);
+          socket.end(encodeRecognizerFrame({ kind: 'document', pages: [{ page: 1, rows: [] }] }));
+        }),
+      );
+      const { client } = scriptedClient(service.path);
+      const { intake, finished } = formalIntake(client);
+      const debited = deferred();
+      const unblock = deferred();
+      let firstDebit = true;
+      afterDebit(() => {
+        if (!firstDebit) return;
+        firstDebit = false;
+        debited.resolve();
+        return unblock.promise;
+      });
+      try {
+        const file = await upload('PDF');
+        useFixturePreview(1);
+        const original = await intake.page(file, actor, 1);
+        const masked = await intake.page(file, actor, 1, {
+          revision: original.revision,
+          kind: 'replace',
+          rectangles: [{ left: 0, top: 0, right: 1, bottom: 1 }],
+        });
+        expect(masked.image.pngBase64).not.toBe(original.image.pngBase64);
+        expect(masked.masked).toBe(true);
+        const checked = await intake.page(file, actor, 1, {
+          revision: masked.revision,
+          kind: 'check',
+          value: true,
+        });
+        await intake.consent(file, actor, {
+          revision: checked.revision,
+          consent: true,
+          reviewedPages: [1],
+        });
+        await debited.promise;
+        if (reason === '排程內版本過期') {
+          const files = intake['files'];
+          const preview = files.preview.bind(files);
+          jest
+            .spyOn(files, 'preview')
+            .mockImplementationOnce((scope, doc, viewer, page, change) =>
+              preview(scope, doc, viewer, page, change && { ...change, revision: randomUUID() }),
+            );
+        }
+        await expect(
+          intake.page(file, actor, 1, {
+            revision: checked.revision,
+            kind: 'replace',
+            rectangles: [
+              { left: 0, top: 0, right: reason === '遮蔽右界無效' ? 100_000 : 1, bottom: 1 },
+            ],
+          }),
+        ).rejects.toMatchObject({
+          errorCode: reason === '遮蔽右界無效' ? 'VALIDATION_FAILED' : 'IMPORT_VERSION_CONFLICT',
+        });
+        unblock.resolve();
+        await finished;
+        expect(sends).not.toHaveBeenCalled();
+        const reopened = await intake.page(file, actor, 1);
+        expect(reopened.revision).not.toBe(checked.revision);
+        expect(reopened).toMatchObject({ masked: true, checked: false, image: masked.image });
+        expect(sends).not.toHaveBeenCalled();
+        await expect(
+          intake.consent(file, actor, {
+            revision: checked.revision,
+            consent: true,
+            reviewedPages: [1],
+          }),
+        ).rejects.toMatchObject({ errorCode: 'IMPORT_VERSION_CONFLICT' });
+        const inspected = await intake.page(file, actor, 1, {
+          revision: reopened.revision,
+          kind: 'check',
+          value: true,
+        });
+        expect(inspected.checked).toBe(true);
+        await expect(
+          intake.consent(file, actor, {
+            revision: inspected.revision,
+            consent: true,
+            reviewedPages: [1],
+          }),
+        ).resolves.toEqual({ consent: true });
+        for (let attempt = 0; !sends.mock.calls.length && attempt < 50; attempt++) await delay(10);
+        expect(sends).toHaveBeenCalledTimes(1);
+      } finally {
+        unblock.resolve();
+        intake.onModuleDestroy();
+      }
+    },
+  );
+
+  function watchPublication() {
+    const stagingChannel = staging as unknown as {
+      send(operation: Operation | null, permitId?: string): Promise<unknown>;
+    };
+    return jest.spyOn(stagingChannel, 'send');
+  }
+
+  function echoRecognition(sent: (value: unknown) => void) {
+    return (socket: Socket) =>
+      ready(socket, (value) => {
+        sent(value);
+        const { pages } = value as { pages: { page: number }[] };
+        socket.end(
+          encodeRecognizerFrame({
+            kind: 'document',
+            pages: pages.map(({ page }) => ({ page, rows: [] })),
+          }),
+        );
+      });
+  }
+
+  it.each([0, 1, 2])(
+    '第 2 次修正：發布驗權與遮蔽驗權相隔 %i 個 Promise 回呼時不寫入',
+    async (callbacks) => {
+      now += DAY;
+      const service = await scriptRecognizer(echoRecognition(jest.fn()));
+      const { client } = scriptedClient(service.path);
+      const { intake, finished } = formalIntake(client);
+      const channel = watchPublication();
+      const publishing = deferred();
+      const releasedLogin = deferred();
+      const editing = deferred();
+      const releasedEditor = deferred();
+      const interrupted = deferred();
+      const checked = deferred();
+      const releaseWrite = deferred();
+      const original = staging['publishAuthorized'].bind(staging);
+      const schedule = staging['sendAfterPosting'].bind(staging);
+      let preempting = false;
+      let schedulingPublication = false;
+      let didInterrupt = false;
+      let publishedBeforeInterrupt: boolean | undefined;
+      jest
+        .spyOn(staging as unknown as { publishAuthorized: typeof original }, 'publishAuthorized')
+        .mockImplementation((...args) => {
+          schedulingPublication = true;
+          jest
+            .spyOn(
+              database.authSession as {
+                findUnique: () =>
+                  | ReturnType<typeof database.authSession.findUnique>
+                  | Promise<ReturnType<typeof database.authSession.findUnique>>;
+              },
+              'findUnique',
+            )
+            .mockImplementationOnce(() => {
+              publishing.resolve();
+              return releasedLogin.promise.then(() => ({
+                userId: owner.uploaderId,
+                revokedAt: null,
+                expiresAt: new Date(now + DAY),
+              }));
+            });
+          return original(...args);
+        });
+      jest
+        .spyOn(staging as unknown as { sendAfterPosting: typeof schedule }, 'sendAfterPosting')
+        .mockImplementation((scope, operation, check, permitId) => {
+          if (!schedulingPublication || !check) return schedule(scope, operation, check, permitId);
+          schedulingPublication = false;
+          return schedule(
+            scope,
+            operation,
+            async () => {
+              await check();
+              if (callbacks > 0) {
+                checked.resolve();
+                await releaseWrite.promise;
+              }
+            },
+            permitId,
+          );
+        });
+      const files = intake['files'];
+      const interrupt = files.interruptApproval.bind(files);
+      jest.spyOn(files, 'interruptApproval').mockImplementation((...args) => {
+        interrupt(...args);
+        didInterrupt = true;
+        interrupted.resolve();
+      });
+      const send = channel.getMockImplementation()!;
+      channel.mockImplementation((operation, permitId) => {
+        if (operation?.operation === 'publish') publishedBeforeInterrupt = !didInterrupt;
+        return send.call(staging, operation, permitId);
+      });
+      jest.spyOn(database.ledgerMember, 'findFirst').mockImplementation(() => {
+        if (!preempting) return Promise.resolve({ userId: owner.uploaderId });
+        editing.resolve();
+        return releasedEditor.promise.then(() => ({ userId: owner.uploaderId }));
+      });
+      try {
+        const file = await upload('PDF', 2);
+        useFixturePreview(2);
+        const revision = await consentFormal(intake, file);
+        await publishing.promise;
+        preempting = true;
+        const change = intake
+          .page(file, actor, 1, {
+            revision,
+            kind: 'replace',
+            rectangles: [{ left: 0, top: 0, right: 1, bottom: 1 }],
+          })
+          .catch((error: unknown) => error);
+        await editing.promise;
+        if (callbacks === 0) {
+          releasedEditor.resolve();
+          await interrupted.promise;
+          releasedLogin.resolve();
+        } else {
+          releasedLogin.resolve();
+          await checked.promise;
+          for (let index = 0; index < callbacks; index++) await Promise.resolve();
+          releasedEditor.resolve();
+          await interrupted.promise;
+          releaseWrite.resolve();
+        }
+        await finished;
+        expect(didInterrupt).toBe(true);
+        expect(publishedBeforeInterrupt).toBeUndefined();
+        expect(await change).toMatchObject({ masked: true });
+        expect((await document(file)).pagesDone).toBe(0);
+      } finally {
+        releasedEditor.resolve();
+        releasedLogin.resolve();
+        releaseWrite.resolve();
+        intake.onModuleDestroy();
+      }
+    },
+  );
+
+  it.each(['回覆後登入', '回覆後帳本', '發布時登入', '發布時帳本', '期限到'] as const)(
+    '第 2 次修正：%s的查詢卡住時釋放工作，晚到不寫入',
+    async (phase) => {
+      now += DAY;
+      const received = deferred();
+      const nextReceived = deferred();
+      const nextReply = deferred();
+      let requests = 0;
+      const service = await scriptRecognizer((socket) =>
+        ready(socket, (value) => {
+          const { pages } = value as { pages: { page: number }[] };
+          const reply = () => {
+            if (!socket.destroyed)
+              socket.end(
+                encodeRecognizerFrame({
+                  kind: 'document',
+                  pages: pages.map(({ page }) => ({ page, rows: [] })),
+                }),
+              );
+          };
+          if (++requests === 1) {
+            received.resolve();
+            reply();
+          } else {
+            nextReceived.resolve();
+            void nextReply.promise.then(reply);
+          }
+        }),
+      );
+      const { client, close } = scriptedClient(service.path);
+      const { intake, finished } = formalIntake(client);
+      const channel = watchPublication();
+      const waiting = deferred();
+      const late = deferred();
+      const published = () =>
+        channel.mock.calls.filter(([operation]) => operation?.operation === 'publish');
+      const invalidated = () =>
+        channel.mock.calls.filter(([operation]) => operation?.operation === 'invalidate');
+      const original = staging['publishAuthorized'].bind(staging);
+      let publishing = false;
+      let held = false;
+      jest
+        .spyOn(staging as unknown as { publishAuthorized: typeof original }, 'publishAuthorized')
+        .mockImplementation((...args) => {
+          publishing = true;
+          return original(...args);
+        });
+      const expiresAt = now + (phase === '期限到' ? 1000 : DAY);
+      jest
+        .spyOn(
+          database.authSession as {
+            findUnique: () =>
+              | ReturnType<typeof database.authSession.findUnique>
+              | Promise<ReturnType<typeof database.authSession.findUnique>>;
+          },
+          'findUnique',
+        )
+        .mockImplementation(() => {
+          const session = {
+            userId: owner.uploaderId,
+            revokedAt: null,
+            expiresAt: new Date(expiresAt),
+          };
+          if (
+            !held &&
+            close.mock.calls.length &&
+            ((phase === '發布時登入' && publishing) ||
+              ((phase === '回覆後登入' || phase === '期限到') && !publishing))
+          ) {
+            held = true;
+            waiting.resolve();
+            return late.promise.then(() => {
+              if (phase === '發布時登入') throw new Error('FIXTURE_LATE_REJECTION');
+              return { ...session, revokedAt: new Date(now) };
+            });
+          }
+          return session;
+        });
+      jest
+        .spyOn(
+          database.ledger as {
+            findUnique: () => { archivedAt: Date | null } | Promise<{ archivedAt: Date | null }>;
+          },
+          'findUnique',
+        )
+        .mockImplementation(() => {
+          if (
+            !held &&
+            close.mock.calls.length &&
+            ((phase === '發布時帳本' && publishing) || (phase === '回覆後帳本' && !publishing))
+          ) {
+            held = true;
+            waiting.resolve();
+            return late.promise.then(() => ({ archivedAt: new Date(now) }));
+          }
+          return { archivedAt: null };
+        });
+      try {
+        const file = await upload('PDF');
+        useFixturePreview(1);
+        const revision = await consentFormal(intake, file);
+        await received.promise;
+        await waiting.promise;
+        if (phase === '期限到') {
+          expect(await Promise.race([finished.then(() => true), delay(1600, false)])).toBe(true);
+          expect(intake['files']['images']['reviews'].size).toBe(0);
+        } else {
+          const edit = intake
+            .page(file, actor, 1, {
+              revision,
+              kind: 'replace',
+              rectangles: [{ left: 0, top: 0, right: 1, bottom: 1 }],
+            })
+            .catch((error: unknown) => error);
+          await expect(Promise.race([edit, delay(650, undefined)])).resolves.toMatchObject({
+            masked: true,
+          });
+          await finished;
+        }
+        expect(await document(file)).toMatchObject({ pagesDone: 0, status: 'PAUSED' });
+        expect(published()).toHaveLength(0);
+        // 重新領同一份文件時，舊帳本查詢失敗也不可作廢新的工作。
+        const next = phase === '發布時帳本' ? file : await upload('PDF');
+        await consentFormal(intake, next);
+        await nextReceived.promise;
+        const invalidationsBeforeReply = invalidated().length;
+        late.resolve();
+        await delay(25);
+        expect(invalidated()).toHaveLength(invalidationsBeforeReply);
+        expect(published()).toHaveLength(0);
+        expect((await document(next)).status).toBe('PROCESSING');
+        nextReply.resolve();
+        for (let attempt = 0; published().length === 0 && attempt < 50; attempt++) await delay(10);
+        expect(published()).toHaveLength(1);
+        expect(published()[0]?.[0]).toMatchObject({ job: { documentId: next.documentId } });
+        if (next !== file) expect((await document(file)).pagesDone).toBe(0);
+      } finally {
+        late.resolve();
+        nextReply.resolve();
+        intake.onModuleDestroy();
+      }
+    },
+  );
+
+  it('第 2 次修正：暫存執行緒強制終止後保留已提交的用量與草稿', async () => {
+    now += DAY;
+    recognize.mockImplementation(await pixelAnswers(1));
+    const file = await upload('PDF');
+    await approve(file);
+    await review.drain();
+    const list = () => staging.collection(file, 'drafts', { page: 1, limit: 10 });
+    const before = await list();
+    expect(before).toMatchObject({ total: 1 });
+    expect(await staging.recognitionUsage(owner)).toBe(1);
+    await staging['worker']!.terminate();
+    await restart();
+    expect(await staging.recognitionUsage(owner)).toBe(1);
+    expect(await document(file)).toMatchObject({ status: 'REVIEW_READY', pagesDone: 1 });
+    expect(await list()).toEqual(before);
+    const next = await upload('PDF');
+    await approve(next);
+    await review.drain();
+    expect(await staging.recognitionUsage(owner)).toBe(2);
+    expect((await document(next)).pagesDone).toBe(1);
+  });
+
+  it('第 2 次修正：核可有效但回覆列序無效時仍記錄辨識失敗', async () => {
+    now += DAY;
+    const service = await scriptRecognizer((socket) =>
+      ready(socket, () => {
+        const rows = [
+          {
+            ...money,
+            ordinal: 2,
+            reference: '1',
+            disposition: 'keep',
+            positions: [{ page: 1, row: 1 }],
+          },
+        ];
+        socket.end(encodeRecognizerFrame({ kind: 'document', pages: [{ page: 1, rows }] }));
+      }),
+    );
+    const { client } = scriptedClient(service.path);
+    const { intake, finished } = formalIntake(client);
+    const channel = watchPublication();
+    try {
+      const file = await upload('PDF');
+      useFixturePreview(1);
+      await consentFormal(intake, file);
+      await finished;
+      expect(await document(file)).toMatchObject({ status: 'FAILED', pagesDone: 0 });
+      expect(channel.mock.calls.some(([operation]) => operation?.operation === 'publish')).toBe(
+        false,
+      );
+    } finally {
+      intake.onModuleDestroy();
+    }
+  });
+
   it.each(['改遮蔽', '撤回同意'] as const)('正式入口在扣頁答覆送達前%s', async (action) => {
     now += DAY;
     const sends = jest.fn();
@@ -1531,6 +1970,8 @@ describe('T15b 正式審核與每日頁數', () => {
       const login = authorized(now + 30_000);
       await approve(file, login);
       const worker = staging['worker']!;
+      const exited = deferred();
+      worker.once('exit', exited.resolve);
       const post = worker.postMessage.bind(worker);
       const terminate = jest.spyOn(worker, 'terminate');
       const settling = deferred();
@@ -1560,6 +2001,8 @@ describe('T15b 正式審核與每日頁數', () => {
       expect(performance.now() - began).toBeLessThan(8500);
       expect(close).toHaveBeenCalledTimes(1);
       expect(terminate).toHaveBeenCalled();
+      // 關閉期限涵蓋發出終止指令。讀取磁碟前仍須等工作執行緒退出。
+      await exited.promise;
       expect(debitRecord()?.used).toBe(1);
       expect(warn).toHaveBeenCalledWith(
         fault === '執行緒無回覆'
@@ -1593,10 +2036,10 @@ describe('T15b 正式審核與每日頁數', () => {
           },
           'publishAuthorized',
         )
-        .mockImplementation((job, pages, check) => {
+        .mockImplementation((job, pages, check, guard) => {
           const lock = staging.serializeWithPosting(job, () => unblocked.promise);
           waiting.resolve();
-          return original(job, pages, check).finally(() => lock);
+          return original(job, pages, check, guard).finally(() => lock);
         });
       try {
         const file = await upload('IMAGE');

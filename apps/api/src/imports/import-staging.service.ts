@@ -1,6 +1,5 @@
 /** 驗權後將匯入操作送到隔離暫存。 */
 import { createHash, randomUUID } from 'node:crypto';
-import { addAbortListener } from 'node:events';
 import { close, createWriteStream, existsSync, open, write, writev } from 'node:fs';
 import { lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -58,6 +57,7 @@ import {
 import {
   ImportRecognitionFailure,
   hasRecognitionDeadline,
+  waitUnlessAborted,
   type OfflineRecognitionAuthorization,
 } from './import-recognition';
 import { taiwanDay } from './import-recognition-day';
@@ -73,8 +73,13 @@ export type OfflineProcessor<Result = ImportPage> = (input: {
   job: ImportJob;
   original: Buffer;
   signal: AbortSignal;
-  setPublishAuthorization?: (check: () => Promise<boolean>) => void;
+  setPublishAuthorization?: (check: () => Promise<boolean>, guard?: PublicationGuard) => void;
 }) => AsyncIterable<Result> | Iterable<Result>;
+
+export interface PublicationGuard {
+  signal: AbortSignal;
+  current(): boolean;
+}
 
 type PublishablePages = ImportPage | ImportPage[];
 
@@ -88,6 +93,10 @@ export interface RecognitionOpening {
 
 class OfflineProcessorError extends Error {}
 class ImportPublicationDenied extends Error {}
+
+function requirePublication(guard?: PublicationGuard): void {
+  if (guard && !guard.current()) throw new ImportPublicationDenied();
+}
 
 class RecordedImportFailure extends AppException {
   constructor() {
@@ -138,27 +147,6 @@ const badFile = () => new AppException(400, 'VALIDATION_FAILED', 'Invalid import
 const refundWaitMs = 5000;
 // 給退回 5 秒，再留 2 秒給執行緒收尾。部署的 API 停止時限為 30 秒。
 const shutdownWaitMs = 7000;
-
-/** 中止只結束等候。已送出的執行緒操作仍可能完成。 */
-async function waitUnlessAborted<T>(
-  result: Promise<T>,
-  signal: AbortSignal,
-): Promise<T | undefined> {
-  if (signal.aborted) {
-    void result.catch(() => undefined);
-    return;
-  }
-  let stop!: () => void;
-  const interrupted = new Promise<undefined>((resolve) => {
-    stop = () => resolve(undefined);
-  });
-  const listener = addAbortListener(signal, stop);
-  try {
-    return await Promise.race([result, interrupted]);
-  } finally {
-    listener[Symbol.dispose]();
-  }
-}
 
 const postingScopeKey = (scope: BatchScope): string =>
   JSON.stringify([scope.ledgerId, scope.uploaderId, scope.batchId]);
@@ -777,10 +765,16 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private async checkJobAccess(job: ImportJob): Promise<void> {
+  private async checkJobAccess(job: ImportJob, guard?: PublicationGuard): Promise<void> {
     try {
-      await this.access(job);
+      if (guard) {
+        requirePublication(guard);
+        await waitUnlessAborted(this.access(job), guard.signal);
+        requirePublication(guard);
+      } else await this.access(job);
     } catch (error) {
+      // 正式辨識由領件流程釋放當次工作。晚到的查詢不再執行作廢或停用。
+      if (guard && (!guard.current() || accessDenied(error))) throw new ImportPublicationDenied();
       if (accessDenied(error)) {
         if (this.active?.job === job) this.active.stop.abort();
         try {
@@ -1062,6 +1056,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     let pageNumber = job.pagesDone;
     let released = false;
     let validatingCall = false;
+    let publicationGuard: PublicationGuard | undefined;
     try {
       try {
         const original = await this.readOriginal(job);
@@ -1070,14 +1065,16 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
           job,
           original,
           signal: stop.signal,
-          setPublishAuthorization: (check) => {
+          setPublishAuthorization: (check, guard) => {
             canPublish = check;
+            publicationGuard = guard;
           },
         })) {
           if (stop.signal.aborted || this.closing) break;
           validatingCall = Array.isArray(result);
           if (canPublish) {
-            if (!(await this.publishAuthorized(job, result, canPublish))) break;
+            if (!(await this.publishAuthorized(job, result, canPublish, publicationGuard))) break;
+            publicationGuard = undefined;
             pageNumber = Array.isArray(result) ? result.at(-1)!.page : result.page;
           } else if (Array.isArray(result)) {
             await this.publishPages(job, result, true);
@@ -1089,8 +1086,10 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
           if (pageNumber === job.pageCount) break;
           validatingCall = false;
         }
-        if (!stop.signal.aborted && pageNumber < job.pageCount) await this.pause(job);
-        released = !stop.signal.aborted || pageNumber === job.pageCount;
+        // 中止正式辨識後，以領件識別釋放工作，不再等一次帳本查詢。
+        if (!stop.signal.aborted && !publicationGuard && pageNumber < job.pageCount)
+          await this.pause(job);
+        released = pageNumber === job.pageCount || (!stop.signal.aborted && !publicationGuard);
       } catch (error) {
         const documentFailure =
           error instanceof OfflineProcessorError ||
@@ -1101,16 +1100,25 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
         if (error instanceof ImportRecognitionFailure)
           this.logger.warn(`IMPORT_RECOGNITION_${error.kind}`);
         if (!stop.signal.aborted && !this.closing && pageNumber < job.pageCount) {
-          stop.abort();
-          await this.fail(
-            job,
-            'IMPORT_PROCESSING_FAILED',
+          const reduceBatch =
             error instanceof ImportRecognitionFailure
               ? error.reduceBatch
               : validatingCall &&
-                  error instanceof AppException &&
-                  error.errorCode === 'VALIDATION_FAILED',
-          );
+                error instanceof AppException &&
+                error.errorCode === 'VALIDATION_FAILED';
+          const failureCode = 'IMPORT_PROCESSING_FAILED';
+          stop.abort();
+          if (publicationGuard) {
+            // 錯誤只結束原領件。執行緒核對工作識別，不再等驗權或發布任何資料。
+            await this.sendAfterPosting(
+              job,
+              { operation: 'fail', job, failureCode, reduceBatch },
+              undefined,
+              this.permitId,
+            );
+          } else {
+            await this.fail(job, failureCode, reduceBatch);
+          }
           released = true;
           throw new RecordedImportFailure();
         }
@@ -1175,18 +1183,29 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     job: ImportJob,
     result: PublishablePages,
     canPublish: () => Promise<boolean>,
+    guard?: PublicationGuard,
   ): Promise<boolean> {
     const request: Operation = Array.isArray(result)
       ? { operation: 'publish', job, pages: result, callPlan: true }
       : { operation: 'publish', job, pages: [result] };
     try {
+      requirePublication(guard);
       const opening = this.requireOpen(job.uploaderId, job.opening);
       await this.sendAfterPosting(
         job,
-        request,
+        () => {
+          // 核可可能在查詢回覆後撤回。此處到 postMessage 之間沒有等待。
+          requirePublication(guard);
+          return request;
+        },
         async () => {
-          await this.checkJobAccess(job);
-          if (!(await canPublish())) throw new ImportPublicationDenied();
+          await this.checkJobAccess(job, guard);
+          requirePublication(guard);
+          const allowed = guard
+            ? await waitUnlessAborted(canPublish(), guard.signal)
+            : await canPublish();
+          if (!allowed) throw new ImportPublicationDenied();
+          requirePublication(guard);
           this.requireOpen(job.uploaderId, opening);
         },
         this.permitId,

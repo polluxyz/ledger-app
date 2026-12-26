@@ -1,5 +1,27 @@
 /** 文件辨識與欄位建議共用模型、失敗分類及呼叫名額。 */
+import { addAbortListener } from 'node:events';
 import { AppException } from '../common/exceptions/app.exception';
+
+/** 中止只結束等候。查詢與已送出的執行緒操作仍可能完成。 */
+export async function waitUnlessAborted<T>(
+  result: Promise<T>,
+  signal: AbortSignal,
+): Promise<T | undefined> {
+  if (signal.aborted) {
+    void result.catch(() => undefined);
+    return;
+  }
+  let stop!: () => void;
+  const interrupted = new Promise<undefined>((resolve) => {
+    stop = () => resolve(undefined);
+  });
+  const listener = addAbortListener(signal, stop);
+  try {
+    return await Promise.race([result, interrupted]);
+  } finally {
+    listener[Symbol.dispose]();
+  }
+}
 
 export const IMPORT_RECOGNITION_MODEL = { model: 'claude-sonnet-5-5', effort: 'medium' } as const;
 

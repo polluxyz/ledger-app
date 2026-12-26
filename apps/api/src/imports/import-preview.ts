@@ -98,13 +98,14 @@ export class ImportPreview {
 
   /** 保留未發布頁的遮蔽框，並要求重新預覽及同意。 */
   skipPublishedPages(count: number): void {
-    if (count <= 0) return;
-    this.completedPages += count;
-    this.#pages = this.#pages?.slice(count).map((page, index) => ({ ...page, index }));
-    const redactions = [...this.#redactions];
-    this.#redactions.clear();
-    for (const [index, rectangles] of redactions) {
-      if (index >= count) this.#redactions.set(index - count, rectangles);
+    if (count > 0) {
+      this.completedPages += count;
+      this.#pages = this.#pages?.slice(count).map((page, index) => ({ ...page, index }));
+      const redactions = [...this.#redactions];
+      this.#redactions.clear();
+      for (const [index, rectangles] of redactions) {
+        if (index >= count) this.#redactions.set(index - count, rectangles);
+      }
     }
     this.#review = undefined;
     this.#revision += 1;

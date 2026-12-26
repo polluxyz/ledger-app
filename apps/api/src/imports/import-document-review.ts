@@ -346,7 +346,7 @@ export class ImportDocumentReview {
     if (document.sourceType !== 'PDF' && document.sourceType !== 'IMAGE')
       throw invalidDesktop('請選擇可逐頁預覽的文件');
     if (document.status === 'FAILED' || document.status === 'REVIEW_READY') throw staleDesktop();
-    const skipped = change ? 0 : await this.images.advanceInterruptedPreview(scope);
+    const skipped = change ? undefined : await this.images.advanceInterruptedPreview(scope);
     const index = page - 1;
     let copy = await this.image(scope, !change);
     let png = copy.pages[index];
@@ -362,7 +362,7 @@ export class ImportDocumentReview {
         version: copy.version,
         revision: randomUUID(),
         masked:
-          skipped && progress
+          skipped !== undefined && progress
             ? new Set(
                 [...progress.masked]
                   .filter((page) => page >= skipped)
@@ -373,7 +373,7 @@ export class ImportDocumentReview {
               : new Set(),
         checked: new Set(),
         seen: new Set(),
-        declined: false,
+        declined: skipped !== undefined && (progress?.declined ?? false),
         expiresAt: document.expiresAt,
       };
       this.pages.set(this.key(scope), progress);
@@ -644,7 +644,6 @@ export class ImportDocumentReview {
     this.prune();
     const progress = this.pages.get(this.key(scope));
     if (action.consent && progress?.consentUsed) throw staleDesktop();
-    if (action.consent) await this.images.advanceInterruptedPreview(scope);
     const copy = await this.image(scope, false);
     if (
       progress?.viewer !== viewer ||
