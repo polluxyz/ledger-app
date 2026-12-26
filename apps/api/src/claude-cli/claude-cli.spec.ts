@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { runClaudeCli } from './claude-cli';
+import { prepareClaudeCli, runClaudeCli } from './claude-cli';
 import * as processes from './cli-process';
 import { CliStream } from './cli-stream';
 import type { ClaudeCliInput } from './claude-cli.types';
@@ -262,6 +262,91 @@ describe('Claude CLI 監督', () => {
       await runClaudeCli(input({ allowedEnv: { CLAUDE_CODE_OAUTH_TOKEN: secret } })),
     ).toMatchObject({ kind: 'success' });
     await expectRequests(1);
+  });
+
+  it.each([
+    ['啟動失敗', null, 'process_failed', '', 'process_failed'],
+    ['程序逾時', null, 'timeout', '', 'timeout'],
+    ['輸出過大', null, 'output_too_large', '', 'output_too_large'],
+    ['非零結束碼', 1, undefined, '2.1.359', 'process_failed'],
+    ['無法讀出完整版本', 0, undefined, '2.1.359 another tool', 'process_failed'],
+    ['不同完整版本', 0, undefined, '2.1.359 (Claude Code)\n', 'version_mismatch'],
+  ] as const)('版本探測為%s時保留原分類', async (_, code, stopped, output, kind) => {
+    jest.spyOn(processes, 'runCliProcess').mockImplementation((options) => {
+      options.onOutput(Buffer.from(output));
+      return Promise.resolve({ code, stopped });
+    });
+    await expect(prepareClaudeCli(input(), '2.1.358')).resolves.toEqual({ kind });
+  });
+
+  it('辨識沿用探測前設定，直接執行文字記帳時忽略代理', async () => {
+    const allowedEnv = {
+      TZ: 'Asia/Taipei',
+      CLAUDE_CODE_OAUTH_TOKEN: 'fixture-token',
+    };
+    const runtime = input({ allowedEnv });
+    const proxyUrl = 'http://127.0.0.1:9';
+    const executions = jest.spyOn(processes, 'runCliProcess').mockImplementation((options) => {
+      if (options.args[0] === '--version') {
+        allowedEnv.CLAUDE_CODE_OAUTH_TOKEN = 'changed-token';
+        allowedEnv.TZ = 'UTC';
+        runtime.executable = join(folder, 'missing-cli');
+        runtime.deadlineAtMs = 0;
+        runtime.signal = AbortSignal.abort();
+        options.onOutput(Buffer.from('2.1.358 (Claude Code)\n'));
+      } else if (options.args[0] === 'auth') {
+        options.onOutput(
+          Buffer.from(
+            JSON.stringify({
+              loggedIn: true,
+              authMethod: 'oauth_token',
+              apiProvider: 'firstParty',
+            }),
+          ),
+        );
+      } else {
+        options.onOutput(
+          Buffer.from(
+            JSON.stringify({
+              type: 'result',
+              subtype: 'success',
+              is_error: false,
+              model: 'fixture-model-exact',
+              usage: { output_tokens: 1 },
+              structured_output: {},
+            }) + '\n',
+          ),
+        );
+      }
+      return Promise.resolve({ code: 0 });
+    });
+    const prepared = await prepareClaudeCli(runtime, '2.1.358');
+    if (prepared.kind !== 'ready') throw new Error('fixture_not_ready');
+    await expect(prepared.run({ ...input(), uploadProxyUrl: proxyUrl })).resolves.toMatchObject({
+      kind: 'success',
+    });
+    expect(executions.mock.calls.map(([options]) => options.executable)).toEqual([
+      process.execPath,
+      process.execPath,
+      process.execPath,
+    ]);
+    expect(executions.mock.calls.map(([{ env }]) => env.CLAUDE_CODE_OAUTH_TOKEN)).toEqual([
+      undefined,
+      'fixture-token',
+      'fixture-token',
+    ]);
+    expect(executions.mock.calls[2]?.[0].env).toMatchObject({
+      TZ: 'Asia/Taipei',
+      HTTPS_PROXY: proxyUrl,
+    });
+
+    const text = input({
+      allowedEnv: { CLAUDE_CODE_OAUTH_TOKEN: 'fixture-token' },
+      uploadProxyUrl: proxyUrl,
+    });
+    await expect(runClaudeCli(text)).resolves.toMatchObject({ kind: 'success' });
+    expect(executions.mock.calls[3]?.[0].env.HTTP_PROXY).toBeUndefined();
+    expect(executions.mock.calls[4]?.[0].env.HTTPS_PROXY).toBeUndefined();
   });
 
   it.each([
@@ -911,6 +996,25 @@ describe('Claude CLI 監督', () => {
 
 /** 直接檢驗 CLI 兩種報量格式，避免把整組格式錯誤的資料當成缺值。 */
 describe('Claude CLI 用量物件', () => {
+  it.each([
+    ['error_during_execution', true, {}, 'process_failed'],
+    ['error_max_structured_output_retries', true, {}, 'invalid_output'],
+    ['error_during_execution', true, { other: {} }, 'model_mismatch'],
+    ['error_during_execution', true, [], 'model_mismatch'],
+    ['success', false, {}, 'model_mismatch'],
+  ] as const)('依結果 %s 與模型用量分類（第 %# 種）', (subtype, isError, modelUsage, kind) => {
+    const stream = new CliStream('fixture', 512, 12_000, 50_000);
+    const result = {
+      type: 'result',
+      subtype,
+      is_error: isError,
+      usage: { output_tokens: 1 },
+      modelUsage,
+      structured_output: {},
+    };
+    expect(stream.consume(Buffer.from(JSON.stringify(result) + '\n'))).toBe(kind);
+  });
+
   it.each(['文字', 3, []])('拒絕整組用量不是物件的事件（第 %# 種）', (badUsage) => {
     const model = 'fixture-model-exact';
     const result = {

@@ -1,5 +1,9 @@
 # account-types 工作區交接
 
+## 2026-12-20 每週補查
+
+帳戶線協調者保留本區。2t 的 #263 已合併，3 項檢查通過。2t 的 6 筆派工已成功回報並釋放。指定保留的圖案預覽仍在本區。60 個忽略成果在主區同位置沒有相同副本。2 個聊天均已結束回合，保留聊天的原因待確認。確認預覽保存位置及聊天用途後重查。
+
 ## 2026-12-03 已完成：2t AI 帳戶候選＋銀行／信用卡機構必填
 
 - 實作 [PR #263](https://github.com/polluxyz/ledger-app/pull/263) squash merge 為 `df684d1`（最終 head `f1a21d3`，CI run `47017337703`、CodeQL `47017337728` 全綠）。[spec 2t](../specs/phase-2t-ai-account-candidates.md) 已完成；[plan](../../tasks/archive/ai-account-candidates-plan.md)、[todo](../../tasks/archive/ai-account-candidates-todo.md) 已歸檔。開發者選擇不預覽，SC-AC12 的預覽操作沒有執行。
@@ -118,3 +122,13 @@
 - 12-02：2s 規格徵詢 run `run_cd90eb5decdd` 的 `ctx_c224452f1686`、`ctx_077812e2d721` 都已 exited、released。
 - 12-02：2s 實作與 logo run `run_c69cfa88f964` 共 8 項 Task 完成、8 個 Dispatch 已退出。`ctx_958cc2249883`、`ctx_19d119ed839c`、`ctx_8316883af220`、`ctx_cfe76e63164a`、`ctx_65a66358991e`、`ctx_89cc83ee0189` 已釋放；`ctx_e94beff239e6`、`ctx_e612ee181344` 資源交接給後續 Dispatch，已隨後續釋放。接手後綁定 Run，無待收訊息。預覽複本及測試資料庫 `ledger_account_types_test` 已刪除，`pg_database` 查詢 0 列。
 - 12-03：2t run `run_5aae942c51e6` 6 項 Task 完成、6 個 Dispatch（`ctx_1beaa4373124`、`ctx_4bebf6218b05`、`ctx_0f799653cc07`、`ctx_64e4be555ca8`、`ctx_1c3c2ddc4efa`、`ctx_887c71bcac0e`）都已退出，有終端機的都已釋放；無待收訊息。預覽複本 `ledger_account_types_preview` 與測試資料庫 `ledger_account_types_test` 已刪除，`pg_database` 查詢 0 列。分支 `feature/ai-account-candidates` 已刪除。
+
+## 2026-12-06 每週補查
+
+帳戶線協調者保留本區。2t 已合併至 [#263](https://github.com/polluxyz/ledger-app/pull/263)，3 項檢查通過。6 筆派工都有成功回報。對應的終端資源均已釋放，其中 1 筆由接手的派工釋放。
+
+本區仍有 2 個已結束回合的聊天。保留聊天的原因待確認。交接指定保留的機構圖案預覽仍在本區，主區相同位置沒有副本。帳戶線協調者在核實預覽的保存位置與聊天用途後重查。
+
+## 2026-12-13 每週補查
+
+帳戶線協調者保留本區。2t 的 #263 已合併，3 項檢查通過。6 筆派工都有成功完成回報。5 筆直接釋放終端，1 筆移交後已釋放。指定保留的圖案預覽在主區同一路徑沒有副本。2 個聊天均已結束回合，保留聊天的原因待確認。協調者於確認預覽副本與聊天用途後重查。
