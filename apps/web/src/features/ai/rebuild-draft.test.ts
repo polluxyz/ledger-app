@@ -36,6 +36,7 @@ const initialValues: DraftEditFields = {
   date: '2026-10-23',
   note: '',
   category: 'food',
+  newCategoryName: '',
   account: 'cash',
   toAccount: '',
 };
@@ -150,6 +151,7 @@ describe('T17a 移除保護與草稿合併', () => {
                   date: same ? '2026-10-24' : '2026-10-25',
                   note: expected.saved.note,
                   category: type === 'TRANSFER' ? '' : 'food',
+                  newCategoryName: '',
                   account: same ? 'cash' : type === 'TRANSFER' ? 'bank' : '',
                   toAccount: type === 'TRANSFER' ? (same ? 'bank' : 'cash') : '',
                 };

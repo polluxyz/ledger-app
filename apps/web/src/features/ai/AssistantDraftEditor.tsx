@@ -1,5 +1,9 @@
 import { useLayoutEffect, useRef } from 'react';
-import type { LedgerSummary, TransactionDraft } from '@ledger/shared';
+import {
+  CATEGORY_NAME_MAX_LENGTH,
+  type LedgerSummary,
+  type TransactionDraft,
+} from '@ledger/shared';
 import { ChevronLeft } from 'lucide-react';
 import { Button } from '../../components/Button';
 import { FormError } from '../../components/FormError';
@@ -13,7 +17,7 @@ import {
   draftEditFields,
   draftFromEditFields,
   missingDraftFields,
-  proposedCategory,
+  newCategoryOption,
   type AiDraftItem,
 } from './ai-draft-item';
 import { useAiSession } from './ai-session';
@@ -42,12 +46,14 @@ export function AssistantDraftEditor({
   const accounts = useAccounts();
   const accountOptions = selectableAccounts(accounts.data ?? []);
   const fields = latest.edit ?? draftEditFields(latest);
-  const { amount, title, date, note, category, account, toAccount } = fields;
+  const { amount, title, date, note, category, newCategoryName, account, toAccount } = fields;
+  const addingCategory = !transfer && category === newCategoryOption;
   const back = useRef<HTMLButtonElement>(null);
-  const updatedDraft = draftFromEditFields(draft, fields);
+  const updatedDraft = draftFromEditFields(draft, fields, categories.data);
   const missing = missingDraftFields({ ...latest, draft: updatedDraft });
-  const validCategory =
-    category === proposedCategory || categories.data?.some((entry) => entry.id === category);
+  const validCategory = addingCategory
+    ? Boolean(updatedDraft.categoryId || updatedDraft.newCategoryName)
+    : categories.data?.some((entry) => entry.id === category);
   const validAccount = accountOptions.some((entry) => entry.id === account);
   const validDestination =
     toAccount !== account && accountOptions.some((entry) => entry.id === toAccount);
@@ -127,15 +133,24 @@ export function AssistantDraftEditor({
             onChange={(event) => session.setDraftEdit(item.key, 'category', event.target.value)}
           >
             <option value="">請選擇</option>
-            {draft.newCategoryName && (
-              <option value={proposedCategory}>＋{draft.newCategoryName}</option>
-            )}
+            <option value={newCategoryOption}>＋新增分類</option>
             {categories.data?.map((entry) => (
               <option key={entry.id} value={entry.id}>
                 {entry.name}
               </option>
             ))}
           </Select>
+        )}
+        {addingCategory && (
+          <TextField
+            label="新分類名稱"
+            required
+            maxLength={CATEGORY_NAME_MAX_LENGTH}
+            value={newCategoryName}
+            onChange={(event) =>
+              session.setDraftEdit(item.key, 'newCategoryName', event.target.value)
+            }
+          />
         )}
         <Select
           label={transfer ? '轉出帳戶' : '帳戶'}

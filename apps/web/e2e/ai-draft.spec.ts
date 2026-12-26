@@ -530,8 +530,10 @@ test.describe('AI 文字記帳草稿', () => {
 
     const form = page.getByRole('region', { name: '修改支出草稿', exact: true });
     const categoryPicker = form.getByRole('combobox', { name: '分類' });
-    await expect(categoryPicker.locator('option:checked')).toHaveText('＋日用品');
+    await expect(categoryPicker.locator('option:checked')).toHaveText('＋新增分類');
+    await expect(form.getByLabel('新分類名稱')).toHaveValue('日用品');
     await categoryPicker.selectOption({ label: '其他' });
+    await expect(form.getByLabel('新分類名稱')).toHaveCount(0);
     await updateAndConfirm(page, '衛生紙');
 
     await expect(transactionRow(page, '-$189')).toContainText('衛生紙');
