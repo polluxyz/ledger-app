@@ -101,20 +101,19 @@
 
 ### 1.4 防火牆（決策 532 (b)）
 
-先建立防火牆規則引用的 [2 個匯入服務帳號](import-recognizer.md#服務帳號)。這一步不啟用辨識。
+先建立防火牆規則引用的 [2 個匯入服務帳號](import-recognizer.md#服務帳號)。既有主機依[防火牆維護](import-recognizer.md#防火牆維護)保留原規則並更新。首次安裝執行下列指令。
 
 ```sh
+getent passwd ledger-import-recognizer >/dev/null && getent passwd ledger-upload-gate >/dev/null || exit 1
 sudo apt install nftables
 sudo install -o root -g root -m 644 ~/ledger-src/ops/deploy/nftables.conf.example /etc/nftables.conf
 sudoedit /etc/nftables.conf      # 填 ADMIN_HOSTS，保留 WEB_NETS 定義及規則的註解
-sudo nft -c -f /etc/nftables.conf
-sudo systemctl enable --now nftables
+sudo nft -c -f /etc/nftables.conf &&
+sudo systemctl enable --now nftables &&
 sudo nft list ruleset
 ```
 
 `nft -c` 沒有輸出才套用。套用後同樣另開終端機確認 SSH 能連。
-
-既有主機先核對 `sudo nft list ruleset`。`flush ruleset` 會刪除範本未重建的規則。更新前先保留其他服務需要的規則。已啟用辨識時，依[防火牆維護步驟](import-recognizer.md#防火牆維護)重載。
 
 ### 1.5 自動安全更新（決策 532 (c)）
 
@@ -249,10 +248,10 @@ sudo install -d -o root -g ledger-build -m 1775 /opt/ledger/releases
    COMMIT="$(git -C ~/ledger-src rev-parse origin/main)"
    ```
 
-3. 用建置帳號建置。B0 段不加 `--web`，B 段起一律加：
+3. 用建置帳號建置。換 Node 時先依 §4 設定 `NODE_BIN`。B0 段不加 `--web`，B 段起一律加：
 
    ```sh
-   sudo -u ledger-build -H env PATH=/opt/node/bin:/usr/bin:/bin LEDGER_REPO=<擁有者>/<repo> /usr/local/bin/ledger-build-release "$COMMIT"
+   sudo -u ledger-build -H env PATH="${NODE_BIN:-/opt/node/bin}:/usr/bin:/bin" LEDGER_REPO=<擁有者>/<repo> /usr/local/bin/ledger-build-release "$COMMIT"
    ```
 
    腳本依序做下面的事，任一步失敗就中止，並刪掉做到一半的目錄：
@@ -260,6 +259,7 @@ sudo install -d -o root -g ledger-build -m 1775 /opt/ledger/releases
    - clone 到新的發布目錄，確認 commit 在 `main` 上。
    - 確認 Node 與 pnpm 版本和 repo 指定的一致。
    - 照決策 534 (c) 的順序建置，建置時不設 `NODE_ENV`。
+   - 含辨識時，用同一個 Node 與快取保存正式相依清單。
    - 確認 `git status --porcelain` 是空的，再寫 `RELEASE` 檔。
 
 4. 把發布目錄改成 root 擁有，服務帳號只能讀：
@@ -284,76 +284,130 @@ sudo install -d -o root -g ledger-build -m 1775 /opt/ledger/releases
 
 #### 匯入服務的發布檔權限
 
-先確認 Debian 已安裝 `acl` 套件（提供 `setfacl` 與 `getfacl`）。在上述 `chown`、`chmod` 之後執行。往後每次切版或切回前一版都重新套用並核對。`chmod` 會改 ACL 的有效權限遮罩。2 個帳號維持各自的群組。路徑下的程式和套件維持 root 擁有，只授予所需讀取及穿越權。依據見 [Debian 13 setfacl(1)](https://manpages.debian.org/trixie/acl/setfacl.1.en.html)。
+安裝 `acl` 套件後，在 §2.3 的 `chown`、`chmod` 後執行。每次部署與切回都核對。使用建置時的 `NODE_BIN`。舊版缺少 `RECOGNIZER-PACKAGES.json` 時，以新版建置腳本重建該 commit。
 
-以 `$REL` 指定準備切換的發布目錄。Node 升級時將 `$NODE_BIN` 指向新版的 `bin`。下列指令從發布版的套件清單找出辨識使用的套件與相依，再用 `setfacl` 套用到實際檔案。限制程式只使用 Node 內建模組及 4 個已建置檔案。發布版引入新的執行套件時，先核對並更新辨識套件清單。[pnpm list](https://pnpm.io/cli/list)
+下列指令先驗整份清單，再授權。套用出錯時恢復原權限。兩個帳號各用自己的群組，發布檔仍由 root 擁有。[Debian 13 setfacl(1)](https://manpages.debian.org/trixie/acl/setfacl.1.en.html)
 
 ```bash
 sudo /bin/bash -euo pipefail -s -- "$REL" "${NODE_BIN:-/opt/node/bin}" <<'BASH'
 release=$(realpath -e -- "$1")
-case "$release" in /opt/ledger/releases/*) ;; *) exit 1 ;; esac
 test "$(dirname -- "$release")" = /opt/ledger/releases
-export PATH="$2:/usr/bin:/bin" COREPACK_ENABLE_NETWORK=0
 cd "$release"
+test -f RECOGNIZER-PACKAGES.json
+test ! -L RECOGNIZER-PACKAGES.json
 api=apps/api
 recognizer=ledger-import-recognizer
 gate=ledger-upload-gate
 
-# 只穿越上層目錄。可列出的目錄從各自的發布檔開始。
-for dir in /opt/ledger /opt/ledger/releases "$release" "$api/.." "$api"; do
-  setfacl -m "u:$recognizer:--x,u:$gate:--x" -- "$dir"
-done
-setfacl -R -P -m "u:$recognizer:r-X" -- "$api/dist" packages/shared/dist
-setfacl -m "u:$recognizer:r--" -- packages/shared/package.json "$api/package.json"
-for dir in packages packages/shared "$api/node_modules" node_modules node_modules/.pnpm; do
-  setfacl -m "u:$recognizer:--x" -- "$dir"
-done
-setfacl -m "u:$gate:--x" -- "$api/dist" "$api/dist/claude-cli"
-setfacl -m "u:$gate:r--" -- "$api/package.json" "$api/dist/upload-gate.js" \
-  "$api"/dist/claude-cli/upload-gate{,-address,-protocol}.js
-
-paths=$(pnpm --filter @ledger/api list --prod --depth Infinity --json | node -e '
-  const fs = require("node:fs"), path = require("node:path");
-  const [api] = JSON.parse(fs.readFileSync(0, "utf8"));
+paths=$("$2/node" -e '
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const projects = JSON.parse(fs.readFileSync("RECOGNIZER-PACKAGES.json", "utf8"));
+  if (!Array.isArray(projects) || projects.length !== 1) throw Error("清單須包含 1 個 API 專案");
+  const [api] = projects;
+  const release = process.cwd() + path.sep;
   const store = path.resolve("node_modules/.pnpm") + path.sep;
+  const shared = path.resolve("packages/shared");
+  const graph = new Map();
+  function collect(entry) {
+    const directory = entry.path;
+    if (!path.isAbsolute(directory) || !path.resolve(directory).startsWith(release) ||
+        /[\r\n]/.test(directory)) throw Error("相依路徑不在發布目錄");
+    let real;
+    try {
+      real = fs.realpathSync(directory);
+    } catch (error) {
+      // pnpm 也會列出本平台未安裝的選用套件。
+      if (error.code !== "ENOENT") throw error;
+    }
+    if (real && (!real.startsWith(release) || /[\r\n]/.test(real) || !fs.statSync(real).isDirectory())) {
+      throw Error("相依的實際路徑不符");
+    }
+    const children = [entry.dependencies, entry.optionalDependencies]
+      .flatMap(group => Object.values(group ?? {}).map(collect)).filter(Boolean);
+    if (real) {
+      // 同一路徑可能另有一份省略子相依的項目。
+      const edges = graph.get(real) ?? new Set();
+      for (const child of children) edges.add(child);
+      graph.set(real, edges);
+    }
+    return real;
+  }
+  if (api.name !== "@ledger/api" || collect(api) !== path.resolve("apps/api")) throw Error("發布版不符");
   const installed = new Set();
-  function visit(entry) {
-    if (entry.path && fs.existsSync(entry.path)) {
-      const real = fs.realpathSync(entry.path);
-      if (real.startsWith(store)) installed.add(real);
-      else if (real !== path.resolve("packages/shared")) throw Error("Unexpected package path");
-    }
-    for (const field of ["dependencies", "optionalDependencies"]) {
-      for (const child of Object.values(entry[field] ?? {})) visit(child);
-    }
+  function select(directory) {
+    if (directory === shared || installed.has(directory)) return;
+    if (!directory.startsWith(store)) throw Error("相依路徑不在套件目錄");
+    installed.add(directory);
+    for (const child of graph.get(directory)) select(child);
   }
   for (const name of ["@ledger/shared", "@nestjs/common", "sharp", "zod"]) {
-    const entry = api.dependencies?.[name] ?? api.optionalDependencies?.[name];
-    if (!entry || !fs.existsSync(entry.path)) throw Error("Missing runtime package: " + name);
-    visit(entry);
+    select(fs.realpathSync(api.dependencies[name].path));
   }
+  if (!installed.size) throw Error("缺少執行套件");
   for (const directory of installed) console.log(directory);
 ')
-while IFS= read -r directory; do
-  test -n "$directory"
-  setfacl -R -P -m "u:$recognizer:r-X" -- "$directory"
+mapfile -t dependencies <<<"$paths"
+both=(/opt/ledger /opt/ledger/releases "$release" apps "$api")
+traverse=(packages packages/shared "$api/node_modules" node_modules node_modules/.pnpm)
+for directory in "${dependencies[@]}"; do
   parent=$(dirname -- "$directory")
-  while test "$parent" != "$release/node_modules/.pnpm"; do
-    setfacl -m "u:$recognizer:--x" -- "$parent"
+  while [[ "$parent" != "$release/node_modules/.pnpm" ]]; do
+    traverse+=("$parent")
     parent=$(dirname -- "$parent")
   done
-done <<<"$paths"
+done
+gate_files=("$api/dist/upload-gate.js" "$api"/dist/claude-cli/upload-gate{,-address,-protocol}.js)
+trees=("$api/dist" packages/shared/dist "${dependencies[@]}")
+manifests=("$api/package.json" packages/shared/package.json)
+for target in "${both[@]}" "${traverse[@]}" "${gate_files[@]}" "${trees[@]}" "${manifests[@]}"; do
+  test "$(realpath -e -- "$target")" = "$(realpath -ms -- "$target")"
+done
+getent passwd "$recognizer" >/dev/null
+getent passwd "$gate" >/dev/null
+
+backup=$(mktemp)
+restore=false
+trap 'if $restore && ! setfacl --restore="$backup"; then
+  printf "權限還原失敗，保留快照 %s。停止切版。\n" "$backup" >&2
+  exit 1
+fi
+rm -f -- "$backup"' EXIT
+trap 'exit 1' HUP INT TERM
+getfacl -Pp -- "${both[@]}" "${traverse[@]}" "${manifests[@]}" >"$backup"
+getfacl -RPp -- "${trees[@]}" >>"$backup"
+restore=true
+setfacl -m "u:$recognizer:--x,u:$gate:--x" -- "${both[@]}"
+setfacl -m "u:$recognizer:--x" -- "${traverse[@]}"
+setfacl -R -P -m "u:$recognizer:r-X" -- "${trees[@]}"
+setfacl -m "u:$recognizer:r--" -- "${manifests[@]}"
+setfacl -m "u:$gate:--x" -- "$api/dist" "$api/dist/claude-cli"
+setfacl -m "u:$gate:r--" -- "$api/package.json" "${gate_files[@]}"
+restore=false
 BASH
 ```
 
-以服務的身分確認可切入工作目錄並載入入口依賴。`require()` 只載入模組，入口不會執行。兩條指令都應成功。確認一般帳號仍無法讀取檔案。實際單元啟動不得有 `200/CHDIR`。
+核對兩個帳號能切入工作目錄並載入入口。辨識帳號另以 `sharp` 在記憶體產生並讀回 1 張小圖。下列檢查全部成功才能切版。
 
 ```bash
-node_bin=${NODE_BIN:-/opt/node/bin}
-sudo -u ledger-import-recognizer /bin/sh -ec 'cd "$1/apps/api"; exec "$2/node" -e "$3"' _ "$REL" "$node_bin" 'require("./dist/import-recognizer.js")'
-sudo -u ledger-upload-gate /bin/sh -ec 'cd "$1/apps/api"; exec "$2/node" -e "$3"' _ "$REL" "$node_bin" 'require("./dist/upload-gate.js")'
-sudo -u nobody test ! -r "$REL/apps/api/dist/upload-gate.js"
-sudo getfacl -cp "$REL/apps/api/dist/import-recognizer.js" "$REL/apps/api/dist/upload-gate.js"
+(
+  set -e
+  node_bin=${NODE_BIN:-/opt/node/bin}
+  sudo -u ledger-import-recognizer /bin/sh -ec 'cd "$1/apps/api"; exec "$2/node" -' _ "$REL" "$node_bin" <<'JS'
+require('./dist/import-recognizer.js');
+const sharp = require('sharp');
+async function checkImage() {
+  const png = await sharp({ create: { width: 2, height: 3, channels: 3, background: 'black' } }).png().toBuffer();
+  const { width, height } = await sharp(png).raw().toBuffer({ resolveWithObject: true }).then(result => result.info);
+  if (width !== 2 || height !== 3) throw Error('圖片讀回失敗');
+  console.log('sharp 2x3 OK');
+}
+checkImage().catch(() => { console.error('sharp check failed'); process.exitCode = 1; });
+JS
+  sudo -u ledger-upload-gate /bin/sh -ec 'cd "$1/apps/api"; exec "$2/node" -e "$3"' _ "$REL" "$node_bin" 'require("./dist/upload-gate.js")'
+  sudo -u nobody test ! -r "$REL/apps/api/dist/upload-gate.js"
+  sudo getfacl -cp "$REL/apps/api/dist/import-recognizer.js" "$REL/apps/api/dist/upload-gate.js"
+)
 ```
 
 ### 2.4 API 環境設定（決策 536）
@@ -415,74 +469,61 @@ sudo stat -c '%U %a %n' /etc/ledger/api.env      # ledger 600
 
 ## 3. 部署新版
 
-先看 §4：`.node-version` 改了時要先裝新 Node。
+先依 §2.3 建置。換 Node 時先依 §4 準備新版。一般部署、執行 migration、切回與換 Node 都走 §3.2。
 
 ### 3.1 判斷有沒有 migration
 
-照 §2.3 建好新的發布目錄 `$REL` 後，用新版的 Prisma 查正式資料庫：
+以目標發布版與 Node 查正式資料庫。
 
 ```sh
-sudo -u ledger env PATH=/opt/node/bin:/usr/bin:/bin bash -c 'set -a && . /etc/ledger/api.env && set +a && cd "$1" && node_modules/.bin/prisma migrate status' _ "$REL/apps/api"
+sudo -u ledger env PATH="${NODE_BIN:-/opt/node/bin}:/usr/bin:/bin" bash -c 'set -a && . /etc/ledger/api.env && set +a && cd "$1" && node_modules/.bin/prisma migrate status' _ "$REL/apps/api"
 ```
 
-- 顯示 `Database schema is up to date`：沒有 migration，照 §3.2。
-- 列出待執行的 migration：照 §3.3。
+顯示 `Database schema is up to date` 時直接走 §3.2。列出待執行的 migration 時，在停接後執行 §3.3。
 
-### 3.2 沒有 migration
+### 3.2 共用維護流程
 
-先核對[新版發布檔權限](#匯入服務的發布檔權限)。已啟用辨識時，先依[停接步驟](import-recognizer.md#停接與重新啟動)撤銷匯入許可並停止 2 個服務。
+1. 設 `REL` 為目標發布目錄。依該版 `RELEASE` 的 `node=v<版本>` 設定 `NODE_BIN=/opt/node-v<版本>/bin`，並核對 `"$NODE_BIN/node" --version`。目標版含辨識時，完成[發布檔權限](#匯入服務的發布檔權限)。
+2. 已配置匯入時，依[停接](import-recognizer.md#停接)確認舊程序與額度已結束。需要 migration 時先完成 §3.3。
+3. 記錄原發布目錄與 Node，留供切回。將兩條連結切到目標版本。任一指令失敗就停在這一步。
 
-```sh
-PREV="$(readlink -f /opt/ledger/current)"
-sudo ln -s "$REL" /opt/ledger/current.new && sudo mv -T /opt/ledger/current.new /opt/ledger/current
-sudo systemctl restart ledger-api
-systemctl is-active ledger-api
-```
+   ```sh
+   PREV="$(readlink -e /opt/ledger/current)" && PREV_NODE="$(readlink -e /opt/node)" &&
+   printf '%s\n' "$PREV" "$PREV_NODE" &&
+   sudo ln -sfnT "$REL" /opt/ledger/current.new &&
+   sudo ln -sfnT "$(dirname "$NODE_BIN")" /opt/node.new &&
+   sudo mv -T /opt/ledger/current.new /opt/ledger/current &&
+   sudo mv -T /opt/node.new /opt/node
+   ```
 
-驗證失敗時，照 §3.4 切回 `$PREV`。
+4. 執行 `sudo systemctl restart ledger-api`，再跑 §2.7 核對。初次啟用時先設定 API 的匯入設定，並在這一步載入。
+5. 目標版已接上辨識時，依[啟動並查驗](import-recognizer.md#啟動並查驗)執行。要恢復提供匯入時，通過查驗後依 [§9.2](#92-放行匯入)放行 1 次。尚未接線的版本維持辨識停用。
 
-驗證成功後，依[啟動順序](import-recognizer.md#停接與重新啟動)啟動限制程式及辨識入口。最後依 §9.2 重新放行匯入。
+任一步失敗，保持停接。沒有 migration 的版本依 §3.4 切回。已執行 migration 時先停止 API，依 §3.3 處理。
 
 ### 3.3 有 migration（決策 534 (h)）
 
-migration 改了資料庫結構，舊版不一定能用新結構。所以這種版本不能切回前一版，失敗時要照 R5 還原。
+在 §3.2 停接完成後執行。舊版不一定能使用新的資料庫結構。失敗時須先依 R5 還原，才能切回原發布版與 Node。
 
-1. 核對[新版發布檔權限](#匯入服務的發布檔權限)。已啟用辨識時，先依[停接步驟](import-recognizer.md#停接與重新啟動)停接。用 `sudo systemctl stop ledger-api` 停止寫入。
-2. 手動備份，確認成功：
-
-   ```sh
-   sudo systemctl start ledger-backup.service
-   systemctl show -p Result --value ledger-backup.service   # 要是 success
-   ```
-
-3. 用新版跑 migration：
+1. 用 `sudo systemctl stop ledger-api` 停止寫入。
+2. 手動備份。確認結果是 `success`。
 
    ```sh
-   sudo -u ledger env PATH=/opt/node/bin:/usr/bin:/bin bash -c 'set -a && . /etc/ledger/api.env && set +a && cd "$1" && node_modules/.bin/prisma migrate deploy' _ "$REL/apps/api"
+   sudo systemctl start ledger-backup.service &&
+   systemctl show -p Result --value ledger-backup.service
    ```
 
-4. 切換連結：`sudo ln -s "$REL" /opt/ledger/current.new && sudo mv -T /opt/ledger/current.new /opt/ledger/current`。
-5. 啟動 API 並驗證：`sudo systemctl start ledger-api`，再跑 §2.7 的檢查。
-6. 已配置辨識時，依[啟動順序](import-recognizer.md#停接與重新啟動)恢復服務。最後依 §9.2 重新放行匯入。
+3. 用目標發布版與 Node 執行 migration。成功後回 §3.2 第 3 步。
 
-任一步失敗：API 保持停止。照 R5 的還原文件還原後，連結切回前一版，才啟動 API。
+   ```sh
+   sudo -u ledger env PATH="$NODE_BIN:/usr/bin:/bin" bash -c 'set -a && . /etc/ledger/api.env && set +a && cd "$1" && node_modules/.bin/prisma migrate deploy' _ "$REL/apps/api"
+   ```
 
-`ledger-backup.service` 在 R5 安裝。R5 裝好前沒有 migration 的部署需求，因為正式資料庫只有合成資料。
+`ledger-backup.service` 在 R5 安裝。R5 裝好前，正式資料庫只有合成資料。
 
 ### 3.4 切回前一版（只限沒有 migration 的版本）
 
-先依[停接步驟](import-recognizer.md#停接與重新啟動)停止已配置的辨識服務。前一版含辨識時，將 `$REL` 設成前一版，重做[發布檔權限](#匯入服務的發布檔權限)。核對該版所用的 Node。前一版不含辨識時，保持辨識停用。
-
-```sh
-ls -1 /opt/ledger/releases
-cat /opt/ledger/releases/<前一版目錄>/RELEASE
-sudo ln -s /opt/ledger/releases/<前一版目錄> /opt/ledger/current.new && sudo mv -T /opt/ledger/current.new /opt/ledger/current
-sudo systemctl restart ledger-api
-```
-
-`RELEASE` 的 `node` 和目前的 `/opt/node` 不同時，先照 §4 把 `/opt/node` 切回那個版本。
-
-核對舊版 API 恢復後，依[啟動順序](import-recognizer.md#停接與重新啟動)恢復舊版的限制程式及辨識入口。最後依 §9.2 重新放行匯入。
+已配置匯入時，先核對 §9.3 的暫存相容條件。把 `REL` 設為 `$PREV`，或從 `/opt/ledger/releases` 選定前一版。用該版的 `RELEASE` 決定 `NODE_BIN`，再走 §3.2。若前一版缺少辨識接線，先清空 `IMPORT_RECOGNIZER_SOCKET`。
 
 ### 3.5 清掉舊版
 
@@ -496,13 +537,14 @@ sudo rm -rf /opt/ledger/releases/<要刪的目錄>
 
 ## 4. Node 與 pnpm 升級
 
-- **Node**：`.node-version` 改了時，建置腳本會中止並提示版本不同。
-  1. 照 §2.2 第 1 步裝新版到 `/opt/node-v<新版本>`，先不改 `/opt/node` 連結。
-  2. 建置時把 `PATH` 換成新版：`env PATH=/opt/node-v<新版本>/bin:/usr/bin:/bin`。
-  3. 用 `NODE_BIN=/opt/node-v<新版本>/bin` 核對[發布檔權限](#匯入服務的發布檔權限)。已啟用辨識時，依[停接步驟](import-recognizer.md#停接與重新啟動)停止已配置的辨識服務。
-  4. 切換發布目錄時，同時切 `/opt/node`。執行 `sudo ln -sfn /opt/node-v<新版本> /opt/node` 後重啟 API。依[啟動順序](import-recognizer.md#停接與重新啟動)重新啟動限制程式及辨識入口。最後依 §9.2 重新放行匯入。
-  5. 舊版 Node 保留到前一版發布目錄刪掉為止，切回前一版時要用。
-- **pnpm**：corepack 照 `packageManager` 自動下載對的版本，不用手動升級。建置輸出的 `RELEASE` 檔記有實際版本。
+照 §2.2 的下載與解壓指令將 Node 裝到獨立目錄，略過切連結的指令。為新版準備 pnpm 啟動指令，再依 §2.3 建置。
+
+```sh
+NODE_BIN=/opt/node-v<新版本>/bin
+sudo env PATH="$NODE_BIN:/usr/bin:/bin" "$NODE_BIN/corepack" enable --install-directory "$NODE_BIN" pnpm
+```
+
+等 §3.2 維護流程才切連結。舊版 Node 保留到前一版發布目錄刪除為止。Corepack 依 `packageManager` 取得固定版 pnpm，實際版本記在 `RELEASE`。
 
 ## 5. 人工檢查（決策 543）
 
@@ -621,12 +663,12 @@ sudo df -h / /srv/backup/ledger
 
 ### 6.5 防火牆與家中 DNS
 
-1. 開 80 與 443。填寫 `WEB_NETS`，一起取消定義與 Web 入站規則的註解。既有主機先核對現行規則。`flush ruleset` 會移除範本未重建的規則。辨識已啟用時，使用[防火牆維護步驟](import-recognizer.md#防火牆維護)。
+1. 開 80 與 443。填寫 `WEB_NETS`，一起取消定義與 Web 入站規則的註解。既有主機依[防火牆維護](import-recognizer.md#防火牆維護)核對要保留的規則。只改入站時可直接重載。
 
    ```sh
    sudoedit /etc/nftables.conf
-   sudo nft -c -f /etc/nftables.conf
-   sudo systemctl reload nftables
+   sudo nft -c -f /etc/nftables.conf &&
+   sudo systemctl reload nftables &&
    sudo nft list ruleset
    ```
 
@@ -691,9 +733,9 @@ curl.exe -sI "https://<網域>/api/no-such-path" | Select-String 'referrer-polic
 
 ## 7. 從零重建
 
-C 段用這一章驗證文件（決策 542）。照下面的順序，只看這份文件與 R5 的還原文件：
+C 段用這一章驗證文件（決策 542）。照下面的順序執行，服務帳號依 §1.4 的連結建立：
 
-1. §1 A 段，§2 B0 段，§6 B 段。
+1. §1 A 段，§2 B0 段，§6 B 段。依 §1.4 先核對匯入服務帳號，再載入防火牆。
 2. 照 [備份與還原](backup-restore.md) §4 從 Google Drive 的備份還原。
 3. 驗收 SC-VM1～SC-VM13，與 R5 的 SC-BK14。
 
@@ -744,14 +786,11 @@ sudo -u ledger /usr/bin/test -r /opt/ledger/current/apps/api/dist/imports/import
 5. 先執行 `sudo mkdir -p /etc/systemd/system/nginx.service.d`。將 nginx 服務附加設定放到 `/etc/systemd/system/nginx.service.d/ledger-import.conf`。套用 API 與 nginx 服務範本、nginx 站台範本及全主機核心傾印範本。核心傾印設定放到 `/etc/sysctl.d/99-zz-ledger-no-core.conf`，用 `sudo sysctl --system` 套用。
 6. 核對 `/usr/sbin/sysctl -n kernel.core_pattern` 回傳 `/dev/null`。執行 `sudo nginx -t` 後才套用 nginx。執行 `sudo systemctl daemon-reload` 後重啟 API 與 nginx。確認兩個服務的 `MemorySwapMax` 都是 `0`。
 
-### 9.2 開啟與關閉
+### 9.2 放行匯入
 
-開機後辨識服務與匯入許可都保持關閉。驗證完成後才手動放行。
+主機開機後，匯入許可保持關閉。先確認主機未還原，或已按還原手冊換世代。確認暫存磁碟已掛載。要提供匯入時，API 須以 `IMPORT_ENABLED=true` 啟動。已配置辨識時，在 API 啟動後完成[啟動並查驗](import-recognizer.md#啟動並查驗)。
 
-1. 確認主機未還原，或已按還原手冊換世代。確認暫存磁碟已掛載。
-2. 已配置辨識時，依[啟動順序](import-recognizer.md#停接與重新啟動)先核對防火牆及發布檔，再啟動限制程式，最後開辨識入口。
-3. 需要提供匯入時，將 `IMPORT_ENABLED` 設成 `true` 並重啟 API。
-4. 以管理者身分執行放行指令。下列指令只從 `api.env` 傳入暫存路徑與世代。
+1. 通過查驗後，以管理者身分放行 1 次。下列指令只從 `api.env` 傳入暫存路徑與世代。
 
    ```sh
    staging_root=$(sudo /usr/bin/sed -n 's/^IMPORT_STAGING_ROOT=//p' /etc/ledger/api.env) &&
@@ -762,19 +801,20 @@ sudo -u ledger /usr/bin/test -r /opt/ledger/current/apps/api/dist/imports/import
      --confirm-no-restore-or-restore-complete
    ```
 
-5. 用名單內帳號開啟匯入頁，並確認名單外帳號顯示「匯入尚未開放」。確認兩者都可依原有權限查自己的歷史紀錄與撤銷。測試慢速上傳 16 MiB 檔案時，以及開啟預覽後，檢查 nginx 的 `client_body_temp_path` 與 `proxy_temp_path` 沒有新增檔案。檢查原有的 2 個防嵌入標頭都隨匯入回應送出。
-6. 隨時可執行下列指令撤銷。放行與撤銷對執行中的 API 生效。許可放在 `/run/ledger-import/`，可跨 API 重啟保留，到主機開機時消失。入帳最後一次核對許可與資料庫提交之間仍有極短空隙。
+2. 用名單內帳號開啟匯入頁，並確認名單外帳號顯示「匯入尚未開放」。確認兩者都可依原有權限查自己的歷史紀錄與撤銷。測試慢速上傳 16 MiB 檔案時，以及開啟預覽後，檢查 nginx 的 `client_body_temp_path` 與 `proxy_temp_path` 沒有新增檔案。檢查原有的 2 個防嵌入標頭都隨匯入回應送出。
 
-   ```sh
-   sudo /usr/bin/env -i /opt/node/bin/node /opt/ledger/current/apps/api/dist/imports/import-release.mjs --revoke
-   ```
+### 9.3 停用、切回與還原
 
-7. 要持續停用時，先撤銷許可。已配置辨識時依[停接步驟](import-recognizer.md#停接與重新啟動)停止相關服務。把 `IMPORT_ENABLED` 改成 `false` 並重啟 API。保留路徑及世代設定可繼續清除到期暫存。
+隨時可執行下列指令撤銷。放行與撤銷對執行中的 API 生效。許可放在 `/run/ledger-import/`，可跨 API 重啟保留，到主機開機時消失。入帳最後一次核對許可與資料庫提交之間仍有極短空隙。
+
+```sh
+sudo /usr/bin/env -i /opt/node/bin/node /opt/ledger/current/apps/api/dist/imports/import-release.mjs --revoke
+```
+
+要持續停用時，依[停接](import-recognizer.md#停接)停止相關服務。把 `IMPORT_ENABLED` 改成 `false` 並重啟 API。保留路徑及世代設定可繼續清除到期暫存。
 
 磁碟滿等儲存錯誤會停用匯入，排除原因後須重啟 API。
 
-### 9.3 切回與還原
-
-先依 §9.2 撤銷許可並停用匯入。切換前確認前一版能維護同一暫存格式。若前一版無法清理，留在目前版本。繼續停用匯入，並保留磁碟掛載、路徑與世代設定，等暫存清空。確認前一版可接手清理或暫存已清空後，才依 [3.4](#34-切回前一版只限沒有-migration-的版本) 切回。切回程式不會還原正式帳務。
+切回前確認前一版能維護同一暫存格式。若前一版無法清理，留在目前版本。繼續停用匯入，並保留磁碟掛載、路徑與世代設定，等暫存清空。確認前一版可接手清理或暫存已清空後，才依 [3.4](#34-切回前一版只限沒有-migration-的版本) 切回。切回程式不會還原正式帳務。
 
 啟用匯入後禁止使用含記憶體的 VM 快照。這類快照會保存匯入資料及開機許可。只還原資料庫時也要在還原前撤銷許可，並依還原手冊換世代。

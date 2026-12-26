@@ -37,24 +37,44 @@ const target = testCase === 'bad-target' ? 'example.invalid' : GATE_HOST;
 const expected = testCase === 'allowed' ? 200 : 403;
 const socket = net.createConnection(DATA_SOCKET_PATH);
 let reply = '';
-let verified = false;
-const timer = setTimeout(() => socket.destroy(Error('timeout')), 10000);
-socket.once('connect', () => socket.write(`CONNECT ${target}:${GATE_PORT} HTTP/1.1\r\n\r\n`));
+let receivedStatus = false;
+let completed = false;
+let holdTimer;
+const replyTimer = setTimeout(() => socket.destroy(Error('timeout')), 10000);
+// 無額度時服務在讀取請求前就回覆，避免寫入已關閉的連線。
+if (testCase !== 'no-grant') {
+  socket.once('connect', () => socket.write(`CONNECT ${target}:${GATE_PORT} HTTP/1.1\r\n\r\n`));
+}
 socket.on('data', (chunk) => {
-  if (verified) return;
+  if (receivedStatus) return;
   reply += chunk.toString('latin1');
   if (reply.length > 2048) return socket.destroy(Error('long-reply'));
   if (!reply.includes('\r\n\r\n')) return;
   const status = Number(/^HTTP\/1\.[01] (\d{3}) /.exec(reply)?.[1]);
   if (status !== expected) return socket.destroy(Error('unexpected-status'));
-  verified = true;
-  clearTimeout(timer);
+  receivedStatus = true;
+  clearTimeout(replyTimer);
   console.error('t15e-connect', testCase, status);
-  if (status === 200) setTimeout(() => socket.destroy(), 6000);
-  else socket.destroy();
+  if (status === 200) {
+    holdTimer = setTimeout(() => {
+      completed = true;
+      console.error('t15e-connect-held');
+      socket.destroy();
+    }, 6000);
+  } else {
+    completed = true;
+    socket.destroy();
+  }
 });
+socket.once('end', () => socket.destroy());
 socket.on('error', () => { console.error('t15e-connect-failed', testCase); process.exitCode = 1; });
-socket.once('close', () => { clearTimeout(timer); if (!verified) process.exitCode = 1; });
+socket.once('close', () => {
+  clearTimeout(replyTimer);
+  clearTimeout(holdTimer);
+  if (completed) return;
+  if (receivedStatus && testCase === 'allowed') console.error('t15e-connect-early-close');
+  process.exitCode = 1;
+});
 JS
 fi
 
