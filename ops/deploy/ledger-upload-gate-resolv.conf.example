@@ -1,0 +1,3 @@
+# 安裝位置：/etc/ledger-upload-gate/resolv.conf
+# 填入核可的 DNS 解析器位址。與 nftables 的清單一致。
+nameserver <DNS 解析器位址>
