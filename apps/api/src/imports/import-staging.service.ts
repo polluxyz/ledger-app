@@ -1074,7 +1074,6 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
           validatingCall = Array.isArray(result);
           if (canPublish) {
             if (!(await this.publishAuthorized(job, result, canPublish, publicationGuard))) break;
-            publicationGuard = undefined;
             pageNumber = Array.isArray(result) ? result.at(-1)!.page : result.page;
           } else if (Array.isArray(result)) {
             await this.publishPages(job, result, true);
@@ -1086,7 +1085,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
           if (pageNumber === job.pageCount) break;
           validatingCall = false;
         }
-        // 中止正式辨識後，以領件識別釋放工作，不再等一次帳本查詢。
+        // 正式辨識一開始呼叫就設守衛。之後都以領件識別釋放工作，不再等一次帳本查詢。
         if (!stop.signal.aborted && !publicationGuard && pageNumber < job.pageCount)
           await this.pause(job);
         released = pageNumber === job.pageCount || (!stop.signal.aborted && !publicationGuard);

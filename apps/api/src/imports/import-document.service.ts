@@ -771,6 +771,15 @@ export class ImportDocumentService {
           remaining === undefined
             ? deliverySignal
             : AbortSignal.any([deliverySignal, AbortSignal.timeout(remaining)]);
+        const guard =
+          deadlineAtMs === undefined
+            ? undefined
+            : {
+                signal: turnSignal,
+                current: () => current() && !turnSignal.aborted && performance.now() < deadline,
+              };
+        // 等候辨識時也可能中止或失敗。先設守衛，收尾才不必再等帳本查詢。
+        if (guard && stillAuthorized) setPublishAuthorization?.(stillAuthorized, guard);
         const releaseTurn = await this.turn.document(turnSignal);
         if (!releaseTurn) {
           if (remaining !== undefined && current()) throw new ImportRecognitionFailure('TIMEOUT');
@@ -835,14 +844,6 @@ export class ImportDocumentService {
           slot?.release();
           releaseTurn();
         }
-        const guard =
-          deadlineAtMs === undefined
-            ? undefined
-            : {
-                signal: turnSignal,
-                current: () => current() && !turnSignal.aborted && performance.now() < deadline,
-              };
-        if (guard && stillAuthorized) setPublishAuthorization?.(stillAuthorized, guard);
         if (!(await canPublish(guard))) return;
         let result: ImportPage[];
         try {

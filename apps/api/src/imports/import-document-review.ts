@@ -667,12 +667,14 @@ export class ImportDocumentReview {
     if (
       checked.length !== copy.pages.length ||
       new Set(checked).size !== checked.length ||
-      checked.some((page) => !progress.seen.has(page)) ||
+      // 清單由前端送來。遮蔽或撤回會清除後端的檢查紀錄，須重新檢查才可送出。
+      checked.some((page) => !progress.checked.has(page)) ||
       (this.options.previewPolicy?.requireMask && progress.masked.size !== copy.pages.length)
     )
       throw invalidDesktop('請先逐頁預覽並檢查');
     if (!(await this.images.confirm(scope, copy.version, checked, true, stillAuthorized)))
       throw staleDesktop();
+    progress.declined = false;
     if (this.options.recognizer) progress.consentUsed = true;
     // 桌機替身回傳本次辨識結果。正式入口在回覆同意後由背景佇列處理。
     if (!this.options.documentTurn) {

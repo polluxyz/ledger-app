@@ -814,14 +814,17 @@ describe('T15b 正式審核與每日頁數', () => {
   async function approve(scope: DocumentScope, stillAuthorized?: () => Promise<boolean>) {
     const stored = await document(scope);
     const first = await review.preview(scope, stored, 'session', 1);
-    let last = first;
+    let { revision } = first;
     const reviewedPages = Array.from({ length: first.pageCount }, (_, index) => index + 1);
-    for (const page of reviewedPages.slice(1))
-      last = await review.preview(scope, stored, 'session', page);
+    for (const page of reviewedPages) {
+      if (page > 1) await review.preview(scope, stored, 'session', page);
+      const change = { kind: 'check', value: true, revision } as const;
+      ({ revision } = await review.preview(scope, stored, 'session', page, change));
+    }
     await review.consent(
       scope,
       'session',
-      { consent: true, reviewedPages, revision: last.revision },
+      { consent: true, reviewedPages, revision },
       stillAuthorized,
     );
     return first;
@@ -898,14 +901,170 @@ describe('T15b 正式審核與每日頁數', () => {
   async function consentFormal(intake: ImportIntakeService, file: DocumentScope) {
     const first = await intake.page(file, actor, 1);
     const reviewedPages = Array.from({ length: first.pageCount }, (_, index) => index + 1);
-    for (const page of reviewedPages.slice(1)) await intake.page(file, actor, page);
-    await intake.consent(file, actor, {
-      revision: first.revision,
-      consent: true,
-      reviewedPages,
-    });
-    return first.revision;
+    let { revision } = first;
+    for (const page of reviewedPages) {
+      if (page > 1) await intake.page(file, actor, page);
+      ({ revision } = await checkPage(intake, file, page, revision));
+    }
+    await intake.consent(file, actor, { revision, consent: true, reviewedPages });
+    return revision;
   }
+
+  function checkPage(
+    intake: ImportIntakeService,
+    file: DocumentScope,
+    page: number,
+    revision: string,
+  ) {
+    return intake.page(file, actor, page, { revision, kind: 'check', value: true });
+  }
+
+  it.each(['遮蔽', '撤回'] as const)('%s後未重新檢查的頁不可同意', async (action) => {
+    now += DAY;
+    const delivered = deferred();
+    const sends: number[][] = [];
+    const service = await scriptRecognizer((socket) =>
+      ready(socket, (value) => {
+        const pages = (value as { pages: { page: number }[] }).pages.map(({ page }) => page);
+        sends.push(pages);
+        // 第 1 次外送保持未回覆，讓使用者在外送期間修改或撤回。
+        if (sends.length === 1) delivered.resolve();
+        else
+          socket.end(
+            encodeRecognizerFrame({
+              kind: 'document',
+              pages: pages.map((page) => ({ page, rows: [] })),
+            }),
+          );
+      }),
+    );
+    const { client } = scriptedClient(service.path);
+    const { intake, finished } = formalIntake(client);
+    const channel = watchPublication();
+    try {
+      const file = await upload('PDF', 2);
+      useFixturePreview(2);
+      const revision = await consentFormal(intake, file);
+      await delivered.promise;
+      if (action === '遮蔽')
+        await intake.page(file, actor, 1, {
+          revision,
+          kind: 'replace',
+          rectangles: [{ left: 0, top: 0, right: 1, bottom: 1 }],
+        });
+      else await intake.consent(file, actor, { revision, consent: false, reviewedPages: [] });
+      await finished;
+      const reopened = await intake.page(file, actor, 1);
+      expect(reopened).toMatchObject({ checked: false, allChecked: false });
+      const approve = (current: string) =>
+        intake.consent(file, actor, { revision: current, consent: true, reviewedPages: [1, 2] });
+      await expect(approve(reopened.revision)).rejects.toMatchObject({
+        status: 400,
+        errorCode: 'VALIDATION_FAILED',
+        message: '請先逐頁預覽並檢查',
+      });
+      await delay(50);
+      expect(sends).toHaveLength(1);
+      expect(channel.mock.calls.some(([operation]) => operation?.operation === 'publish')).toBe(
+        false,
+      );
+      let current = (await intake.page(file, actor, 1)).revision;
+      for (const page of [1, 2])
+        ({ revision: current } = await checkPage(intake, file, page, current));
+      await expect(approve(current)).resolves.toEqual({ consent: true });
+      for (let attempt = 0; attempt < 100; attempt++) {
+        if ((await document(file)).pagesDone === 2) break;
+        await delay(10);
+      }
+      expect((await document(file)).pagesDone).toBe(2);
+      expect(sends).toEqual([
+        [1, 2],
+        [1, 2],
+      ]);
+    } finally {
+      intake.onModuleDestroy();
+    }
+  });
+
+  it.each(['格式錯誤', '遮蔽中止'] as const)(
+    '第 2 批%s且帳本查詢卡住時，仍釋放文件並保留前 4 頁',
+    async (reason) => {
+      now += DAY;
+      const delivered = deferred();
+      const reply = deferred();
+      const lookup = deferred();
+      const sends: number[][] = [];
+      const service = await scriptRecognizer((socket) =>
+        ready(socket, (value) => {
+          const pages = (value as { pages: { page: number }[] }).pages.map(({ page }) => page);
+          sends.push(pages);
+          if (sends.length === 1) {
+            socket.end(
+              encodeRecognizerFrame({
+                kind: 'document',
+                pages: pages.map((page) => ({ page, rows: [] })),
+              }),
+            );
+            return;
+          }
+          delivered.resolve();
+          void reply.promise.then(() => {
+            if (!socket.destroyed)
+              socket.end(encodeRecognizerFrame({ kind: 'document', pages: 'invalid' }));
+          });
+        }),
+      );
+      const { client } = scriptedClient(service.path);
+      const { intake, finished } = formalIntake(client);
+      const channel = watchPublication();
+      // 只卡住收尾時的帳本查詢。收尾不應發出這個查詢。
+      const stagingChannel = staging as unknown as {
+        sendAfterPosting(...args: unknown[]): Promise<unknown>;
+      };
+      const original = stagingChannel.sendAfterPosting.bind(staging);
+      jest.spyOn(stagingChannel, 'sendAfterPosting').mockImplementation((...args) => {
+        const operation = (args[1] as { operation?: string } | null)?.operation;
+        if (args[2] && (operation === 'pause' || operation === 'fail')) {
+          const ledger = database.ledger as { findUnique: () => unknown };
+          jest
+            .spyOn(ledger, 'findUnique')
+            .mockImplementationOnce(() => lookup.promise.then(() => ({ archivedAt: null })));
+        }
+        return original(...args);
+      });
+      try {
+        const file = await upload('PDF', 5);
+        useFixturePreview(5);
+        const revision = await consentFormal(intake, file);
+        await delivered.promise;
+        expect(await document(file)).toMatchObject({ status: 'PROCESSING', pagesDone: 4 });
+        const stopped =
+          reason === '格式錯誤'
+            ? finished
+            : intake.page(file, actor, 5, {
+                revision,
+                kind: 'replace',
+                rectangles: [{ left: 0, top: 0, right: 1, bottom: 1 }],
+              });
+        if (reason === '格式錯誤') reply.resolve();
+        expect(await Promise.race([stopped.then(() => true), delay(1500, false)])).toBe(true);
+        await finished;
+        expect(await document(file)).toMatchObject({
+          status: reason === '格式錯誤' ? 'FAILED' : 'PAUSED',
+          pagesDone: 4,
+        });
+        await delay(50);
+        expect(sends).toEqual([[1, 2, 3, 4], [5]]);
+        expect(
+          channel.mock.calls.filter(([operation]) => operation?.operation === 'publish'),
+        ).toHaveLength(1);
+      } finally {
+        reply.resolve();
+        lookup.resolve();
+        intake.onModuleDestroy();
+      }
+    },
+  );
 
   it.each(['遮蔽右界無效', '排程內版本過期'] as const)(
     '第 2 次修正：%s中止後，重開可用新版本同意且保留遮蔽',
@@ -2143,7 +2302,13 @@ describe('T15b 正式審核與每日頁數', () => {
       try {
         const scope = await upload(type);
         if (type === 'PDF') {
-          const page = await intake.page(scope, actor, 1);
+          const preview = await intake.page(scope, actor, 1);
+          // 這裡使用另一個登入身分，檢查與同意須用同一個。
+          const page = await intake.page(scope, actor, 1, {
+            revision: preview.revision,
+            kind: 'check',
+            value: true,
+          });
           const finished = deferred();
           const drain = staging.drain.bind(staging);
           jest.spyOn(staging, 'drain').mockImplementation(async (...args) => {
