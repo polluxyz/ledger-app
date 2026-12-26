@@ -16,7 +16,7 @@ flush ruleset
 # 開發者電腦的位址，可以填多個，例如 { <位址 1>, <位址 2> }。
 define ADMIN_HOSTS = { <開發者電腦的位址> }
 # 家中區網與 WireGuard 網段（B 段才用）。
-define WEB_NETS = { <家中區網網段>, <WireGuard 網段> }
+# define WEB_NETS = { <家中區網網段>, <WireGuard 網段> }
 
 table inet filter {
   set upload_dns_v4 {
@@ -54,7 +54,7 @@ table inet filter {
 
     ip saddr $ADMIN_HOSTS tcp dport 22 accept
 
-    # B 段：取消下一行的註解。80 只用來導向 https（決策 537 (f)）。
+    # B 段：取消 WEB_NETS 定義與下一行的註解。80 只用來導向 https（決策 537 (f)）。
     # ip saddr $WEB_NETS tcp dport { 80, 443 } accept
   }
 

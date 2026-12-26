@@ -52,8 +52,10 @@ RestrictSUIDSGID=yes
 CapabilityBoundingSet=
 AmbientCapabilities=
 UMask=0077
-InaccessiblePaths=/etc/ledger /run/postgresql /run/dbus /run/systemd/resolve /dev/shm /var/tmp
-InaccessiblePaths=-/var/lib/ledger-import /run/ledger-upload-gate/control.sock
+InaccessiblePaths=/etc/ledger /dev/shm /var/tmp -/var/lib/ledger-import
+# 只保留資料端與 systemd 另外掛入的憑證。每次啟動重新掛入資料端。
+TemporaryFileSystem=/run:ro,nosuid,nodev,noexec
+BindReadOnlyPaths=/run/ledger-upload-gate/data.sock
 TemporaryFileSystem=/tmp:mode=1777,size=128M,noswap,nodev,nosuid
 Environment=HOME=/tmp TMPDIR=/tmp CLAUDE_CONFIG_DIR=/tmp
 Environment=PATH=/opt/node/bin:/usr/bin:/bin
