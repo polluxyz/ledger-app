@@ -152,7 +152,11 @@ describe('正式文件辨識格式', () => {
     return result.items;
   }
 
-  async function reviewContinuation(scope: DocumentScope, expectedMinor: string) {
+  async function reviewContinuation(
+    scope: DocumentScope,
+    expectedMinor: string,
+    corrections?: Record<string, DraftValues>,
+  ) {
     const snapshot = await readStagedSnapshot(
       { collection: staging.reviewCollection.bind(staging) },
       scope,
@@ -162,6 +166,7 @@ describe('正式文件辨識格式', () => {
       categoryIds: ['food'],
     }));
     return service.review(scope, snapshot, {
+      corrections,
       details: Object.fromEntries(
         snapshot.documents[0]!.drafts.map(({ id }) => [
           id,
@@ -1075,50 +1080,80 @@ describe('正式文件辨識格式', () => {
   );
 
   it.each([
-    ['+8', '800'],
-    ['-8', undefined],
-  ])('跨次首段明示流入，尾段僅提供有號金額 %s', async (amount, expectedMergedAmount) => {
-    reply = ({ pages }) => ({
-      pages: pages.map(({ page }) => ({
-        page,
-        rows:
-          page === 4
-            ? [{ ...flow(1, '8', 'IN'), part: 'HEAD', reference: 'R7', amount: undefined }]
-            : page === 5
+    [2, 'TRANSACTION', undefined, undefined, '-8'],
+    [5, 'TRANSACTION', undefined, undefined, '-8'],
+    [2, 'FEE', undefined, undefined, '-8'],
+    [5, 'FEE', undefined, undefined, '-8'],
+    [5, 'TRANSACTION', 'IN', undefined, '+8'],
+    [5, 'TRANSACTION', 'IN', undefined, '-8'],
+    [5, 'TRANSACTION', undefined, undefined, '0'],
+    [2, 'TRANSACTION', 'OUT', 'OUT', '-8'],
+    [5, 'TRANSACTION', 'OUT', 'OUT', '-8'],
+  ] as const)(
+    '跨 %i 頁的 %s，首尾方向 %s、%s，尾段金額 %s',
+    async (lastPage, kind, headDirection, tailDirection, amount) => {
+      reply = ({ pages }) => ({
+        pages: pages.map(({ page }) => ({
+          page,
+          rows:
+            page === lastPage - 1
               ? [
                   {
-                    ...flow(1, amount),
-                    part: 'TAIL',
+                    ...flow(1, '8'),
+                    kind,
+                    direction: headDirection,
+                    part: 'HEAD',
                     reference: 'R7',
-                    purchaseDate: undefined,
-                    direction: undefined,
+                    amount: undefined,
                   },
                 ]
-              : [blankPage],
-      })),
-    });
-    const scope = await importFile(5);
-    const review = await reviewContinuation(scope, '800');
-    const segments = review.rows.filter(({ source }) => source.disposition === 'continuation');
-    expect(segments).toHaveLength(2);
-    expect(segments[1]!.source.amountMinor).toBe(amount === '+8' ? '800' : '-800');
-    expect(await items<StoredDraft>(scope, 'drafts')).toHaveLength(expectedMergedAmount ? 1 : 2);
-    if (expectedMergedAmount) {
-      expect(segments[0]!.drafts[0]!.amountMinor).toBe(expectedMergedAmount);
-      expect(review.entries[0]).toMatchObject({
-        kind: 'INCOME',
-        amountMinor: expectedMergedAmount,
+              : page === lastPage
+                ? [
+                    {
+                      ...flow(1, amount),
+                      kind,
+                      part: 'TAIL',
+                      reference: 'R7',
+                      purchaseDate: undefined,
+                      direction: tailDirection,
+                    },
+                  ]
+                : [blankPage],
+        })),
       });
-    } else {
-      expect(segments.every(({ issues }) => issues.includes('CONTINUATION_REVIEW_REQUIRED'))).toBe(
-        true,
-      );
-      expect(review.entries).toEqual([]);
-    }
-    const publicRows = await staging.collection(scope, 'source-rows', { page: 1, limit: 100 });
-    expect(JSON.stringify(publicRows)).not.toContain('continuationDirection');
-    expect(segments[0]!.source).not.toHaveProperty('continuationDirection');
-  });
+      const scope = await importFile(lastPage);
+      expect(calls).toEqual(lastPage === 2 ? [[1, 2]] : [[1, 2, 3, 4], [5]]);
+      const review = await reviewContinuation(scope, '-800');
+      const segments = review.rows.filter(({ source }) => source.disposition === 'continuation');
+      expect(segments).toHaveLength(2);
+      const drafts = await items<StoredDraft>(scope, 'drafts');
+      if (tailDirection) {
+        expect(drafts).toHaveLength(1);
+        expect(review.entries).toMatchObject([{ kind: 'EXPENSE', amountMinor: '800' }]);
+      } else {
+        expect(drafts).toHaveLength(2);
+        expect(segments[1]!.source.amountMinor).toBeUndefined();
+        expect(
+          segments.every(({ issues }) => issues.includes('CONTINUATION_REVIEW_REQUIRED')),
+        ).toBe(true);
+        expect(review.entries).toEqual([]);
+        if (kind === 'FEE') {
+          const head = segments[0]!.drafts[0]!;
+          const corrected = await reviewContinuation(scope, '-800', {
+            [head.id]: { date: '2026-01-03', amountMinor: head.amountMinor },
+          });
+          const changed = corrected.rows.find(({ ordinal }) => ordinal === lastPage - 1)!;
+          expect(changed.drafts[0]!.date).toBe('2026-01-03');
+          expect(changed.drafts[0]!.amountMinor).toBeUndefined();
+          expect(changed.issues).toContain('RECOGNIZED_FEE_DIRECTION');
+          expect(corrected.entries).toEqual([]);
+        }
+      }
+      const publicRows = await staging.collection(scope, 'source-rows', { page: 1, limit: 100 });
+      expect(JSON.stringify(publicRows)).not.toContain('continuationDirection');
+      expect(segments[0]!.source).not.toHaveProperty('continuationDirection');
+    },
+  );
 
   it('空白頁保留 1 列說明，缺頁時說明列保留文件警示', async () => {
     reply = ({ pages }) => ({
@@ -1450,6 +1485,45 @@ describe('正式文件辨識格式', () => {
       table.close();
       await staging.discard(incoming.fileId);
     }
+  });
+
+  it.each([
+    [['29/02/0000'], ['TABLE_DATE_ORDER_REVIEW']],
+    [['29/03/2026', '02/29/0000'], []],
+  ] as const)('零年份不提供日期順序證據 %j', async (otherDates, expectedIssues) => {
+    const { scope, result } = await suggestCsv(
+      [
+        'Date,Currency,Amount',
+        '01/02/2026,USD,-12',
+        ...otherDates.map((day) => day + ',USD,-5'),
+      ].join('\n'),
+      {
+        dates: { column: 1, format: 'DMY' },
+        amount: { signed: 3, positive: 'CREDIT' },
+        currency: { column: 2 },
+        numberFormat: { decimal: 'DOT', grouping: false },
+      },
+    );
+    expect(result.status).toBe('SUGGESTED');
+    const snapshot = await readStagedSnapshot(staging, scope);
+    const first = snapshot.documents[0]!.drafts.find(
+      ({ sourceOrdinals }) => sourceOrdinals[0] === 1,
+    )!;
+    const service = new ImportReconciliationService(() => ({
+      ownedAccountIds: ['wallet'],
+      categoryIds: ['food'],
+    }));
+    const checked = await service.review(scope, snapshot, {
+      details: { [first.id]: { accountId: 'wallet', categoryId: 'food' } },
+      controls: {
+        [scope.documentId]: [
+          { kind: 'NET', currency: 'USD', expectedMinor: String(-1200 - 500 * otherDates.length) },
+        ],
+      },
+      selectedDraftIds: [first.id],
+    });
+    expect(checked.rows[0]!.issues).toEqual(expectedIssues);
+    expect(checked.entries).toHaveLength(expectedIssues.length === 0 ? 1 : 0);
   });
 
   it('日期順序待查時，桌機只改金額仍須逐筆複核，改對日期可直接選取', async () => {

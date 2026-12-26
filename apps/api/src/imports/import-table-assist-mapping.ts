@@ -1,5 +1,6 @@
 /** 驗證欄位建議，整理成 T05 能逐列轉換的表格，再核對來源和草稿。 */
 import { z } from 'zod';
+import { parsePostingDay } from './import-posting-plan';
 import { type ImportTableFormulaCell } from './import-table-assist-copy';
 import { type ImportTable, type ImportTableCell } from './import-table-reader';
 import { convertImportTable, type ImportTableMapping } from './import-table';
@@ -279,9 +280,7 @@ function confirmsDateOrder(
     const parts = dayMonthParts(value);
     if (!parts || Math.max(...parts) <= 12) continue;
     const day = asDate(value, parts[0] > 12 ? 'DMY' : 'MDY');
-    if (typeof day !== 'string') continue;
-    const parsed = new Date(day);
-    if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== day) continue;
+    if (typeof day !== 'string' || !parsePostingDay(day)) continue;
     if (parts[monthIndex] > 12) return false;
     supported = true;
   }

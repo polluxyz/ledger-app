@@ -162,26 +162,18 @@ function sourceMoney(value: z.infer<typeof amount> | undefined): {
   return { money: { ...money, amountMinor: minor.toString() } };
 }
 
-function normalizedMoney(
-  row: RecognitionRow,
-  money: SourceMoney,
-  disposition: string,
-): SourceMoney {
+function normalizedMoney(row: RecognitionRow, money: SourceMoney, isFlow: boolean): SourceMoney {
   const { amountMinor, ...unit } = money;
   if (amountMinor === undefined) return money;
   const magnitude = amountMinor.replace(/^-/, '');
   if (row.kind === 'RECEIPT_DISCOUNT')
     return { ...unit, amountMinor: magnitude === '0' ? '0' : '-' + magnitude };
   if (row.kind === 'RECEIPT_PAID') return { ...unit, amountMinor: magnitude };
-  if (dispositions[row.kind] !== 'keep') return money;
+  if (!isFlow) return money;
+  // 尾段金額會補進首段草稿，不能用正負號猜方向。
+  if (row.part === 'TAIL' && row.direction === undefined) return unit;
   if (magnitude === '0' || row.direction === 'IN') return { ...unit, amountMinor: magnitude };
   if (row.direction === 'OUT') return { ...unit, amountMinor: '-' + magnitude };
-  if (
-    disposition === 'continuation' &&
-    row.part === 'TAIL' &&
-    /^[+-]/.test(row.amount?.value ?? '')
-  )
-    return money;
   return unit;
 }
 
@@ -233,14 +225,13 @@ function convertRow(row: RecognitionRow, located: SourcePosition, ordinal: numbe
   const needsAmount = installmentUnclear || Boolean(original.issue);
   // 跨次合併會取尾列的來源金額。須避免它代補原本保留給人工的草稿金額。
   const canContinue = Boolean(row.part && isFlow && !needsAmount && !issue);
-  const rowDisposition = disposition(row, canContinue);
   const source: SourceRow = {
     ordinal,
     positions: [located],
     reference: sourceReference(row, canContinue),
     description: row.description,
-    disposition: rowDisposition,
-    ...normalizedMoney(row, money, rowDisposition),
+    disposition: disposition(row, canContinue),
+    ...normalizedMoney(row, money, isFlow),
   };
   if (source.disposition === 'continuation' && row.direction)
     source.continuationDirection = row.direction;
@@ -306,10 +297,6 @@ function mergeContinuation(head: ConvertedRow | undefined, tail: ConvertedRow): 
     head.source.amountMinor !== undefined ||
     !after.currency ||
     after.amountMinor === undefined ||
-    (head.direction &&
-      !tail.direction &&
-      after.amountMinor !== '0' &&
-      (head.direction === 'OUT') !== after.amountMinor.startsWith('-')) ||
     !head.source.reference ||
     tail.source.reference !== head.source.reference + '+' ||
     tail.source.reference.endsWith('++') ||
