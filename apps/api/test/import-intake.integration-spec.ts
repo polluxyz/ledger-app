@@ -1092,8 +1092,10 @@ describe('正式匯入暫存及審核', () => {
     membershipAt++;
     await approve(newPreview.revision).expect(409);
     expect(recognize).toHaveBeenCalledTimes(0);
+    const unchecked = await json<Page>(client.get(`${url}/pages`).set(auth).expect(200));
+    await approve(unchecked.revision).expect(400);
+    // 離線替身每次收到同意都會換版號，須重新讀取才能檢查。
     const reopened = await json<Page>(client.get(`${url}/pages`).set(auth).expect(200));
-    await approve(reopened.revision).expect(400);
     const latest = await checkPage(url, reopened.revision);
     await approve(latest.revision).expect(200, { consent: true });
     await untilDocument(batch.id, 'REVIEW_READY');
