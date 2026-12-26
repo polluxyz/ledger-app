@@ -1,5 +1,6 @@
 /** 名額與單次辨識共用一條連線。只採用限量、完整且通過驗證的回應。 */
 import { createConnection } from 'node:net';
+import { hasUnsafeRecognizerDebug } from '../claude-cli/import-recognizer-debug';
 import type { DocumentRecognitionInput } from '../claude-cli/recognizer-operation';
 import {
   documentReplySchema,
@@ -80,6 +81,7 @@ export class ImportRecognizerClient {
       kind: 'failed',
       failure: mapFailure(code),
     });
+    if (hasUnsafeRecognizerDebug()) return Promise.resolve(failed('not_configured'));
     if (this.stopped) return Promise.resolve(failed(this.stopped));
     const deadline = Math.min(deadlineAtMs, Date.now() + recognizerTimeoutMs);
     if (!Number.isSafeInteger(deadline) || deadline <= Date.now())
@@ -90,6 +92,8 @@ export class ImportRecognizerClient {
 
     return new Promise((offer) => {
       let connected = false;
+      let receivedBytes = false;
+      let cancelled = false;
       let state: 'opening' | 'granting' | 'ready' | 'executing' | 'checking' | 'closed' = 'opening';
       let grant: ImportRecognizerGrant | undefined;
       const grantScope = new AbortController();
@@ -130,7 +134,15 @@ export class ImportRecognizerClient {
         grantScope.abort();
         return clean;
       };
-      const cancel = () => close('aborted');
+      const cancel = () => {
+        cancelled = true;
+        return close('aborted');
+      };
+      const noOpeningReply = () => connected && state === 'opening' && !receivedBytes;
+      const ensureCurrentResult = () => {
+        if (signal.aborted || cancelled) throw mapFailure('aborted');
+        if (performance.now() >= expired) throw mapFailure('timeout');
+      };
       const lostGrant = () => close('upload_failed');
       const timer = setTimeout(() => close('timeout'), Math.max(0, expired - performance.now()));
       const settle = async () => {
@@ -138,7 +150,7 @@ export class ImportRecognizerClient {
         if (signal.aborted) return cancel();
         if (performance.now() >= expired) return close('timeout');
         if (received?.code) return close(received.code);
-        if (state === 'opening' && !received) return close('process_failed', connected);
+        if (state === 'opening' && !received) return close('process_failed', noOpeningReply());
         if (!execute || !received || !grant) return close('process_failed');
         state = 'checking';
         // 完整結果仍需額度端確認。額度中斷的監聽會保留到檢查完成。
@@ -208,6 +220,7 @@ export class ImportRecognizerClient {
               });
               const parsed = documentReplySchema.safeParse(response).data;
               if (!parsed || !pagesMatch(parsed.pages, pages)) throw mapFailure('invalid_output');
+              ensureCurrentResult();
               return parsed.pages;
             },
             suggest: async (copy) => {
@@ -216,6 +229,7 @@ export class ImportRecognizerClient {
                 await send({ kind: 'tableSuggestion', copy }),
               ).data;
               if (!response) throw mapFailure('invalid_output');
+              ensureCurrentResult();
               return response.suggestion;
             },
           },
@@ -224,15 +238,11 @@ export class ImportRecognizerClient {
       signal.addEventListener('abort', cancel, { once: true });
       socket.on('error', (error: NodeJS.ErrnoException) => {
         const rejected =
-          connected &&
-          state === 'opening' &&
-          !received &&
-          (error.code === 'ECONNRESET' || error.code === 'EPIPE');
+          noOpeningReply() && (error.code === 'ECONNRESET' || error.code === 'EPIPE');
         if (state !== 'checking') close('process_failed', rejected);
       });
       socket.on('close', () => {
-        if (state !== 'checking')
-          close('process_failed', connected && state === 'opening' && !received);
+        if (state !== 'checking') close('process_failed', noOpeningReply());
       });
       socket.on('end', () => {
         void settle().catch(lostGrant);
@@ -242,6 +252,7 @@ export class ImportRecognizerClient {
         socket.write(encodeRecognizerFrame({ version: recognizerVersion, deadlineAtMs: deadline }));
       });
       socket.on('data', (chunk: Buffer) => {
+        receivedBytes ||= chunk.length > 0;
         if (state === 'closed') return;
         if (signal.aborted) return cancel();
         if (performance.now() >= expired) return close('timeout');

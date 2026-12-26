@@ -188,16 +188,21 @@ export class CliStream {
     this.resultSeen = true;
     const modelFailure = this.checkModel(event.model, true);
     if (modelFailure) return modelFailure;
+    const failed = event.is_error === true || event.subtype !== 'success';
     if (event.modelUsage !== undefined) {
-      const modelUsage = object(event.modelUsage) ?? {};
+      const modelUsage = object(event.modelUsage);
+      if (!modelUsage) return 'model_mismatch';
       const models = Object.keys(modelUsage);
-      if (models.length !== 1 || models[0] !== this.model) return 'model_mismatch';
-      this.actualModelSeen = true;
-      this.readUsage(modelUsage[this.model], 'model');
+      // CLI 在請求未產生模型用量時仍可能回傳空物件。
+      if (!failed || models.length !== 0) {
+        if (models.length !== 1 || models[0] !== this.model) return 'model_mismatch';
+        this.actualModelSeen = true;
+        this.readUsage(modelUsage[this.model], 'model');
+      }
     }
     if ((this.usage.outputTokens ?? 0) > this.maxOutputTokens) return 'output_too_large';
     if (event.subtype === 'error_max_structured_output_retries') return 'invalid_output';
-    if (event.is_error === true || event.subtype !== 'success') return 'process_failed';
+    if (failed) return 'process_failed';
     const structured = object(event.structured_output);
     if (event.is_error !== false || !structured || !hasSupportedOutputDepth(structured))
       return 'invalid_output';

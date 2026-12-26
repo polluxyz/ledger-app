@@ -9,6 +9,7 @@ import {
   hasRecognizerProviderOverride,
   readRecognizerCredential,
 } from './import-recognizer-credential';
+import { hasUnsafeRecognizerDebug } from './import-recognizer-debug';
 import {
   documentReplySchema,
   encodeRecognizerFrame,
@@ -212,10 +213,13 @@ async function runWithProxy(
 }
 
 /** 收到額外訊息時立即取消；斷線後仍等待監督器完成程序清理。 */
+// 部署須提供每個服務實例專屬的記憶體暫存。實例結束時由部署層回收，包含強制終止。
 export async function serveRecognizerConnection(
   stream: Duplex,
   deps: RecognizerConnectionDeps | { shutdown?: AbortSignal },
 ): Promise<void> {
+  const unsafeDebug = hasUnsafeRecognizerDebug();
+  if (unsafeDebug) stream.pause();
   const stop = new AbortController();
   const expiry = new AbortController();
   const signal = deps.shutdown
@@ -239,9 +243,11 @@ export async function serveRecognizerConnection(
     stop.abort();
   };
   let invalidRequest = false;
+  let replying = false;
   let reader: ((chunk: Buffer) => void) | undefined;
   const onData = (chunk: Buffer) => {
-    if (reader) reader(chunk);
+    if (replying) disconnect();
+    else if (reader) reader(chunk);
     else invalid();
   };
   const read = (maxBytes: number) => {
@@ -270,9 +276,10 @@ export async function serveRecognizerConnection(
   stream.once('end', disconnect);
   stream.once('close', disconnect);
   deps.shutdown?.addEventListener('abort', disconnect, { once: true });
-  stream.on('data', onData);
+  if (!unsafeDebug) stream.on('data', onData);
 
   const serve = async (): Promise<Reply> => {
+    if (unsafeDebug) return failed('not_configured');
     const opening = openingSchema.safeParse((await read(256)).value).data;
     if (!opening) return failed('invalid_request');
     deadlineAtMs = Math.min(opening.deadlineAtMs, deadlineAtMs);
@@ -313,6 +320,7 @@ export async function serveRecognizerConnection(
     const reply = await serve().catch(() => failed('process_failed'));
     if (!canReply()) return;
     const frame = encodeRecognizerFrame(invalidRequest ? failed('invalid_request') : reply);
+    replying = true;
     await new Promise<void>((resolve) => {
       stream.once('close', resolve);
       stream.end(

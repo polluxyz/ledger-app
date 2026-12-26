@@ -82,6 +82,44 @@ describe('辨識用戶端的連線邊界', () => {
   });
 
   it.each([
+    ['', 'busy'],
+    ['{"kind":"REA', 'failed'],
+  ] as const)('開場只收到 %j 就結束時判為 %s', async (data, kind) => {
+    server = net.createServer((peer) => {
+      socket = peer;
+      peer.once('data', () => peer.end(data));
+    });
+    server.listen(path);
+    await once(server, 'listening');
+    await expect(claim()).resolves.toMatchObject({ kind });
+  });
+
+  it.each([
+    ['跨過期限', 'TIMEOUT'],
+    ['同步取消', 'OTHER'],
+  ] as const)('關閉額度時%s，拒收完整回應', async (scenario, kind) => {
+    const now = performance.now.bind(performance);
+    let elapsed = 0;
+    jest.spyOn(performance, 'now').mockImplementation(() => now() + elapsed);
+    const close = jest.fn(() => {
+      if (scenario === '跨過期限') elapsed = 6_000;
+      else abort.abort();
+    });
+    client = new ImportRecognizerClient(path, ({ limitBytes }) =>
+      Promise.resolve({
+        stats: () => Promise.resolve({ bytes: 1, limit: limitBytes, tripped: false }),
+        lost: new AbortController().signal,
+        close,
+      }),
+    );
+    await listen(encodeRecognizerFrame({ kind: 'tableSuggestion', suggestion: 'fixture' }));
+    const result = await claim();
+    if (result.kind !== 'ready') throw new Error('fixture_not_ready');
+    await expect(result.slot.suggest('fixture')).rejects.toMatchObject({ kind });
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
     [
       'invalid shape',
       encodeRecognizerFrame({ kind: 'document', pages: [{ page: 1, rows: [{}] }] }),

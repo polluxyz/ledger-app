@@ -1,6 +1,7 @@
 /** systemd 每接一條連線就啟動本程序。匯入模組只提供組裝入口。 */
 import { fstatSync } from 'node:fs';
 import { Socket } from 'node:net';
+import { hasUnsafeRecognizerDebug } from './claude-cli/import-recognizer-debug';
 import {
   serveRecognizerConnection,
   type RecognizerConnectionDeps,
@@ -27,7 +28,13 @@ export async function runImportRecognizer(deps?: RecognizerConnectionDeps): Prom
       return;
     }
     // StandardInput=socket 直接交付已連線的 fd 0，無需依賴程序辨識 LISTEN_FDS。
-    const stream = new Socket({ fd: 0, readable: true, writable: true, allowHalfOpen: true });
+    // 啟用除錯時不能在建立 Socket 時預讀資料，事後暫停讀取仍可能留有已排程的讀取。
+    const stream = new Socket({
+      fd: 0,
+      readable: !hasUnsafeRecognizerDebug(),
+      writable: true,
+      allowHalfOpen: true,
+    });
     const signal = deps?.shutdown
       ? AbortSignal.any([shutdown.signal, deps.shutdown])
       : shutdown.signal;

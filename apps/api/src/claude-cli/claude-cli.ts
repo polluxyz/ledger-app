@@ -87,11 +87,12 @@ function buildEnvironment(
     ...env,
     ...fixedEnvironment,
     CLAUDE_CODE_EFFORT_LEVEL: input.effort,
-    ...(input.uploadProxyUrl && {
-      HTTPS_PROXY: input.uploadProxyUrl,
-      HTTP_PROXY: input.uploadProxyUrl,
-      NO_PROXY: '',
-    }),
+    ...(recognizer &&
+      input.uploadProxyUrl && {
+        HTTPS_PROXY: input.uploadProxyUrl,
+        HTTP_PROXY: input.uploadProxyUrl,
+        NO_PROXY: '',
+      }),
   };
 }
 
@@ -250,6 +251,7 @@ function checkRuntime(input: CliRuntime): ClaudeCliFailure | undefined {
 type CliProbe<Failure extends ClaudeCliFailure | 'version_mismatch'> = (
   chunks: Buffer[],
   code: number | null,
+  stopped?: 'process_failed' | 'output_too_large',
 ) => Failure | undefined;
 
 async function probeCli<Failure extends ClaudeCliFailure | 'version_mismatch'>(
@@ -284,7 +286,7 @@ async function probeCli<Failure extends ClaudeCliFailure | 'version_mismatch'>(
         reply.stopped !== 'output_too_large'
       )
         return reply.stopped;
-      checkFailure = parse(reply.stopped ? [] : data, reply.code);
+      checkFailure = parse(reply.stopped ? [] : data, reply.code, reply.stopped);
       return undefined;
     },
     input.onCleanupRequired,
@@ -319,21 +321,35 @@ export async function prepareClaudeCli(
       run(job: Omit<ClaudeCliInput, keyof CliRuntime>): Promise<ClaudeCliResult>;
     }
 > {
-  const failure = checkRuntime(input);
+  const runtime: CliRuntime = {
+    executable: input.executable,
+    allowedEnv: { ...input.allowedEnv },
+    signal: input.signal,
+    deadlineAtMs: input.deadlineAtMs,
+    onCleanupRequired: input.onCleanupRequired,
+  };
+  const failure = checkRuntime(runtime);
   if (failure) return { kind: failure };
-  const timing = processWindow(input.deadlineAtMs);
-  const env = buildEnvironment({ ...input, effort: 'medium' }, true);
+  const timing = processWindow(runtime.deadlineAtMs);
+  const env = buildEnvironment({ ...runtime, effort: 'medium' }, true);
   const versionEnv = { ...env };
   delete versionEnv.CLAUDE_CODE_OAUTH_TOKEN;
-  const versionFailure = await probeCli(input, timing, versionEnv, ['--version'], (data, code) => {
-    const version = Buffer.concat(data).toString('utf8').trim();
-    return code === 0 &&
-      (version === expectedVersion || version === `${expectedVersion} (Claude Code)`)
-      ? undefined
-      : 'version_mismatch';
-  });
+  const versionFailure = await probeCli(
+    runtime,
+    timing,
+    versionEnv,
+    ['--version'],
+    (data, code, stopped) => {
+      if (stopped) return stopped;
+      if (code !== 0) return 'process_failed';
+      const output = Buffer.concat(data).toString('utf8').trim();
+      const version = /^(\d+\.\d+\.\d+)(?: \(Claude Code\))?$/.exec(output)?.[1];
+      if (version === undefined) return 'process_failed';
+      return version === expectedVersion ? undefined : 'version_mismatch';
+    },
+  );
   if (versionFailure) return { kind: versionFailure };
-  const authFailure = await verifyAuth(input, timing, env, true);
+  const authFailure = await verifyAuth(runtime, timing, env, true);
   if (authFailure) return { kind: authFailure };
   let ran = false;
   return {
@@ -344,9 +360,9 @@ export async function prepareClaudeCli(
       return runClaudeCli(
         {
           ...job,
-          ...input,
+          ...runtime,
           deadlineAtMs: Math.min(
-            input.deadlineAtMs,
+            runtime.deadlineAtMs,
             Date.now() + timing.deadline - performance.now(),
           ),
         },

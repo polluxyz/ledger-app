@@ -27,7 +27,12 @@ export async function readRecognizerCredential(
     );
     try {
       const stat = await file.stat();
-      if (!stat.isFile() || (process.platform !== 'win32' && (stat.mode & 0o077) !== 0))
+      const permissions = stat.mode & 0o7777;
+      // systemd 會用 ACL 授權給服務帳號讀取，stat 因此可能顯示 0440。
+      if (
+        !stat.isFile() ||
+        (process.platform !== 'win32' && permissions !== 0o400 && permissions !== 0o440)
+      )
         return undefined;
       const buffer = Buffer.alloc(4_097);
       const { bytesRead } = await file.read(buffer);

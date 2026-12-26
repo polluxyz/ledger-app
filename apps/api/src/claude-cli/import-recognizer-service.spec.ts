@@ -14,18 +14,24 @@ import {
   type ImportRecognizerGrant,
   type OpenImportRecognizerGrant,
 } from '../imports/import-recognizer-client';
+import * as cli from './claude-cli';
 import * as processes from './cli-process';
 import { recognizerCredentialName } from './import-recognizer-credential';
 import {
   serveRecognizerConnection,
   type RecognizerConnectionDeps,
 } from './import-recognizer-service';
-import { encodeRecognizerFrame, recognizerTimeoutMs } from './import-recognizer-wire';
+import {
+  encodeRecognizerFrame,
+  recognizerReplyMarginMs,
+  recognizerTimeoutMs,
+} from './import-recognizer-wire';
 import type { DocumentRecognitionInput } from './recognizer-operation';
 
 const actualRun = processes.runCliProcess;
 const fixture = join(__dirname, 'fake-claude.cjs');
 const token = 'fixture-only-token';
+const credentialMode = process.platform === 'win32' ? 0o600 : 0o400;
 const proxyUrl = 'http://127.0.0.1:9';
 const operations: Pick<RecognizerConnectionDeps, 'document' | 'tableSuggestion'> = {
   document: {
@@ -175,7 +181,7 @@ describe('辨識服務與 API 用戶端', () => {
     directory = await fs.mkdtemp(join(tmpdir(), 'ledger-recognizer-fixture-'));
     marker = join(directory, 'marks');
     credential = join(directory, recognizerCredentialName);
-    await fs.writeFile(credential, token, { mode: 0o600 });
+    await fs.writeFile(credential, token, { mode: credentialMode });
     path =
       process.platform === 'win32'
         ? `\\\\.\\pipe\\ledger-${randomUUID()}`
@@ -323,9 +329,51 @@ describe('辨識服務與 API 用戶端', () => {
     }
   });
 
+  it('版本程序暫時無法啟動後，同一用戶端還能取得名額', async () => {
+    const client = newClient();
+    deps.executable = join(directory, 'missing-cli');
+    await expect(claim(client)).resolves.toMatchObject({
+      kind: 'failed',
+      failure: { kind: 'OTHER' },
+    });
+    await verifyFailure([], 0);
+    expect(grantsOpened).toBe(0);
+    deps.executable = process.execPath;
+    const acquired = await slot(client);
+    acquired.release();
+    await verifyFailure([], 0);
+    expect(accepted).toBe(2);
+    expect(grantsOpened).toBe(1);
+  });
+
+  it('超過服務上限的開場期限截為 300 秒', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    const prepare = jest.spyOn(cli, 'prepareClaudeCli').mockResolvedValue({ kind: 'timeout' });
+    const peer = net.createConnection({ path });
+    try {
+      await once(peer, 'connect');
+      const acceptedAt = Date.now();
+      peer.write(
+        encodeRecognizerFrame({
+          version: 1,
+          deadlineAtMs: acceptedAt + 2 * recognizerTimeoutMs,
+        }),
+      );
+      const response = await new Promise<Buffer>((done) => peer.once('data', done));
+      expect(response.toString()).toContain('"code":"timeout"');
+      expect(prepare).toHaveBeenCalledTimes(1);
+      const [runtime] = prepare.mock.calls[0]!;
+      expect(runtime.deadlineAtMs).toBe(acceptedAt + 300_000 - recognizerReplyMarginMs);
+      await verifyFailure([], 0);
+    } finally {
+      peer.destroy();
+      jest.useRealTimers();
+    }
+  });
+
   it.each(['missing', 'blank'])('憑證 %s 時不啟動 CLI，也沒有 READY', async (reason) => {
-    if (reason === 'missing') await fs.unlink(credential);
-    if (reason === 'blank') await fs.writeFile(credential, '   \n');
+    await fs.unlink(credential);
+    if (reason === 'blank') await fs.writeFile(credential, '   \n', { mode: credentialMode });
     await expect(claim()).resolves.toMatchObject({
       kind: 'failed',
       failure: { kind: 'LOGIN_EXPIRED' },
@@ -334,18 +382,28 @@ describe('辨識服務與 API 用戶端', () => {
     expect(await marks()).toEqual([]);
   });
 
-  (process.platform === 'linux' ? it : it.skip)(
-    '憑證權限過寬時不啟動 CLI，也沒有 READY',
-    async () => {
-      await fs.chmod(credential, 0o644);
+  (process.platform === 'linux' ? it : it.skip).each([
+    ['0400', 0o400, true],
+    ['0440', 0o440, true],
+    ['0644', 0o644, false],
+    ['0660', 0o660, false],
+    ['0404', 0o404, false],
+  ] as const)('憑證權限 %s 是否允許服務接受', async (_, mode, allowed) => {
+    await fs.chmod(credential, mode);
+    if (allowed) {
+      const acquired = await slot();
+      acquired.release();
+    } else {
       await expect(claim()).resolves.toMatchObject({
         kind: 'failed',
         failure: { kind: 'LOGIN_EXPIRED' },
       });
-      await verifyFailure([], 0);
-      expect(await marks()).toHaveLength(0);
-    },
-  );
+    }
+    await verifyFailure([], 0);
+    expect((await marks()).map(({ args }) => args?.[0])).toEqual(
+      allowed ? ['--version', 'auth'] : [],
+    );
+  });
 
   it.each(['ANTHROPIC_API_KEY', 'CLAUDE_CODE_USE_VERTEX_AI', 'OPENAI_API_KEY'])(
     '環境有 %s 時不啟動 CLI',
@@ -619,6 +677,77 @@ describe('辨識服務與 API 用戶端', () => {
     apiSocket.write(encodeRecognizerFrame({ kind: 'tableSuggestion', copy: 'extra' }));
     await failed;
     await verifyFailure(adopted, 1, 2);
+  });
+
+  it('成功回應寫到一半又收到請求時，立即銷毀連線', async () => {
+    type PendingReply = {
+      peer: Socket;
+      flush: () => void;
+    };
+    let started!: (reply: PendingReply) => void;
+    const writing = new Promise<PendingReply>((resolve) => {
+      started = resolve;
+    });
+    deps.document = {
+      ...operations.document,
+      parse: (_, { pages }) => [
+        {
+          page: pages[0]!.page,
+          rows: [
+            {
+              ordinal: 1,
+              reference: 'a'.repeat(250_000),
+              positions: [{ page: pages[0]!.page, row: 1 }],
+              disposition: 'fixture',
+            },
+          ],
+        },
+      ],
+    };
+    onPeer = (peer) => {
+      const end = peer.end.bind(peer);
+      // 先傳回一段，讓剩餘回應確定仍在等待寫入。
+      jest.spyOn(peer, 'end').mockImplementation((message, callback) => {
+        const reply = String(message);
+        peer.write(reply.slice(0, 64));
+        started({
+          peer,
+          flush: () => {
+            if (!peer.destroyed)
+              end(reply.slice(64), typeof callback === 'function' ? callback : undefined);
+          },
+        });
+        return peer;
+      });
+    };
+    const raw = net.createConnection({ path });
+    raw.on('error', () => undefined);
+    try {
+      await once(raw, 'connect');
+      raw.write(encodeRecognizerFrame({ version: 1, deadlineAtMs: Date.now() + 15_000 }));
+      const ready = await new Promise<Buffer>((done) => raw.once('data', done));
+      expect(ready.toString()).toBe('{"kind":"READY"}\n');
+      const chunks: Buffer[] = [];
+      raw.on('data', (chunk: Buffer) => chunks.push(chunk));
+      const closed = new Promise<void>((done) => raw.once('close', () => done()));
+      const request = encodeRecognizerFrame({
+        kind: 'document',
+        sourceType: 'PDF',
+        pages: [{ page: 5, png: png.toString('base64') }],
+      });
+      raw.write(request);
+      const { peer, flush } = await writing;
+      const extra = once(peer, 'data');
+      raw.write(request);
+      await extra;
+      flush();
+      await closed;
+      expect(peer.destroyed).toBe(true);
+      expect(Buffer.concat(chunks).length).toBeLessThanOrEqual(64);
+      await verifyFailure([], 1);
+    } finally {
+      raw.destroy();
+    }
   });
 
   it('入口的標準輸入不是連線時，標準錯誤只寫固定錯誤碼', async () => {
