@@ -86,7 +86,7 @@ systemd 建立連線檔。每個連線檔為 `0600`。上層目錄為 `root:root
 
 11. 安裝訂閱憑證。
 
-    由開發者執行下節的[安裝或更換憑證](#安裝或更換憑證)。
+    由開發者執行下節[安裝或更換憑證](#安裝或更換憑證)的第 2–5 步。核對來源檔並登記到期日後，直接續辦第 12 步。
 
 12. 安裝 5 個 systemd 單元（服務或連線入口設定）。
 
@@ -119,7 +119,7 @@ systemd 建立連線檔。每個連線檔為 `0600`。上層目錄為 `root:root
 
 開發者沿用既有 Claude 帳號。由開發者在私人且不錄製輸入或輸出的終端取得憑證。需要產生新憑證時，依 Anthropic 的 `claude setup-token` 流程。官方文件記載有效期為 1 年。開工前的短句呼叫回覆 `subscription_limit`，因此與 `--safe-mode` 的相容性仍待 T15d 確認。[Claude Code 驗證文件](https://code.claude.com/docs/en/authentication#generate-a-long-lived-token)
 
-1. 更換時先依[停用與回復](#停用與回復)關閉辨識。
+1. 更換時先依[停接](#停接)記錄原模式並停止匯入。
 2. 以 `sudo -l` 核對該命令實際套用的 sudoers 規則。`log_input`、`log_ttyin` 及命令的 `LOG_INPUT` 必須關閉。若使用其他 sudo 外掛，也須核對其輸入記錄。執行 `set +x` 關閉 shell 指令追蹤，並確認系統層終端稽核未錄製這次輸入。再確認終端、遠端主控台及提權通道均未錄製。無法確定時暫停輸入。[Debian 13 sudoers(5)](https://manpages.debian.org/trixie/sudo/sudoers.5.en.html#IO_LOGGING)
 3. 在已核可的主機上執行下列指令。開發者將憑證貼到隱藏輸入提示。
 
@@ -151,7 +151,7 @@ systemd 建立連線檔。每個連線檔為 `0600`。上層目錄為 `root:root
 
    用 `YYYY-MM-DD` 記錄日期與時區。優先採用簽發方顯示的到期日。若未顯示，以簽發日加 1 年作為換發基準，註明依官方期限推算。紀錄只保留用途、日期與更換狀態。
 
-6. 復查服務內的讀取與權限後，依[停用與回復](#停用與回復)恢復辨識。
+6. 只在更換憑證時執行。復查服務內的讀取與權限後，依[恢復原模式](#恢復原模式)續辦。首次安裝直接回[安裝](#防火牆與檔案)第 12 步。
 
 安裝或更換中斷時，先確認輸入程序已結束。強制終止可能留下 `.claude-oauth-token.*`。執行下列指令，只核對檔名、擁有者及權限。確認為中斷留下的檔案後，依列出的單一完整路徑執行 `sudo rm -- <暫存檔完整路徑>`。若殘留檔可能進入外洩的備份或記錄，依下節撤銷對應憑證。
 
@@ -238,9 +238,9 @@ API 會停用文件辨識與欄位建議，直到重啟。表格仍可手動選�
 
 ### 啟動並查驗
 
-開機或維護後，確認 API 可用，再查匯入單元。先核對 `nftables` 為 `active`。用 `sudo nft list chain inet filter output` 與 `sudo nft list chain inet filter upload_gate_output` 核對帳號分流與生效規則。確認目標發布目錄已通過[發布檔權限](production.md#匯入服務的發布檔權限)查驗。核對辨識單元的 `IMPORT_RECOGNIZER_EXECUTABLE` 指向核可的 2.1.358 版。
+開機或維護後，確認 API 可用，再查匯入單元。沿用同一輪已通過且未受變更影響的檢查。核對 `nftables` 為 `active`。用 `sudo nft list chain inet filter output` 與 `sudo nft list chain inet filter upload_gate_output` 核對帳號分流與生效規則。確認目標發布目錄已通過[發布檔權限](production.md#匯入服務的發布檔權限)查驗。核對辨識單元的 `IMPORT_RECOGNIZER_EXECUTABLE` 指向核可的 2.1.358 版。
 
-將 `REL`、`NODE_BIN` 設為目標發布目錄與 Node 的 `bin`。維護防火牆或首次開放時，可分別用 `readlink -e /opt/ledger/current` 與 `readlink -e /opt/node/bin` 取得。用已核對的維運腳本執行下列指令。
+先啟動正式單元並核對運行狀態。
 
 ```bash
 (
@@ -250,8 +250,13 @@ API 會停用文件辨識與欄位建議，直到重啟。表格仍可手動選�
   for unit in ledger-upload-gate{.service,-control.socket,-data.socket} ledger-import-recognizer.socket; do
     systemctl is-active "$unit"
   done
-  sudo /bin/sh ~/ledger-src/ops/deploy/check-import-ready.sh "$REL" "$NODE_BIN/node"
 )
+```
+
+上述指令成功後，執行就緒查驗。同一輪已通過，且發布版、單元設定與連線路徑均未變更時，可沿用結果。將 `REL`、`NODE_BIN` 設為目標發布目錄與 Node 的 `bin`。維護防火牆或首次開放時，可分別用 `readlink -e /opt/ledger/current` 與 `readlink -e /opt/node/bin` 取得。
+
+```bash
+sudo /bin/sh ~/ledger-src/ops/deploy/check-import-ready.sh "$REL" "$NODE_BIN/node"
 ```
 
 腳本核對限制程式的主程序、Node 與工作目錄。腳本以 API 帳號開立、查詢並關閉 1 份 4096 位元組額度。接著另連正式辨識入口，只送開場訊息。收到 `READY` 即關閉。這條連線不開額度、不送辨識資料。它會執行固定版模型程式的 `--version`，不送模型請求。
@@ -276,7 +281,7 @@ API 會停用文件辨識與欄位建議，直到重啟。表格仍可手動選�
 
 ## T15e 實機檢查
 
-以下是實機待驗項目。測試期間保持 API 辨識接線關閉。連線測試使用虛構資料、自有的測試端點與空額度。需要真實請求的驗收依 T15d、T15e 的核可執行。
+先在 API 匯入關閉時做離線檢查，再完成[替身收尾](#替身收尾)。連線測試使用虛構資料、自有的測試端點與空額度。正式辨識與掃描依[正式手冊 §9.1](production.md#91-首次開放)的順序執行。
 
 ### 實例、名額、暫存與憑證
 
@@ -505,13 +510,29 @@ JS
 
 判定拒絕時，用 `sudo journalctl -b -u ledger-upload-gate.service -o cat` 比對 `GATE_DENIED` 或 `GATE_UPSTREAM`。額度關閉後再跑一次 `no-grant`，預期 403。
 
+### 替身收尾
+
+1. 依[停接](#停接)停止驗收單元，並確認替身已結束。
+2. 移除辨識入口與限制程式各自的 `90-offline-check.conf`。一併移除辨識入口的 `91-version-check.conf` 與 `92-connect-check.conf`（若仍存在）。
+3. 移除 `/usr/local/libexec/ledger-t15e-recognizer-probe`。
+4. 執行 `sudo systemctl daemon-reload`，回[正式手冊 §9.1](production.md#91-首次開放)第 7 步續辦。
+
+### 正式辨識驗收
+
+只在核可的隔離驗收環境操作。確認正式單元已查驗通過，且匯入只為 1 位驗收者暫時放行。下列 2 個案例都送真實請求。先確認次數在 T15d 的核可額度內，且 T15e 核可這 2 個案例。測試資料全部使用虛構資料。
+
+1. 在產生各案例的虛構標記前，先在受測主機以 `date +%s` 記下時間。2 個案例使用不同的標記。不要把標記寫進檔名或命令。
+2. 用第 1 個標記正常辨識 1 次。核對正式回覆，並在辨識忙碌時核對表格仍能手動選欄。
+3. 用第 2 個標記開始辨識。確認本次請求已送入正式辨識。沿用[名額檢查](#實例名額暫存與憑證)的強制終止指令結束該次實例，並核對程序組已清空。
+4. 第 2 個案例結束或任何檢查失敗時，立即回[正式手冊 §9.1](production.md#91-首次開放)第 11 步撤銷許可並停接。
+
 ### 系統碟與備份標記
 
-以不同的虛構標記各做 1 次正常辨識及強制終止。在產生各標記前，先在受測主機以 `date +%s` 取得時間，掃描時設為 `marker_since`。只在核可的隔離驗收環境檢查。完整還原對應的整機備份，以 `findmnt` 核對來源及 `ro`。將系統碟與還原映像的持久檔案系統掛載點逐一設為 `disk_root` 與 `restored_root`，排除記憶體檔案系統。
+撤銷許可並停接後，掃描正式辨識留下的系統碟與備份。替身的掃描結果不能代替正式辨識的掃描。以 2 個正式案例的標記各掃描 1 輪，將各自記錄的時間設為 `marker_since`。完整還原對應的整機備份，以 `findmnt` 核對來源及 `ro`。將系統碟與還原映像的持久檔案系統掛載點逐一設為 `disk_root` 與 `restored_root`，排除記憶體檔案系統。
 
-掃描依內容辨識格式。支援的壓縮格式先解開 1 層。巢狀壓縮、封存或無法解讀的項目列為待驗。能直接掃描的檔案全部掃描。
+掃描依內容判斷格式，並直接比對原始位元組。純文字與空檔可只靠直接比對。支援的壓縮格式解開 1 層，再依同一規則比對。系統日誌逐檔解讀並列出路徑。其他格式列為待驗。
 
-使用 `marker_since` 前，確認受測主機與還原環境的時鐘一致，且從記錄時間到掃描期間沒有往回調。ctime（內容或屬性最後變動的時間）早於標記的封存及壓縮檔可從待驗清單排除。若不能確認時鐘，設 `marker_since=0`。還原若沒有保留原 ctime，照樣處理這些檔案。
+使用 `marker_since` 前，確認受測主機與還原環境的時鐘一致，且從記錄時間到掃描期間沒有往回調。ctime（內容或屬性最後變動的時間）早於標記的未知格式及未解開的封存可從待驗清單排除。這些檔案仍直接比對。若不能確認時鐘，設 `marker_since=0`。還原若沒有保留原 ctime，照樣處理這些檔案。
 
 每種格式各準備 1 份含本次標記的陽性對照。下例在記憶體建立文字、系統日誌、壓縮和巢狀壓縮對照。準備 `file`、`systemd-journal-remote` 與對應解碼工具。逐份手動解讀待驗檔案，將路徑、解讀方式及命中結果記入驗收表。同一目錄的待驗日誌也逐份記錄。系統碟與備份各須有 0 份命中，且全部待驗項目都有結果，才算通過。[Debian 13 journalctl(1)](https://manpages.debian.org/trixie/systemd/journalctl.1.en.html)
 
@@ -519,10 +540,8 @@ JS
 bash ~/ledger-src/ops/deploy/check-import-markers.sh "$marker_since" "$disk_root" "$restored_root"
 ```
 
-### 收尾
+### 掃描後收尾
 
-1. 停止 `ledger-import-recognizer.socket`，並確認替身已結束。
-2. 移除辨識入口與限制程式各自的 `90-offline-check.conf`。一併移除辨識入口的 `91-version-check.conf` 與 `92-connect-check.conf`（若仍存在）。
-3. 移除 `/usr/local/libexec/ledger-t15e-recognizer-probe`。
-4. 執行 `sudo systemctl daemon-reload`。
-5. 核對系統碟及備份掃描結果。確認 2 個匯入服務、API、nginx 的 `MemorySwapMax=0`。依[停接](#停接)停止驗收單元，回[正式手冊 §9.1](production.md#91-首次開放)續辦。
+1. 核對 2 個案例的系統碟與備份掃描。比對命中須為 0，待驗項目須逐檔解讀並確認命中為 0。
+2. 核對 2 個匯入服務、API 與 nginx 的 `MemorySwapMax=0`。同一輪已通過且未變更的項目沿用紀錄。
+3. 全部通過後，回[正式手冊 §9.1](production.md#91-首次開放)第 12 步續辦。任一項失敗就維持撤銷。

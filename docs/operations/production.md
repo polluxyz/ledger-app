@@ -793,7 +793,7 @@ C 段用這一章驗證文件（決策 542）。照下面的順序執行，服�
 
 ### 9.1 首次開放
 
-先完成 [§2](#2-b0-段只聽本機的-api) 與 [§6](#6-b-段webnginxhttps)。若目前版本尚無辨識接線，依 [§3](#3-部署新版) 切到含接線的版本。切版時保持匯入與辨識關閉。以 `ledger` 身分核對下列 3 個檔案皆可讀，全部通過才準備磁碟。
+先完成 [§2](#2-b0-段只聽本機的-api) 與 [§6](#6-b-段webnginxhttps)。若目前版本尚無辨識接線，依 [§3](#3-部署新版) 切到含接線的版本。切版時保持匯入與辨識關閉。確認 API 以 `IMPORT_ENABLED=false` 和空白的 `IMPORT_RECOGNIZER_SOCKET` 運行，匯入許可維持撤銷。以 `ledger` 身分核對下列 3 個檔案皆可讀，全部通過才準備磁碟。
 
 ```sh
 sudo -u ledger /usr/bin/test -r /opt/ledger/current/apps/api/dist/imports/import-staging-init.mjs &&
@@ -815,15 +815,19 @@ sudo -u ledger /usr/bin/test -r /opt/ledger/current/apps/api/dist/imports/import
 
 4. 先執行 `sudo mkdir -p /etc/systemd/system/nginx.service.d`。將 nginx 服務附加設定放到 `/etc/systemd/system/nginx.service.d/ledger-import.conf`。套用 API 與 nginx 服務範本、nginx 站台範本及全主機核心傾印範本。nginx 站台沿用 §6.4 的網域與 API 埠。核心傾印設定放到 `/etc/sysctl.d/99-zz-ledger-no-core.conf`，用 `sudo sysctl --system` 套用。
 5. 核對 `/usr/sbin/sysctl -n kernel.core_pattern` 回傳 `/dev/null`。執行 `sudo nginx -t` 後才套用 nginx。執行 `sudo systemctl daemon-reload` 後重啟 API 與 nginx。確認兩個服務的 `MemorySwapMax` 都是 `0`。
-6. 依[辨識手冊](import-recognizer.md#防火牆與檔案)安裝檔案與單元。保持停接，完成 [T15e 實機檢查](import-recognizer.md#t15e-實機檢查)並移除替身。
-7. 在 `/etc/ledger/api.env` 以不加引號的 `名稱=值` 格式填好 `IMPORT_STAGING_ROOT` 與 `IMPORT_STAGING_GENERATION`，沿用初始化的路徑與世代。以逗號分隔的使用者 UUID 設定 `IMPORT_ALLOWED_USER_IDS`，空名單表示無人可用。以正整數設定 `IMPORT_DAILY_PAGE_LIMIT`，預設 100。設 `IMPORT_ENABLED=true`，並設 `IMPORT_RECOGNIZER_SOCKET=/run/ledger-import-recognizer/recognizer.sock`。
+6. 依[辨識手冊](import-recognizer.md#防火牆與檔案)安裝檔案與單元。API 維持匯入關閉。完成 [T15e 離線檢查](import-recognizer.md#t15e-實機檢查)，包括隔離、名額、暫存、連線與防火牆。依[替身收尾](import-recognizer.md#替身收尾)移除替身。
+7. 在 `/etc/ledger/api.env` 以不加引號的 `名稱=值` 格式填好 `IMPORT_STAGING_ROOT` 與 `IMPORT_STAGING_GENERATION`，沿用初始化的路徑與世代。`IMPORT_ALLOWED_USER_IDS` 只填 1 位驗收者的 UUID。以正整數設定 `IMPORT_DAILY_PAGE_LIMIT`，預設 100。設 `IMPORT_ENABLED=true`，並設 `IMPORT_RECOGNIZER_SOCKET=/run/ledger-import-recognizer/recognizer.sock`。此時許可仍撤銷。
 8. 用 `sudo systemctl restart ledger-api` 載入設定。依 §3.2 第 4 步核對 API。
 9. 依[啟動並查驗](import-recognizer.md#啟動並查驗)核對正式入口。
-10. 依 [§9.2](#92-放行匯入)放行。依核可的 T15e 範圍，核對實際程式回覆及忙碌時能否手動選欄。
+10. 確認 T15d 核可的次數尚足，且 T15e 核可本次主機操作與請求。依 [§9.2](#92-放行匯入)為驗收放行 1 次。完成同節的放行後檢查，以及[正式辨識驗收](import-recognizer.md#正式辨識驗收)。2 個辨識案例都會送真實請求，須計入核可次數。
+11. 2 個案例一結束，或任一項檢查失敗，立即依[停接](import-recognizer.md#停接)撤銷許可並停止匯入單元。隨後依[系統碟與備份標記](import-recognizer.md#系統碟與備份標記)掃描，並完成[掃描後收尾](import-recognizer.md#掃描後收尾)。
+12. 掃描與其餘驗收全部通過，才依 [§9.2](#92-放行匯入)正式放行。若正式名單與驗收名單不同，先將 `IMPORT_ALLOWED_USER_IDS` 改成核可的正式名單，再依第 8 步載入。正式名單以逗號分隔使用者 UUID，空名單表示無人可用。任一項失敗即維持撤銷。
 
 ### 9.2 放行匯入
 
 主機開機後，匯入許可保持關閉。先確認主機未還原，或已按還原手冊換世代。確認暫存磁碟已掛載。要提供匯入時，API 須以 `IMPORT_ENABLED=true` 啟動。若 `IMPORT_RECOGNIZER_SOCKET` 有值，在 API 啟動後完成[啟動並查驗](import-recognizer.md#啟動並查驗)。
+
+沿用同一輪已通過的查驗。變更設定後，重查受影響的項目。若單元曾停接，仍須先啟動並核對運行狀態。
 
 1. 通過查驗後，以管理者身分放行 1 次。下列指令只從 `api.env` 傳入暫存路徑與世代。
 

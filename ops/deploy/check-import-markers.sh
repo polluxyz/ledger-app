@@ -16,36 +16,55 @@ IFS= read -rs -p 'T15e marker: ' marker
 test -n "$marker"
 printf '%s\n' "$marker" >"$work/pattern"
 printf 'positive %s control\n' "$marker" >"$work/positive"
-mkdir "$work/journal"
+printf 'LPKSHHRH' >"$work/journal-magic"
 printf '__REALTIME_TIMESTAMP=%s\n__MONOTONIC_TIMESTAMP=1\n_BOOT_ID=00000000000000000000000000000001\nMESSAGE=positive %s control %4096s\n\n' \
   "$(date +%s%6N)" "$marker" '' |
-  /usr/lib/systemd/systemd-journal-remote --output="$work/journal/system.journal" -
+  /usr/lib/systemd/systemd-journal-remote --output="$work/positive.journal" -
 unset marker
+command -v file >/dev/null
+declare -A checked hit_paths pending_paths
 
 read_journal() {
-  sudo journalctl --directory="$1" --verify --no-pager >"$work/journal-verify" 2>&1 &&
+  # journalctl 的 --file 接受萬用字元。固定入口只指向本次要查的檔案。
+  sudo ln -srfT -- "$1" "$work/input.journal" &&
+  sudo journalctl --file="$work/input.journal" --verify --no-pager >"$work/journal-verify" 2>&1 &&
   grep -q '^PASS: ' "$work/journal-verify" &&
   ! grep -qv '^PASS: ' "$work/journal-verify" &&
-  sudo journalctl --directory="$1" --output=export --all --no-pager
+  sudo journalctl --file="$work/input.journal" --output=export --all --no-pager
 }
+
 matches() { grep -aF -f "$work/pattern" >/dev/null; }
 matches <"$work/positive"
-read_journal "$work/journal" | matches
-command -v file >/dev/null
-declare -A checked seen_journals pending_paths
+read_journal "$work/positive.journal" | matches
 
 format() {
-  local kind
-  kind=$(sudo env LC_ALL=C file -Eb -- "$1") || return 1
-  case "${kind,,}" in
-    gzip\ compressed*) printf 'gzip\n' ;;
-    xz\ compressed*) printf 'xz\n' ;;
-    bzip2\ compressed*) printf 'bzip2\n' ;;
-    zstandard\ compressed*) printf 'zstd\n' ;;
-    *journal\ file*) printf 'journal\n' ;;
-    *compressed\ data*|*compressed\ file*|*compression*|*archive*) printf 'packed\n' ;;
-    *) printf 'raw\n' ;;
+  local mime
+  mime=$(sudo env LC_ALL=C file -Eb --mime-type -- "$1") || return 1
+  case "$mime" in
+    # 純文字可直接比對字串。空檔沒有內容。
+    text/plain|inode/x-empty|application/x-empty) printf 'raw\n' ;;
+    application/gzip|application/x-gzip) printf 'gzip\n' ;;
+    application/x-xz) printf 'xz\n' ;;
+    application/x-bzip2) printf 'bzip2\n' ;;
+    application/zstd|application/x-zstd) printf 'zstd\n' ;;
+    *)
+      # 有些 file 版本只回傳 application/octet-stream。
+      if sudo head -c 8 -- "$1" | cmp -s - "$work/journal-magic"; then
+        printf 'journal\n'
+      else
+        printf 'unknown\n'
+      fi
+      ;;
   esac
+}
+
+list_failed() {
+  printf '掃描中止：無法寫入清單 %s\n' "$1" >&2
+  exit 2
+}
+
+record_path() {
+  printf '%q\n' "$2" >>"$1" || list_failed "$1"
 }
 
 pending() {
@@ -53,94 +72,98 @@ pending() {
   if [[ ${pending_paths[$1]+listed} ]]; then
     return
   fi
-  if [[ "$2" = packed ]] &&
+  if [[ "$2" = by_ctime ]] &&
      changed=$(sudo stat -c %Z -- "$1") && (( changed < marker_since )); then
     return
   fi
+  record_path "$scope/pending" "$1"
   pending_paths[$1]=1
-  printf '%q\n' "$1" >>"$work/pending"
 }
 
 scan() {
   local source=$1
-  local kind=$2
-  shift 2
-  # 消耗整個解碼輸出，避免 grep 提前退出導致誤判。
-  if "$@" 2>"$work/read-errors" | { matches && printf '%q\n' "$source" >>"$work/hits"; }; then
-    test ! -s "$work/read-errors" || pending "$source" "$kind"
+  local status
+  shift
+  # 消耗整個輸出，並在管線外記錄命中，避免把寫入失敗當成未命中。
+  if "$@" 2>"$work/read-errors" | matches; then
+    status=(0 0)
   else
-    local status=("${PIPESTATUS[@]}")
-    if [[ "${status[0]}" != 0 || "${status[1]}" != 1 || -s "$work/read-errors" ]]; then
-      pending "$source" "$kind"
-    fi
+    status=("${PIPESTATUS[@]}")
+  fi
+  if [[ "${status[1]}" = 0 && ! ${hit_paths[$source]+listed} ]]; then
+    record_path "$scope/hits" "$source"
+    hit_paths[$source]=1
+  fi
+  if [[ "${status[0]}" != 0 || "${status[1]}" -gt 1 || -s "$work/read-errors" ]]; then
+    pending "$source" always
   fi
 }
 
 scan_file() {
-  local source=$1 kind decoded directory
-  kind=$(format "$source") || { pending "$source" unknown; return; }
+  local source=$1 content=$2 kind
+  scan "$source" sudo cat -- "$content"
+  kind=$(format "$content") || { pending "$source" always; return; }
   case "$kind" in
-    journal)
-      case "$source" in
-        *.journal|*.journal~)
-          directory=$(dirname -- "$source")
-          if [[ ! ${seen_journals[$directory]+checked} ]]; then
-            seen_journals[$directory]=1
-            scan "$directory" journal read_journal "$directory"
-          fi
-          ;;
-        *) pending "$source" journal ;;
-      esac
-      ;;
-    raw)
-      scan "$source" raw sudo cat -- "$source"
-      case "$source" in
-        *.journal|*.journal~|*.gz|*.xz|*.bz2|*.zst|*.tar|*.tar.*|*.tgz|*.zip|*.7z|*.lz4|*.lzma)
-          pending "$source" unknown
-          ;;
-      esac
-      ;;
-    packed) pending "$source" packed ;;
+    raw) ;;
+    journal) scan "$source" read_journal "$content" ;;
+    unknown) pending "$source" by_ctime ;;
     *)
+      if [[ "$source" != "$content" ]]; then
+        pending "$source" by_ctime
+        return
+      fi
       if [[ ! ${checked[$kind]+checked} ]]; then
         if ! command -v "$kind" >/dev/null ||
            ! "$kind" -c -- "$work/positive" | "$kind" -cd | matches; then
-          pending "$source" packed
+          pending "$source" by_ctime
           return
         fi
         checked[$kind]=1
       fi
-      if sudo "$kind" -cd -- "$source" >"$work/decoded" &&
-         decoded=$(format "$work/decoded") && [[ "$decoded" = raw ]]; then
-        scan "$source" packed cat -- "$work/decoded"
+      if sudo "$kind" -cd -- "$source" >"$work/decoded"; then
+        scan_file "$source" "$work/decoded"
       else
-        pending "$source" packed
+        pending "$source" always
       fi
       ;;
   esac
 }
 
-gzip -c -- "$work/positive" | gzip -c >"$work/nested"
-: >"$work/pending"
-scan_file "$work/nested"
-test "$(cat "$work/pending")" = "$work/nested"
-printf '巢狀壓縮對照列為待驗：'
-cat "$work/pending"
-
-for root in "$disk_root" "$restored_root"; do
-  findmnt -n -M "$root" -o OPTIONS | grep -Eq '(^|,)ro(,|$)'
-  sudo find "$root" -xdev -type f -print0 >"$work/files"
-  : >"$work/hits"
-  : >"$work/pending"
-  seen_journals=()
+init_lists() {
+  mkdir -- "$scope"
+  : >"$scope/hits" || list_failed "$scope/hits"
+  : >"$scope/pending" || list_failed "$scope/pending"
+  hit_paths=()
   pending_paths=()
+}
+
+scope=$work/control
+init_lists
+gzip -c -- "$work/positive" | gzip -c >"$work/nested"
+scan_file "$work/nested" "$work/nested"
+test "$(cat "$scope/pending")" = "$work/nested"
+printf '巢狀壓縮對照列為待驗：'
+cat "$scope/pending"
+
+roots=("$disk_root" "$restored_root")
+for index in "${!roots[@]}"; do
+  root=${roots[$index]}
+  scope=$work/$index
+  findmnt -n -M "$root" -o OPTIONS | grep -Eq '(^|,)ro(,|$)'
+  init_lists
+  sudo find "$root" -xdev -type f -print0 >"$scope/files" || list_failed "$scope/files"
   while IFS= read -r -d '' source; do
-    scan_file "$source"
-  done <"$work/files"
-  printf '%s\n' "$root"
-  wc -l "$work/hits" "$work/pending"
-  cat "$work/hits" "$work/pending"
-  if [[ -s "$work/hits" || -s "$work/pending" ]]; then
+    scan_file "$source" "$source"
+  done <"$scope/files"
+done
+
+# 兩個掛載點的清單都寫完後，才印出掃描結果。
+for index in "${!roots[@]}"; do
+  scope=$work/$index
+  printf '%s\n' "${roots[$index]}"
+  wc -l "$scope/hits" "$scope/pending"
+  cat "$scope/hits" "$scope/pending"
+  if [[ -s "$scope/hits" || -s "$scope/pending" ]]; then
     failed=1
   fi
 done
