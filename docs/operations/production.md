@@ -341,7 +341,7 @@ paths=$("$2/node" -e '
     installed.add(directory);
     for (const child of graph.get(directory)) select(child);
   }
-  for (const name of ["@ledger/shared", "@nestjs/common", "sharp", "zod"]) {
+  for (const name of ["@ledger/shared", "@nestjs/common", "saxes", "sharp", "yauzl", "zod"]) {
     select(fs.realpathSync(api.dependencies[name].path));
   }
   if (!installed.size) throw Error("缺少執行套件");
@@ -457,14 +457,14 @@ API 起不來時看 `journalctl -u ledger-api -n 50 --no-pager`。原因是沙�
 systemctl is-active ledger-api
 sudo ss -ltnp | grep 3000                         # 只有 127.0.0.1:3000
 PID="$(systemctl show -p MainPID --value ledger-api)"
-sudo readlink -f "/proc/$PID/cwd"                 # 指向「目前版本」連結的發布目錄
+sudo readlink -f "/proc/$PID/cwd"                 # 指向目前發布目錄下的 apps/api
 sudo kill -9 "$PID"; sleep 8; systemctl is-active ledger-api
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/docs        # 404
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/docs-json   # 404
 sudo stat -c '%U %a %n' /etc/ledger/api.env      # ledger 600
 ```
 
-- SC-VM6 要用 2 個不同的 commit 各建 1 次，再照 §3.3 切到前 1 版、切回來。
+- SC-VM6 要用 2 個不同的 commit 各建 1 次，再照 [§3.4](#34-切回前一版只限沒有-migration-的版本) 切到前 1 版、切回來。
 - SC-VM7 第 5 項與 SC-VM8 的註冊、登入、新增交易，用合成資料以 `curl` 呼叫 `/api/auth/register`、`/api/auth/login` 等端點。完整指令在 VB0 驗收時提供，結果記在 plan §7。
 
 ## 3. 部署新版
@@ -473,7 +473,7 @@ sudo stat -c '%U %a %n' /etc/ledger/api.env      # ledger 600
 
 ### 3.1 判斷有沒有 migration
 
-以目標發布版與 Node 查正式資料庫。
+依 §3.2 第 1 步設定目標發布目錄與 Node，再查正式資料庫。
 
 ```sh
 sudo -u ledger env PATH="${NODE_BIN:-/opt/node/bin}:/usr/bin:/bin" bash -c 'set -a && . /etc/ledger/api.env && set +a && cd "$1" && node_modules/.bin/prisma migrate status' _ "$REL/apps/api"
@@ -484,28 +484,59 @@ sudo -u ledger env PATH="${NODE_BIN:-/opt/node/bin}:/usr/bin:/bin" bash -c 'set 
 ### 3.2 共用維護流程
 
 1. 設 `REL` 為目標發布目錄。依該版 `RELEASE` 的 `node=v<版本>` 設定 `NODE_BIN=/opt/node-v<版本>/bin`，並核對 `"$NODE_BIN/node" --version`。目標版含辨識時，完成[發布檔權限](#匯入服務的發布檔權限)。
-2. 已配置匯入時，依[停接](import-recognizer.md#停接)確認舊程序與額度已結束。需要 migration 時先完成 §3.3。
-3. 記錄原發布目錄與 Node，留供切回。將兩條連結切到目標版本。任一指令失敗就停在這一步。
+2. 依[停接](import-recognizer.md#停接)記錄原模式並停接。以 `systemctl cat ledger-upload-gate{.service,-control.socket,-data.socket} ledger-import-recognizer{.socket,@.service} >/dev/null` 核對 5 個單元都已安裝。再核對 `findmnt --mountpoint /var/lib/ledger-import` 與 T15e 驗收紀錄，確認主機已完成設定。若主機未就緒或目標版沒有辨識接線，將 `IMPORT_ENABLED` 設為 `false` 並清空 `IMPORT_RECOGNIZER_SOCKET`。用下列指令記錄原發布目錄與 Node。需要 migration 時，再完成 §3.3。
 
-   ```sh
+   ```bash
    PREV="$(readlink -e /opt/ledger/current)" && PREV_NODE="$(readlink -e /opt/node)" &&
-   printf '%s\n' "$PREV" "$PREV_NODE" &&
-   sudo ln -sfnT "$REL" /opt/ledger/current.new &&
-   sudo ln -sfnT "$(dirname "$NODE_BIN")" /opt/node.new &&
-   sudo mv -T /opt/ledger/current.new /opt/ledger/current &&
-   sudo mv -T /opt/node.new /opt/node
+   printf '原發布目錄：%s\n原 Node：%s\n' "$PREV" "$PREV_NODE"
    ```
 
-4. 執行 `sudo systemctl restart ledger-api`，再跑 §2.7 核對。初次啟用時先設定 API 的匯入設定，並在這一步載入。
-5. 目標版已接上辨識時，依[啟動並查驗](import-recognizer.md#啟動並查驗)執行。要恢復提供匯入時，通過查驗後依 [§9.2](#92-放行匯入)放行 1 次。尚未接線的版本維持辨識停用。
+3. 確認已記錄原路徑。停止 API，再切換並核對兩條連結。整段成功才繼續。
 
-任一步失敗，保持停接。沒有 migration 的版本依 §3.4 切回。已執行 migration 時先停止 API，依 §3.3 處理。
+   ```bash
+   (
+     set -eu
+     release=$(readlink -e "$REL")
+     node=$(readlink -e "$(dirname -- "$NODE_BIN")")
+     test -n "$PREV" && test -n "$PREV_NODE" || exit 1
+     sudo systemctl stop ledger-api
+
+     replace_link() {
+       sudo ln -sfnT -- "$2" "$1.new" && sudo mv -T -- "$1.new" "$1"
+     }
+     check_links() {
+       test "$(readlink -e /opt/ledger/current)" = "$1" &&
+       test "$(readlink -e /opt/node)" = "$2"
+     }
+     if replace_link /opt/ledger/current "$release" &&
+        replace_link /opt/node "$node" && check_links "$release" "$node"; then
+       exit 0
+     fi
+
+     restored=1
+     replace_link /opt/ledger/current "$PREV" || restored=0
+     replace_link /opt/node "$PREV_NODE" || restored=0
+     if check_links "$PREV" "$PREV_NODE" && test "$restored" = 1; then
+       printf '切換失敗，已恢復原連結。API 維持停止。\n' >&2
+     else
+       printf '恢復失敗，API 維持停止。原發布目錄：%s；原 Node：%s\n' "$PREV" "$PREV_NODE" >&2
+     fi
+     exit 1
+   )
+   ```
+
+4. 執行 `sudo systemctl start ledger-api`。依 §2.7 核對服務、監聽位址、工作目錄、文件端點和設定檔權限。略過強制終止與切版演練。
+5. 只有目標版有辨識接線，且主機已裝好匯入單元並完成設定，才依[恢復原模式](import-recognizer.md#恢復原模式)辦理。任一條件不成立時，匯入與辨識維持關閉，切版到第 4 步完成。首次開放依 [§9.1](#91-首次開放)辦理。
+
+切換連結失敗時保持停接和 API 停止。沒有 migration 時，確認兩條連結已恢復到記錄的原路徑，才可恢復原設定並啟動舊版。已執行 migration 時，依 §3.3 先還原。新版已啟動才發現問題時，沒有 migration 就依 §3.4 切回。
+
+維護途中若主機重開，API 會自動啟動。先停 API，核對兩條連結是同一版再繼續。
 
 ### 3.3 有 migration（決策 534 (h)）
 
-在 §3.2 停接完成後執行。舊版不一定能使用新的資料庫結構。失敗時須先依 R5 還原，才能切回原發布版與 Node。
+在 §3.2 停接完成後執行。舊版不一定能使用新的資料庫結構。執行 migration 後若須退回，保持 API 停止，先依 [R5 還原](backup-restore.md#4-還原決策-393)恢復資料庫。到 R5 §4.5 時，依 §3.2 第 3 步切換並核對備份對應的發布版與 Node，再依 R5 啟動。
 
-1. 用 `sudo systemctl stop ledger-api` 停止寫入。
+1. 先用 `systemctl cat ledger-backup.service >/dev/null` 與 `findmnt --mountpoint /srv/backup/ledger --types nfs,nfs4` 核對備份單元和掛載點。兩項通過才用 `sudo systemctl stop ledger-api` 停止寫入。
 2. 手動備份。確認結果是 `success`。
 
    ```sh
@@ -523,7 +554,7 @@ sudo -u ledger env PATH="${NODE_BIN:-/opt/node/bin}:/usr/bin:/bin" bash -c 'set 
 
 ### 3.4 切回前一版（只限沒有 migration 的版本）
 
-已配置匯入時，先核對 §9.3 的暫存相容條件。把 `REL` 設為 `$PREV`，或從 `/opt/ledger/releases` 選定前一版。用該版的 `RELEASE` 決定 `NODE_BIN`，再走 §3.2。若前一版缺少辨識接線，先清空 `IMPORT_RECOGNIZER_SOCKET`。
+已配置匯入時，先核對 §9.3 的暫存相容條件。把 `REL` 設為 `$PREV`，或從 `/opt/ledger/releases` 選定前一版。用該版的 `RELEASE` 決定 `NODE_BIN`，再走 §3.2。
 
 ### 3.5 清掉舊版
 
@@ -760,9 +791,9 @@ C 段用這一章驗證文件（決策 542）。照下面的順序執行，服�
 
 安裝、套用範本與操作正式主機須另案核可（T15e）。這批可本機讀取固定欄位及手動選欄的表格。PDF 與圖片可預覽，辨識停在等待狀態。
 
-### 9.1 首次準備
+### 9.1 首次開放
 
-先完成 [§2](#2-b0-段只聽本機的-api) 與 [§6](#6-b-段webnginxhttps)。依 [§3](#3-部署新版) 切到含匯入程式的版本。切換時保持 `IMPORT_ENABLED=false`。以 `ledger` 身分核對下列 3 個檔案皆可讀，全部通過才準備磁碟。
+先完成 [§2](#2-b0-段只聽本機的-api) 與 [§6](#6-b-段webnginxhttps)。若目前版本尚無辨識接線，依 [§3](#3-部署新版) 切到含接線的版本。切版時保持匯入與辨識關閉。以 `ledger` 身分核對下列 3 個檔案皆可讀，全部通過才準備磁碟。
 
 ```sh
 sudo -u ledger /usr/bin/test -r /opt/ledger/current/apps/api/dist/imports/import-staging-init.mjs &&
@@ -772,23 +803,27 @@ sudo -u ledger /usr/bin/test -r /opt/ledger/current/apps/api/dist/imports/import
 
 1. 準備獨立磁碟，且從整機備份排除。把磁碟掛載在 `/var/lib/ledger-import`。未掛載時，讓底下的掛載目錄由 root 持有，並禁止 API 帳號寫入。
 2. 確認磁碟根目錄只有檔案系統建立的 `lost+found`，或完全為空。讓掛載後的目錄由 `ledger` 持有且權限為 `0700`。
-3. 更新 `/etc/ledger/api.env`。令 `IMPORT_STAGING_ROOT=/var/lib/ledger-import`。用 `openssl rand -hex 32` 產生新的 `IMPORT_STAGING_GENERATION`。以逗號分隔的使用者 UUID 設定 `IMPORT_ALLOWED_USER_IDS`。空名單表示無人可用。用正整數設定 `IMPORT_DAILY_PAGE_LIMIT`，預設 100。先使用 `IMPORT_ENABLED=false`。
-4. 以 `ledger` 身分初始化磁碟。兩個設定值請在 `api.env` 各用一行 `名稱=值`，不加引號。下列指令擷取這兩行的值，並以空白環境傳入初始化指令。初始化會記錄世代及建立時間。未掛載、已有標記或已有暫存資料時會拒絕初始化。
+3. 以 `ledger` 身分初始化磁碟。保留同一個終端的路徑與世代值，供後面填入 `api.env`。初始化會記錄世代及建立時間。未掛載、已有標記或已有暫存資料時會拒絕初始化。
 
    ```sh
-   staging_root=$(sudo /usr/bin/sed -n 's/^IMPORT_STAGING_ROOT=//p' /etc/ledger/api.env) &&
-   staging_generation=$(sudo /usr/bin/sed -n 's/^IMPORT_STAGING_GENERATION=//p' /etc/ledger/api.env) &&
+   staging_root=/var/lib/ledger-import
+   staging_generation=$(openssl rand -hex 32) &&
    sudo -u ledger /usr/bin/env -i \
      IMPORT_STAGING_ROOT="$staging_root" IMPORT_STAGING_GENERATION="$staging_generation" \
      /opt/node/bin/node /opt/ledger/current/apps/api/dist/imports/import-staging-init.mjs
    ```
 
-5. 先執行 `sudo mkdir -p /etc/systemd/system/nginx.service.d`。將 nginx 服務附加設定放到 `/etc/systemd/system/nginx.service.d/ledger-import.conf`。套用 API 與 nginx 服務範本、nginx 站台範本及全主機核心傾印範本。核心傾印設定放到 `/etc/sysctl.d/99-zz-ledger-no-core.conf`，用 `sudo sysctl --system` 套用。
-6. 核對 `/usr/sbin/sysctl -n kernel.core_pattern` 回傳 `/dev/null`。執行 `sudo nginx -t` 後才套用 nginx。執行 `sudo systemctl daemon-reload` 後重啟 API 與 nginx。確認兩個服務的 `MemorySwapMax` 都是 `0`。
+4. 先執行 `sudo mkdir -p /etc/systemd/system/nginx.service.d`。將 nginx 服務附加設定放到 `/etc/systemd/system/nginx.service.d/ledger-import.conf`。套用 API 與 nginx 服務範本、nginx 站台範本及全主機核心傾印範本。nginx 站台沿用 §6.4 的網域與 API 埠。核心傾印設定放到 `/etc/sysctl.d/99-zz-ledger-no-core.conf`，用 `sudo sysctl --system` 套用。
+5. 核對 `/usr/sbin/sysctl -n kernel.core_pattern` 回傳 `/dev/null`。執行 `sudo nginx -t` 後才套用 nginx。執行 `sudo systemctl daemon-reload` 後重啟 API 與 nginx。確認兩個服務的 `MemorySwapMax` 都是 `0`。
+6. 依[辨識手冊](import-recognizer.md#防火牆與檔案)安裝檔案與單元。保持停接，完成 [T15e 實機檢查](import-recognizer.md#t15e-實機檢查)並移除替身。
+7. 在 `/etc/ledger/api.env` 以不加引號的 `名稱=值` 格式填好 `IMPORT_STAGING_ROOT` 與 `IMPORT_STAGING_GENERATION`，沿用初始化的路徑與世代。以逗號分隔的使用者 UUID 設定 `IMPORT_ALLOWED_USER_IDS`，空名單表示無人可用。以正整數設定 `IMPORT_DAILY_PAGE_LIMIT`，預設 100。設 `IMPORT_ENABLED=true`，並設 `IMPORT_RECOGNIZER_SOCKET=/run/ledger-import-recognizer/recognizer.sock`。
+8. 用 `sudo systemctl restart ledger-api` 載入設定。依 §3.2 第 4 步核對 API。
+9. 依[啟動並查驗](import-recognizer.md#啟動並查驗)核對正式入口。
+10. 依 [§9.2](#92-放行匯入)放行。依核可的 T15e 範圍，核對實際程式回覆及忙碌時能否手動選欄。
 
 ### 9.2 放行匯入
 
-主機開機後，匯入許可保持關閉。先確認主機未還原，或已按還原手冊換世代。確認暫存磁碟已掛載。要提供匯入時，API 須以 `IMPORT_ENABLED=true` 啟動。已配置辨識時，在 API 啟動後完成[啟動並查驗](import-recognizer.md#啟動並查驗)。
+主機開機後，匯入許可保持關閉。先確認主機未還原，或已按還原手冊換世代。確認暫存磁碟已掛載。要提供匯入時，API 須以 `IMPORT_ENABLED=true` 啟動。若 `IMPORT_RECOGNIZER_SOCKET` 有值，在 API 啟動後完成[啟動並查驗](import-recognizer.md#啟動並查驗)。
 
 1. 通過查驗後，以管理者身分放行 1 次。下列指令只從 `api.env` 傳入暫存路徑與世代。
 
@@ -801,7 +836,7 @@ sudo -u ledger /usr/bin/test -r /opt/ledger/current/apps/api/dist/imports/import
      --confirm-no-restore-or-restore-complete
    ```
 
-2. 用名單內帳號開啟匯入頁，並確認名單外帳號顯示「匯入尚未開放」。確認兩者都可依原有權限查自己的歷史紀錄與撤銷。測試慢速上傳 16 MiB 檔案時，以及開啟預覽後，檢查 nginx 的 `client_body_temp_path` 與 `proxy_temp_path` 沒有新增檔案。檢查原有的 2 個防嵌入標頭都隨匯入回應送出。
+2. 用名單內帳號開啟匯入頁，並確認名單外帳號顯示「匯入尚未開放」。確認兩者都可依原有權限查自己的歷史紀錄與撤銷。測試慢速上傳 16 MiB 檔案時，以及開啟預覽後，檢查 nginx 的 `client_body_temp_path` 與 `proxy_temp_path` 沒有新增檔案。檢查原有的 2 個防嵌入標頭都隨匯入回應送出。任何放行後的檢查失敗，立即依 §9.3 撤銷許可。
 
 ### 9.3 停用、切回與還原
 

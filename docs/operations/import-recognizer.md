@@ -34,7 +34,7 @@ systemd 建立連線檔。每個連線檔為 `0600`。上層目錄為 `root:root
 
 ### 防火牆與檔案
 
-在核可的發布目錄執行下列指令。辨識的 API 設定先維持停用。主機須已執行正式手冊的核心傾印與交換空間設定。先完成[發布檔權限](production.md#匯入服務的發布檔權限)及[暫存磁碟準備](production.md#91-首次準備)。日後新增或切換暫存磁碟時，先停用辨識及限制程式。服務重新啟動後，再檢查新掛載的磁碟仍不可讀。
+首次開放依[正式手冊 §9.1](production.md#91-首次開放)辦理。在核可的發布目錄執行下列指令。日後新增或切換暫存磁碟時，先停用辨識及限制程式。服務重新啟動後，再檢查新掛載的磁碟仍不可讀。
 
 1. 以 `sudo nft list ruleset` 盤點目前的防火牆規則。
 
@@ -46,31 +46,31 @@ systemd 建立連線檔。每個連線檔為 `0600`。上層目錄為 `root:root
 
 3. 用 `getent passwd ledger-import-recognizer ledger-upload-gate` 核對 2 個帳號。輸出鏈以 `meta skuid` 比對帳號，`inet` 涵蓋 IPv4 與 IPv6。指定 DNS 的兩種 53 埠規則要先於保留位址封鎖。[Debian 13 nftables(8)](https://manpages.debian.org/trixie/nftables/nftables.8.en.html)
 
-4. 依[防火牆維護](#防火牆維護)的順序停接、核對並載入規則。首次安裝保持停接，等檔案與單元都裝好再啟動。
-
-5. 建立限制程式的設定目錄。
+4. 建立限制程式的設定目錄。
 
    ```bash
    sudo install -d -o root -g root -m 0755 /etc/ledger-upload-gate
    ```
 
-6. 安裝專用的 DNS 範本。
+5. 安裝專用的 DNS 範本。
 
    ```bash
    sudo install -o root -g root -m 0644 ops/deploy/ledger-upload-gate-resolv.conf.example /etc/ledger-upload-gate/resolv.conf
    ```
 
-7. 填寫 `/etc/ledger-upload-gate/resolv.conf`。
+6. 填寫 `/etc/ledger-upload-gate/resolv.conf`。
 
    每個 `nameserver` 使用同一份防火牆解析器清單的 1 個位址。`BindReadOnlyPaths` 可以掛到 `/etc/resolv.conf` 指向的一般檔案。已在 Debian 13 WSL 驗證指向 `/run` 之外的情況。使用 `readlink -f /etc/resolv.conf` 盤點目標。若連結指向 `/run` 內或目標不存在，保持辨識停用，先在相同掛載限制下核對服務內的設定檔。若該配置無法掛載，可改用主機上的一般檔案，或由協調者核可指向 `/run` 之外的一般檔案。不要在操作中直接覆寫主機的解析設定。
 
-8. 安裝專用的名稱查詢規則。
+7. 安裝專用的名稱查詢規則。
 
    ```bash
    sudo install -o root -g root -m 0644 ops/deploy/ledger-upload-gate-nsswitch.conf.example /etc/ledger-upload-gate/nsswitch.conf
    ```
 
    限制程式使用這兩份檔案查詢 DNS。若採用本機的 DNS 解析器，先確認該解析器只提供核可的查詢服務。
+
+8. 依[防火牆維護](#防火牆維護)的順序停接、核對並載入規則。首次安裝維持停接。
 
 9. 盤點 `/run` 之外的主機連線檔。
 
@@ -80,9 +80,9 @@ systemd 建立連線檔。每個連線檔為 `0600`。上層目錄為 `root:root
 
    對每個檔案型監聽端使用 `sudo namei -l "$socket"` 查路徑，並以 `sudo -u <服務帳號> test -w "$socket"` 分別核對兩個帳號。注意 `/var/run` 之類的連結應以實際路徑判斷。`/run` 之外若有帳號能穿越且可寫的連線檔，須先在服務的掛載空間證實不可達，或由協調者核可額外遮蔽。限制程式共用主機網路空間，盤點時也檢查它是否能連 `@` 開頭的抽象連線檔。核可資料端以外的主機代理不得接通。[Debian 13 systemd.exec(5)](https://manpages.debian.org/trixie/systemd/systemd.exec.5.en.html)
 
-10. 安裝開發者核可的固定版本模型程式。
+10. 安裝核可的 2.1.358 版模型程式。
 
-用 T15c-4 的設定指向該執行檔。檔案由 `root` 擁有，只由管理者更換。核對版本與發布紀錄。模型程式由應用程式關閉自動更新。
+    使用服務可讀取的絕對路徑。檔案由 `root` 擁有，只由管理者更換。將路徑與版本記入發布紀錄。模型程式由應用程式關閉自動更新。
 
 11. 安裝訂閱憑證。
 
@@ -99,6 +99,8 @@ systemd 建立連線檔。每個連線檔為 `0600`。上層目錄為 `root:root
     )
     ```
 
+    用 `sudoedit /etc/systemd/system/ledger-import-recognizer@.service` 將 `IMPORT_RECOGNIZER_EXECUTABLE` 填成發布紀錄的絕對路徑。
+
 13. 檢查單元語法與相依項目。
 
     ```bash
@@ -110,8 +112,6 @@ systemd 建立連線檔。每個連線檔為 `0600`。上層目錄為 `root:root
     ```bash
     sudo systemctl daemon-reload
     ```
-
-15. 維持停接，依 [T15e 實機檢查](#t15e-實機檢查)驗收。依 T15c-4 的發布設定接上 API。最後依[啟動並查驗](#啟動並查驗)與[放行匯入](production.md#92-放行匯入)完成開放。
 
 ## 憑證管理
 
@@ -205,23 +205,30 @@ API 會停用文件辨識與欄位建議，直到重啟。表格仍可手動選�
 
 停用會中止辨識和額度。依[停接](#停接)停止收件。只停用辨識且仍要提供手動選欄時，清空 `IMPORT_RECOGNIZER_SOCKET`，重啟 API 後依[放行匯入](production.md#92-放行匯入)開放手選。
 
-回復時恢復 T15c-4 的 API 設定並重啟 API，再依[啟動並查驗](#啟動並查驗)與[放行匯入](production.md#92-放行匯入)完成。使用者須重新同意辨識。
+回復時在 `api.env` 設 `IMPORT_RECOGNIZER_SOCKET=/run/ledger-import-recognizer/recognizer.sock`。重啟 API，再依[啟動並查驗](#啟動並查驗)與[放行匯入](production.md#92-放行匯入)完成。使用者須重新同意辨識。
+
+`IMPORT_RECOGNIZER_SOCKET` 留空或格式錯誤時，只有辨識停用。格式錯誤會在 API 日誌記錄 `IMPORT_RECOGNIZER_CONFIG_INVALID`。
 
 ### 停接
 
-依[撤銷指令](production.md#93-停用切回與還原)先停止收件。只在已安裝匯入單元的主機執行下列指令。全部通過才可切版或重載匯入的防火牆規則。
+撤銷許可前，依目前可用功能記下原模式：關閉、只開放手動選欄、辨識與手動都開放。若目前發布版已有撤銷程式，先依[撤銷指令](production.md#93-停用切回與還原)停止收件。再停止已安裝的匯入單元。全部通過才可切版或重載匯入的防火牆規則。
 
 ```bash
 (
   set -e
-  sudo systemctl stop ledger-import-recognizer.socket
-  sudo systemctl stop ledger-upload-gate{.service,-control.socket,-data.socket}
+  for unit in ledger-import-recognizer.socket ledger-upload-gate{.service,-control.socket,-data.socket}; do
+    if systemctl cat "$unit" >/dev/null 2>&1; then
+      sudo systemctl stop "$unit"
+    fi
+  done
   groups=/sys/fs/cgroup/system.slice/system-ledgerrecognizer.slice
   if sudo test -d "$groups"; then
     populated=$(sudo find "$groups" -name cgroup.events -exec awk '$1 == "populated" && $2 == 1 { print FILENAME }' {} +)
     test -z "$populated"
   fi
-  test "$(systemctl show -p MainPID --value ledger-upload-gate.service)" = 0
+  if systemctl cat ledger-upload-gate.service >/dev/null 2>&1; then
+    test "$(systemctl show -p MainPID --value ledger-upload-gate.service)" = 0
+  fi
   test ! -S /run/ledger-upload-gate/control.sock
   test ! -S /run/ledger-upload-gate/data.sock
 )
@@ -231,9 +238,9 @@ API 會停用文件辨識與欄位建議，直到重啟。表格仍可手動選�
 
 ### 啟動並查驗
 
-開機或維護後，由 API 確認可用，再查匯入單元。先核對 `nftables` 為 `active`。用 `sudo nft list chain inet filter output` 與 `sudo nft list chain inet filter upload_gate_output` 核對帳號分流與生效規則。確認目標發布目錄已通過[發布檔權限](production.md#匯入服務的發布檔權限)查驗。
+開機或維護後，確認 API 可用，再查匯入單元。先核對 `nftables` 為 `active`。用 `sudo nft list chain inet filter output` 與 `sudo nft list chain inet filter upload_gate_output` 核對帳號分流與生效規則。確認目標發布目錄已通過[發布檔權限](production.md#匯入服務的發布檔權限)查驗。核對辨識單元的 `IMPORT_RECOGNIZER_EXECUTABLE` 指向核可的 2.1.358 版。
 
-將 `REL`、`NODE_BIN` 設為目標發布目錄與 Node 的 `bin`。用已核對的維運腳本執行下列指令。T15e 移除替身後也用這組查驗。
+將 `REL`、`NODE_BIN` 設為目標發布目錄與 Node 的 `bin`。維護防火牆或首次開放時，可分別用 `readlink -e /opt/ledger/current` 與 `readlink -e /opt/node/bin` 取得。用已核對的維運腳本執行下列指令。
 
 ```bash
 (
@@ -249,7 +256,15 @@ API 會停用文件辨識與欄位建議，直到重啟。表格仍可手動選�
 
 腳本核對限制程式的主程序、Node 與工作目錄。腳本以 API 帳號開立、查詢並關閉 1 份 4096 位元組額度。接著另連正式辨識入口，只送開場訊息。收到 `READY` 即關閉。這條連線不開額度、不送辨識資料。它會執行固定版模型程式的 `--version`，不送模型請求。
 
-須等含 T15c-4 接線的發布版才會成功。查驗應顯示 `import-grant-ok` 與 `import-recognizer-ready`，且指令須成功結束。任何失敗都保持停接。通過後再依[放行匯入](production.md#92-放行匯入)辦理。
+發布版須含辨識接線。查驗應顯示 `import-grant-ok` 與 `import-recognizer-ready`，且指令須成功結束。任何失敗都保持停接。
+
+### 恢復原模式
+
+切版、切回或重載防火牆後，核對通過才依停接前記錄恢復原模式。
+
+- 關閉：維持停接。
+- 只開放手動選欄：略過辨識查驗，直接依[正式手冊 §9.2](production.md#92-放行匯入)放行。
+- 辨識與手動都開放：先[啟動並查驗](#啟動並查驗)，再依[正式手冊 §9.2](production.md#92-放行匯入)放行。
 
 ### 防火牆維護
 
@@ -257,7 +272,7 @@ API 會停用文件辨識與欄位建議，直到重啟。表格仍可手動選�
 
 1. 變更解析器、內外網界線或匯入輸出規則時，先依[停接](#停接)結束舊程序與額度。若必須重啟防火牆，也先停接。只改入站規則時，直接進第 2 步。
 2. 解析器有變更時，同步修改 `/etc/ledger-upload-gate/resolv.conf`。執行 `sudo nft -c -f /etc/nftables.conf`。成功後以 `sudo systemctl reload nftables` 原子重載。用 `sudo nft list ruleset` 核對生效規則。
-3. 因這次防火牆維護停接且原已提供辨識時，依[啟動並查驗](#啟動並查驗)恢復匯入單元，再[放行匯入](production.md#92-放行匯入) 1 次。首次安裝繼續安裝步驟。
+3. 這次維護有停接時，依[恢復原模式](#恢復原模式)辦理。
 
 ## T15e 實機檢查
 
@@ -316,7 +331,7 @@ sudo mkdir -- "$old" && sudo mkdir -- "$old/.control" &&
 3. 用 `sudo journalctl -b -u 'ledger-import-recognizer@*.service' -o cat | grep -F "Skipped due to 'exec-condition'"` 核對本次新增的拒絕紀錄。預期 `t15e-exec-start` 的增加量為 0。
 4. 結束受控的 `sleep` 或等它自行結束。確認 `populated 0` 後執行 `sudo rmdir -- "$old/.control" "$old"`。再開一條連線，預期新實例出現 `t15e-private-tmp-empty` 與 `t15e-ready`。
 
-**固定版模型能啟動。** 先結束替身實例。在同一個覆寫目錄新增 `91-version-check.conf`，將路徑改成發布紀錄的絕對路徑。`ExecStart` 保持同一替身腳本。重載後連一次辨識入口，預期日誌的 `--version` 輸出和核可版本一致，實例成功退出。這項使用與辨識相同的位址族限制。憑證不掛入，且不送模型請求。完成後移除 `91-version-check.conf` 並重載。開啟帶新標記的替身，再取得新的 `unit` 與 `pid`。
+**固定版模型能啟動。** 先結束替身實例。在同一個覆寫目錄新增 `91-version-check.conf`。將 `T15E_MODEL_BINARY` 設成辨識單元 `IMPORT_RECOGNIZER_EXECUTABLE` 的同一絕對路徑。`ExecStart` 保持同一替身腳本。重載後連一次辨識入口，預期日誌的 `--version` 顯示 2.1.358，實例成功退出。這項使用與辨識相同的位址族限制。憑證不掛入，且不送模型請求。完成後移除 `91-version-check.conf` 並重載。開啟帶新標記的替身，再取得新的 `unit` 與 `pid`。
 
 ```ini
 [Service]
@@ -492,101 +507,16 @@ JS
 
 ### 系統碟與備份標記
 
-以不同的虛構標記各做 1 次正常辨識及強制終止。只在核可的隔離驗收環境檢查。完整還原對應的整機備份，確認系統碟與還原映像的各持久檔案系統皆以唯讀掛載。從 `findmnt` 核對來源及 `ro`。將這些掛載點逐一設為 `disk_root` 與 `restored_root`，排除記憶體檔案系統。
+以不同的虛構標記各做 1 次正常辨識及強制終止。在產生各標記前，先在受測主機以 `date +%s` 取得時間，掃描時設為 `marker_since`。只在核可的隔離驗收環境檢查。完整還原對應的整機備份，以 `findmnt` 核對來源及 `ro`。將系統碟與還原映像的持久檔案系統掛載點逐一設為 `disk_root` 與 `restored_root`，排除記憶體檔案系統。
 
-先以 `sudo find "$disk_root" "$restored_root" -xdev -type f -print` 盤點日誌、輪替檔及其他封存檔。對格式不明的檔案用 `file --` 辨識。若檔案內容與副檔名不符，依實際格式用相應解碼器補驗。巢狀封存須逐層解讀。任何無法辨識或解讀的格式記為待驗。
+掃描依內容辨識格式。支援的壓縮格式先解開 1 層。巢狀壓縮、封存或無法解讀的項目列為待驗。能直接掃描的檔案全部掃描。
 
-每種格式各準備 1 份含本次標記的陽性對照。下列範例將文字、systemd 日誌及掃描遇到的壓縮格式的對照寫在驗收機的記憶體。準備 `systemd-journal-remote` 工具來寫離線日誌。系統碟與備份各應有 0 份命中，且待驗項目須結清才能通過。[Debian 13 journalctl(1)](https://manpages.debian.org/trixie/systemd/journalctl.1.en.html)
+使用 `marker_since` 前，確認受測主機與還原環境的時鐘一致，且從記錄時間到掃描期間沒有往回調。ctime（內容或屬性最後變動的時間）早於標記的封存及壓縮檔可從待驗清單排除。若不能確認時鐘，設 `marker_since=0`。還原若沒有保留原 ctime，照樣處理這些檔案。
+
+每種格式各準備 1 份含本次標記的陽性對照。下例在記憶體建立文字、系統日誌、壓縮和巢狀壓縮對照。準備 `file`、`systemd-journal-remote` 與對應解碼工具。逐份手動解讀待驗檔案，將路徑、解讀方式及命中結果記入驗收表。同一目錄的待驗日誌也逐份記錄。系統碟與備份各須有 0 份命中，且全部待驗項目都有結果，才算通過。[Debian 13 journalctl(1)](https://manpages.debian.org/trixie/systemd/journalctl.1.en.html)
 
 ```bash
-sudo -v
-(
-  set -euo pipefail
-  test "$(findmnt -n -T /dev/shm -o FSTYPE)" = tmpfs
-  work=$(mktemp -d /dev/shm/t15e-marker.XXXXXXXX)
-  trap 'rm -rf -- "$work"' EXIT
-  IFS= read -rs -p 'T15e marker: ' marker
-  test -n "$marker"
-  printf '%s\n' "$marker" >"$work/pattern"
-  printf 'positive %s control\n' "$marker" >"$work/positive"
-  mkdir "$work/journal"
-  printf '__REALTIME_TIMESTAMP=%s\n__MONOTONIC_TIMESTAMP=1\n_BOOT_ID=00000000000000000000000000000001\nMESSAGE=positive %s control %4096s\n\n' \
-    "$(date +%s%6N)" "$marker" '' |
-    /usr/lib/systemd/systemd-journal-remote --output="$work/journal/system.journal" -
-  unset marker
-
-  read_journal() {
-    sudo journalctl --directory="$1" --verify --no-pager >"$work/journal-verify" 2>&1 &&
-    grep -q '^PASS: ' "$work/journal-verify" &&
-    ! grep -qv '^PASS: ' "$work/journal-verify" &&
-    sudo journalctl --directory="$1" --output=export --all --no-pager
-  }
-  matches() { grep -aF -f "$work/pattern" >/dev/null; }
-  matches <"$work/positive"
-  read_journal "$work/journal" | matches
-  declare -A checked seen_journals
-
-  scan() {
-    local source=$1
-    shift
-    # 消耗整個解碼輸出，避免 grep 提前退出導致誤判。
-    if "$@" 2>"$work/read-errors" | { matches && printf '%s\n' "$source" >>"$work/hits"; }; then
-      test ! -s "$work/read-errors" || printf '%s\n' "$source" >>"$work/pending"
-    else
-      local status=("${PIPESTATUS[@]}")
-      if [[ "${status[0]}" != 0 || "${status[1]}" != 1 || -s "$work/read-errors" ]]; then
-        printf '%s\n' "$source" >>"$work/pending"
-      fi
-    fi
-  }
-
-  for root in "$disk_root" "$restored_root"; do
-    findmnt -n -M "$root" -o OPTIONS | grep -Eq '(^|,)ro(,|$)'
-    sudo find "$root" -xdev -type f -print0 >"$work/files"
-    : >"$work/hits"
-    : >"$work/pending"
-    seen_journals=()
-    while IFS= read -r -d '' file; do
-      case "$file" in
-        *.journal|*.journal~)
-          directory=$(dirname -- "$file")
-          if [[ ! ${seen_journals[$directory]+checked} ]]; then
-            seen_journals[$directory]=1
-            scan "$directory" read_journal "$directory"
-          fi
-          ;;
-        *.tar|*.tar.*|*.tgz|*.zip|*.7z|*.lz4|*.lzma)
-          printf '%s\n' "$file" >>"$work/pending"
-          ;;
-        *.gz|*.xz|*.bz2|*.zst)
-          case "$file" in
-            *.gz) decoder=gzip ;;
-            *.xz) decoder=xz ;;
-            *.bz2) decoder=bzip2 ;;
-            *.zst) decoder=zstd ;;
-          esac
-          if [[ ! ${checked[$decoder]+checked} ]]; then
-            if ! command -v "$decoder" >/dev/null ||
-               ! "$decoder" -c -- "$work/positive" | "$decoder" -cd | matches; then
-              printf '%s\n' "$file" >>"$work/pending"
-              continue
-            fi
-            checked[$decoder]=1
-          fi
-          scan "$file" sudo "$decoder" -cd -- "$file"
-          ;;
-        *) scan "$file" sudo cat -- "$file" ;;
-      esac
-    done <"$work/files"
-    printf '%s\n' "$root"
-    wc -l "$work/hits" "$work/pending"
-    cat "$work/hits" "$work/pending"
-    if [[ -s "$work/hits" || -s "$work/pending" ]]; then
-      failed=1
-    fi
-  done
-  test "${failed:-0}" = 0
-)
+bash ~/ledger-src/ops/deploy/check-import-markers.sh "$marker_since" "$disk_root" "$restored_root"
 ```
 
 ### 收尾
@@ -595,5 +525,4 @@ sudo -v
 2. 移除辨識入口與限制程式各自的 `90-offline-check.conf`。一併移除辨識入口的 `91-version-check.conf` 與 `92-connect-check.conf`（若仍存在）。
 3. 移除 `/usr/local/libexec/ledger-t15e-recognizer-probe`。
 4. 執行 `sudo systemctl daemon-reload`。
-5. 依[停接](#停接)停止驗收單元。依[啟動並查驗](#啟動並查驗)啟動正式入口。
-6. 依核可的 T15e 範圍，核對實際程式的回覆、忙碌時的欄位手選、虛構標記在系統碟及備份中各為 0 份。另確認 2 個匯入服務、API、nginx 的 `MemorySwapMax=0`。
+5. 核對系統碟及備份掃描結果。確認 2 個匯入服務、API、nginx 的 `MemorySwapMax=0`。依[停接](#停接)停止驗收單元，回[正式手冊 §9.1](production.md#91-首次開放)續辦。

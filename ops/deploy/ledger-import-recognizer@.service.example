@@ -59,5 +59,7 @@ BindReadOnlyPaths=/run/ledger-upload-gate/data.sock
 TemporaryFileSystem=/tmp:mode=1777,size=128M,noswap,nodev,nosuid
 Environment=HOME=/tmp TMPDIR=/tmp CLAUDE_CONFIG_DIR=/tmp
 Environment=PATH=/opt/node/bin:/usr/bin:/bin
+# 填入核可的 2.1.358 版模型程式絕對路徑。
+Environment="IMPORT_RECOGNIZER_EXECUTABLE=<核可的模型程式絕對路徑>"
 UnsetEnvironment=NODE_DEBUG
 LoadCredential=claude-oauth-token:/etc/ledger/claude-oauth-token
