@@ -60,12 +60,15 @@ const fixedEnvironment = {
   ENABLE_TOOL_SEARCH: 'false',
   CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL: '1',
 };
+const checkedSubscription = Symbol();
 
 function containsApiCredential(env: NodeJS.ProcessEnv): boolean {
   return Object.keys(env).some((key) => apiCredentials.has(key.toUpperCase()) && !!env[key]);
 }
 
-function buildEnvironment(input: ClaudeCliInput): NodeJS.ProcessEnv {
+function buildEnvironment(
+  input: Pick<ClaudeCliInput, 'allowedEnv' | 'effort' | 'uploadProxyUrl'>,
+): NodeJS.ProcessEnv {
   // 僅傳入呼叫端明示的必要鍵，且不能以同名的 Windows 環境變數改寫固定設定。
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(input.allowedEnv)) {
@@ -76,12 +79,22 @@ function buildEnvironment(input: ClaudeCliInput): NodeJS.ProcessEnv {
   }
   // Windows 執行檔啟動時需要系統目錄，即使呼叫端沒有指定其他環境變數。
   if (process.platform === 'win32') env.SYSTEMROOT ??= process.env.SystemRoot ?? 'C:\\Windows';
-  return { ...env, ...fixedEnvironment, CLAUDE_CODE_EFFORT_LEVEL: input.effort };
+  return {
+    ...env,
+    ...fixedEnvironment,
+    CLAUDE_CODE_EFFORT_LEVEL: input.effort,
+    ...(input.uploadProxyUrl && {
+      HTTPS_PROXY: input.uploadProxyUrl,
+      HTTP_PROXY: input.uploadProxyUrl,
+      NO_PROXY: '',
+    }),
+  };
 }
 
 function parseAuthStatus(
   data: Buffer[],
   hasExplicitOAuthToken: boolean,
+  requireExplicitOAuth = false,
 ): ClaudeCliFailure | undefined {
   try {
     const stdout = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(data));
@@ -89,7 +102,11 @@ function parseAuthStatus(
     const status = authStatus.safeParse(JSON.parse(stdout) as unknown).data;
     if (!status?.loggedIn) return 'auth_failed';
     if (status.apiProvider !== 'firstParty') return 'not_subscription';
-    if (status.authMethod === 'claude.ai' && subscriptionTypes.has(status.subscriptionType ?? ''))
+    if (
+      !requireExplicitOAuth &&
+      status.authMethod === 'claude.ai' &&
+      subscriptionTypes.has(status.subscriptionType ?? '')
+    )
       return undefined;
     // setup-token 不回訂閱類型。只有呼叫端明示並交給 CLI 的憑證才適用。
     if (
@@ -204,14 +221,144 @@ async function inEmptyDirectory(
   return result;
 }
 
-export async function runClaudeCli(input: ClaudeCliInput): Promise<ClaudeCliResult> {
-  const started = performance.now();
-  const budget = input.deadlineAtMs - Date.now();
-  const deadline = started + budget;
-  // 預留強制終止和刪除目錄的時間。登入和正式請求共用同一個期限。
+type CliRuntime = Pick<
+  ClaudeCliInput,
+  'executable' | 'allowedEnv' | 'signal' | 'deadlineAtMs' | 'onCleanupRequired'
+>;
+
+function processWindow(deadlineAtMs: number) {
+  const budget = deadlineAtMs - Date.now();
+  const deadline = performance.now() + budget;
+  // 登入、版本與正式請求都須留時間強制結束及清除目錄。
   const reserve = Math.min(1_000, Math.max(0, budget / 5));
-  const stopAt = deadline - reserve;
-  const confirmBy = deadline - reserve / 4;
+  return { budget, deadline, stopAt: deadline - reserve, confirmBy: deadline - reserve / 4 };
+}
+
+function checkRuntime(input: CliRuntime): ClaudeCliFailure | undefined {
+  if (input.signal.aborted) return 'aborted';
+  // Node 的程序除錯會印出傳給子程序的憑證。
+  if (debuglog('child_process').enabled) return 'process_failed';
+  if (containsApiCredential(process.env) || containsApiCredential(input.allowedEnv))
+    return 'not_subscription';
+  if (!isAbsolute(input.executable)) return 'process_failed';
+}
+
+type CliProbe<Failure extends ClaudeCliFailure | 'version_mismatch'> = (
+  chunks: Buffer[],
+  code: number | null,
+) => Failure | undefined;
+
+async function probeCli<Failure extends ClaudeCliFailure | 'version_mismatch'>(
+  input: CliRuntime,
+  timing: ReturnType<typeof processWindow>,
+  env: NodeJS.ProcessEnv,
+  args: string[],
+  parse: CliProbe<Failure>,
+): Promise<ClaudeCliFailure | Failure | undefined> {
+  let checkFailure: Failure | undefined;
+  const failure = await inEmptyDirectory(
+    timing.deadline,
+    async (cwd) => {
+      const data: Buffer[] = [];
+      const reply = await runCliProcess({
+        ...timing,
+        executable: input.executable,
+        signal: input.signal,
+        env,
+        cwd,
+        args,
+        input: '',
+        maxRawOutputBytes: 32 * 1024,
+        onOutput: (chunk) => {
+          data.push(chunk);
+          return undefined;
+        },
+      });
+      if (
+        reply.stopped &&
+        reply.stopped !== 'process_failed' &&
+        reply.stopped !== 'output_too_large'
+      )
+        return reply.stopped;
+      checkFailure = parse(reply.stopped ? [] : data, reply.code);
+      return undefined;
+    },
+    input.onCleanupRequired,
+  );
+  return failure ?? checkFailure;
+}
+
+function verifyAuth(
+  input: CliRuntime,
+  timing: ReturnType<typeof processWindow>,
+  env: NodeJS.ProcessEnv,
+  requireExplicitOAuth = false,
+): Promise<ClaudeCliFailure | undefined> {
+  return probeCli(input, timing, env, ['auth', 'status', '--json'], (data, code) => {
+    const failure = parseAuthStatus(
+      data,
+      Boolean(env.CLAUDE_CODE_OAUTH_TOKEN?.trim()),
+      requireExplicitOAuth,
+    );
+    return code === 0 || failure === 'not_subscription' ? failure : 'auth_failed';
+  });
+}
+
+/** 核發名額前先確認版本與訂閱。通過後只允許用同一份環境執行一次。 */
+export async function prepareClaudeCli(
+  input: CliRuntime,
+  expectedVersion: string,
+): Promise<
+  | { kind: ClaudeCliFailure | 'version_mismatch' }
+  | {
+      kind: 'ready';
+      run(job: Omit<ClaudeCliInput, keyof CliRuntime>): Promise<ClaudeCliResult>;
+    }
+> {
+  const failure = checkRuntime(input);
+  if (failure) return { kind: failure };
+  const timing = processWindow(input.deadlineAtMs);
+  const env = buildEnvironment({ ...input, effort: 'medium' });
+  const versionEnv = { ...env };
+  delete versionEnv.CLAUDE_CODE_OAUTH_TOKEN;
+  const versionFailure = await probeCli(input, timing, versionEnv, ['--version'], (data, code) => {
+    const version = Buffer.concat(data).toString('utf8').trim();
+    return code === 0 &&
+      (version === expectedVersion || version === `${expectedVersion} (Claude Code)`)
+      ? undefined
+      : 'version_mismatch';
+  });
+  if (versionFailure) return { kind: versionFailure };
+  const authFailure = await verifyAuth(input, timing, env, true);
+  if (authFailure) return { kind: authFailure };
+  let ran = false;
+  return {
+    kind: 'ready',
+    run: (job) => {
+      if (ran) return Promise.resolve({ kind: 'process_failed', usage: {}, durationMs: 0 });
+      ran = true;
+      return runClaudeCli(
+        {
+          ...job,
+          ...input,
+          deadlineAtMs: Math.min(
+            input.deadlineAtMs,
+            Date.now() + timing.deadline - performance.now(),
+          ),
+        },
+        checkedSubscription,
+      );
+    },
+  };
+}
+
+export async function runClaudeCli(
+  input: ClaudeCliInput,
+  checked?: typeof checkedSubscription,
+): Promise<ClaudeCliResult> {
+  const started = performance.now();
+  const timing = processWindow(input.deadlineAtMs);
+  const { budget, deadline, stopAt, confirmBy } = timing;
   const rawOutputLimit = 1024 * 1024 + 1024 * input.maxOutputTokens;
   const stream = new CliStream(
     input.model,
@@ -229,14 +376,9 @@ export async function runClaudeCli(input: ClaudeCliInput): Promise<ClaudeCliResu
 
   if (!Number.isFinite(deadline) || budget <= 0 || budget > 2_147_483_647)
     return result({ kind: 'timeout' });
-  if (input.signal.aborted) return result({ kind: 'aborted' });
-  // Node 的程序除錯會印出傳給子程序的憑證。必須在第一次啟動前擋下。
-  if (debuglog('child_process').enabled) return result({ kind: 'process_failed' });
-  if (containsApiCredential(process.env) || containsApiCredential(input.allowedEnv)) {
-    return result({ kind: 'not_subscription' });
-  }
+  const runtimeFailure = checkRuntime(input);
+  if (runtimeFailure) return result({ kind: runtimeFailure });
   if (
-    !isAbsolute(input.executable) ||
     !Number.isSafeInteger(input.maxOutputBytes) ||
     input.maxOutputBytes <= 0 ||
     !Number.isSafeInteger(input.maxOutputTokens) ||
@@ -249,30 +391,10 @@ export async function runClaudeCli(input: ClaudeCliInput): Promise<ClaudeCliResu
   const { executable, signal } = input;
   const env = buildEnvironment(input);
   const options = { executable, env, signal, stopAt, confirmBy };
-  const authFailure = await inEmptyDirectory(
-    deadline,
-    async (cwd) => {
-      const data: Buffer[] = [];
-      const auth = await runCliProcess({
-        ...options,
-        cwd,
-        args: ['auth', 'status', '--json'],
-        input: '',
-        maxRawOutputBytes: 32 * 1024,
-        onOutput: (chunk) => {
-          data.push(chunk);
-          return undefined;
-        },
-      });
-      if (auth.stopped === 'process_failed' || auth.stopped === 'output_too_large')
-        return 'auth_failed';
-      if (auth.stopped) return auth.stopped;
-      const failure = parseAuthStatus(data, Boolean(env.CLAUDE_CODE_OAUTH_TOKEN?.trim()));
-      return auth.code === 0 || failure === 'not_subscription' ? failure : 'auth_failed';
-    },
-    input.onCleanupRequired,
-  );
-  if (authFailure) return result({ kind: authFailure });
+  if (checked !== checkedSubscription) {
+    const authFailure = await verifyAuth(input, timing, env);
+    if (authFailure) return result({ kind: authFailure });
+  }
 
   const failure = await inEmptyDirectory(
     deadline,

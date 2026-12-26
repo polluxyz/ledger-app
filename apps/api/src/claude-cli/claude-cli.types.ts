@@ -12,6 +12,8 @@ export interface ClaudeCliInput {
   maxOutputTokens: number;
   signal: AbortSignal;
   allowedEnv: Readonly<Record<string, string | undefined>>;
+  /** 只由持有上傳量限制程式的服務設定。 */
+  uploadProxyUrl?: string;
   /** 僅在確認無程序執行，但本次的目錄清理未能確認時提供。 */
   onCleanupRequired?: (recover: () => Promise<boolean>) => void;
 }
