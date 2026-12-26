@@ -12,7 +12,9 @@ const {
 const { join } = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 
-const [mode, marker, ...args] = process.argv.slice(2);
+const [fixture, marker, ...args] = process.argv.slice(2);
+const recognizer = fixture.startsWith('recognizer:');
+const mode = recognizer ? fixture.slice('recognizer:'.length) : fixture;
 const secret = 'C1_{機密}"\\路徑 c1-hidden@example.invalid';
 const modelArgument = args.indexOf('--model');
 const model = modelArgument >= 0 ? args[modelArgument + 1] : 'fixture-model-exact';
@@ -39,7 +41,8 @@ const tool = (name) =>
   partial({ type: 'content_block_start', content_block: { type: 'tool_use', name } });
 
 function mark(data) {
-  appendFileSync(marker, event(data));
+  const startedAt = new Date(performance.timeOrigin).toISOString();
+  appendFileSync(marker, event(data.pid || data.descendant ? { ...data, startedAt } : data));
 }
 
 function stayAlive() {
@@ -87,7 +90,15 @@ function runAuth() {
   if (mode === 'apiLogin') status.authMethod = 'api_key';
   if (mode === 'thirdParty') status.apiProvider = 'vertex';
   if (mode === 'missingPlan') status.subscriptionType = null;
-  if (mode === 'oauth' || mode === 'oauthThirdParty') {
+  if (
+    mode === 'oauth' ||
+    mode === 'oauthThirdParty' ||
+    (recognizer &&
+      process.env.CLAUDE_CODE_OAUTH_TOKEN &&
+      mode !== 'apiLogin' &&
+      mode !== 'thirdParty' &&
+      mode !== 'fallbackLogin')
+  ) {
     status.authMethod = 'oauth_token';
     delete status.subscriptionType;
     if (mode === 'oauthThirdParty') status.apiProvider = 'vertex';
@@ -189,6 +200,11 @@ async function run() {
     cwdEntries: readdirSync(cwd),
     args,
     env: Object.keys(process.env),
+    ...(recognizer && {
+      httpProxy: process.env.HTTP_PROXY,
+      httpsProxy: process.env.HTTPS_PROXY,
+      bypassProxy: process.env.NO_PROXY,
+    }),
     fixedEnv: Object.fromEntries(
       Object.entries(process.env).filter(([key]) =>
         /^(?:CLAUDE_CODE_(?!OAUTH_TOKEN$|API_KEY$|CONFIG_DIR$)|MAX_STRUCTURED_OUTPUT_RETRIES$|DISABLE_AUTOUPDATER$|ENABLE_TOOL_SEARCH$)/.test(
@@ -199,6 +215,12 @@ async function run() {
   });
   mkdirSync('fake-work');
   writeFileSync(join('fake-work', 'marker'), secret);
+  if (args[0] === '--version') {
+    if (mode === 'versionSlow') return stayAlive();
+    return process.stdout.write(
+      mode === 'wrongVersion' ? '2.1.3580 (Claude Code)\n' : '2.1.358 (Claude Code)\n',
+    );
+  }
   if (args[0] === 'auth') return runAuth();
   if (mode === 'promptInspect') {
     const index = args.indexOf('--system-prompt-file');
@@ -247,6 +269,12 @@ async function run() {
   }
 
   switch (mode) {
+    case 'killed':
+      return process.kill(process.pid, 'SIGKILL');
+    case 'recognizerOversized':
+      return process.stdout.write(
+        event({ ...result, structured_output: { text: 'X'.repeat(270_000) } }),
+      );
     case 'textDraftLong':
     case 'textOverLimit':
     case 'textDraft':
