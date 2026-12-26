@@ -8,7 +8,11 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { uploadGateDescriptors } from '../upload-gate';
 import { isPublicGateAddress } from './upload-gate-address';
-import { documentUploadLimit, tableSuggestionUploadLimit } from './upload-gate-budget';
+import {
+  documentUploadLimit,
+  padTableSuggestionCopy,
+  tableSuggestionUploadLimit,
+} from './upload-gate-budget';
 import { openGrant } from './upload-gate-client';
 import { MAX_GRANT_BYTES } from './upload-gate-protocol';
 import { openProxy } from './upload-gate-proxy';
@@ -438,9 +442,13 @@ describe('啟動與額度計算', () => {
   });
 
   it('欄位建議以位元組檢查副本大小，上限涵蓋 4,096 位元組副本', () => {
-    expect(tableSuggestionUploadLimit('欄'.repeat(1365) + 'A')).toBe(24576);
-    expect(() => tableSuggestionUploadLimit('欄'.repeat(1365) + 'AB')).toThrow(
-      'UPLOAD_GATE_BUDGET',
-    );
+    expect(tableSuggestionUploadLimit('欄'.repeat(1365) + 'A')).toBe(18432);
+    expect(() => tableSuggestionUploadLimit('欄')).toThrow('UPLOAD_GATE_BUDGET');
+    expect(padTableSuggestionCopy('欄'.repeat(1365))).toBe('欄'.repeat(1365) + ' ');
+    expect(() => padTableSuggestionCopy('欄'.repeat(1365) + 'AB')).toThrow('UPLOAD_GATE_BUDGET');
+    const padded = padTableSuggestionCopy('{"欄名":"金額"}');
+    expect(Buffer.byteLength(padded)).toBe(4096);
+    expect(JSON.parse(padded)).toEqual({ 欄名: '金額' });
+    expect(tableSuggestionUploadLimit(padded)).toBe(18432);
   });
 });
