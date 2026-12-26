@@ -83,6 +83,33 @@ describe('AP-21 助手 CSS 過渡', () => {
     for (const value of animations()) expect(value).not.toContain('twinkle');
   });
 
+  it('思考中的頭像逐格閃爍，設定關閉與 snapshot 複本內停用', () => {
+    attachStyles('./AssistantMotion.module.css');
+    const panel = document.createElement('div');
+    const avatar = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    avatar.classList.add('thinking');
+    panel.dataset.testMotion = '';
+    const sparks = ['base', 'mid', 'full', 'dot'].map((part) => {
+      const node = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      node.dataset[part === 'base' ? 'spark' : 'twinkle'] = part;
+      avatar.append(node);
+      return node;
+    });
+    panel.append(avatar);
+    document.body.append(panel);
+    const animations = () => sparks.map((node) => getComputedStyle(node).animation);
+    for (const [index, part] of ['base', 'mid', 'full', 'dot'].entries())
+      expect(animations()[index]).toMatch(new RegExp(`twinkle-${part}.*step-end.*infinite`));
+    expect(getComputedStyle(avatar).animation).toBe('');
+    panel.classList.add('snapshot');
+    for (const value of animations()) expect(value).not.toContain('twinkle');
+    panel.classList.remove('snapshot');
+    for (const [index, part] of ['base', 'mid', 'full', 'dot'].entries())
+      expect(animations()[index]).toMatch(new RegExp(`twinkle-${part}.*step-end.*infinite`));
+    document.documentElement.dataset.motion = 'off';
+    for (const value of animations()) expect(value).not.toContain('twinkle');
+  });
+
   it('設定關閉時停用外欄的寬度過渡與表單裡層的位移過渡', () => {
     attachStyles('../../app/RightPanel.module.css');
     const column = document.createElement('div');

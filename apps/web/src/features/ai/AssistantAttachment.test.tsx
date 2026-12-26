@@ -1224,6 +1224,36 @@ describe('T17c 第一輪', () => {
     expect(button('重新讀取')).toBeEnabled();
   });
 
+  it('辨識中的檔案卡頭像顯示閃爍形狀，完成後消失', async () => {
+    const { service } = setup();
+    const user = await open();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    service.review
+      .mockResolvedValueOnce({
+        ...view,
+        documents: [{ ...view.documents[0]!, state: 'reading' }],
+      })
+      .mockResolvedValueOnce({
+        ...view,
+        documents: [{ ...view.documents[0]!, state: 'ready', pagesDone: 2 }],
+      });
+    attach();
+    await user.click(button('送出'));
+    const status = await screen.findByText('辨識中 · 0／2 頁');
+    const card = status.closest('article')!;
+    const avatar = card.querySelector('svg');
+    expect(avatar).toHaveAttribute('aria-hidden', 'true');
+    expect(avatar?.querySelectorAll('[data-spark]')).toHaveLength(2);
+    expect(avatar?.querySelectorAll('[data-twinkle]')).toHaveLength(6);
+
+    await act(async () => vi.advanceTimersByTimeAsync(2500));
+    expect(await screen.findByText('辨識完成')).toBeVisible();
+    expect(card).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('region', { name: 'AI 記帳助手' }).querySelectorAll('[data-twinkle]'),
+    ).toHaveLength(0);
+  });
+
   it('F10 Escape 先取消桌機語音並保留面板', async () => {
     const speech = installFakeSpeechRecognition({ global: 'SpeechRecognition' });
     try {

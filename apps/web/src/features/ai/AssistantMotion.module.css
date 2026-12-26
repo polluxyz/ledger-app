@@ -24,25 +24,30 @@
   opacity: 0;
 }
 
-/* 面板開著時，十字與小圓在同一瞬間逐格換形狀，不淡入淡出，也沒有空白的一格。
+/* 面板開著或助手思考時，十字與小圓在同一瞬間逐格換形狀，不淡入淡出，也沒有空白的一格。
    順序：原形、中、滿、中、原形、小點。滿與小點停 300 毫秒，其餘各 180 毫秒。 */
-.launcher[aria-expanded='true'] [data-spark] {
+.launcher[aria-expanded='true'] [data-spark],
+.thinking [data-spark] {
   animation: twinkle-base var(--motion-assistant-twinkle) step-end infinite;
 }
 
-.launcher[aria-expanded='true'] [data-twinkle='mid'] {
+.launcher[aria-expanded='true'] [data-twinkle='mid'],
+.thinking [data-twinkle='mid'] {
   animation: twinkle-mid var(--motion-assistant-twinkle) step-end infinite;
 }
 
-.launcher[aria-expanded='true'] [data-twinkle='full'] {
+.launcher[aria-expanded='true'] [data-twinkle='full'],
+.thinking [data-twinkle='full'] {
   animation: twinkle-full var(--motion-assistant-twinkle) step-end infinite;
 }
 
-.launcher[aria-expanded='true'] [data-twinkle='dot'] {
+.launcher[aria-expanded='true'] [data-twinkle='dot'],
+.thinking [data-twinkle='dot'] {
   animation: twinkle-dot var(--motion-assistant-twinkle) step-end infinite;
 }
 
-:global(:root[data-motion='off']) .launcher :is([data-spark], [data-twinkle]) {
+:global(:root[data-motion='off']) :is(.launcher, .thinking) :is([data-spark], [data-twinkle]),
+.snapshot .thinking :is([data-spark], [data-twinkle]) {
   animation: none;
 }
 
@@ -112,29 +117,6 @@
   pointer-events: none;
   background: var(--color-surface);
   scrollbar-width: none;
-}
-
-.waiting {
-  animation: wait var(--motion-assistant-wait) var(--motion-ease) infinite;
-}
-
-:global(:root[data-motion='off']) .waiting {
-  animation: none;
-}
-
-.snapshot .waiting {
-  animation: none;
-}
-
-@keyframes wait {
-  0%,
-  100% {
-    opacity: 1;
-  }
-
-  50% {
-    opacity: 0.56;
-  }
 }
 
 .meter {
