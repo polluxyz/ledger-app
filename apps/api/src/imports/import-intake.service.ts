@@ -190,7 +190,8 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
     return this.views.view(scope, query);
   }
 
-  page(scope: DocumentScope, actor: JwtPayload, page: number, change?: PageChange) {
+  async page(scope: DocumentScope, actor: JwtPayload, page: number, change?: PageChange) {
+    if (change) await this.interruptApproval(scope, actor, change.revision);
     return this.withDocument(scope, actor, (document, viewer) =>
       this.files.preview(scope, document, viewer, page, change),
     );
@@ -201,6 +202,7 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
     actor: JwtPayload,
     input: { revision: string; consent: boolean; reviewedPages: number[] },
   ) {
+    if (!input.consent) await this.interruptApproval(scope, actor, input.revision);
     await this.withDocument(scope, actor, (_, viewer, _verifyResponse, stillAuthorized) =>
       this.files.consent(scope, viewer, input, stillAuthorized),
     );
@@ -253,10 +255,51 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
     return member.updatedAt.getTime();
   }
 
+  private async checkDelivery(
+    { ledgerId }: DocumentScope,
+    actor: JwtPayload,
+    version: number,
+  ): Promise<boolean> {
+    // 關聯條件由同一個 SELECT 判定，避免兩次讀取之間登出。
+    const member = await this.prisma.ledgerMember.findFirst({
+      where: {
+        ledgerId,
+        userId: actor.sub,
+        updatedAt: new Date(version),
+        role: { in: ['OWNER', 'EDITOR'] },
+        ledger: { archivedAt: null },
+        user: {
+          authSessions: {
+            some: { id: actor.sid, revokedAt: null, expiresAt: { gt: new Date(this.clock()) } },
+          },
+        },
+      },
+      select: { userId: true },
+    });
+    return member !== null;
+  }
+
+  private async interruptApproval(scope: DocumentScope, actor: JwtPayload, revision: string) {
+    if (scope.uploaderId !== actor.sub) throw notFound();
+    if (!this.files.hasImageApproval(scope, revision)) return;
+    // 背景工作仍占用排程。在排程外完成驗權，再同步中止相同版本的核可。
+    // 預檢只讀取狀態。由排程內的正式操作負責清理預覽。
+    const document = await this.currentDocument(scope, () => false);
+    const viewer = await this.viewer(scope, actor);
+    if (!viewer || !(await this.checkDelivery(scope, actor, viewer.accessVersion))) {
+      await requireLedgerAccess(this.prisma, scope.uploaderId, scope.ledgerId, 'EDITOR', false);
+      throw noSession();
+    }
+    const now = this.clock();
+    if (now >= viewer.sessionExpiresAt) throw noSession();
+    if (now >= document.expiresAt) throw expired();
+    this.files.interruptApproval(scope, viewer.key, revision, document.contentVersion);
+  }
+
   private async viewer(
     scope: DocumentScope,
     actor: JwtPayload,
-  ): Promise<{ key: string; sessionExpiresAt: number } | undefined> {
+  ): Promise<{ key: string; accessVersion: number; sessionExpiresAt: number } | undefined> {
     if (scope.uploaderId !== actor.sub) return;
     const version = await this.accessVersion(scope);
     if (version === undefined) return;
@@ -270,6 +313,7 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
       return;
     return {
       key: JSON.stringify([actor.sid, version]),
+      accessVersion: version,
       sessionExpiresAt: session.expiresAt.getTime(),
     };
   }
@@ -299,7 +343,13 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
         if (response.cancelled) throw notFound();
         const stillAuthorized: RecognitionAuthorization = Object.assign(
           async () => (await this.viewer(scope, actor))?.key === viewer.key,
-          { sessionExpiresAt: viewer.sessionExpiresAt },
+          {
+            sessionExpiresAt: viewer.sessionExpiresAt,
+            checkDelivery: async (accessVersion = viewer.accessVersion) => {
+              if (accessVersion !== viewer.accessVersion) return false;
+              return this.checkDelivery(scope, actor, accessVersion);
+            },
+          },
         );
         const verifyResponse = async (isCurrent = () => true) => {
           if (!isCurrent()) return;

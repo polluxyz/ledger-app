@@ -54,7 +54,12 @@ import {
   type StagedRecognitionDocument,
   type StagingWorkerOptions,
 } from './import-staging.types';
-import { ImportRecognitionFailure, type RecognitionAuthorization } from './import-recognition';
+import {
+  ImportRecognitionFailure,
+  hasRecognitionDeadline,
+  waitUnlessAborted,
+  type OfflineRecognitionAuthorization,
+} from './import-recognition';
 import { taiwanDay } from './import-recognition-day';
 
 export const IMPORT_STAGING_OPTIONS = Symbol('import-staging-options');
@@ -68,8 +73,13 @@ export type OfflineProcessor<Result = ImportPage> = (input: {
   job: ImportJob;
   original: Buffer;
   signal: AbortSignal;
-  setPublishAuthorization?: (check: () => Promise<boolean>) => void;
+  setPublishAuthorization?: (check: () => Promise<boolean>, guard?: PublicationGuard) => void;
 }) => AsyncIterable<Result> | Iterable<Result>;
+
+export interface PublicationGuard {
+  signal: AbortSignal;
+  current(): boolean;
+}
 
 type PublishablePages = ImportPage | ImportPage[];
 
@@ -83,6 +93,10 @@ export interface RecognitionOpening {
 
 class OfflineProcessorError extends Error {}
 class ImportPublicationDenied extends Error {}
+
+function requirePublication(guard?: PublicationGuard): void {
+  if (guard && !guard.current()) throw new ImportPublicationDenied();
+}
 
 class RecordedImportFailure extends AppException {
   constructor() {
@@ -130,6 +144,10 @@ const canRetryCleanup = (error: unknown): boolean =>
   error instanceof RetryableStagingLock ||
   (error instanceof AppException && error.errorCode === 'IMPORT_CAPACITY');
 const badFile = () => new AppException(400, 'VALIDATION_FAILED', 'Invalid import document.');
+const refundWaitMs = 5000;
+// 給退回 5 秒，再留 2 秒給執行緒收尾。部署的 API 停止時限為 30 秒。
+const shutdownWaitMs = 7000;
+
 const postingScopeKey = (scope: BatchScope): string =>
   JSON.stringify([scope.ledgerId, scope.uploaderId, scope.batchId]);
 const accessDenied = (error: unknown): boolean =>
@@ -188,6 +206,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   private readonly previews = new Map<AbortController, Promise<unknown>>();
   private readonly posting = new Map<string, Promise<void>>();
   private readonly postingOpenings = new Map<string, number>();
+  private readonly recognitionDebits = new Set<Promise<void>>();
 
   constructor(
     @Inject(IMPORT_STAGING_OPTIONS) private readonly options: StagingOptions,
@@ -409,13 +428,18 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     this.openingStop.abort();
     this.cancelSchedule();
     this.active?.stop.abort();
-    await this.stopFileWork();
-    await this.transition;
-    if (!this.worker) return;
+    const deadline = AbortSignal.timeout(shutdownWaitMs);
+    const finish = async () => {
+      await this.stopFileWork();
+      await Promise.all(this.recognitionDebits);
+      await this.transition;
+      if (!deadline.aborted && this.worker && !this.failed) await this.send(null);
+    };
     try {
-      if (!this.failed) await this.send(null);
+      await waitUnlessAborted(finish(), deadline);
     } finally {
-      await this.worker.terminate();
+      if (deadline.aborted) this.logger.warn('IMPORT_STAGING_SHUTDOWN_TIMEOUT');
+      if (this.worker) await waitUnlessAborted(this.worker.terminate(), deadline);
     }
   }
 
@@ -522,7 +546,12 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
 
   private send<T>(operation: Operation | null, permitId?: string): Promise<T> {
     const worker = this.worker;
-    if (!worker || this.failed || (this.closing && operation)) return Promise.reject(unavailable());
+    if (
+      !worker ||
+      this.failed ||
+      (this.closing && operation && operation.operation !== 'settleRecognitionDebit')
+    )
+      return Promise.reject(unavailable());
     const id = ++this.nextId;
     return new Promise<unknown>((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
@@ -569,35 +598,71 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     target: Extract<Operation, { operation: 'deductRecognition' }>['target'],
     limit: number,
     current: () => boolean,
-    stillAuthorized: RecognitionAuthorization | undefined,
+    stillAuthorized: OfflineRecognitionAuthorization | undefined,
     deliver: () => T,
     requestOpening?: RecognitionOpening,
+    wasDelivered?: () => boolean,
+    stop?: AbortSignal,
   ): Promise<{ result: T } | undefined> {
     const scope = 'job' in target ? target.job : target.scope;
     const opening = 'job' in target ? target.job.opening : (requestOpening?.id ?? this.opening);
     const sessionExpiresAt = stillAuthorized?.sessionExpiresAt;
+    const signals = [this.openingStop.signal, requestOpening?.signal, stop].filter(
+      (signal): signal is AbortSignal => signal !== undefined,
+    );
+    const signal = AbortSignal.any(signals);
+    if (wasDelivered && !hasRecognitionDeadline(stillAuthorized)) return;
+    const sessionCurrent = () =>
+      sessionExpiresAt === undefined || this.options.clock() < sessionExpiresAt;
+    const debitId = wasDelivered ? randomUUID() : undefined;
+    let settle: Promise<void> | undefined;
+    let finishDebit: ((refund: boolean) => void) | undefined;
     const authorize = async () => {
+      if (wasDelivered && stillAuthorized?.checkDelivery) return stillAuthorized.checkDelivery();
       if (stillAuthorized && !(await stillAuthorized())) return false;
       if ('job' in target) await this.checkJobAccess(target.job);
       else await this.access(scope);
       return true;
     };
+    const permitted = () => !signal.aborted && current();
+    const check = async () => {
+      if (!wasDelivered) return authorize();
+      const allowed = await waitUnlessAborted(authorize(), signal);
+      if (allowed === false) this.logger.warn('IMPORT_RECOGNITION_AUTHORIZATION_LOST');
+      return allowed;
+    };
     try {
       this.requireOpen(scope.uploaderId, opening);
-      if (!current()) return;
-      if (!(await authorize())) return;
+      if (!permitted()) return;
+      if (!(await check())) return;
       this.requireOpen(scope.uploaderId, opening);
       const batchKey = postingScopeKey(scope);
-      if (requestOpening?.signal.aborted || !current() || this.posting.has(batchKey)) return;
+      if (!permitted() || this.posting.has(batchKey) || (wasDelivered && !sessionCurrent())) return;
       const checkedAt = this.options.clock();
-      const debitedAt = await this.send<number | null>(
-        { operation: 'deductRecognition', target, limit },
+      const debit = this.send<number | null>(
+        { operation: 'deductRecognition', target, limit, debitId },
         this.permitId,
       );
+      if (debitId) {
+        // 扣頁答覆即使晚到，仍由這一處結算。未交付才退回。
+        const decision = new Promise<boolean>((resolve) => {
+          finishDebit = resolve;
+        });
+        const tracked = Promise.all([debit, decision]).then(
+          ([at, refund]) =>
+            at === null ? undefined : this.settleRecognitionDebit(debitId, refund),
+          () => undefined,
+        );
+        settle = tracked;
+        this.recognitionDebits.add(tracked);
+        void tracked.then(() => this.recognitionDebits.delete(tracked));
+      }
+      const debitedAt = wasDelivered ? await waitUnlessAborted(debit, signal) : await debit;
       const verifyingAt = this.options.clock();
-      if (debitedAt === null || !(await authorize())) return;
+      if (debitedAt === null && wasDelivered) this.logger.warn('IMPORT_RECOGNITION_DEBIT_DENIED');
+      if (debitedAt == null || !permitted() || !(await check())) return;
       this.requireOpen(scope.uploaderId, opening);
-      if (requestOpening?.signal.aborted || !current() || this.posting.has(batchKey)) return;
+      if (!permitted() || this.posting.has(batchKey)) return;
       const now = this.options.clock();
       if (
         (sessionExpiresAt !== undefined && !(now < sessionExpiresAt)) ||
@@ -605,6 +670,9 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
         taiwanDay(now) !== taiwanDay(debitedAt)
       )
         return;
+      const result = deliver();
+      if (wasDelivered && !wasDelivered()) void Promise.resolve(result).catch(() => undefined);
+      return { result };
     } catch (error) {
       if (
         error instanceof AppException &&
@@ -622,8 +690,29 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
       )
         return;
       throw error;
+    } finally {
+      const delivered = wasDelivered?.() ?? true;
+      finishDebit?.(!delivered);
+      if (!delivered && settle) await waitUnlessAborted(settle, signal);
     }
-    return { result: deliver() };
+  }
+
+  private async settleRecognitionDebit(debitId: string, refund: boolean): Promise<void> {
+    const deadline = AbortSignal.timeout(refundWaitMs);
+    try {
+      const result = await waitUnlessAborted(
+        this.send<boolean>({
+          operation: 'settleRecognitionDebit',
+          debitId,
+          refund,
+          refundBefore: performance.now() + refundWaitMs,
+        }),
+        deadline,
+      );
+      if (!result) this.logger.warn('IMPORT_RECOGNITION_REFUND_TIMEOUT');
+    } catch {
+      this.logger.warn('IMPORT_STORAGE_UNAVAILABLE');
+    }
   }
 
   private async authorized<T>(
@@ -676,10 +765,16 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private async checkJobAccess(job: ImportJob): Promise<void> {
+  private async checkJobAccess(job: ImportJob, guard?: PublicationGuard): Promise<void> {
     try {
-      await this.access(job);
+      if (guard) {
+        requirePublication(guard);
+        await waitUnlessAborted(this.access(job), guard.signal);
+        requirePublication(guard);
+      } else await this.access(job);
     } catch (error) {
+      // 正式辨識由領件流程釋放當次工作。晚到的查詢不再執行作廢或停用。
+      if (guard && (!guard.current() || accessDenied(error))) throw new ImportPublicationDenied();
       if (accessDenied(error)) {
         if (this.active?.job === job) this.active.stop.abort();
         try {
@@ -961,6 +1056,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     let pageNumber = job.pagesDone;
     let released = false;
     let validatingCall = false;
+    let publicationGuard: PublicationGuard | undefined;
     try {
       try {
         const original = await this.readOriginal(job);
@@ -969,14 +1065,15 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
           job,
           original,
           signal: stop.signal,
-          setPublishAuthorization: (check) => {
+          setPublishAuthorization: (check, guard) => {
             canPublish = check;
+            publicationGuard = guard;
           },
         })) {
           if (stop.signal.aborted || this.closing) break;
           validatingCall = Array.isArray(result);
           if (canPublish) {
-            if (!(await this.publishAuthorized(job, result, canPublish))) break;
+            if (!(await this.publishAuthorized(job, result, canPublish, publicationGuard))) break;
             pageNumber = Array.isArray(result) ? result.at(-1)!.page : result.page;
           } else if (Array.isArray(result)) {
             await this.publishPages(job, result, true);
@@ -988,8 +1085,10 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
           if (pageNumber === job.pageCount) break;
           validatingCall = false;
         }
-        if (!stop.signal.aborted && pageNumber < job.pageCount) await this.pause(job);
-        released = !stop.signal.aborted || pageNumber === job.pageCount;
+        // 正式辨識一開始呼叫就設守衛。之後都以領件識別釋放工作，不再等一次帳本查詢。
+        if (!stop.signal.aborted && !publicationGuard && pageNumber < job.pageCount)
+          await this.pause(job);
+        released = pageNumber === job.pageCount || (!stop.signal.aborted && !publicationGuard);
       } catch (error) {
         const documentFailure =
           error instanceof OfflineProcessorError ||
@@ -997,17 +1096,28 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
           (error instanceof AppException &&
             ['VALIDATION_FAILED', 'IMPORT_CAPACITY'].includes(error.errorCode));
         if (!documentFailure) throw error;
+        if (error instanceof ImportRecognitionFailure)
+          this.logger.warn(`IMPORT_RECOGNITION_${error.kind}`);
         if (!stop.signal.aborted && !this.closing && pageNumber < job.pageCount) {
-          stop.abort();
-          await this.fail(
-            job,
-            'IMPORT_PROCESSING_FAILED',
+          const reduceBatch =
             error instanceof ImportRecognitionFailure
               ? error.reduceBatch
               : validatingCall &&
-                  error instanceof AppException &&
-                  error.errorCode === 'VALIDATION_FAILED',
-          );
+                error instanceof AppException &&
+                error.errorCode === 'VALIDATION_FAILED';
+          const failureCode = 'IMPORT_PROCESSING_FAILED';
+          stop.abort();
+          if (publicationGuard) {
+            // 錯誤只結束原領件。執行緒核對工作識別，不再等驗權或發布任何資料。
+            await this.sendAfterPosting(
+              job,
+              { operation: 'fail', job, failureCode, reduceBatch },
+              undefined,
+              this.permitId,
+            );
+          } else {
+            await this.fail(job, failureCode, reduceBatch);
+          }
           released = true;
           throw new RecordedImportFailure();
         }
@@ -1072,18 +1182,29 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     job: ImportJob,
     result: PublishablePages,
     canPublish: () => Promise<boolean>,
+    guard?: PublicationGuard,
   ): Promise<boolean> {
     const request: Operation = Array.isArray(result)
       ? { operation: 'publish', job, pages: result, callPlan: true }
       : { operation: 'publish', job, pages: [result] };
     try {
+      requirePublication(guard);
       const opening = this.requireOpen(job.uploaderId, job.opening);
       await this.sendAfterPosting(
         job,
-        request,
+        () => {
+          // 核可可能在查詢回覆後撤回。此處到 postMessage 之間沒有等待。
+          requirePublication(guard);
+          return request;
+        },
         async () => {
-          await this.checkJobAccess(job);
-          if (!(await canPublish())) throw new ImportPublicationDenied();
+          await this.checkJobAccess(job, guard);
+          requirePublication(guard);
+          const allowed = guard
+            ? await waitUnlessAborted(canPublish(), guard.signal)
+            : await canPublish();
+          if (!allowed) throw new ImportPublicationDenied();
+          requirePublication(guard);
           this.requireOpen(job.uploaderId, opening);
         },
         this.permitId,

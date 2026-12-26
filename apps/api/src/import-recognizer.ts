@@ -1,12 +1,25 @@
 /** systemd 每接一條連線就啟動本程序。匯入模組只提供組裝入口。 */
 import { fstatSync, writeSync } from 'node:fs';
 import { Socket } from 'node:net';
+import { isAbsolute } from 'node:path';
 import { hasUnsafeRecognizerDebug } from './claude-cli/import-recognizer-debug';
 import {
   serveRecognizerConnection,
   type RecognizerConnectionDeps,
 } from './claude-cli/import-recognizer-service';
 import { encodeRecognizerFrame } from './claude-cli/import-recognizer-wire';
+import { openProxy } from './claude-cli/upload-gate-proxy';
+import { documentRecognition } from './imports/import-recognition-format';
+import { tableSuggestion } from './imports/import-table-suggestion-format';
+
+// 上傳上限與自動重送的驗收對應此版本。換版須重新驗收。
+const expectedVersion = '2.1.358';
+
+function productionDependencies(): RecognizerConnectionDeps | undefined {
+  const executable = process.env.IMPORT_RECOGNIZER_EXECUTABLE;
+  if (!executable || !isAbsolute(executable) || executable.includes('\0')) return undefined;
+  return { executable, expectedVersion, document: documentRecognition, tableSuggestion, openProxy };
+}
 
 export async function runImportRecognizer(deps?: RecognizerConnectionDeps): Promise<void> {
   const configured =
@@ -66,5 +79,4 @@ export async function runImportRecognizer(deps?: RecognizerConnectionDeps): Prom
   }
 }
 
-// 後續在此組裝正式 operation 與限制程式。缺少任何一項時拒絕啟動。
-if (require.main === module) void runImportRecognizer();
+if (require.main === module) void runImportRecognizer(productionDependencies());

@@ -72,6 +72,23 @@ export function usedRecognitionPages(db: DatabaseSync, now: number, uploaderId: 
   return taiwanDay(now) === usage.usageDay ? (usage.perUser.get(uploaderId) ?? 0) : 0;
 }
 
+/** 同步交付前取消的扣頁才可退回。換日後舊用量已清除。 */
+export function refundRecognitionUsage(
+  db: DatabaseSync,
+  debit: { at: number; uploaderId: string; pages: number },
+): void {
+  const usage = readUsage(db);
+  if (usage.usageDay !== taiwanDay(debit.at)) return;
+  const remaining = (usage.perUser.get(debit.uploaderId) ?? 0) - debit.pages;
+  if (remaining < 0) throw new Error('IMPORT_STORAGE_UNAVAILABLE');
+  if (remaining) usage.perUser.set(debit.uploaderId, remaining);
+  else usage.perUser.delete(debit.uploaderId);
+  db.prepare('UPDATE recognition_usage SET used = ?, perUser = ? WHERE slot = 1').run(
+    usage.used - debit.pages,
+    JSON.stringify(Object.fromEntries(usage.perUser)),
+  );
+}
+
 export function updateRecognitionUsage(
   db: DatabaseSync,
   now: number,

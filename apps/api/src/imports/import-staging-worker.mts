@@ -40,9 +40,12 @@ const { ReviewStore, ReviewStoreError, reviewDeadlines, reviewSchema, statement 
 const usageModule = import.meta.url.endsWith('.mts')
   ? './import-recognition-usage.mts'
   : './import-recognition-usage.mjs';
-const { initializeRecognitionUsage, usedRecognitionPages, updateRecognitionUsage } = (await import(
-  usageModule
-)) as typeof import('./import-recognition-usage.mjs');
+const {
+  initializeRecognitionUsage,
+  refundRecognitionUsage,
+  usedRecognitionPages,
+  updateRecognitionUsage,
+} = (await import(usageModule)) as typeof import('./import-recognition-usage.mjs');
 
 const diskModule = import.meta.url.endsWith('.mts')
   ? './import-staging-disk.ts'
@@ -209,6 +212,7 @@ const db = new DatabaseSync(databasePath, { timeout: sqliteTimeout });
 const existingSchema = verifyIdentity(db);
 const reviewStore = new ReviewStore(db, generation, validateValues);
 const postingLocks = new Map<string, string>();
+const recognitionDebits = new Map<string, { at: number; uploaderId: string; pages: number }>();
 const postingSchema = `
   CREATE TABLE IF NOT EXISTS posting_progress (
     ${scopedColumns}, groupId TEXT NOT NULL,
@@ -2573,9 +2577,11 @@ function checkPostingMutation(request: WorkerRequest): void {
 function deductRecognition(
   request: Extract<WorkerRequest, { operation: 'deductRecognition' }>,
 ): number | null {
-  const { target, limit } = request;
+  const { target, limit, debitId } = request;
   const scope = 'job' in target ? target.job : target.scope;
-  return transaction(() => {
+  const pages = 'job' in target ? target.pages : 1;
+  if (debitId && recognitionDebits.has(debitId)) return null;
+  const at = transaction(() => {
     const now = wallClock ? Date.now() : request.now;
     verifyPermit();
     if (
@@ -2612,7 +2618,7 @@ function deductRecognition(
     try {
       const charged = updateRecognitionUsage(db, now, {
         uploaderId: scope.uploaderId,
-        pages: 'job' in target ? target.pages : 1,
+        pages,
         limit,
       });
       return charged ? now : null;
@@ -2620,6 +2626,9 @@ function deductRecognition(
       throw new ImportError(503, 'IMPORT_STORAGE_UNAVAILABLE', 'Import storage is unavailable.');
     }
   });
+  if (debitId && at !== null)
+    recognitionDebits.set(debitId, { at, uploaderId: scope.uploaderId, pages });
+  return at;
 }
 
 function handle(request: WorkerRequest): unknown {
@@ -2997,6 +3006,17 @@ function handle(request: WorkerRequest): unknown {
       return usedRecognitionPages(db, now, request.scope.uploaderId);
     case 'deductRecognition':
       return deductRecognition(request);
+    case 'settleRecognitionDebit': {
+      const debit = recognitionDebits.get(request.debitId);
+      recognitionDebits.delete(request.debitId);
+      if (debit && request.refund)
+        return transaction(() => {
+          if (performance.now() >= request.refundBefore) return false;
+          refundRecognitionUsage(db, debit);
+          return true;
+        }, true);
+      return true;
+    }
     case 'claim':
       return transaction(() => {
         const entry = getBatch(request.scope, now);

@@ -248,12 +248,18 @@ async function evictByFillingCache() {
   for (const preview of previews) importPreviewPixels.discard(preview);
 }
 
+/** 同意前須先預覽並檢查。回傳檢查後的畫面，供同意時使用新版號。 */
+async function checkedPage(intake: ImportIntakeService, scope: DocumentScope) {
+  const { revision } = await intake.page(scope, actor, 1);
+  return intake.page(scope, actor, 1, { kind: 'check', value: true, revision });
+}
+
 /** 辨識尚未回覆時，另一份文件應可進入預覽處理。 */
 describe('匯入文件並行操作', () => {
   it('A 等待辨識回覆期間，B 已開始查詢預覽', async () => {
     const { intake, add, staging, started, unblock, completed } = await fixture();
     add('A');
-    const page = await intake.page(scopeA, actor, 1);
+    const page = await checkedPage(intake, scopeA);
     const consent = intake.consent(scopeA, actor, {
       revision: page.revision,
       reviewedPages: [1],
@@ -300,7 +306,7 @@ describe('匯入文件並行操作', () => {
           await evictByFillingCache();
         }
         add('A');
-        const pageA = await intake.page(scopeA, actor, 1);
+        const pageA = await checkedPage(intake, scopeA);
         await intake.consent(scopeA, actor, {
           revision: pageA.revision,
           reviewedPages: [1],
@@ -322,8 +328,9 @@ describe('匯入文件並行操作', () => {
           revision: pageB.revision,
           rectangles: [{ left: 0, top: 0, right: 1, bottom: 1 }],
         });
+        const checkedB = await checkedPage(intake, scopeB);
         await intake.consent(scopeB, actor, {
-          revision: maskedB.revision,
+          revision: checkedB.revision,
           reviewedPages: [1],
           consent: true,
         });
@@ -369,7 +376,7 @@ describe('匯入文件並行操作', () => {
       await fixture();
     try {
       add('A');
-      const pageA = await intake.page(scopeA, actor, 1);
+      const pageA = await checkedPage(intake, scopeA);
       await intake.consent(scopeA, actor, {
         revision: pageA.revision,
         reviewedPages: [1],
@@ -377,7 +384,7 @@ describe('匯入文件並行操作', () => {
       });
       await started.promise;
       add('B');
-      const pageB = await intake.page(scopeB, actor, 1);
+      const pageB = await checkedPage(intake, scopeB);
       await intake.consent(scopeB, actor, {
         revision: pageB.revision,
         reviewedPages: [1],
@@ -410,7 +417,7 @@ describe('匯入文件並行操作', () => {
     });
     try {
       add('A');
-      const page = await intake.page(scopeA, actor, 1);
+      const page = await checkedPage(intake, scopeA);
       await intake.consent(scopeA, actor, {
         revision: page.revision,
         reviewedPages: [1],

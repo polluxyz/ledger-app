@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { Logger } from '@nestjs/common';
 import { parseDurationToMs } from './duration';
 import { readImportSettings, type ImportSettings } from './import-env';
 import { readAiTextSettings, type AiTextSettings } from './ai-text-env';
@@ -132,9 +133,11 @@ export function validateEnv(config: Record<string, unknown>): Env {
     throw new Error(`Invalid environment variables:\n${issues}`);
   }
 
+  const importSettings = readImportSettings(config);
+  if (importSettings.recognizerSocketInvalid) Logger.warn('IMPORT_RECOGNIZER_CONFIG_INVALID');
   return {
     ...result.data,
-    importSettings: readImportSettings(config),
+    importSettings,
     aiTextSettings: readAiTextSettings(config),
   };
 }

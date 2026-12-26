@@ -287,6 +287,7 @@ export type Operation =
   | {
       operation: 'deductRecognition';
       limit: number;
+      debitId?: string;
       target:
         | {
             job: ImportJob;
@@ -296,6 +297,7 @@ export type Operation =
           }
         | { scope: DocumentScope; contentVersion: number };
     }
+  | { operation: 'settleRecognitionDebit'; debitId: string; refund: boolean; refundBefore: number }
   | {
       operation: 'readPreviewOriginal';
       scope: DocumentScope;

@@ -66,7 +66,7 @@ export class ImportPreview {
     private readonly canAccess: (scope: Readonly<ImportPreviewScope>) => boolean,
     private readonly now: () => number = Date.now,
     private readonly decode?: typeof decodeImportFile,
-    private readonly completedPages = 0,
+    private completedPages = 0,
   ) {
     this.#scope = Object.freeze({ ...scope });
   }
@@ -94,6 +94,21 @@ export class ImportPreview {
 
   revokeConsent(): void {
     if (this.#review) this.#review.confirmed = false;
+  }
+
+  /** 保留未發布頁的遮蔽框，並要求重新預覽及同意。 */
+  skipPublishedPages(count: number): void {
+    if (count > 0) {
+      this.completedPages += count;
+      this.#pages = this.#pages?.slice(count).map((page, index) => ({ ...page, index }));
+      const redactions = [...this.#redactions];
+      this.#redactions.clear();
+      for (const [index, rectangles] of redactions) {
+        if (index >= count) this.#redactions.set(index - count, rectangles);
+      }
+    }
+    this.#review = undefined;
+    this.#revision += 1;
   }
 
   private resetReview(): void {

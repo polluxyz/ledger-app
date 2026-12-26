@@ -5,18 +5,25 @@ import { requireLedgerAccess } from '../ledgers/require-ledger-access';
 import type { PrismaService } from '../prisma/prisma.service';
 import type { decodeImportFile } from './import-decode';
 import { ImportPreview, type ImportPreviewCopy } from './import-preview';
+import { recognizerTimeoutMs } from '../claude-cli/import-recognizer-wire';
 import {
   IMPORT_RECOGNITION_MODEL,
   ImportRecognitionFailure,
   ImportRecognitionTurn,
-  type RecognitionAuthorization,
+  hasRecognitionDeadline,
+  waitUnlessAborted,
+  type OfflineRecognitionAuthorization,
 } from './import-recognition';
+import { claimRecognition, prepareRecognitionDocument } from './import-recognizer-delivery';
+import { taiwanDay } from './import-recognition-day';
+import type { ImportRecognizerClient, ImportRecognizerSlot } from './import-recognizer-client';
 import { importPreviewPixels } from './import-preview-pixels';
 import type { RedactionRectangle } from './import-preview-image';
 import type {
   DocumentTurn,
   ImportStagingService,
   OfflineProcessor,
+  PublicationGuard,
 } from './import-staging.service';
 import { convertImportTable, readLocalImportTable } from './import-table';
 import {
@@ -48,12 +55,14 @@ export type OfflineDocumentBatchRecognizer = (
 ) => ImportPage[] | Promise<ImportPage[]>;
 
 interface DocumentReview {
+  interrupted?: boolean;
   scope: DocumentScope;
   contentVersion: number;
   preview?: ImportPreview;
   approved?: {
     version: string;
-    stillAuthorized?: RecognitionAuthorization;
+    stillAuthorized?: OfflineRecognitionAuthorization;
+    stop: AbortController;
     plan?: {
       firstPage: number;
       sizes: readonly RecognitionBatchSize[];
@@ -176,6 +185,7 @@ export class ImportDocumentService {
     private readonly turn = new ImportRecognitionTurn(),
     // T14 需要固定對照組與部分送件。正式審核由伺服器排定頁數。
     private readonly trialPlan = false,
+    private readonly recognizer?: ImportRecognizerClient,
   ) {}
 
   async usage(scope: OwnerScope): Promise<number> {
@@ -204,9 +214,40 @@ export class ImportDocumentService {
   revokeConsent(scope: DocumentScope): void {
     const review = this.reviews.get(documentKey(scope));
     if (review) {
+      review.approved?.stop.abort();
       review.approved = undefined;
       review.preview?.revokeConsent();
     }
+  }
+
+  hasApproval(scope: DocumentScope, version: string): boolean {
+    const review = this.reviews.get(documentKey(scope));
+    return review?.approved !== undefined && review.approved.version === version;
+  }
+
+  interruptApproval(scope: DocumentScope, version: string, contentVersion: number): void {
+    const review = this.reviews.get(documentKey(scope));
+    if (review?.contentVersion !== contentVersion || review.approved?.version !== version) return;
+    // 保留舊頁碼，讓排程內的遮蔽操作能修改使用者當時看見的那一頁。
+    review.interrupted = true;
+    this.revokeConsent(scope);
+  }
+
+  async advanceInterruptedPreview(scope: DocumentScope): Promise<number | undefined> {
+    if (!this.reviews.get(documentKey(scope))?.interrupted) return;
+    const state = await this.reviewFor(scope);
+    if (!state?.review.interrupted) return;
+    const { review, document } = state;
+    const skipped = document.pagesDone - review.offset;
+    review.preview?.skipPublishedPages(skipped);
+    review.offset = document.pagesDone;
+    review.interrupted = false;
+    return skipped;
+  }
+
+  /** 遮蔽或撤回已換版。頁碼也沒變時，使用者可直接檢查並同意，不必重開預覽。 */
+  private settleInterruption(review: DocumentReview, document: StagedRecognitionDocument): void {
+    if (document.pagesDone === review.offset) review.interrupted = false;
   }
 
   async setRedactions(
@@ -216,10 +257,13 @@ export class ImportDocumentService {
     version?: string,
   ): Promise<boolean> {
     return (
-      (await this.withPixels(scope, (review) => {
+      (await this.withPixels(scope, (review, document) => {
         if (version !== undefined && review.preview?.version !== version) return false;
+        review.approved?.stop.abort();
         review.approved = undefined;
-        return review.preview?.setRedactions(scope, pageIndex, rectangles) ?? false;
+        const changed = review.preview?.setRedactions(scope, pageIndex, rectangles) ?? false;
+        if (changed) this.settleInterruption(review, document);
+        return changed;
       })) ?? false
     );
   }
@@ -230,15 +274,17 @@ export class ImportDocumentService {
     version: string,
     reviewedPages: readonly number[],
     consent: boolean,
-    stillAuthorized?: RecognitionAuthorization,
+    stillAuthorized?: OfflineRecognitionAuthorization,
     callPlan?: readonly number[],
   ): Promise<boolean> {
     if (consent === false) {
       const state = await this.reviewFor(scope);
       if (state) {
-        const { review } = state;
+        const { review, document } = state;
+        review.approved?.stop.abort();
         review.approved = undefined;
         review.preview?.confirm(scope, version, [], false);
+        this.settleInterruption(review, document);
       }
       return false;
     }
@@ -262,9 +308,10 @@ export class ImportDocumentService {
     document: StagedRecognitionDocument,
     version: string,
     reviewed: readonly number[],
-    stillAuthorized?: RecognitionAuthorization,
+    stillAuthorized?: OfflineRecognitionAuthorization,
     sizes?: readonly number[],
   ): Promise<boolean> {
+    if (review.interrupted) return false;
     if (
       this.reviews.get(documentKey(scope)) !== review ||
       document.contentVersion !== review.contentVersion
@@ -272,10 +319,17 @@ export class ImportDocumentService {
       return false;
     }
     const { recognitionMaxPages: maxPages, pageCount, pagesDone } = document;
+    if (
+      this.recognizer &&
+      (!this.recognizer.available() || !hasRecognitionDeadline(stillAuthorized))
+    )
+      return false;
     const remaining = pageCount - pagesDone;
     const plan =
       sizes ??
-      (this.recognizeBatch && !this.trialPlan ? planCalls(remaining, maxPages) : undefined);
+      ((this.recognizer || this.recognizeBatch) && !this.trialPlan
+        ? planCalls(remaining, maxPages)
+        : undefined);
     const validPlan =
       plan?.length &&
       plan.every(
@@ -284,15 +338,19 @@ export class ImportDocumentService {
       );
     if (
       plan &&
-      (!this.recognizeBatch || !validPlan || plan.reduce((sum, size) => sum + size, 0) > remaining)
+      ((!this.recognizer && !this.recognizeBatch) ||
+        !validPlan ||
+        plan.reduce((sum, size) => sum + size, 0) > remaining)
     )
       return false;
     if ((!plan && !this.recognize) || document.status === 'PROCESSING') return false;
+    review.approved?.stop.abort();
     review.approved = undefined;
     if (!review.preview?.confirm(scope, version, reviewed, true)) return false;
     const approved = {
       version,
       stillAuthorized,
+      stop: new AbortController(),
       plan: validPlan ? { sizes: plan, firstPage: pagesDone + 1, maxPages } : undefined,
     };
     review.approved = approved;
@@ -433,6 +491,7 @@ export class ImportDocumentService {
     this.reviews.delete(key);
     if (review) {
       clearTimeout(review.expiry);
+      review.approved?.stop.abort();
       review.approved = undefined;
       if (review.preview) importPreviewPixels.discard(review.preview);
       review.preview = undefined;
@@ -450,7 +509,10 @@ export class ImportDocumentService {
     if (
       !document ||
       document.contentVersion !== review.contentVersion ||
-      (!this.trialPlan && this.recognizeBatch && document.pagesDone !== review.offset) ||
+      (!this.trialPlan &&
+        (this.recognizer || this.recognizeBatch) &&
+        !review.interrupted &&
+        document.pagesDone !== review.offset) ||
       document.expiresAt <= this.clock() ||
       document.status === 'CANCELLED' ||
       document.status === 'REVIEW_READY'
@@ -491,7 +553,7 @@ export class ImportDocumentService {
           const version = preview.version;
           const restored = await preview.restore(scope, bytes);
           if (!restored && original === undefined && current()) this.forget(key);
-          if (version !== preview.version) review.approved = undefined;
+          if (version !== preview.version) this.revokeConsent(scope);
           return restored;
         } catch (error) {
           if (
@@ -520,7 +582,9 @@ export class ImportDocumentService {
       documentId: job.documentId,
     };
     const offset =
-      this.recognizeBatch && !this.trialPlan ? document.pagesDone : document.originalPageOffset;
+      (this.recognizer || this.recognizeBatch) && !this.trialPlan
+        ? document.pagesDone
+        : document.originalPageOffset;
     const preview: ImportPreview = new ImportPreview(
       scope,
       document.uploadedAt,
@@ -593,17 +657,22 @@ export class ImportDocumentService {
     };
     // 入帳鎖可能延後發布。解鎖後也須檢查核可時的登入與帳本權限。
     const stillAuthorized = approval.stillAuthorized;
-    if (stillAuthorized)
+    const approvalCurrent = () =>
+      !this.recognizer ||
+      (!approval.stop.signal.aborted &&
+        hasRecognitionDeadline(stillAuthorized) &&
+        this.clock() < stillAuthorized.sessionExpiresAt);
+    if (stillAuthorized && (!this.recognizer || !approval.plan))
       input.setPublishAuthorization?.(async () => {
-        if (await stillAuthorized()) return true;
-        revoke();
+        if (approvalCurrent() && (await stillAuthorized()) && approvalCurrent()) return true;
+        if (!review.interrupted) revoke();
         return false;
       });
     signal.addEventListener('abort', revoke, { once: true });
     let release: (() => void) | undefined;
     try {
       release = await this.acquirePixels(review, original);
-      if (release) yield* this.recognizeReviewed(job, signal, document, review, approval, report);
+      if (release) yield* this.recognizeReviewed(job, input, document, review, approval, report);
     } finally {
       release?.();
       signal.removeEventListener('abort', revoke);
@@ -615,7 +684,7 @@ export class ImportDocumentService {
 
   private async *recognizeReviewed(
     job: ImportJob,
-    signal: AbortSignal,
+    { signal, setPublishAuthorization }: Parameters<OfflineProcessor>[0],
     document: StagedRecognitionDocument,
     review: DocumentReview,
     approval: NonNullable<DocumentReview['approved']>,
@@ -623,22 +692,35 @@ export class ImportDocumentService {
   ): AsyncIterable<ImportPage | ImportPage[]> {
     const key = documentKey(job);
     const recognize = this.recognize;
+    const deliverySignal = AbortSignal.any([signal, approval.stop.signal]);
+    const stillAuthorized = approval.stillAuthorized;
     const current = () =>
-      !signal.aborted &&
+      !deliverySignal.aborted &&
       this.reviews.get(key) === review &&
       review.approved === approval &&
-      this.clock() < document.expiresAt;
-    const canPublish = async () => {
-      if (!current()) return false;
+      this.clock() < document.expiresAt &&
+      (!this.recognizer ||
+        (hasRecognitionDeadline(stillAuthorized) &&
+          this.clock() < stillAuthorized.sessionExpiresAt));
+    const canPublish = async (guard?: PublicationGuard) => {
+      const isCurrent = guard ? () => guard.current() : current;
+      if (!isCurrent()) return false;
       try {
-        if (!approval.stillAuthorized || (await approval.stillAuthorized())) {
-          await this.checkAccess(job);
-          return current();
+        const session = stillAuthorized?.();
+        const authorized =
+          !session || (guard ? await waitUnlessAborted(session, guard.signal) : await session);
+        if (authorized && isCurrent()) {
+          const access = this.checkAccess(job);
+          if (guard) await waitUnlessAborted(access, guard.signal);
+          else await access;
+          return isCurrent();
         }
       } catch (error) {
+        if (guard && !isCurrent()) return false;
         if (!accessLost(error)) throw error;
       }
-      if (this.reviews.get(key) === review) this.forget(key);
+      if (this.reviews.get(key) === review && (!guard || review.approved === approval))
+        this.forget(key);
       return false;
     };
     let pages: readonly Buffer[] | undefined;
@@ -660,17 +742,51 @@ export class ImportDocumentService {
     if (approval.plan) {
       const recognizeBatch = this.recognizeBatch;
       const { firstPage, sizes, maxPages } = approval.plan;
-      if (!recognizeBatch || firstPage !== job.pagesDone + 1 || job.rowsDone === undefined) return;
+      if (
+        (!this.recognizer && !recognizeBatch) ||
+        firstPage !== job.pagesDone + 1 ||
+        job.rowsDone === undefined
+      )
+        return;
+      const { sourceType } = document;
+      if (sourceType !== 'PDF' && sourceType !== 'IMAGE') return;
       let start = firstPage;
       let rowsDone = job.rowsDone;
       for (let index = 0; index < sizes.length; index += 1) {
+        const day = taiwanDay(this.clock());
         const size = sizes[index]!;
         const end = start + size;
         const copyStart = start - review.offset - 1;
         const copies = pages.slice(copyStart, copyStart + size);
-        const releaseTurn = await this.turn.document(signal);
-        if (!releaseTurn) return;
+        const remaining = this.recognizer
+          ? Math.min(
+              recognizerTimeoutMs,
+              Math.min(document.expiresAt, stillAuthorized?.sessionExpiresAt ?? 0) - this.clock(),
+            )
+          : undefined;
+        if (remaining !== undefined && remaining <= 0) return;
+        const deadlineAtMs = remaining === undefined ? undefined : Date.now() + remaining;
+        const deadline = remaining === undefined ? Infinity : performance.now() + remaining;
+        const turnSignal =
+          remaining === undefined
+            ? deliverySignal
+            : AbortSignal.any([deliverySignal, AbortSignal.timeout(remaining)]);
+        const guard =
+          deadlineAtMs === undefined
+            ? undefined
+            : {
+                signal: turnSignal,
+                current: () => current() && !turnSignal.aborted && performance.now() < deadline,
+              };
+        // 等候辨識時也可能中止或失敗。先設守衛，收尾才不必再等帳本查詢。
+        if (guard && stillAuthorized) setPublishAuthorization?.(stillAuthorized, guard);
+        const releaseTurn = await this.turn.document(turnSignal);
+        if (!releaseTurn) {
+          if (remaining !== undefined && current()) throw new ImportRecognitionFailure('TIMEOUT');
+          return;
+        }
         let reply: ImportPage[];
+        let slot: ImportRecognizerSlot | undefined;
         try {
           if (
             this.trialPlan &&
@@ -679,17 +795,42 @@ export class ImportDocumentService {
             return;
           const request = {
             ...IMPORT_RECOGNITION_MODEL,
-            signal,
+            signal: deliverySignal,
             pages: copies.map((png, offset) => ({ page: start + offset, png: Buffer.from(png) })),
           };
+          const target = { job, firstPage: start, pages: size, maxPages };
+          let send = () => recognizeBatch!(request);
+          if (this.recognizer && deadlineAtMs !== undefined) {
+            if (!hasRecognitionDeadline(stillAuthorized) || !current()) return;
+            const prepared = prepareRecognitionDocument({ sourceType, pages: request.pages });
+            const claimed = await claimRecognition(
+              this.recognizer,
+              deliverySignal,
+              deadlineAtMs,
+              prepared.limitBytes,
+            );
+            slot = claimed;
+            send = claimed.prepareDocument(prepared.input);
+          }
+          const activeSlot = slot;
           const sent = await this.staging.deliverRecognition(
-            { job, firstPage: start, pages: size, maxPages },
+            target,
             this.dailyPageLimit,
-            current,
-            approval.stillAuthorized,
-            () => recognizeBatch(request),
+            () =>
+              current() &&
+              (activeSlot === undefined ||
+                (activeSlot.current() && taiwanDay(this.clock()) === day)),
+            stillAuthorized,
+            send,
+            undefined,
+            activeSlot?.delivered,
+            activeSlot?.signal,
           );
-          if (!sent) return;
+          if (!sent) {
+            if (activeSlot?.signal.reason instanceof ImportRecognitionFailure)
+              throw activeSlot.signal.reason;
+            return;
+          }
           reply = await sent.result;
         } catch (error) {
           if (!current()) return;
@@ -700,20 +841,22 @@ export class ImportDocumentService {
           report(job, failure);
           throw failure;
         } finally {
+          slot?.release();
           releaseTurn();
         }
-        if (!(await canPublish())) return;
+        if (!(await canPublish(guard))) return;
         let result: ImportPage[];
         try {
           result = convertBatchPages(reply, start, copies, rowsDone);
         } catch {
+          if (guard && !guard.current()) return;
           const failure = new ImportRecognitionFailure('INVALID_FORMAT');
           report(job, failure);
           throw failure;
         }
         rowsDone += result.reduce((sum, page) => sum + page.rows.length, 0);
         start = end;
-        if (index === sizes.length - 1) this.forget(key);
+        if (!this.recognizer && index === sizes.length - 1) this.forget(key);
         yield result;
       }
       return;

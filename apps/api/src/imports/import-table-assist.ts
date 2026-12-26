@@ -1,5 +1,6 @@
 /** 離線欄位協助。以單次同意交付遮蔽副本，結果只回到本機預覽。 */
 import { createHash, randomUUID } from 'node:crypto';
+import { AppException } from '../common/exceptions/app.exception';
 import {
   buildImportTableAssistCopy,
   type ImportTableAssistSelection,
@@ -18,11 +19,16 @@ import { previewImportTable } from './import-table';
 import { currencyDigits } from './import-reconciliation-amounts';
 import {
   IMPORT_RECOGNITION_MODEL,
+  ImportRecognitionFailure,
+  hasRecognitionDeadline,
   withSuggestionDeadline,
-  type RecognitionAuthorization,
+  type OfflineRecognitionAuthorization,
   type SuggestionTurn,
   type SuggestionWindow,
 } from './import-recognition';
+import { claimRecognition, prepareRecognitionSuggestion } from './import-recognizer-delivery';
+import { taiwanDay } from './import-recognition-day';
+import type { ImportRecognizerClient, ImportRecognizerSlot } from './import-recognizer-client';
 
 export interface ImportTableAssistScope {
   /** 呼叫端從已驗證的登入身分取得，不使用上傳資料內的值。 */
@@ -58,11 +64,14 @@ interface Dependencies {
     scope: Readonly<ImportTableAssistScope>,
   ) => Promise<ImportTableAssistSource | undefined>;
   transport?: ImportTableAssistTransport;
+  recognizer?: ImportRecognizerClient;
   deliver?: (
     source: ImportTableAssistSource,
     current: () => boolean,
-    stillAuthorized: RecognitionAuthorization | undefined,
+    stillAuthorized: OfflineRecognitionAuthorization | undefined,
     send: () => Promise<string>,
+    delivered?: () => boolean,
+    stop?: AbortSignal,
   ) => Promise<{ result: Promise<string> } | undefined>;
   clock?: () => number;
 }
@@ -211,7 +220,7 @@ export class ImportTableAssist {
     scope: ImportTableAssistScope,
     approval: ImportTableAssistApproval,
     signal?: AbortSignal,
-    stillAuthorized?: RecognitionAuthorization,
+    stillAuthorized?: OfflineRecognitionAuthorization,
     turn?: SuggestionTurn,
   ): Promise<Denied | NeedsMapping | Converted> {
     const currentScope = { ...scope };
@@ -226,8 +235,11 @@ export class ImportTableAssist {
     )
       return denied;
 
-    // 先作廢同意再等待驗權，讓重送或並行請求只能領用一次。
-    attempt.review.consumed = true;
+    const reviewToSend = attempt.review;
+    const { recognizer, transport } = this.dependencies;
+    // 離線替身沒有遠端名額，維持進入時就領用同意。
+    if (!recognizer) reviewToSend.consumed = true;
+    let keepApproval = false;
     const cancellation = signal
       ? AbortSignal.any([signal, attempt.controller.signal])
       : attempt.controller.signal;
@@ -239,7 +251,12 @@ export class ImportTableAssist {
     const run = async (window: SuggestionWindow): Promise<Denied | NeedsMapping | Converted> => {
       const activeSignal = AbortSignal.any([cancellation, window.signal]);
       const currentAttempt = () =>
-        !activeSignal.aborted && window.current() && this.isCurrent(key, attempt);
+        !activeSignal.aborted &&
+        window.current() &&
+        this.isCurrent(key, attempt) &&
+        (!recognizer ||
+          (hasRecognitionDeadline(stillAuthorized) &&
+            this.clock() < stillAuthorized.sessionExpiresAt));
       if (!currentAttempt()) return denied;
       const source = await this.read(currentScope);
       if (
@@ -250,31 +267,74 @@ export class ImportTableAssist {
       )
         return denied;
 
-      const transport = this.dependencies.transport;
-      if (!transport) return needsMapping(source.table, 'TRANSPORT_FAILED');
+      if (!recognizer && !transport) return needsMapping(source.table, 'TRANSPORT_FAILED');
       let response: string | undefined;
+      let slot: ImportRecognizerSlot | undefined;
       try {
         const request = { ...IMPORT_RECOGNITION_MODEL, copy: attempt.review.copy };
+        const day = taiwanDay(this.clock());
+        let sendCopy = () => transport!.suggest(request, activeSignal);
+        if (recognizer) {
+          if (!hasRecognitionDeadline(stillAuthorized) || !this.dependencies.deliver) return denied;
+          const remaining =
+            Math.min(source.expiresAt, stillAuthorized.sessionExpiresAt) - this.clock();
+          if (remaining <= 0) return denied;
+          const padded = prepareRecognitionSuggestion(request.copy);
+          const claimed = await claimRecognition(
+            recognizer,
+            activeSignal,
+            Math.min(window.deadlineAtMs, Date.now() + remaining),
+            padded.limitBytes,
+          );
+          slot = claimed;
+          if (
+            !currentAttempt() ||
+            !claimed.current() ||
+            attempt.review !== reviewToSend ||
+            reviewToSend.consumed
+          ) {
+            keepApproval = reviewToSend.consumed;
+            return denied;
+          }
+          // 名額已取得。同步核對並領用同意，平行請求無法重複領用。
+          reviewToSend.consumed = true;
+          sendCopy = claimed.prepareSuggestion(padded.copy);
+        }
         const send = () => {
-          const result = transport.suggest(request, activeSignal);
+          const result = sendCopy();
           turn?.holdUntilSettled(result);
           return result;
         };
         if (this.dependencies.deliver) {
           const delivered = await this.dependencies.deliver(
             source,
-            currentAttempt,
+            () =>
+              currentAttempt() &&
+              (slot === undefined || (slot.current() && taiwanDay(this.clock()) === day)),
             stillAuthorized,
             send,
+            slot?.delivered,
+            slot?.signal,
           );
           if (delivered) response = await delivered.result;
+          else if (slot?.signal.aborted) return denied;
         } else {
           if (stillAuthorized && !(await stillAuthorized())) return denied;
           if (!currentAttempt()) return denied;
           response = await send();
         }
-      } catch {
+      } catch (error) {
+        if (
+          error instanceof ImportRecognitionFailure &&
+          error.kind === 'BUSY' &&
+          currentAttempt()
+        ) {
+          keepApproval = true;
+          throw new AppException(409, 'IMPORT_RECOGNITION_BUSY', '辨識忙碌，請稍後再試。');
+        }
         // 供應商錯誤可能含回傳原文。只回傳固定原因，讓使用者改用人工對應。
+      } finally {
+        slot?.release();
       }
 
       if (!currentAttempt()) return denied;
@@ -315,7 +375,7 @@ export class ImportTableAssist {
     try {
       return await (turn ? run(turn) : withSuggestionDeadline(run, () => denied, cancellation));
     } finally {
-      this.finish(key, attempt);
+      if (!keepApproval) this.finish(key, attempt);
     }
   }
 

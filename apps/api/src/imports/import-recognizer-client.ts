@@ -23,8 +23,11 @@ import { ImportRecognitionFailure, type ImportRecognitionFailureKind } from './i
 import type { ImportPage } from './import-staging.types';
 
 export interface ImportRecognizerSlot {
-  recognize(input: DocumentRecognitionInput): Promise<ImportPage[]>;
-  suggest(copy: string): Promise<string>;
+  readonly signal: AbortSignal;
+  current(): boolean;
+  delivered(this: void): boolean;
+  prepareDocument(input: DocumentRecognitionInput): () => Promise<ImportPage[]>;
+  prepareSuggestion(copy: string): () => Promise<string>;
   release(): void;
 }
 
@@ -68,12 +71,18 @@ export class ImportRecognizerClient {
     private readonly openGrant: OpenImportRecognizerGrant,
   ) {}
 
+  available(): boolean {
+    return !this.stopped && !hasUnsafeRecognizerDebug();
+  }
+
   claim({
     signal,
+    waiting,
     deadlineAtMs,
     uploadLimitBytes,
   }: {
     signal: AbortSignal;
+    waiting?: AbortSignal;
     deadlineAtMs: number;
     uploadLimitBytes: number;
   }): Promise<ImportRecognizerClaim> {
@@ -86,7 +95,7 @@ export class ImportRecognizerClient {
     const deadline = Math.min(deadlineAtMs, Date.now() + recognizerTimeoutMs);
     if (!Number.isSafeInteger(deadline) || deadline <= Date.now())
       return Promise.resolve(failed('timeout'));
-    if (signal.aborted) return Promise.resolve(failed('aborted'));
+    if (signal.aborted || waiting?.aborted) return Promise.resolve(failed('aborted'));
     if (!Number.isSafeInteger(uploadLimitBytes) || uploadLimitBytes <= 0)
       return Promise.resolve(failed('upload_failed'));
 
@@ -94,9 +103,11 @@ export class ImportRecognizerClient {
       let connected = false;
       let receivedBytes = false;
       let cancelled = false;
+      let delivered = false;
       let state: 'opening' | 'granting' | 'ready' | 'executing' | 'checking' | 'closed' = 'opening';
       let grant: ImportRecognizerGrant | undefined;
       const grantScope = new AbortController();
+      const slotStop = new AbortController();
       let frame = new RecognizerFrame(256);
       let received: { value: unknown; code?: RecognizerFailure } | undefined;
       let execute:
@@ -128,10 +139,12 @@ export class ImportRecognizerClient {
         execute?.reject(mapFailure(code));
         clearTimeout(timer);
         signal.removeEventListener('abort', cancel);
+        waiting?.removeEventListener('abort', cancel);
         socket.destroy();
         const clean = closeGrant(grant);
         grant = undefined;
         grantScope.abort();
+        slotStop.abort(mapFailure(code));
         return clean;
       };
       const cancel = () => {
@@ -170,8 +183,16 @@ export class ImportRecognizerClient {
         if (close('process_failed')) resolve(received.value);
         else reject(mapFailure('upload_failed'));
       };
-      const send = (request: unknown): Promise<unknown> => {
-        if (state !== 'ready' || this.stopped || signal.aborted || performance.now() >= expired) {
+      const current = () =>
+        state === 'ready' &&
+        !this.stopped &&
+        !signal.aborted &&
+        !socket.destroyed &&
+        socket.writable &&
+        performance.now() < expired &&
+        Date.now() < deadline;
+      const send = (request: Buffer): Promise<unknown> => {
+        if (!current()) {
           const code = this.stopped ?? (performance.now() >= expired ? 'timeout' : 'aborted');
           if (state === 'ready') close(code);
           return Promise.reject(mapFailure(code));
@@ -180,7 +201,8 @@ export class ImportRecognizerClient {
         frame = new RecognizerFrame(recognizerResponseBytes);
         return new Promise((resolve, reject) => {
           execute = { resolve, reject };
-          socket.write(encodeRecognizerFrame(request));
+          socket.write(request);
+          delivered = true;
         });
       };
       const invalidInput = () => {
@@ -203,39 +225,49 @@ export class ImportRecognizerClient {
         if (performance.now() >= expired) return close('timeout');
         if (this.stopped) return close(this.stopped);
         state = 'ready';
+        waiting?.removeEventListener('abort', cancel);
         offer({
           kind: 'ready',
           slot: {
+            signal: slotStop.signal,
+            current,
+            delivered: () => delivered,
             release: cancel,
-            recognize: async ({ sourceType, pages }) => {
+            prepareDocument: ({ sourceType, pages }) => {
               if (
                 ![1, 2, 4].includes(pages.length) ||
                 pages.reduce((total, page) => total + page.png.length, 0) > recognizerPngBytes
               )
                 throw invalidInput();
-              const response = await send({
-                kind: 'document',
-                sourceType,
-                pages: pages.map(({ page, png }) => ({ page, png: png.toString('base64') })),
-              });
-              const parsed = documentReplySchema.safeParse(response).data;
-              if (!parsed || !pagesMatch(parsed.pages, pages)) throw mapFailure('invalid_output');
-              ensureCurrentResult();
-              return parsed.pages;
+              const request = Buffer.from(
+                encodeRecognizerFrame({
+                  kind: 'document',
+                  sourceType,
+                  pages: pages.map(({ page, png }) => ({ page, png: png.toString('base64') })),
+                }),
+              );
+              return async () => {
+                const parsed = documentReplySchema.safeParse(await send(request)).data;
+                if (!parsed || !pagesMatch(parsed.pages, pages)) throw mapFailure('invalid_output');
+                ensureCurrentResult();
+                return parsed.pages;
+              };
             },
-            suggest: async (copy) => {
+            prepareSuggestion: (copy) => {
               if (!copy || Buffer.byteLength(copy) > recognizerCopyBytes) throw invalidInput();
-              const response = suggestionReplySchema.safeParse(
-                await send({ kind: 'tableSuggestion', copy }),
-              ).data;
-              if (!response) throw mapFailure('invalid_output');
-              ensureCurrentResult();
-              return response.suggestion;
+              const request = Buffer.from(encodeRecognizerFrame({ kind: 'tableSuggestion', copy }));
+              return async () => {
+                const response = suggestionReplySchema.safeParse(await send(request)).data;
+                if (!response) throw mapFailure('invalid_output');
+                ensureCurrentResult();
+                return response.suggestion;
+              };
             },
           },
         });
       };
       signal.addEventListener('abort', cancel, { once: true });
+      waiting?.addEventListener('abort', cancel, { once: true });
       socket.on('error', (error: NodeJS.ErrnoException) => {
         const rejected =
           noOpeningReply() && (error.code === 'ECONNRESET' || error.code === 'EPIPE');

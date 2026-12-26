@@ -1,6 +1,7 @@
 /** 將欄位協助接到離線暫存。只有確認過的本機結果能發布草稿。 */
 import { randomUUID } from 'node:crypto';
-import type { RecognitionAuthorization, SuggestionTurn } from './import-recognition';
+import type { OfflineRecognitionAuthorization, SuggestionTurn } from './import-recognition';
+import type { ImportRecognizerClient } from './import-recognizer-client';
 import { AppException } from '../common/exceptions/app.exception';
 import type { ImportStagingService, RecognitionOpening } from './import-staging.service';
 import { DAY, type DocumentScope, type ImportPage, type SourceType } from './import-staging.types';
@@ -19,6 +20,7 @@ import type { XlsxSelection } from './import-xlsx';
 interface StagingOptions {
   staging: ImportStagingService;
   transport?: ImportTableAssistTransport;
+  recognizer?: ImportRecognizerClient;
   dailyPageLimit?: number;
   /** 由權限來源提供編輯權版本。撤銷再授權也須更換版本。 */
   accessVersion: (scope: Readonly<DocumentScope>) => Promise<number | undefined>;
@@ -114,7 +116,7 @@ export class ImportTableAssistStaging {
   async suggest(
     scope: DocumentScope,
     approval: ImportTableAssistApproval,
-    stillAuthorized?: RecognitionAuthorization,
+    stillAuthorized?: OfflineRecognitionAuthorization,
     turn?: SuggestionTurn,
     opening?: RecognitionOpening,
   ): Promise<StagedResult> {
@@ -226,7 +228,8 @@ export class ImportTableAssistStaging {
       assist: new ImportTableAssist({
         clock: this.clock,
         transport: this.options.transport,
-        deliver: (source, current, stillAuthorized, send) =>
+        recognizer: this.options.recognizer,
+        deliver: (source, current, stillAuthorized, send, delivered, stop) =>
           this.options.staging.deliverRecognition(
             { scope, contentVersion: source.contentVersion },
             this.options.dailyPageLimit ?? 100,
@@ -235,10 +238,18 @@ export class ImportTableAssistStaging {
               async () =>
                 (!stillAuthorized || (await stillAuthorized())) &&
                 (await this.options.accessVersion(scope)) === source.accessVersion,
-              { sessionExpiresAt: stillAuthorized?.sessionExpiresAt },
+              {
+                sessionExpiresAt: stillAuthorized?.sessionExpiresAt,
+                checkDelivery: stillAuthorized?.checkDelivery?.bind(
+                  undefined,
+                  source.accessVersion,
+                ),
+              },
             ),
             send,
             attempt.opening,
+            delivered,
+            stop,
           ),
         resolve: async () => {
           if (this.current(key) !== attempt) return;
@@ -306,7 +317,12 @@ export class ImportTableAssistStaging {
     try {
       return this.accept(key, attempt, await run());
     } catch (error) {
-      this.retire(key, attempt);
+      if (error instanceof AppException && error.errorCode === 'IMPORT_RECOGNITION_BUSY') {
+        attempt.sent = false;
+        attempt.opening = undefined;
+      } else {
+        this.retire(key, attempt);
+      }
       throw error;
     }
   }

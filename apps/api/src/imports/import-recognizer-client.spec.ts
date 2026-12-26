@@ -148,7 +148,7 @@ describe('辨識用戶端的連線邊界', () => {
     await listen(encodeRecognizerFrame({ kind: 'tableSuggestion', suggestion: 'fixture' }));
     const result = await claim();
     if (result.kind !== 'ready') throw new Error('fixture_not_ready');
-    await expect(result.slot.suggest('fixture')).rejects.toMatchObject({ kind });
+    await expect(result.slot.prepareSuggestion('fixture')()).rejects.toMatchObject({ kind });
     expect(close).toHaveBeenCalledTimes(1);
   });
 
@@ -171,10 +171,10 @@ describe('辨識用戶端的連線邊界', () => {
     const result = await claim();
     if (result.kind !== 'ready') throw new Error('fixture_not_ready');
     await expect(
-      result.slot.recognize({
+      result.slot.prepareDocument({
         sourceType: 'PDF',
         pages: [{ page: 1, png: Buffer.from('fixture') }],
-      }),
+      })(),
     ).rejects.toMatchObject({ kind });
   });
 
@@ -182,7 +182,7 @@ describe('辨識用戶端的連線邊界', () => {
     await listen(encodeRecognizerFrame({ kind: 'tableSuggestion', suggestion: 'fixture' }), false);
     const result = await claim();
     if (result.kind !== 'ready') throw new Error('fixture_not_ready');
-    const pending = expect(result.slot.suggest('fixture')).rejects.toMatchObject({
+    const pending = expect(result.slot.prepareSuggestion('fixture')()).rejects.toMatchObject({
       kind: 'INVALID_FORMAT',
     });
     // 等第一個寫入送到，再送第 2 個框架。
@@ -204,7 +204,9 @@ describe('辨識用戶端的連線邊界', () => {
     const result = await claim();
     if (result.kind !== 'ready' || !apiSocket) throw new Error('fixture_not_connected');
     const received = once(apiSocket, 'data');
-    const pending = expect(result.slot.suggest('fixture')).rejects.toMatchObject({ kind: 'OTHER' });
+    const pending = expect(result.slot.prepareSuggestion('fixture')()).rejects.toMatchObject({
+      kind: 'OTHER',
+    });
     await received;
     abort.abort();
     await pending;
