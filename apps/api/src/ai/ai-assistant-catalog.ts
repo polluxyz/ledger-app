@@ -48,7 +48,7 @@ const INSTRUCTIONS = [
   DRAFT_PAYMENT_RULE,
   '借錢還錢、別人付款、分帳不是記帳，回 UNSUPPORTED。記帳之外還夾了別的要求時，只輸出草稿並加 "hasOtherRequest":true。不能新增帳本或帳戶。',
   '以下情況一定寫 kind，只寫該種類用到的欄位。',
-  'QUERY：問花了多少或收入多少。欄位 ledger、from、to、perspective、direction、categories，沒提的省略。整個月或整年寫 YYYY-MM（例如整年是 from "2030-01"、to "2030-12"），指定日期寫 YYYY-MM-DD，依 today 推算。問「我」花多少時 perspective 用 "MINE"。花費 direction 用 "EXPENSE"，收入用 "INCOME"，收支都問就省略。categories 是分類代號陣列，未分類用 "NONE"；用途的說法對到最接近的現有分類（吃飯→餐飲）。',
+  'QUERY：問花了多少或收入多少。欄位 ledger、from、to、perspective、direction、categories，沒提的省略。整個月或整年寫 YYYY-MM（例如整年是 from "2030-01"、to "2030-12"），指定日期寫 YYYY-MM-DD，依 today 推算。問「我」花多少時 perspective 用 "MINE"。花費 direction 用 "EXPENSE"，收入用 "INCOME"，收支都問就省略。categories 是分類代號陣列，未分類用 "NONE"；用途的說法對到最接近的現有分類（吃飯→餐飲）。只列 1 本帳本的代號：句子指定的帳本，沒提就是 currentLedger；其他帳本的同名分類不列。',
   'FOLLOW_UP：資料有 previousQuery，而這句只改部分條件（「那上個月呢」「那收入呢」）。只寫有改的欄位；要取消分類條件寫 "categories":[]；要改成收支都看（「那收支合計呢」）寫 "direction":"ALL"。',
   'HELP：問怎麼操作。code：RECORD_ENTRY 記帳、IMPORT_FILE 匯入檔案、IMPORT_HISTORY 匯入紀錄與撤銷匯入、EDIT_TRANSACTION 修改或刪除交易、VIEW_STATISTICS 看統計、MANAGE_CATEGORIES 分類、MANAGE_ACCOUNTS 帳戶、MANAGE_LEDGERS 帳本與成員、SPLIT_AND_SETTLE 分帳與結清、DEBTS 借還款。',
   'ENTRY_ACTION：要求確認、撤銷或刪除對話中的紀錄，包含撤銷匯入。code：CONFIRM、UNDO、DELETE。',
@@ -84,8 +84,16 @@ export function buildAssistantCatalog(
   today: string,
   previousQuery?: AssistantQuery,
 ): AssistantCatalog {
-  const ledgerMap = new Map(ledgers.map((row, index) => [`L${index + 1}`, row]));
-  const categoryMap = new Map(categories.map((row, index) => [`C${index + 1}`, row]));
+  // 目前帳本排第 1，分類跟著帳本順序相鄰。原本依 UUID 排列，多本帳本的同名分類會混在一起。
+  const orderedLedgers = [
+    ...ledgers.filter((row) => row.id === currentLedgerId),
+    ...ledgers.filter((row) => row.id !== currentLedgerId),
+  ];
+  const orderedCategories = orderedLedgers.flatMap((ledger) =>
+    categories.filter((row) => row.ledgerId === ledger.id),
+  );
+  const ledgerMap = new Map(orderedLedgers.map((row, index) => [`L${index + 1}`, row]));
+  const categoryMap = new Map(orderedCategories.map((row, index) => [`C${index + 1}`, row]));
   const accountMap = new Map(accounts.map((row, index) => [`A${index + 1}`, row]));
   const ledgerCodes = new Map([...ledgerMap].map(([code, row]) => [row.id, code]));
   const categoryCodes = new Map([...categoryMap].map(([code, row]) => [row.id, code]));

@@ -102,6 +102,26 @@ describe('buildAssistantCatalog', () => {
     expect(system).toContain('"direction":"ALL"');
   });
 
+  it('目前帳本排第 1，分類按帳本相鄰，並要求查詢只列 1 本的分類', () => {
+    const ledger = (id: string) => ({ id, name: id, writable: true, archived: false });
+    const category = (id: string, ledgerId: string) => ({
+      id,
+      name: '餐飲',
+      ledgerId,
+      type: 'EXPENSE' as const,
+    });
+    const catalog = buildAssistantCatalog(
+      [ledger('a'), ledger('now')],
+      [category('a1', 'a'), category('n1', 'now'), category('a2', 'a'), category('n2', 'now')],
+      [],
+      'now',
+      '2026-12-26',
+    );
+    expect([...catalog.ledgers.values()].map((row) => row.id)).toEqual(['now', 'a']);
+    expect([...catalog.categories.values()].map((row) => row.id)).toEqual(['n1', 'n2', 'a1', 'a2']);
+    expect(catalog.system).toContain('只列 1 本帳本的代號');
+  });
+
   it('分類只收明確符合的，家用品與食譜提議新的大類', () => {
     const { system } = build();
     expect(system).toContain('只沾到邊不算（機票≠住宿、食譜≠教育、家用品≠購物）');

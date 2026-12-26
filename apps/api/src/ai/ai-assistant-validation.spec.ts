@@ -325,7 +325,8 @@ describe('interpretAssistantTurn', () => {
     const ambiguous = { kind: 'REJECTED', reason: 'LEDGER_AMBIGUOUS', ledgerName: '家庭' };
 
     it('目前帳本是同名其中 1 本時優先用它', () => {
-      expect(run({ kind: 'QUERY', ledger: 'L5' }, { current: 'home-b' })).toEqual(
+      // 目前帳本編為 L1，另一本「家庭」因此是 L6。
+      expect(run({ kind: 'QUERY', ledger: 'L6' }, { current: 'home-b' })).toEqual(
         query({ ledgerId: 'home-b' }),
       );
     });
