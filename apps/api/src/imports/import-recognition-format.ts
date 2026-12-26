@@ -105,7 +105,6 @@ const nonTransactions = new Set([
   'page-footer',
   'non-transaction',
 ]);
-const manualKinds = new Set(['REFUND', 'PAYMENT', 'TRANSFER']);
 
 function disposition(row: RecognitionRow, canContinue: boolean): string {
   const base = dispositions[row.kind];
@@ -187,7 +186,7 @@ function convertRow(row: RecognitionRow, located: SourcePosition, ordinal: numbe
   const isFlow = dispositions[row.kind] === 'keep';
   const installmentUnclear =
     row.installment !== undefined && row.installment.current > row.installment.total;
-  const needsAmount = manualKinds.has(row.kind) || installmentUnclear || Boolean(original.issue);
+  const needsAmount = installmentUnclear || Boolean(original.issue);
   // 跨次合併會取尾列的來源金額。須避免它代補原本保留給人工的草稿金額。
   const canContinue = Boolean(row.part && isFlow && !needsAmount && !issue);
   const source: SourceRow = {
@@ -221,7 +220,7 @@ function convertRow(row: RecognitionRow, located: SourcePosition, ordinal: numbe
   )
     return { source, evidence };
   const { currency: code, minorUnitDigits, amountMinor } = source;
-  // 現有草稿不能帶交易種類。保留來源方向，等人工補上種類及金額。
+  // 退款、繳款與轉帳也需要有號金額，核對端才能產生候選。
   const draftAmount = needsAmount
     ? undefined
     : row.kind === 'RECEIPT_PAID' && amountMinor && amountMinor !== '0'

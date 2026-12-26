@@ -551,9 +551,15 @@ function reconcile(
         );
       }
       if (!drafts.length && !exclusion) issues.set('DRAFT_REQUIRED', 'NEEDS_DATA');
-      for (const { status, currency } of checks)
-        if (status !== 'MATCHED' && (!currency || !source.currency || source.currency === currency))
-          issues.set(status, 'RECONCILIATION_ISSUE');
+      // 原幣和分期期數等說明列只供查看。文件層警示不應把它們放進核對異常清單。
+      if (source.disposition !== 'non-transaction' || drafts.length > 0) {
+        for (const { status, currency } of checks)
+          if (
+            status !== 'MATCHED' &&
+            (!currency || !source.currency || source.currency === currency)
+          )
+            issues.set(status, 'RECONCILIATION_ISSUE');
+      }
       const statuses = new Set(issues.values());
       if (undoneOrdinals.has(source.ordinal) || drafts.some(undone)) {
         statuses.clear();

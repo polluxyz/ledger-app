@@ -10,10 +10,17 @@ import type { PrismaService } from '../prisma/prisma.service';
 import { ImportDocumentService } from './import-document.service';
 import { ImportRecognitionFailure } from './import-recognition';
 import { documentRecognition } from './import-recognition-format';
-import { ImportReconciliationService } from './import-reconciliation.service';
+import { ImportReconciliationService, readStagedSnapshot } from './import-reconciliation.service';
+import { applyReviewDecisions } from './import-review-session-decisions';
 import { initializeGenerationMarker } from './import-staging-disk';
 import { ImportStagingService } from './import-staging.service';
-import type { Collection, DocumentScope, DraftValues, SourceRow } from './import-staging.types';
+import type {
+  BatchScope,
+  Collection,
+  DocumentScope,
+  DraftValues,
+  SourceRow,
+} from './import-staging.types';
 import { makePdf } from './import-test-pdf.fixture-spec';
 
 jest.setTimeout(45_000);
@@ -86,12 +93,16 @@ describe('正式文件辨識格式', () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  async function importFile(pageCount: number, png?: Buffer): Promise<DocumentScope> {
+  async function importFile(
+    pageCount: number,
+    png?: Buffer,
+    batch?: BatchScope,
+  ): Promise<DocumentScope> {
     const bytes = png ?? makePdf(Array.from({ length: pageCount }, () => ({ box: '0 0 48 20' })));
-    const { id: batchId } = (await staging.mutate(
-      { action: 'create', scope: owner },
-      randomUUID(),
-    )) as { id: string };
+    const batchId =
+      batch?.batchId ??
+      ((await staging.mutate({ action: 'create', scope: owner }, randomUUID())) as { id: string })
+        .id;
     const scope = { ...owner, batchId };
     const { version } = (await staging.batch(scope)) as { version: number };
     const incoming = await staging.receive(scope, Readable.from([bytes]));
@@ -186,7 +197,7 @@ describe('正式文件辨識格式', () => {
     expect(review.rows.every(({ issues }) => !issues.includes('TOTAL_UNAVAILABLE'))).toBe(true);
   });
 
-  it('卡單保留兩種日期、本期金額、外幣和費用，特殊收支待補', async () => {
+  it('卡單保留兩種日期、本期金額、外幣和費用，退款、繳款及轉帳保留有號金額', async () => {
     const postingDate = '2026-01-04';
     reply = () => ({
       pages: [
@@ -204,6 +215,8 @@ describe('正式文件辨識格式', () => {
             { ...flow(9, '20', 'IN'), kind: 'PAYMENT', description: '卡費繳款' },
             { ...flow(10, '30'), kind: 'TRANSFER', description: '轉出' },
             { ...flow(11, '15'), purchaseDate: undefined, postingDate },
+            { ...flow(12, '20'), installment: { current: 3, total: 2 } },
+            { ...flow(13, '22'), original: { value: '1.1', currency: 'JPY' } },
           ],
         },
       ],
@@ -211,7 +224,7 @@ describe('正式文件辨識格式', () => {
     const scope = await importFile(1);
     const rows = await items<SourceRow>(scope, 'source-rows');
     const drafts = await items<StoredDraft>(scope, 'drafts');
-    expect(drafts).toHaveLength(8);
+    expect(drafts).toHaveLength(10);
     const draftFor = (row: number) =>
       drafts.find(({ sourceOrdinals }) => sourceOrdinals.includes(row))!;
     expect(draftFor(1)).toMatchObject({
@@ -223,8 +236,7 @@ describe('正式文件辨識格式', () => {
     });
     expect(rows[1]).toMatchObject({ reference: '分期 2/6', positions: [{ page: 1, row: 1 }] });
     expect(rows[2]).toMatchObject({ description: '部分退款', amountMinor: '3200' });
-    expect(draftFor(3).amountMinor).toBeUndefined();
-    expect(draftFor(3).issueCodes).toContain('MISSING_DRAFT_VALUE');
+    expect(draftFor(3)).toMatchObject({ amountMinor: '3200', issueCodes: [] });
     expect(draftFor(4)).toMatchObject({ currency: 'TWD', amountMinor: '-4500' });
     expect(rows[4]).toMatchObject({
       currency: 'USD',
@@ -241,10 +253,149 @@ describe('正式文件辨識格式', () => {
       'cancelled',
     ]);
     expect(rows.slice(11, 13).map(({ amountMinor }) => amountMinor)).toEqual(['2000', '-3000']);
-    expect(draftFor(12).issueCodes).toContain('MISSING_DRAFT_VALUE');
-    expect(draftFor(13).issueCodes).toContain('MISSING_DRAFT_VALUE');
+    expect(draftFor(12)).toMatchObject({ amountMinor: '2000', issueCodes: [] });
+    expect(draftFor(13)).toMatchObject({ amountMinor: '-3000', issueCodes: [] });
     expect(draftFor(14).date).toBeUndefined();
     expect(draftFor(14)).toMatchObject({ postingDate, issueCodes: ['MISSING_DRAFT_VALUE'] });
+    expect(draftFor(15).amountMinor).toBeUndefined();
+    expect(draftFor(15).issueCodes).toContain('MISSING_DRAFT_VALUE');
+    expect(draftFor(17).amountMinor).toBeUndefined();
+    expect(draftFor(17).issueCodes).toEqual(
+      expect.arrayContaining(['AMOUNT_PRECISION_MISMATCH', 'MISSING_DRAFT_VALUE']),
+    );
+  });
+
+  it('原幣和分期資訊只供查看，不影響帳單核對或待處理列數', async () => {
+    reply = () => ({
+      pages: [
+        {
+          page: 1,
+          rows: [
+            { row: 1, kind: 'BALANCE', description: '期初餘額', amount: twd('200') },
+            {
+              ...flow(2, '30'),
+              original: { value: '1', currency: 'USD' },
+              installment: { current: 1, total: 2 },
+            },
+            { row: 3, kind: 'BALANCE', description: '期末餘額', amount: twd('170') },
+            { row: 4, kind: 'SUBTOTAL', description: '支出小計', amount: twd('-30') },
+          ],
+        },
+      ],
+    });
+    const scope = await importFile(1);
+    const withoutControl = await reconciliation.reviewStaged(scope, staging);
+    expect(withoutControl.documents[0]!.checks).toEqual([
+      { currency: 'TWD', status: 'TOTAL_UNAVAILABLE' },
+    ]);
+    expect(withoutControl.rows[2]).toMatchObject({
+      source: { reference: '原幣', currency: 'USD', amountMinor: '100' },
+      status: 'SKIPPED',
+      statuses: ['SKIPPED'],
+      issues: [],
+      draftIds: [],
+    });
+    expect(withoutControl.rows[3]).toMatchObject({
+      source: { reference: '分期 1/2' },
+      status: 'SKIPPED',
+      statuses: ['SKIPPED'],
+      issues: [],
+      draftIds: [],
+    });
+    expect(withoutControl.rows[1]!.issues).toContain('TOTAL_UNAVAILABLE');
+    expect(withoutControl.statusCounts.SKIPPED).toBe(5);
+    expect(
+      withoutControl.rows.filter(({ statuses }) => statuses.includes('RECONCILIATION_ISSUE')),
+    ).toHaveLength(4);
+    for (const control of [
+      { kind: 'BANK', currency: 'TWD', openingOrdinal: 1, closingOrdinal: 5 },
+      { kind: 'NET', currency: 'TWD', subtotalOrdinals: [6] },
+    ] as const) {
+      const checked = await reconciliation.reviewStaged(scope, staging, {
+        controls: { [scope.documentId]: [control] },
+      });
+      expect(checked.documents[0]!.checks).toEqual([
+        expect.objectContaining({
+          currency: 'TWD',
+          status: 'MATCHED',
+          differenceMinor: '0',
+        }),
+      ]);
+    }
+  });
+
+  it('使用者標為轉帳後，繳款兩端互列候選，並比對過往匯入', async () => {
+    reply = () => ({
+      pages: [
+        { page: 1, rows: [{ ...flow(1, '80', 'IN'), kind: 'PAYMENT', description: '卡費繳款' }] },
+      ],
+    });
+    const card = await importFile(1);
+    reply = () => ({
+      pages: [{ page: 1, rows: [{ ...flow(1, '80'), kind: 'TRANSFER', description: '帳戶轉出' }] }],
+    });
+    const bank = await importFile(1, undefined, card);
+    const snapshot = await readStagedSnapshot(
+      { collection: staging.reviewCollection.bind(staging) },
+      card,
+    );
+    const documents = snapshot.documents.map((doc) => ({
+      ...doc,
+      drafts: doc.drafts.map((draft) => ({
+        ...draft,
+        matches: [
+          {
+            role: 'ACCOUNT' as const,
+            targetKind: 'ACCOUNT',
+            selected: true,
+            targetId: doc.documentId === card.documentId ? 'card' : 'bank',
+          },
+        ],
+      })),
+    }));
+    const service = new ImportReconciliationService(
+      () => ({ ownedAccountIds: ['card', 'bank'], categoryIds: [] }),
+      () => [
+        {
+          id: 'prior-bank-row',
+          origin: 'PAST_IMPORT',
+          ledgerId: owner.ledgerId,
+          uploaderId: owner.uploaderId,
+          accountId: 'bank',
+          date,
+          currency: 'TWD',
+          amountMinor: '-8000',
+          pastImport: true,
+        },
+      ],
+    );
+    const unclassified = await service.review(card, { ...snapshot, documents });
+    expect(
+      unclassified.rows.every(({ transferCandidates }) => transferCandidates.length === 0),
+    ).toBe(true);
+    const options = applyReviewDecisions(
+      documents.flatMap(({ documentId, drafts }) =>
+        drafts.map(({ id: draftId }) => ({
+          documentId,
+          draftId,
+          kind: 'DETAIL',
+          detail: { kind: 'TRANSFER' },
+        })),
+      ),
+    );
+    const result = await service.review(card, { ...snapshot, documents }, options);
+    const debit = result.rows.find(({ documentId }) => documentId === bank.documentId)!;
+    const credit = result.rows.find(({ documentId }) => documentId === card.documentId)!;
+    expect(debit.transferCandidates).toEqual(credit.draftIds);
+    expect(credit.transferCandidates).toEqual(debit.draftIds);
+    expect(debit.issues).toContain('POSSIBLE_DUPLICATE');
+    expect(debit.duplicates).toEqual([
+      expect.objectContaining({
+        id: 'prior-bank-row',
+        origin: 'PAST_IMPORT',
+        reasons: ['SAME_TRANSACTION'],
+      }),
+    ]);
   });
 
   it('照片用圖片區域定位，截斷與重疊分開核對', async () => {
@@ -334,7 +485,16 @@ describe('正式文件辨識格式', () => {
     expect(reconciled.rows[3]!.issues).toEqual(['ACCOUNT_REQUIRED', 'CATEGORY_REQUIRED']);
   });
 
-  it.each([2, 5])('跨 %i 頁時一筆交易保留兩處位置', async (lastPage) => {
+  it.each([
+    [2, 'TRANSACTION', 'OUT', '-8000'],
+    [5, 'TRANSACTION', 'OUT', '-8000'],
+    [2, 'REFUND', 'IN', '8000'],
+    [5, 'REFUND', 'IN', '8000'],
+    [2, 'PAYMENT', 'IN', '8000'],
+    [5, 'PAYMENT', 'IN', '8000'],
+    [2, 'TRANSFER', 'OUT', '-8000'],
+    [5, 'TRANSFER', 'OUT', '-8000'],
+  ] as const)('跨 %i 頁的 %s 保留兩處位置', async (lastPage, kind, direction, amountMinor) => {
     reply = ({ pages }) => ({
       pages: pages.map(({ page }) => ({
         page,
@@ -343,6 +503,7 @@ describe('正式文件辨識格式', () => {
             ? [
                 {
                   ...flow(1, '80'),
+                  kind,
                   part: 'HEAD',
                   reference: 'AB17',
                   amount: undefined,
@@ -352,7 +513,8 @@ describe('正式文件辨識格式', () => {
             : page === lastPage
               ? [
                   {
-                    ...flow(1, '80'),
+                    ...flow(1, '80', direction),
+                    kind,
                     part: 'TAIL',
                     reference: 'AB17',
                     purchaseDate: undefined,
@@ -374,7 +536,7 @@ describe('正式文件辨識格式', () => {
       expect.objectContaining({
         date,
         currency: 'TWD',
-        amountMinor: '-8000',
+        amountMinor,
         sourceOrdinals: [1, 2],
         issueCodes: [],
       }),
