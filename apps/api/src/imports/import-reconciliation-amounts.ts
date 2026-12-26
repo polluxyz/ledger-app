@@ -16,6 +16,9 @@ const currencyDigitsCache = new Map<string, number>();
 const paidLabel = /^(?:paid|(?:amount|total) paid|實(?:付|收)(?:金額|總額)?|已付(?:金額|總額)?)$/i;
 const subtotalLabel = /^(?:subtotal|小計|未稅小計)$/i;
 
+export const receiptDirectionIssue = 'RECOGNIZED_RECEIPT_DIRECTION';
+export const receiptDirectionReason = '收據標示為退款或流入，請略過後手動記帳';
+
 /** 收據來源使用明確的實付標籤。一般總計可能是未稅、應付或跨單合計。 */
 export function isReceiptPaidSource(row: SourceRow): boolean {
   return (

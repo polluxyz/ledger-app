@@ -25,8 +25,12 @@ function validDate(date?: string): date is string {
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date;
 }
 
-function effectiveValues(draft: ReconciliationDraft, correction?: DraftValues): DraftValues {
-  const values = { ...(draft.recognized ?? draft), ...draft.correction, ...correction };
+function effectiveValues(
+  recognized: DraftValues,
+  correction?: DraftValues,
+  saved?: DraftValues,
+): DraftValues {
+  const values = { ...recognized, ...saved, ...correction };
   // 人工更正的日期優先。另填的第三個日期不應標成原消費日或入帳日。
   let dateBasis = values.dateBasis ?? (values.purchaseDate ? 'PURCHASE' : undefined);
   if (correction?.date !== undefined && !correction.dateBasis) {
@@ -60,7 +64,25 @@ export function selectedMatchId(
   if (matches?.length === 1 && matches[0]?.targetKind === kind) return matches[0].targetId;
 }
 
-function reportedIssues(draft: CheckedDraft, corrected: DraftValues, matched: boolean): void {
+function correctedDateOrder(
+  data: ReviewedDraft,
+  recognized: DraftValues,
+  corrected: DraftValues,
+): boolean {
+  const { date, dateBasis } = data;
+  const original = effectiveValues(recognized);
+  if (!validDate(date) || date === original.date) return false;
+  if (!corrected.dateBasis && corrected.date === date) return true;
+  const field = dateBasis === 'PURCHASE' ? 'purchaseDate' : 'postingDate';
+  return dateBasis !== undefined && corrected[field] === date && original[field] !== date;
+}
+
+function reportedIssues(
+  draft: CheckedDraft,
+  original: DraftValues,
+  corrected: DraftValues,
+  matched: boolean,
+): void {
   const { data, amount, issues } = draft;
   for (const code of data.issueCodes) {
     if (
@@ -84,9 +106,11 @@ function reportedIssues(draft: CheckedDraft, corrected: DraftValues, matched: bo
     )
       continue; // 轉帳仍須通過兩端與人工複核檢查。
     if (
-      code.startsWith('TABLE_DATE_') &&
-      validDate(data.date) &&
-      (corrected.date || corrected.dateBasis || corrected.purchaseDate || corrected.postingDate)
+      code === 'TABLE_DATE_ORDER_REVIEW'
+        ? correctedDateOrder(data, original, corrected)
+        : code.startsWith('TABLE_DATE_') &&
+          validDate(data.date) &&
+          (corrected.date || corrected.dateBasis || corrected.purchaseDate || corrected.postingDate)
     )
       continue;
     if (
@@ -119,7 +143,7 @@ export function reviewDraftValues(
   const correction = options.corrections?.[draft.id];
   const data: ReviewedDraft = {
     ...draft,
-    ...effectiveValues(draft, correction),
+    ...effectiveValues(draft.recognized ?? draft, correction, draft.correction),
     correction: { ...draft.correction, ...correction },
     accountId: selectedMatchId(draft, 'ACCOUNT', 'ACCOUNT'),
     categoryId: selectedMatchId(draft, 'CATEGORY', 'CATEGORY'),
@@ -202,7 +226,12 @@ export function checkDraft(
     )
       issues.set('CATEGORY_DIRECTION_MISMATCH', 'NEEDS_MATCH');
   }
-  reportedIssues(result, data.correction ?? {}, ![...issues.values()].includes('NEEDS_MATCH'));
+  reportedIssues(
+    result,
+    draft.recognized ?? draft,
+    data.correction ?? {},
+    ![...issues.values()].includes('NEEDS_MATCH'),
+  );
   if (!validDate(data.date)) issues.set('DATE_REQUIRED', 'NEEDS_DATA');
   const recognizedSource = sources.filter(({ amountMinor }) => amountMinor !== undefined);
   if (!sources.length || sources.length !== draft.sourceOrdinals.length || !recognizedSource.length)

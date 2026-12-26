@@ -275,10 +275,15 @@ function confirmsDateOrder(
       formulas.get(row.row)?.includes(column)
     )
       continue;
-    const parts = dayMonthParts(row.cells[column - 1]);
-    if (!parts) continue;
+    const value = row.cells[column - 1];
+    const parts = dayMonthParts(value);
+    if (!parts || Math.max(...parts) <= 12) continue;
+    const day = asDate(value, parts[0] > 12 ? 'DMY' : 'MDY');
+    if (typeof day !== 'string') continue;
+    const parsed = new Date(day);
+    if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== day) continue;
     if (parts[monthIndex] > 12) return false;
-    if (Math.max(...parts) > 12) supported = true;
+    supported = true;
   }
   return supported;
 }

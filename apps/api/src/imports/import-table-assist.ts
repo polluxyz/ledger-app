@@ -15,6 +15,7 @@ import {
 } from './import-table-assist-mapping';
 import { type ImportTable } from './import-table-reader';
 import { previewImportTable } from './import-table';
+import { currencyDigits } from './import-reconciliation-amounts';
 import {
   IMPORT_RECOGNITION_MODEL,
   withSuggestionDeadline,
@@ -287,6 +288,19 @@ export class ImportTableAssist {
       const mapping = parseImportTableAssistResponse(response, review.columns);
       if (mapping === 'UNSURE') return needsMapping(current.table, 'UNSURE');
       if (!mapping) return needsMapping(current.table, 'MAPPING_INVALID');
+      if ('fixed' in mapping.currency) {
+        const { fixed } = mapping.currency;
+        const conflicts = current.table.rows.some(
+          ({ repeatedHeader, cells }) =>
+            !repeatedHeader &&
+            cells.some((cell) => {
+              if (typeof cell !== 'string') return false;
+              const code = cell.trim().toUpperCase();
+              return code !== fixed && currencyDigits(code) !== undefined;
+            }),
+        );
+        if (conflicts) return needsMapping(current.table, 'UNSURE');
+      }
       return {
         status: 'SUGGESTED',
         preview: applyImportTableAssistMapping(

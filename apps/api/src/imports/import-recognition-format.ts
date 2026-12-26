@@ -4,7 +4,7 @@ import type {
   DocumentRecognitionInput,
   RecognizerOperation,
 } from '../claude-cli/recognizer-operation';
-import { currencyDigits } from './import-reconciliation-amounts';
+import { currencyDigits, receiptDirectionIssue } from './import-reconciliation-amounts';
 import type {
   DraftInput,
   DraftValues,
@@ -162,16 +162,26 @@ function sourceMoney(value: z.infer<typeof amount> | undefined): {
   return { money: { ...money, amountMinor: minor.toString() } };
 }
 
-function normalizedMoney(row: RecognitionRow, money: SourceMoney, isFlow: boolean): SourceMoney {
+function normalizedMoney(
+  row: RecognitionRow,
+  money: SourceMoney,
+  disposition: string,
+): SourceMoney {
   const { amountMinor, ...unit } = money;
   if (amountMinor === undefined) return money;
   const magnitude = amountMinor.replace(/^-/, '');
   if (row.kind === 'RECEIPT_DISCOUNT')
     return { ...unit, amountMinor: magnitude === '0' ? '0' : '-' + magnitude };
   if (row.kind === 'RECEIPT_PAID') return { ...unit, amountMinor: magnitude };
-  if (!isFlow) return money;
+  if (dispositions[row.kind] !== 'keep') return money;
   if (magnitude === '0' || row.direction === 'IN') return { ...unit, amountMinor: magnitude };
   if (row.direction === 'OUT') return { ...unit, amountMinor: '-' + magnitude };
+  if (
+    disposition === 'continuation' &&
+    row.part === 'TAIL' &&
+    /^[+-]/.test(row.amount?.value ?? '')
+  )
+    return money;
   return unit;
 }
 
@@ -207,6 +217,10 @@ function recognitionIssue(row: RecognitionRow): string | undefined {
       return 'RECOGNIZED_REFUND_REVIEW';
     case 'FEE':
       if (row.direction !== 'OUT') return 'RECOGNIZED_FEE_DIRECTION';
+      break;
+    case 'RECEIPT_PAID':
+      if (row.direction === 'IN' || /^-.*[1-9]/.test(row.amount?.value ?? ''))
+        return receiptDirectionIssue;
   }
 }
 
@@ -219,14 +233,17 @@ function convertRow(row: RecognitionRow, located: SourcePosition, ordinal: numbe
   const needsAmount = installmentUnclear || Boolean(original.issue);
   // 跨次合併會取尾列的來源金額。須避免它代補原本保留給人工的草稿金額。
   const canContinue = Boolean(row.part && isFlow && !needsAmount && !issue);
+  const rowDisposition = disposition(row, canContinue);
   const source: SourceRow = {
     ordinal,
     positions: [located],
     reference: sourceReference(row, canContinue),
     description: row.description,
-    disposition: disposition(row, canContinue),
-    ...normalizedMoney(row, money, isFlow),
+    disposition: rowDisposition,
+    ...normalizedMoney(row, money, rowDisposition),
   };
+  if (source.disposition === 'continuation' && row.direction)
+    source.continuationDirection = row.direction;
   const evidence: SourceRow[] = [];
   // 暫存每列只有一組金額，且沒有期數欄位。這些值留在同位置的核對來源。
   if (row.original)
@@ -289,6 +306,10 @@ function mergeContinuation(head: ConvertedRow | undefined, tail: ConvertedRow): 
     head.source.amountMinor !== undefined ||
     !after.currency ||
     after.amountMinor === undefined ||
+    (head.direction &&
+      !tail.direction &&
+      after.amountMinor !== '0' &&
+      (head.direction === 'OUT') !== after.amountMinor.startsWith('-')) ||
     !head.source.reference ||
     tail.source.reference !== head.source.reference + '+' ||
     tail.source.reference.endsWith('++') ||

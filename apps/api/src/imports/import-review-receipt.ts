@@ -6,6 +6,8 @@ import {
   isReceiptContextRow,
   isReceiptPaidSource,
   money,
+  receiptDirectionIssue,
+  receiptDirectionReason,
 } from './import-reconciliation-amounts';
 import type {
   ReceiptControl,
@@ -91,6 +93,8 @@ function classifyReceipt(doc: ReconciliationDocument) {
   if (unknown || (!items.length && components.length > 0))
     issues.push('有品項或調整無法從來源辨識');
   if (paid && (money(paid) ?? 0n) <= 0n) issues.push('實付金額不明');
+  if (doc.drafts.some(({ issueCodes }) => issueCodes.includes(receiptDirectionIssue)))
+    issues.push(receiptDirectionReason);
   if (doc.status !== 'REVIEW_READY' || doc.pagesDone !== doc.pageCount)
     issues.push('文件尚未完整，請補齊來源');
   const targets = new Map<string, number[]>();

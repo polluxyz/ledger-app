@@ -843,7 +843,12 @@ function collection(request: Extract<WorkerRequest, { operation: 'collection' }>
     if (table === 'documents') return documentSummary(record as Document);
     const payload = JSON.parse(record.payload as string) as object;
     if (table === 'source_rows') {
-      const { callEndPage: _callEndPage, description, ...source } = payload as StoredSource;
+      const {
+        callEndPage: _callEndPage,
+        continuationDirection: _continuationDirection,
+        description,
+        ...source
+      } = payload as StoredSource;
       return {
         ...source,
         ...(includeReviewExpiry && description !== undefined ? { description } : {}),
@@ -2067,6 +2072,7 @@ function putPageRows(
     'currency',
     'amountMinor',
     'minorUnitDigits',
+    'continuationDirection',
   ]);
   for (const row of page.rows) {
     if (
@@ -2078,6 +2084,9 @@ function putPageRows(
       (row.description !== undefined &&
         (typeof row.description !== 'string' || row.description.length > 300)) ||
       typeof row.disposition !== 'string' ||
+      (row.continuationDirection !== undefined &&
+        row.continuationDirection !== 'IN' &&
+        row.continuationDirection !== 'OUT') ||
       !Array.isArray(row.positions) ||
       row.positions.length === 0 ||
       row.positions.some((position: SourcePosition) => !validPosition(position, current)) ||
@@ -2175,10 +2184,12 @@ function transactionRowsInCall(
   // 頁次隨暫存列保存，重新核可後仍能辨認上一個完整呼叫。
   return all(
     `SELECT ordinal, disposition, payload, (
-       SELECT json_extract(p.payload, '$.page') FROM positions p
+       SELECT CASE WHEN count(*) = count(p.page) AND min(p.page) = max(p.page)
+         THEN min(p.page) END
+       FROM (SELECT *, json_extract(payload, '$.page') AS page FROM positions) p
        WHERE p.uploaderId = source_rows.uploaderId AND p.ledgerId = source_rows.ledgerId
        AND p.batchId = source_rows.batchId AND p.documentId = source_rows.documentId
-       AND p.ordinal = source_rows.ordinal AND p.positionOrdinal = 1
+       AND p.ordinal = source_rows.ordinal
      ) AS page FROM source_rows WHERE ${documentScoped}
      AND json_extract(payload, '$.callEndPage') = ? AND ${visibleSource} ORDER BY ordinal`,
     ...document(job),
@@ -2307,12 +2318,20 @@ function mergedRecognition(
   after?: DraftValues,
 ): DraftValues | undefined {
   const { amountMinor, currency } = tail;
+  const tailDirection =
+    tail.continuationDirection ??
+    (amountMinor === undefined || BigInt(amountMinor) === 0n
+      ? undefined
+      : amountMinor.startsWith('-')
+        ? 'OUT'
+        : 'IN');
   const currencies = new Set(
     [head.currency, before.currency, tail.currency, after?.currency].filter(Boolean),
   );
   if (
     head.disposition !== 'continuation' ||
     tail.disposition !== 'continuation' ||
+    (head.continuationDirection && tailDirection && head.continuationDirection !== tailDirection) ||
     !adoptedDate(before) ||
     head.amountMinor !== undefined ||
     before.amountMinor !== undefined ||
@@ -2409,6 +2428,7 @@ function reconcileContinuations(
     tailPosition &&
     'page' in tailPosition &&
     tailPosition.page === head.page + 1 &&
+    tail.positions.every((position) => 'page' in position && position.page === tailPosition.page) &&
     sameRecognitionIssues(headDraft.stored, tailDraft.stored)
       ? mergedRecognition(head, tail, headDraft.stored.recognized, tailDraft.stored.recognized)
       : undefined;
