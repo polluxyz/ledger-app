@@ -41,7 +41,8 @@ const tool = (name) =>
   partial({ type: 'content_block_start', content_block: { type: 'tool_use', name } });
 
 function mark(data) {
-  appendFileSync(marker, event(data));
+  const startedAt = new Date(performance.timeOrigin).toISOString();
+  appendFileSync(marker, event(data.pid || data.descendant ? { ...data, startedAt } : data));
 }
 
 function stayAlive() {

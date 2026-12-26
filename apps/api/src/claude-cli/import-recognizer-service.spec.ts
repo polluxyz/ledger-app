@@ -1,5 +1,5 @@
 /** 透過實際連線及替身程序驗證名額、斷線及清理。 */
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
@@ -33,6 +33,27 @@ const fixture = join(__dirname, 'fake-claude.cjs');
 const token = 'fixture-only-token';
 const credentialMode = process.platform === 'win32' ? 0o600 : 0o400;
 const proxyUrl = 'http://127.0.0.1:9';
+const entryPreload = ['-r', 'ts-node/register/transpile-only'];
+const directEntryArgs = [...entryPreload, 'src/import-recognizer.ts'];
+const configuredEntryScript = `
+  const { runImportRecognizer } = require('./src/import-recognizer');
+  const op = { systemPrompt: 'fixture', jsonSchema: {}, maxOutputTokens: 512,
+    toContent: () => [{ type: 'text', text: 'fixture' }], parse: () => [] };
+  void runImportRecognizer({
+    executable: process.argv[1], expectedVersion: '2.1.358',
+    environment: { CREDENTIALS_DIRECTORY: process.argv[2] },
+    document: op, tableSuggestion: op,
+    openProxy: async () => ({
+      proxyUrl: '${proxyUrl}',
+      close: async () => {},
+    }),
+  });
+`;
+
+function configuredEntryArgs(executable: string, directory: string): string[] {
+  return [...entryPreload, '-e', configuredEntryScript, executable, directory];
+}
+
 const operations: Pick<RecognizerConnectionDeps, 'document' | 'tableSuggestion'> = {
   document: {
     systemPrompt: 'fixture',
@@ -57,6 +78,7 @@ const operations: Pick<RecognizerConnectionDeps, 'document' | 'tableSuggestion'>
 interface Marker {
   pid?: number;
   descendant?: number;
+  startedAt?: string;
   cwd?: string;
   args?: string[];
   modelCall?: number;
@@ -64,6 +86,24 @@ interface Marker {
   httpProxy?: string;
   httpsProxy?: string;
   bypassProxy?: string;
+}
+
+function windowsProcessDetails(pid: number): string {
+  const systemRoot = process.env.SystemRoot ?? 'C:\\Windows';
+  const powershell = join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const command = [
+    "$ErrorActionPreference = 'Stop'",
+    `Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}' | Select-Object` +
+      " @{Name='CreationDate';Expression={$_.CreationDate.ToUniversalTime().ToString('o')}}," +
+      ' ParentProcessId | ConvertTo-Json -Compress',
+  ].join('; ');
+  const found = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', command], {
+    encoding: 'utf8',
+    timeout: 4_000,
+    windowsHide: true,
+  });
+  if (found.status !== 0) return `程序查詢失敗（${found.error?.message ?? found.status}）`;
+  return found.stdout.trim() || '查詢時程序已離開';
 }
 
 async function isLive(pid: number): Promise<boolean> {
@@ -163,8 +203,24 @@ describe('辨識服務與 API 用戶端', () => {
     expect(events.filter(({ args }) => args?.includes('--model'))).toHaveLength(launches);
     expect(events.flatMap(({ modelCall }) => modelCall ?? [])).toEqual(launches ? [1] : []);
     expect(events.filter(({ descendant }) => descendant)).toHaveLength(descendants);
-    const pids = events.flatMap(({ pid, descendant }) => pid ?? descendant ?? []);
-    expect((await Promise.all(pids.map(isLive))).filter(Boolean)).toHaveLength(0);
+    const candidates = events.flatMap(({ pid, descendant, startedAt }) => {
+      const processId = pid ?? descendant;
+      return processId === undefined ? [] : [{ pid: processId, startedAt }];
+    });
+    const live = (
+      await Promise.all(
+        candidates.map(async ({ pid, startedAt }) =>
+          (await isLive(pid))
+            ? {
+                pid,
+                startedAt,
+                ...(process.platform === 'win32' && { observed: windowsProcessDetails(pid) }),
+              }
+            : undefined,
+        ),
+      )
+    ).filter(Boolean);
+    expect(live).toHaveLength(0);
     expect(events.filter(({ cwd }) => cwd && existsSync(cwd))).toHaveLength(0);
     expect(grantsClosed).toBe(grantsOpened);
   }
@@ -750,32 +806,35 @@ describe('辨識服務與 API 用戶端', () => {
     }
   });
 
-  it('入口的標準輸入不是連線時，標準錯誤只寫固定錯誤碼', async () => {
-    const child = spawn(
-      process.execPath,
-      ['-r', 'ts-node/register/transpile-only', 'src/import-recognizer.ts'],
-      { cwd: resolve(__dirname, '../..'), stdio: ['pipe', 'pipe', 'pipe'] },
-    );
-    const stderr: Buffer[] = [];
-    const stdout: Buffer[] = [];
-    child.stderr.on('data', (data: Buffer) => stderr.push(data));
-    child.stdout.on('data', (data: Buffer) => stdout.push(data));
-    const status: unknown = (await once(child, 'close'))[0];
-    expect(status).toBe(1);
-    expect(Buffer.concat(stderr).toString()).toBe('not_configured\n');
-    expect(stdout).toHaveLength(0);
-  });
+  it.each(['直接啟動', '注入替身組裝'] as const)(
+    '入口以「%s」載入後拒絕無效的標準輸入',
+    async (mode) => {
+      // 兩組參數也用於 Linux 測試，讓 Windows 能獨立發現入口載入錯誤。
+      const args = mode === '直接啟動' ? directEntryArgs : configuredEntryArgs(fixture, directory);
+      const child = spawn(process.execPath, args, {
+        cwd: resolve(__dirname, '../..'),
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      const stderr: Buffer[] = [];
+      const stdout: Buffer[] = [];
+      child.stderr.on('data', (data: Buffer) => stderr.push(data));
+      child.stdout.on('data', (data: Buffer) => stdout.push(data));
+      const status: unknown = (await once(child, 'close'))[0];
+      expect(status).toBe(1);
+      expect(Buffer.concat(stderr).toString()).toBe('not_configured\n');
+      expect(stdout).toHaveLength(0);
+    },
+  );
 
   (process.platform === 'linux' ? it : it.skip)(
     'Linux 入口缺少組裝時，API 取得失敗而非忙碌',
     async () => {
       server.removeAllListeners('connection');
       server.on('connection', (socket) => {
-        const child = spawn(
-          process.execPath,
-          ['-r', 'ts-node/register/transpile-only', 'src/import-recognizer.ts'],
-          { cwd: resolve(__dirname, '../..'), stdio: [socket, 'ignore', 'ignore'] },
-        );
+        const child = spawn(process.execPath, directEntryArgs, {
+          cwd: resolve(__dirname, '../..'),
+          stdio: [socket, 'ignore', 'ignore'],
+        });
         socket.destroy();
         tasks.push(
           once(child, 'close').then(([code]) => {
@@ -799,30 +858,12 @@ describe('辨識服務與 API 用戶端', () => {
         { mode: 0o700 },
       );
       let child: ChildProcess | undefined;
-      const script = `
-      const { runImportRecognizer } = require('./src/import-recognizer');
-      const op = { systemPrompt: 'fixture', jsonSchema: {}, maxOutputTokens: 512,
-        toContent: () => [{ type: 'text', text: 'fixture' }], parse: () => [] };
-      void runImportRecognizer({
-        executable: process.argv[1], expectedVersion: '2.1.358',
-        environment: { CREDENTIALS_DIRECTORY: process.argv[2] },
-        document: op, tableSuggestion: op,
-        openProxy: async () => ({
-          proxyUrl: '${proxyUrl}',
-          close: async () => {},
-        }),
-      });
-    `;
       server.removeAllListeners('connection');
       server.on('connection', (socket) => {
-        child = spawn(
-          process.execPath,
-          ['-r', 'ts-node/register/transpile-only', '-e', script, shim, directory],
-          {
-            cwd: resolve(__dirname, '../..'),
-            stdio: [socket, 'ignore', 'ignore'],
-          },
-        );
+        child = spawn(process.execPath, configuredEntryArgs(shim, directory), {
+          cwd: resolve(__dirname, '../..'),
+          stdio: [socket, 'ignore', 'ignore'],
+        });
         socket.destroy();
         tasks.push(
           once(child, 'close').then(([code]) => {

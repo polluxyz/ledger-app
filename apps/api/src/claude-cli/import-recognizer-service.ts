@@ -9,7 +9,6 @@ import {
   hasRecognizerProviderOverride,
   readRecognizerCredential,
 } from './import-recognizer-credential';
-import { hasUnsafeRecognizerDebug } from './import-recognizer-debug';
 import {
   documentReplySchema,
   encodeRecognizerFrame,
@@ -212,14 +211,15 @@ async function runWithProxy(
   return result;
 }
 
-/** 收到額外訊息時立即取消；斷線後仍等待監督器完成程序清理。 */
+/**
+ * 收到額外訊息時立即取消；斷線後仍等待監督器完成程序清理。
+ * 除錯檢查由入口在建立連線物件前完成。
+ */
 // 部署須提供每個服務實例專屬的記憶體暫存。實例結束時由部署層回收，包含強制終止。
 export async function serveRecognizerConnection(
   stream: Duplex,
   deps: RecognizerConnectionDeps | { shutdown?: AbortSignal },
 ): Promise<void> {
-  const unsafeDebug = hasUnsafeRecognizerDebug();
-  if (unsafeDebug) stream.pause();
   const stop = new AbortController();
   const expiry = new AbortController();
   const signal = deps.shutdown
@@ -276,10 +276,9 @@ export async function serveRecognizerConnection(
   stream.once('end', disconnect);
   stream.once('close', disconnect);
   deps.shutdown?.addEventListener('abort', disconnect, { once: true });
-  if (!unsafeDebug) stream.on('data', onData);
+  stream.on('data', onData);
 
   const serve = async (): Promise<Reply> => {
-    if (unsafeDebug) return failed('not_configured');
     const opening = openingSchema.safeParse((await read(256)).value).data;
     if (!opening) return failed('invalid_request');
     deadlineAtMs = Math.min(opening.deadlineAtMs, deadlineAtMs);

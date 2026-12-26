@@ -94,6 +94,39 @@ describe('辨識用戶端的連線邊界', () => {
     await expect(claim()).resolves.toMatchObject({ kind });
   });
 
+  it('開場收到拒絕回覆後連線重設時，判為失敗', async () => {
+    const reply = encodeRecognizerFrame({ kind: 'error', code: 'not_configured' });
+    // 本機 TCP 連線在 Windows 和 Linux 都能由對端主動重設。
+    server = net.createServer((peer) => {
+      socket = peer;
+      peer.once('data', () => peer.write(reply));
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('fixture_no_address');
+    const connect = net.createConnection;
+    jest
+      .spyOn(net, 'createConnection')
+      .mockImplementation(() => connect({ host: '127.0.0.1', port: address.port }));
+
+    const pending = claim();
+    const apiSocket = jest.mocked(net.createConnection).mock.results[0]?.value as Socket;
+    const chunks: Buffer[] = [];
+    // 收完整回覆後才重設，確保用戶端已記錄收到位元組。
+    for await (const chunk of apiSocket.iterator({
+      destroyOnReturn: false,
+    }) as AsyncIterable<Buffer>) {
+      chunks.push(chunk);
+      if (Buffer.concat(chunks).length >= Buffer.byteLength(reply)) break;
+    }
+    expect(Buffer.concat(chunks).toString()).toBe(reply);
+    const reset = once(apiSocket, 'error');
+    socket?.resetAndDestroy();
+    expect((await reset)[0]).toMatchObject({ code: 'ECONNRESET' });
+    await expect(pending).resolves.toMatchObject({ kind: 'failed', failure: { kind: 'OTHER' } });
+  });
+
   it.each([
     ['跨過期限', 'TIMEOUT'],
     ['同步取消', 'OTHER'],

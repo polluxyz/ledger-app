@@ -1,11 +1,12 @@
 /** systemd 每接一條連線就啟動本程序。匯入模組只提供組裝入口。 */
-import { fstatSync } from 'node:fs';
+import { fstatSync, writeSync } from 'node:fs';
 import { Socket } from 'node:net';
 import { hasUnsafeRecognizerDebug } from './claude-cli/import-recognizer-debug';
 import {
   serveRecognizerConnection,
   type RecognizerConnectionDeps,
 } from './claude-cli/import-recognizer-service';
+import { encodeRecognizerFrame } from './claude-cli/import-recognizer-wire';
 
 export async function runImportRecognizer(deps?: RecognizerConnectionDeps): Promise<void> {
   const configured =
@@ -28,10 +29,19 @@ export async function runImportRecognizer(deps?: RecognizerConnectionDeps): Prom
       return;
     }
     // StandardInput=socket 直接交付已連線的 fd 0，無需依賴程序辨識 LISTEN_FDS。
-    // 啟用除錯時不能在建立 Socket 時預讀資料，事後暫停讀取仍可能留有已排程的讀取。
+    if (hasUnsafeRecognizerDebug()) {
+      process.exitCode = 1;
+      // 直接寫入 fd 0，避免建立 Socket 時預讀資料或等候對端關閉。
+      try {
+        writeSync(0, encodeRecognizerFrame({ kind: 'error', code: 'not_configured' }));
+      } catch {
+        process.stderr.write('not_configured\n');
+      }
+      return;
+    }
     const stream = new Socket({
       fd: 0,
-      readable: !hasUnsafeRecognizerDebug(),
+      readable: true,
       writable: true,
       allowHalfOpen: true,
     });
