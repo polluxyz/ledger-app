@@ -819,7 +819,7 @@ sudo -u ledger /usr/bin/test -r /opt/ledger/current/apps/api/dist/imports/import
 7. 在 `/etc/ledger/api.env` 以不加引號的 `名稱=值` 格式填好 `IMPORT_STAGING_ROOT` 與 `IMPORT_STAGING_GENERATION`，沿用初始化的路徑與世代。`IMPORT_ALLOWED_USER_IDS` 只填 1 位驗收者的 UUID。以正整數設定 `IMPORT_DAILY_PAGE_LIMIT`，預設 100。設 `IMPORT_ENABLED=true`，並設 `IMPORT_RECOGNIZER_SOCKET=/run/ledger-import-recognizer/recognizer.sock`。此時許可仍撤銷。
 8. 用 `sudo systemctl restart ledger-api` 載入設定。依 §3.2 第 4 步核對 API。
 9. 依[啟動並查驗](import-recognizer.md#啟動並查驗)核對正式入口。
-10. 確認 T15d 核可的次數尚足，且 T15e 核可本次主機操作與請求。依 [§9.2](#92-放行匯入)為驗收放行 1 次。完成同節的放行後檢查，以及[正式辨識驗收](import-recognizer.md#正式辨識驗收)。2 個辨識案例都會送真實請求，須計入核可次數。
+10. 等到第 3 步初始化日的下一個台灣日期。新的暫存世代在初始化當天不開放辨識，重啟也不會提前開放。確認 T15d 核可的次數尚足，且 T15e 核可本次主機操作與請求。依 [§9.2](#92-放行匯入)為驗收放行 1 次。完成同節的放行後檢查，以及[正式辨識驗收](import-recognizer.md#正式辨識驗收)。2 個辨識案例都會送真實請求，須計入核可次數。
 11. 2 個案例一結束，或任一項檢查失敗，立即依[停接](import-recognizer.md#停接)撤銷許可並停止匯入單元。隨後依[系統碟與備份標記](import-recognizer.md#系統碟與備份標記)掃描，並完成[掃描後收尾](import-recognizer.md#掃描後收尾)。
 12. 掃描與其餘驗收全部通過，才依 [§9.2](#92-放行匯入)正式放行。若正式名單與驗收名單不同，先將 `IMPORT_ALLOWED_USER_IDS` 改成核可的正式名單，再依第 8 步載入。正式名單以逗號分隔使用者 UUID，空名單表示無人可用。任一項失敗即維持撤銷。
 
