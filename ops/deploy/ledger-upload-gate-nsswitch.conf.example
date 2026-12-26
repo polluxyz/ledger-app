@@ -1,0 +1,5 @@
+# 安裝位置：/etc/ledger-upload-gate/nsswitch.conf
+# 只用本機帳號檔和服務專用 resolv.conf。
+passwd: files
+group: files
+hosts: dns
