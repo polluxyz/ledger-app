@@ -46,7 +46,10 @@ export async function runUploadGate(env: NodeJS.ProcessEnv): Promise<void> {
     await gate.close();
     throw new Error('UPLOAD_GATE_ACTIVATION');
   }
-  const stop = () => void gate.close();
+  const stop = () => {
+    // 系統 DNS 可能仍在等待。先關閉所有連線與接收端，再結束程序。
+    void gate.close().then(() => process.exit());
+  };
   process.once('SIGTERM', stop);
   process.once('SIGINT', stop);
 }

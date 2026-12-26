@@ -1,4 +1,7 @@
-/** API 在開立額度前，用同一組序列化輸入計算上限。 */
+/**
+ * 第 2 份送不完的保證適用於辨識服務驗證過的固定版本及其自動重送。
+ * 其他行為一律受總上傳量的硬上限約束。
+ */
 import { crc32 } from 'node:zlib';
 import { isPositiveInteger, MAX_GRANT_BYTES } from './upload-gate-protocol';
 
@@ -16,7 +19,11 @@ export interface SerializedModelInput {
 }
 
 export function modelInputBytes({ input, systemPrompt, jsonSchema }: SerializedModelInput): number {
-  return Buffer.byteLength(input) + Buffer.byteLength(systemPrompt) + Buffer.byteLength(jsonSchema);
+  return (
+    Buffer.byteLength(input) +
+    Buffer.byteLength(JSON.stringify(systemPrompt)) +
+    Buffer.byteLength(JSON.stringify(jsonSchema))
+  );
 }
 
 export function documentUploadLimit(input: SerializedModelInput, imageBase64Chars: number): number {
@@ -32,6 +39,7 @@ export function documentUploadLimit(input: SerializedModelInput, imageBase64Char
   return limit;
 }
 
+/** 頁圖由匯入解碼程序產生，辨識服務會再完整解碼。這裡只檢查 PNG 結構與 CRC。 */
 function pngEndOffset(png: Buffer): number {
   const invalid = () => new Error('UPLOAD_GATE_PNG');
   if (!png.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) throw invalid();

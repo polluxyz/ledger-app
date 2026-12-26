@@ -30,15 +30,36 @@ async function deniedData(path: string): Promise<string> {
   socket.on('data', (chunk: Buffer) => content.push(chunk));
   const closed = once(socket, 'close', { signal: AbortSignal.timeout(5_000) });
   try {
-    socket.write('CONNECT api.anthropic.com:443 HTTP/1.1\r\n\r\n');
+    // 即使無額度時誤放行，標頭未送完也不會發起查詢。
+    socket.write('CONNECT api.anthropic.com:443');
     await closed;
     return Buffer.concat(content).toString();
+  } catch (error) {
+    const text = Buffer.concat(content).toString();
+    if (
+      error instanceof Error &&
+      'code' in error &&
+      error.code === 'ECONNRESET' &&
+      text.includes('403 Forbidden')
+    )
+      return text;
+    throw error;
   } finally {
     socket.destroy();
   }
 }
 
 const describeLinux = process.platform === 'linux' ? describe : describe.skip;
+
+// 模擬尚未完成的系統查詢，讓子程序無須查詢真實網域。
+const childSetup = `
+  import dns from 'node:dns/promises';
+  process.env.LISTEN_PID = String(process.pid);
+  dns.lookup = () => new Promise(() => {
+    setTimeout(() => {}, 30_000);
+    process.stderr.write('FIXTURE_LOOKUP_PENDING\\n');
+  });
+`;
 
 // 驗證真實入口接手檔案型連線、接受控制指令並處理 SIGTERM。
 describeLinux('systemd 接收端啟用', () => {
@@ -65,7 +86,7 @@ describeLinux('systemd 接收端啟用', () => {
           '-r',
           require.resolve('ts-node/register/transpile-only'),
           '--import',
-          'data:text/javascript,process.env.LISTEN_PID%3DString(process.pid)',
+          `data:text/javascript,${encodeURIComponent(childSetup)}`,
           join(__dirname, '../upload-gate.ts'),
         ],
         {
@@ -83,7 +104,13 @@ describeLinux('systemd 接收端啟用', () => {
           ],
         },
       );
-      child.stderr?.resume();
+      const lookupPending = new Promise<void>((resolve) => {
+        let message = '';
+        child.stderr?.on('data', (chunk: Buffer) => {
+          message += chunk.toString();
+          if (message.includes('FIXTURE_LOOKUP_PENDING')) resolve();
+        });
+      });
       const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
         (resolve, reject) => {
           child.once('error', reject);
@@ -103,11 +130,23 @@ describeLinux('systemd 接收端啟用', () => {
           },
           controlPath,
         );
+        const pendingClient = createConnection(dataPath);
+        pendingClient.on('error', () => pendingClient.destroy());
         try {
           expect(await grant.stats()).toEqual({ bytes: 0, limit: 20, tripped: false });
+          pendingClient.write('CONNECT api.anthropic.com:443 HTTP/1.1\r\n\r\n');
+          await Promise.race([
+            lookupPending,
+            exited.then(() => {
+              throw new Error('FIXTURE_NO_PENDING_LOOKUP');
+            }),
+          ]);
+          const stoppingAt = performance.now();
           expect(child.kill('SIGTERM')).toBe(true);
           expect(await exited).toEqual({ code: 0, signal: null });
+          expect(performance.now() - stoppingAt).toBeLessThan(1000);
         } finally {
+          pendingClient.destroy();
           grant.close();
         }
       } finally {

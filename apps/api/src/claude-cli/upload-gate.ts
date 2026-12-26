@@ -1,5 +1,6 @@
 /** 共用額度的密文轉送程式。接收端由服務入口持有。 */
 import type { Server, Socket } from 'node:net';
+import type { LookupAddress } from 'node:dns';
 import {
   GATE_HOST,
   GATE_PORT,
@@ -9,6 +10,8 @@ import {
 import type { GateUpstream } from './upload-gate-address';
 import {
   GATE_CONNECT_TIMEOUT_MS,
+  MAX_GATE_CONTROL_CONNECTIONS,
+  MAX_GATE_DATA_CONNECTIONS,
   isGrantRequest,
   readFrames,
   writeFrame,
@@ -35,6 +38,13 @@ interface ActiveGrant extends GrantStats {
   deadline: number;
   timer: NodeJS.Timeout;
   sockets: Set<Socket>;
+  lookup?: GrantLookup;
+}
+
+type AddressResult = LookupAddress | undefined | null;
+interface GrantLookup {
+  result: Promise<AddressResult>;
+  finish: (address: AddressResult) => void;
 }
 
 function isConnectHeader(header: Buffer): boolean {
@@ -49,6 +59,7 @@ function stopServer(server: Server): Promise<void> {
   return new Promise((resolve) => server.close(() => resolve()));
 }
 
+/** 前一輪由 systemd 以 MaxConnections=1、KillMode=control-group 保證結束。API 收到新程序的 READY 才開額度。 */
 export function createUploadGate({
   control,
   data,
@@ -59,6 +70,7 @@ export function createUploadGate({
   let grant: ActiveGrant | undefined;
   let closed = false;
   let denied = 0;
+  let lookupRunning = false;
   let stopping: Promise<void> | undefined;
 
   function track(socket: Socket, group?: Set<Socket>): void {
@@ -80,6 +92,7 @@ export function createUploadGate({
     if (grant !== active) return;
     grant = undefined;
     clearTimeout(active.timer);
+    active.lookup?.finish(undefined);
     for (const socket of active.sockets) socket.destroy();
     active.owner.destroy();
   }
@@ -149,9 +162,13 @@ export function createUploadGate({
     );
   }
 
-  function deny(socket: Socket): void {
+  function countDenial(): void {
     denied += 1;
     log?.('GATE_DENIED', denied);
+  }
+
+  function deny(socket: Socket): void {
+    countDenial();
     socket.end(forbidden, () => socket.destroy());
   }
 
@@ -161,6 +178,33 @@ export function createUploadGate({
     revoke(active);
   }
 
+  async function lookupAddress(active: ActiveGrant, request: GrantLookup): Promise<void> {
+    lookupRunning = true;
+    try {
+      const addresses = await upstream.resolve();
+      request.finish(addresses.every(isPublicGateAddress) ? addresses[0] : undefined);
+    } catch {
+      request.finish(null);
+    } finally {
+      lookupRunning = false;
+      // 系統查詢可能在撤銷後才完成。只替目前額度啟動下一次查詢。
+      const waiting = grant;
+      if (waiting && waiting !== active && waiting.lookup && usable(waiting))
+        void lookupAddress(waiting, waiting.lookup);
+    }
+  }
+
+  function addressFor(active: ActiveGrant): Promise<AddressResult> {
+    if (active.lookup) return active.lookup.result;
+    let finish!: GrantLookup['finish'];
+    const result = new Promise<AddressResult>((resolve) => {
+      finish = resolve;
+    });
+    active.lookup = { result, finish };
+    if (!lookupRunning) void lookupAddress(active, active.lookup);
+    return result;
+  }
+
   async function tunnel(
     client: Socket,
     active: ActiveGrant,
@@ -168,10 +212,10 @@ export function createUploadGate({
     timeout: NodeJS.Timeout,
   ): Promise<void> {
     try {
-      const addresses = await upstream.resolve();
+      const address = await addressFor(active);
       if (client.destroyed || !usable(active)) return;
-      const address = addresses[0];
-      if (!address || addresses.some((candidate) => !isPublicGateAddress(candidate))) {
+      if (address === null) return failUpstream(active);
+      if (!address) {
         clearTimeout(timeout);
         deny(client);
         return;
@@ -276,8 +320,10 @@ export function createUploadGate({
     log?.('GATE_LISTENER', 1);
     void close();
   };
-  control.on('connection', acceptControl).on('error', listenerError);
-  data.on('connection', acceptData).on('error', listenerError);
+  control.maxConnections = MAX_GATE_CONTROL_CONNECTIONS;
+  data.maxConnections = MAX_GATE_DATA_CONNECTIONS;
+  control.on('connection', acceptControl).on('drop', countDenial).on('error', listenerError);
+  data.on('connection', acceptData).on('drop', countDenial).on('error', listenerError);
 
   return { close, snapshot: () => ({ denied, connections: sockets.size }) };
 }

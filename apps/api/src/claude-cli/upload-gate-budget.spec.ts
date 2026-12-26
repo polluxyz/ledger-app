@@ -3,6 +3,7 @@ import { crc32 } from 'node:zlib';
 import sharp from 'sharp';
 import { documentUploadLimit, modelInputBytes, prepareDocumentUpload } from './upload-gate-budget';
 import type { SerializedModelInput } from './upload-gate-budget';
+import * as protocol from './upload-gate-protocol';
 
 interface TestPage {
   page: number;
@@ -89,6 +90,28 @@ describe('文件上傳額度的 PNG 補量', () => {
       expect(() => prepareDocumentUpload([{ page: 1, png: invalid }], serialize)).toThrow(
         'UPLOAD_GATE_PNG',
       );
+    }
+  });
+
+  it('差 1 組 Base64 時，若最小 PNG 區塊使額度超過絕對上限便明確拒絕', async () => {
+    const png = await image(32, 32);
+    const prepared = prepareDocumentUpload([{ page: 1, png }], serialize);
+    const fixed = prepared.pages[0]?.png;
+    if (!fixed) throw new Error('FIXTURE_NO_IMAGE');
+
+    // 用小圖和較低的上限重現最小區塊跨界，避免配置數百 MiB。
+    const chunkOffset = png.length - 12;
+    const shortened = Buffer.concat([fixed.subarray(0, -19), fixed.subarray(-16)]);
+    const checksum = shortened.length - 16;
+    shortened.writeUInt32BE(checksum - (chunkOffset + 8), chunkOffset);
+    shortened.writeUInt32BE(crc32(shortened.subarray(chunkOffset + 4, checksum)), checksum);
+    const cap = jest.replaceProperty(protocol, 'MAX_GRANT_BYTES', prepared.limitBytes);
+    try {
+      expect(() => prepareDocumentUpload([{ page: 1, png: shortened }], serialize)).toThrow(
+        'UPLOAD_GATE_BUDGET',
+      );
+    } finally {
+      cap.restore();
     }
   });
 });

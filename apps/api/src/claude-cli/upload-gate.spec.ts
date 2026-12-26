@@ -10,6 +10,7 @@ import { uploadGateDescriptors } from '../upload-gate';
 import { isPublicGateAddress } from './upload-gate-address';
 import {
   documentUploadLimit,
+  modelInputBytes,
   padTableSuggestionCopy,
   tableSuggestionUploadLimit,
 } from './upload-gate-budget';
@@ -123,6 +124,7 @@ async function fixture(useTcpData = false) {
       closeAfterRequest = false;
     },
     controlClient: () => observe(createConnection(path('control'))),
+    directDataClient: () => observe(createConnection(path('data'))),
     open: (limitBytes = 20, ms = 5_000, signal = new AbortController().signal) =>
       openGrant({ limitBytes, deadlineAtMs: Date.now() + ms, signal }, path('control')),
     dataClient: () => observe(createConnection({ host: '127.0.0.1', port })),
@@ -253,13 +255,126 @@ describe('上傳量限制程式', () => {
     const client = f.dataClient();
     client.socket.write(connectHeader + '舊資料');
     await until(() => f.resolve.mock.calls.length === 1);
+    const oldSocket = f.lastDataSocket();
     first.close();
     await client.closed;
     const second = await f.open();
-    finishLookup(f.known);
-    await resolved;
+    const next = f.dataClient();
+    next.socket.write(connectHeader + 'new');
+    await until(() => f.lastDataSocket() !== oldSocket && f.lastDataSocket().isPaused());
+    expect(f.resolve).toHaveBeenCalledTimes(1);
     expect(f.connect).not.toHaveBeenCalled();
-    expect(await second.stats()).toEqual({ bytes: 0, limit: 20, tripped: false });
+    finishLookup(f.known);
+    await until(() => f.remote[0]?.text() === 'new');
+    expect(f.resolve).toHaveBeenCalledTimes(2);
+    expect(f.connect).toHaveBeenCalledTimes(1);
+    expect(await second.stats()).toEqual({ bytes: 3, limit: 20, tripped: false });
+  });
+
+  it('控制端第 5 條與資料端第 9 條連線立即關閉並計數', async () => {
+    const owners = Array.from({ length: 4 }, () => f.controlClient());
+    await until(() => f.gate.snapshot().connections === 4);
+    const deniedControl = f.controlClient();
+    await deniedControl.closed;
+    expect(deniedControl.text()).toBe('');
+    expect(f.gate.snapshot()).toEqual({ denied: 1, connections: 4 });
+
+    for (const owner of owners) owner.socket.destroy();
+    await until(() => f.gate.snapshot().connections === 0);
+    await f.open();
+    const clients = Array.from({ length: 8 }, () => f.directDataClient());
+    await until(() => f.gate.snapshot().connections === 9);
+    const deniedData = f.directDataClient();
+    await deniedData.closed;
+    expect(deniedData.text()).toBe('');
+    expect(f.gate.snapshot()).toEqual({ denied: 2, connections: 9 });
+    expect(f.resolve).not.toHaveBeenCalled();
+    for (const client of clients) client.socket.destroy();
+  });
+
+  it('代理立即關閉第 9 條連線，拒絕數不混入限制程式', async () => {
+    await f.open();
+    const clients = Array.from({ length: 8 }, () => f.dataClient());
+    await until(() => f.gate.snapshot().connections === 9);
+    const denied = f.dataClient();
+    await denied.closed;
+    expect(denied.text()).toBe('');
+    expect(f.proxy.snapshot().denied).toBe(1);
+    expect(f.gate.snapshot()).toEqual({ denied: 0, connections: 9 });
+    for (const client of clients) client.socket.destroy();
+  });
+
+  it('同額度多條連線共用一次查詢，停用時不等待未完成的查詢', async () => {
+    await f.open();
+    f.resolve.mockReturnValueOnce(new Promise(() => undefined));
+    const clients = Array.from({ length: 4 }, () => {
+      const client = f.dataClient();
+      client.socket.write(connectHeader);
+      return client;
+    });
+    await until(() => f.gate.snapshot().connections === 5 && f.lastDataSocket().isPaused());
+    expect(f.resolve).toHaveBeenCalledTimes(1);
+    expect(f.connect).not.toHaveBeenCalled();
+    const started = performance.now();
+    await f.gate.close();
+    expect(performance.now() - started).toBeLessThan(1000);
+    await Promise.all(clients.map(({ closed }) => closed));
+  });
+
+  it('等到分段標頭完整才查詢，第二段後的密文也計入額度', async () => {
+    const grant = await f.open();
+    const client = f.dataClient();
+    client.socket.write('CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost:');
+    await until(() => f.gate.snapshot().connections === 2);
+    const dataSocket = f.lastDataSocket();
+    await until(() => dataSocket.bytesRead > 0);
+    expect(f.resolve).not.toHaveBeenCalled();
+    expect(await grant.stats()).toEqual({ bytes: 0, limit: 20, tripped: false });
+
+    client.socket.write(' api.anthropic.com:443\r\n\r\nabc');
+    await until(() => f.remote[0]?.text() === 'abc');
+    expect(f.resolve).toHaveBeenCalledTimes(1);
+    expect(await grant.stats()).toEqual({ bytes: 3, limit: 20, tripped: false });
+  });
+
+  it('上游 TCP 等待連線完成時撤銷，晚到的完成事件也不能開始轉送', async () => {
+    const grant = await f.open();
+    const pending = new Socket();
+    const closed = once(pending, 'close');
+    const write = jest.spyOn(pending, 'write');
+    f.connect.mockReturnValueOnce(pending);
+    const client = f.dataClient();
+    client.socket.write(connectHeader + 'pending');
+    await until(() => f.connect.mock.calls.length === 1);
+    expect(await grant.stats()).toEqual({ bytes: 0, limit: 20, tripped: false });
+    grant.close();
+    await Promise.all([client.closed, closed]);
+    pending.emit('connect');
+    expect(write).not.toHaveBeenCalled();
+    expect(client.text()).toBe('');
+  });
+
+  it('背壓期間撤銷後，不再寫入，也不會送出仍在等待的資料', async () => {
+    const request = Buffer.alloc(256 * 1024, 0x61);
+    const grant = await f.open(2 * request.length);
+    const client = await f.tunnel();
+    const upstream: unknown = f.connect.mock.results[0]?.value;
+    if (!(upstream instanceof Socket)) throw new Error('FIXTURE_NO_SOCKET');
+    const write = jest.spyOn(upstream, 'write');
+    upstream.cork();
+    client.socket.write(request);
+    await until(() => upstream.writableNeedDrain && f.lastDataSocket().isPaused());
+    const before = write.mock.calls.length;
+    expect((await grant.stats()).bytes).toBeGreaterThan(0);
+    expect(f.firstRemote().bytes().length).toBe(0);
+
+    client.socket.write('late');
+    grant.close();
+    await Promise.all([client.closed, f.firstRemote().closed]);
+    upstream.uncork();
+    upstream.emit('drain');
+    expect(write).toHaveBeenCalledTimes(before);
+    expect(f.firstRemote().bytes().length).toBe(0);
   });
 
   it('CONNECT 首段和後續區塊共用額度，恰好等於上限可送，多 1 位元組整塊拒絕', async () => {
@@ -283,6 +398,7 @@ describe('上傳量限制程式', () => {
       await f.firstRemote().closed;
     }
     const second = mode === '同一條' ? first : await f.tunnel();
+    expect(f.resolve).toHaveBeenCalledTimes(1);
     second.socket.write('0123456789');
     await Promise.all([first.closed, second.closed, ...f.remote.map(({ closed }) => closed)]);
     expect(f.remote.reduce((bytes, connection) => bytes + connection.bytes().length, 0)).toBe(10);
@@ -430,11 +546,17 @@ describe('啟動與額度計算', () => {
   });
 
   it('文件額度包含提示與格式，小圖超過安全比例時整份拒絕', () => {
-    const systemPrompt = '提示';
-    const jsonSchema = '{}';
+    const systemPrompt = '提示\n"標題"\u0000';
+    const jsonSchema = '{"type":"object",\n"description":"格式"}';
     const input = 'a'.repeat(128 * 1024);
+    const fixedBytes =
+      Buffer.byteLength(JSON.stringify(systemPrompt)) +
+      Buffer.byteLength(JSON.stringify(jsonSchema));
+    expect(modelInputBytes({ input: '"已編碼"\n', systemPrompt, jsonSchema })).toBe(
+      Buffer.byteLength('"已編碼"\n') + fixedBytes,
+    );
     expect(documentUploadLimit({ input, systemPrompt, jsonSchema }, input.length)).toBe(
-      Math.ceil((input.length + 8 + 32 * 1024) * 1.25),
+      Math.ceil((input.length + fixedBytes + 32 * 1024) * 1.25),
     );
     expect(() =>
       documentUploadLimit({ input: 'a'.repeat(1200), systemPrompt, jsonSchema }, 1200),

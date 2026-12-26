@@ -1,12 +1,13 @@
 /** 在辨識程序的本機網路提供轉送至資料連線檔的臨時埠。 */
 import { createConnection, createServer } from 'node:net';
 import type { Socket } from 'node:net';
-import { DATA_SOCKET_PATH } from './upload-gate-protocol';
+import { DATA_SOCKET_PATH, MAX_GATE_DATA_CONNECTIONS } from './upload-gate-protocol';
 
 export async function openProxy(
   path = DATA_SOCKET_PATH,
-): Promise<{ proxyUrl: string; close(): Promise<void> }> {
+): Promise<{ proxyUrl: string; close(): Promise<void>; snapshot(): { denied: number } }> {
   const sockets = new Map<Socket, Promise<void>>();
+  let denied = 0;
   function track(socket: Socket, peer: Socket): void {
     sockets.set(
       socket,
@@ -30,6 +31,10 @@ export async function openProxy(
     track(client, data);
     track(data, client);
     client.pipe(data).pipe(client);
+  });
+  server.maxConnections = MAX_GATE_DATA_CONNECTIONS;
+  server.on('drop', () => {
+    denied += 1;
   });
 
   let stopping: Promise<void> | undefined;
@@ -59,5 +64,5 @@ export async function openProxy(
     await close();
     throw new Error('UPLOAD_GATE_PROXY_UNAVAILABLE');
   }
-  return { proxyUrl: `http://127.0.0.1:${address.port}`, close };
+  return { proxyUrl: `http://127.0.0.1:${address.port}`, close, snapshot: () => ({ denied }) };
 }

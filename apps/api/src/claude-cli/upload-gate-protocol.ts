@@ -5,6 +5,8 @@ export const GATE_VERSION = 1;
 export const MAX_GRANT_BYTES = 256 * 1024 * 1024;
 export const MAX_GRANT_MS = 300_000;
 export const GATE_CONNECT_TIMEOUT_MS = 8_000;
+export const MAX_GATE_CONTROL_CONNECTIONS = 4;
+export const MAX_GATE_DATA_CONNECTIONS = 8;
 export const CONTROL_SOCKET_PATH = '/run/ledger-upload-gate/control.sock';
 export const DATA_SOCKET_PATH = '/run/ledger-upload-gate/data.sock';
 
