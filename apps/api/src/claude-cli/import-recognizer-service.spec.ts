@@ -813,7 +813,8 @@ describe('辨識服務與 API 用戶端', () => {
       const args = mode === '直接啟動' ? directEntryArgs : configuredEntryArgs(fixture, directory);
       const child = spawn(process.execPath, args, {
         cwd: resolve(__dirname, '../..'),
-        stdio: ['pipe', 'pipe', 'pipe'],
+        // Linux 上的 pipe 也是連線，入口會當成有效名額並等待開場。
+        stdio: ['ignore', 'pipe', 'pipe'],
       });
       const stderr: Buffer[] = [];
       const stdout: Buffer[] = [];
