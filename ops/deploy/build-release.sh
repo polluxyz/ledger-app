@@ -140,8 +140,8 @@ cd "$release_dir"
 git merge-base --is-ancestor "$commit" origin/main 2>/dev/null ||
   abort '這個 commit 不在 main 上。'
 git checkout --quiet --detach "$commit"
-# RELEASE 檔不進版控，加進本機排除清單，後面的 git status 檢查才不會把它算進去。
-echo 'RELEASE' >>.git/info/exclude
+# 建置紀錄及執行套件清單只留在發布目錄。
+printf '/RELEASE\n/RECOGNIZER-PACKAGES.json\n' >>.git/info/exclude
 
 # ---- 5. 確認 Node 與 pnpm 版本和 repo 指定的一致 ----
 
@@ -170,6 +170,12 @@ pnpm --filter @ledger/api exec prisma generate
 pnpm --filter @ledger/api build
 if [ "$build_web" = true ]; then
   VITE_API_BASE_URL="$vite_api_base_url" pnpm --filter @ledger/web build
+fi
+if [ -f apps/api/dist/import-recognizer.js ]; then
+  # 沿用建置帳號、PATH 與 Corepack 快取。失敗時由 EXIT 清掉未完成的發布目錄。
+  COREPACK_ENABLE_NETWORK=0 pnpm --filter @ledger/api list --prod --depth Infinity --json \
+    >"$tmp_dir/recognizer-packages.json"
+  mv -- "$tmp_dir/recognizer-packages.json" RECOGNIZER-PACKAGES.json
 fi
 
 # lockfile 或任何受版控的檔案被改動，代表建置結果和 CI 驗過的不同。

@@ -1,0 +1,19 @@
+# 安裝位置：/etc/systemd/system/ledger-upload-gate-control.socket
+[Unit]
+Description=Ledger upload gate control socket
+BindsTo=nftables.service
+After=nftables.service
+
+[Socket]
+ListenStream=/run/ledger-upload-gate/control.sock
+DirectoryMode=0711
+SocketUser=ledger
+SocketMode=0600
+Service=ledger-upload-gate.service
+FileDescriptorName=control
+Accept=no
+RemoveOnStop=yes
+FlushPending=yes
+TriggerLimitIntervalSec=0
+PollLimitIntervalSec=2s
+PollLimitBurst=15
