@@ -8,6 +8,7 @@ import { type DraftValues, type ImportPage } from './import-staging.types';
 const column = z.number().int().min(1).max(128);
 const dateFormat = z.enum(['ISO', 'YMD', 'DMY', 'MDY']);
 const dateColumn = z.strictObject({ column, format: dateFormat });
+const trailingYearDate = /^(\d{1,2})([-/.])(\d{1,2})\2(\d{4})$/;
 const label = z
   .string()
   .min(1)
@@ -154,7 +155,7 @@ function asDate(value: ImportTableCell, format: DateColumn['format']): ImportTab
   const parts =
     format === 'YMD'
       ? /^(\d{4})([-/.])(\d{1,2})\2(\d{1,2})$/.exec(text)
-      : /^(\d{1,2})([-/.])(\d{1,2})\2(\d{4})$/.exec(text);
+      : trailingYearDate.exec(text);
   if (!parts) return false; // 交由 T05 標記日期格式錯誤。
   const [first, second, third] = [parts[1]!, parts[3]!, parts[4]!];
   const [year, month, day] =
@@ -164,6 +165,15 @@ function asDate(value: ImportTableCell, format: DateColumn['format']): ImportTab
         ? [third, second, first]
         : [third, first, second];
   return `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`;
+}
+
+function dayMonthParts(value: ImportTableCell): [number, number] | undefined {
+  const parts = typeof value === 'string' && trailingYearDate.exec(value.trim());
+  if (!parts) return;
+  const first = Number(parts[1]);
+  const second = Number(parts[3]);
+  if (first >= 1 && second >= 1 && Math.max(first, second) <= 31 && Math.min(first, second) <= 12)
+    return [first, second];
 }
 
 function asSigned(
@@ -255,12 +265,34 @@ export function convertWithImportTableAssist(
   formulaCells: readonly ImportTableFormulaCell[],
   mapping: ImportTableMapping,
   extended?: ImportTableAssistMapping,
+  reviewSuggestedDates = false,
 ): ImportTableAssistPreview {
   const typed = extended && 'unsigned' in extended.amount ? extended.amount : undefined;
   const types = typed ? typeLookup(typed) : undefined;
   const dates = extended ? dateColumns(extended.dates) : [];
   const usedColumns = mappingColumns(mapping, typed);
   const formulas = formulaColumnsByRow(formulaCells);
+  // 遮蔽副本無法證明日月順序，只採用本機表格中可分辨日月的值。
+  const ambiguousColumns = new Set(
+    reviewSuggestedDates
+      ? dates
+          .filter(
+            ({ column, format }) =>
+              (format === 'DMY' || format === 'MDY') &&
+              !table.rows.some((entry) => {
+                if (
+                  entry.repeatedHeader ||
+                  entry.formulaColumns?.includes(column) ||
+                  formulas.get(entry.row)?.includes(column)
+                )
+                  return false;
+                const parts = dayMonthParts(entry.cells[column - 1]);
+                return parts !== undefined && Math.max(...parts) > 12;
+              }),
+          )
+          .map(({ column }) => column)
+      : [],
+  );
   const rows: LocalRow[] = [];
   const normalizedRows = table.rows.map((entry, index) => {
     if (entry.repeatedHeader) return entry;
@@ -273,7 +305,13 @@ export function convertWithImportTableAssist(
       cells[column - 1] = undefined;
       if (usedColumns.has(column)) issueCodes.push('TABLE_FORMULA_REVIEW');
     }
-    for (const { column, format } of dates) cells[column - 1] = asDate(cells[column - 1], format);
+    for (const { column, format } of dates) {
+      if (ambiguousColumns.has(column)) {
+        const parts = dayMonthParts(cells[column - 1]);
+        if (parts && parts[0] !== parts[1]) issueCodes.push('TABLE_DATE_ORDER_REVIEW');
+      }
+      cells[column - 1] = asDate(cells[column - 1], format);
+    }
     const local: LocalRow = {
       row: entry.row,
       ordinal: index + 1,
@@ -303,8 +341,15 @@ export function applyImportTableAssistMapping(
   table: ImportTable,
   formulaCells: readonly ImportTableFormulaCell[],
   mapping: ManualImportTableMapping,
+  reviewSuggestedDates = false,
 ): ImportTableAssistPreview {
-  return convertWithImportTableAssist(table, formulaCells, canonicalMapping(mapping), mapping);
+  return convertWithImportTableAssist(
+    table,
+    formulaCells,
+    canonicalMapping(mapping),
+    mapping,
+    reviewSuggestedDates,
+  );
 }
 
 interface Tally {

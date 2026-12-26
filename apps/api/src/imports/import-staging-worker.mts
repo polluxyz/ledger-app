@@ -2162,18 +2162,30 @@ const nonTransactionRows = new Set([
   'page-footer',
   'footer',
   'non-transaction',
+  'receipt-paid',
+  'receipt-component',
+  'receipt-item',
 ]);
 
-function transactionRowsInCall(job: ImportJob, endPage: number, now: number): ContinuationRow[] {
+function transactionRowsInCall(
+  job: ImportJob,
+  endPage: number,
+  now: number,
+): (ContinuationRow & { page: number })[] {
   // 頁次隨暫存列保存，重新核可後仍能辨認上一個完整呼叫。
   return all(
-    `SELECT ordinal, disposition, payload FROM source_rows WHERE ${documentScoped}
+    `SELECT ordinal, disposition, payload, (
+       SELECT json_extract(p.payload, '$.page') FROM positions p
+       WHERE p.uploaderId = source_rows.uploaderId AND p.ledgerId = source_rows.ledgerId
+       AND p.batchId = source_rows.batchId AND p.documentId = source_rows.documentId
+       AND p.ordinal = source_rows.ordinal AND p.positionOrdinal = 1
+     ) AS page FROM source_rows WHERE ${documentScoped}
      AND json_extract(payload, '$.callEndPage') = ? AND ${visibleSource} ORDER BY ordinal`,
     ...document(job),
     endPage,
     now,
     now,
-  ).flatMap(({ ordinal, disposition, payload }) =>
+  ).flatMap(({ ordinal, disposition, payload, page }) =>
     nonTransactionRows.has(String(disposition))
       ? []
       : [
@@ -2181,9 +2193,16 @@ function transactionRowsInCall(job: ImportJob, endPage: number, now: number): Co
             ...(JSON.parse(String(payload)) as StoredSource),
             ordinal: Number(ordinal),
             disposition: String(disposition),
+            page: Number(page),
           },
         ],
   );
+}
+
+function sameRecognitionIssues(head: StoredDraft, tail: StoredDraft): boolean {
+  const left = new Set(head.reportedIssues.filter((code) => code.startsWith('RECOGNIZED_')));
+  const right = new Set(tail.reportedIssues.filter((code) => code.startsWith('RECOGNIZED_')));
+  return left.size === right.size && [...left].every((code) => right.has(code));
 }
 
 /** 保留完整列序供標記。人工編組或已有入帳證據的草稿由審核流程處理。 */
@@ -2378,13 +2397,19 @@ function reconcileContinuations(
   const tails = continuationDrafts(job, tail.ordinal, now);
   const [headDraft] = heads.drafts;
   const [tailDraft] = tails.drafts;
+  const tailPosition = tail.positions[0];
   const recognized =
     heads.count === 1 &&
     headDraft?.ordinals.length === 1 &&
     tails.count === 1 &&
     tailDraft?.ordinals.length === 1 &&
     head === previous.at(-1) &&
-    tail === current[0]
+    tail === current[0] &&
+    head.page > 0 &&
+    tailPosition &&
+    'page' in tailPosition &&
+    tailPosition.page === head.page + 1 &&
+    sameRecognitionIssues(headDraft.stored, tailDraft.stored)
       ? mergedRecognition(head, tail, headDraft.stored.recognized, tailDraft.stored.recognized)
       : undefined;
   if (

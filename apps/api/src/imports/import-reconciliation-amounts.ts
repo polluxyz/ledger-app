@@ -14,12 +14,29 @@ const currencies = new Set(Intl.supportedValuesOf('currency'));
 // 建立格式器較慢，核對時每列都會查詢。只保存清單內的幣別，因此筆數有上限。
 const currencyDigitsCache = new Map<string, number>();
 const paidLabel = /^(?:paid|(?:amount|total) paid|實(?:付|收)(?:金額|總額)?|已付(?:金額|總額)?)$/i;
+const subtotalLabel = /^(?:subtotal|小計|未稅小計)$/i;
 
 /** 收據來源使用明確的實付標籤。一般總計可能是未稅、應付或跨單合計。 */
 export function isReceiptPaidSource(row: SourceRow): boolean {
   return (
-    (row.disposition === 'subtotal' || row.disposition === 'keep') &&
-    paidLabel.test(row.reference.normalize('NFKC').trim().replace(/\s+/g, ' '))
+    row.disposition === 'receipt-paid' ||
+    ((row.disposition === 'subtotal' || row.disposition === 'keep') &&
+      paidLabel.test(row.reference.normalize('NFKC').trim().replace(/\s+/g, ' ')))
+  );
+}
+
+export function isReceiptComponent({ disposition }: SourceRow): boolean {
+  return disposition === 'receipt-component' || disposition === 'receipt-item';
+}
+
+export function isReceiptContextRow(row: SourceRow): boolean {
+  const { disposition, amountMinor, currency } = row;
+  return (
+    isReceiptComponent(row) ||
+    (['header', 'page-footer', 'footer', 'non-transaction'].includes(disposition) &&
+      amountMinor === undefined &&
+      currency === undefined) ||
+    (disposition === 'subtotal' && subtotalLabel.test(row.reference.normalize('NFKC').trim()))
   );
 }
 
@@ -233,10 +250,32 @@ export function checkReceipt(
     draft.data.currency !== currency ||
     draft.amount !== -amountPaid ||
     amountPaid <= 0n ||
-    !receipt.items.length ||
     draft.sources.every(({ ordinal }) => ordinal !== receipt.paidOrdinal)
   )
     return unavailable;
+
+  if (paid?.disposition === 'receipt-paid') {
+    const otherRows = [...rows.values()].filter((row) => row !== paid);
+    if (otherRows.some((row) => !isReceiptContextRow(row))) return unavailable;
+    // 無品項的收據只能用唯一實付入帳，不能替它推算品項金額。
+    if (
+      !otherRows.some(isReceiptComponent) &&
+      !receipt.items.length &&
+      !receipt.adjustments?.length &&
+      (receipt.mode === undefined || receipt.mode === 'TOTAL')
+    )
+      return {
+        check: compare(currency, amountPaid, amountPaid),
+        parts: [
+          {
+            ordinals: [receipt.paidOrdinal],
+            amount: amountPaid,
+            categoryId: draft.data.categoryId,
+          },
+        ],
+      };
+  }
+  if (!receipt.items.length) return unavailable;
 
   const parts = new Map<number, ReceiptPart>();
   const used = new Set([receipt.paidOrdinal]);
@@ -265,9 +304,7 @@ export function checkReceipt(
     used.add(ordinal);
   }
   if (
-    [...rows.values()].some(
-      ({ ordinal, disposition }) => disposition === 'receipt-component' && !used.has(ordinal),
-    ) ||
+    [...rows.values()].some((row) => isReceiptComponent(row) && !used.has(row.ordinal)) ||
     [...parts.values()].some(({ amount }) => amount < 0n)
   )
     return unavailable;

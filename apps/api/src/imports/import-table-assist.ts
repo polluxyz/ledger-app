@@ -289,7 +289,12 @@ export class ImportTableAssist {
       if (!mapping) return needsMapping(current.table, 'MAPPING_INVALID');
       return {
         status: 'SUGGESTED',
-        preview: applyImportTableAssistMapping(current.table, current.formulaCells ?? [], mapping),
+        preview: applyImportTableAssistMapping(
+          current.table,
+          current.formulaCells ?? [],
+          mapping,
+          true,
+        ),
         mapping,
       };
     };

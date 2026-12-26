@@ -5,6 +5,7 @@ import {
   currencyDigits,
   exactTransactionAmount,
   integer,
+  isReceiptPaidSource,
   money,
   validTransactionAmount,
 } from './import-reconciliation-amounts';
@@ -62,6 +63,16 @@ export function selectedMatchId(
 function reportedIssues(draft: CheckedDraft, corrected: DraftValues, matched: boolean): void {
   const { data, amount, issues } = draft;
   for (const code of data.issueCodes) {
+    if (
+      ((code === 'RECOGNIZED_PAYMENT_MATCH' || code === 'RECOGNIZED_TRANSFER_MATCH') &&
+        data.kind === 'TRANSFER') ||
+      (code === 'RECOGNIZED_REFUND_REVIEW' && data.kind === 'REFUND') ||
+      (code === 'RECOGNIZED_FEE_DIRECTION' &&
+        corrected.amountMinor !== undefined &&
+        amount !== undefined &&
+        amount < 0n)
+    )
+      continue;
     if (code === 'MISSING_DRAFT_VALUE') continue; // 依修正後的日期及金額重算。
     if ((code === 'TABLE_MATCH_REQUIRED' || code === 'MATCH_SELECTION_CHANGED') && matched)
       continue;
@@ -230,6 +241,7 @@ export function checkDraft(
     !receipt &&
     amount !== undefined &&
     source &&
+    !(isReceipt && isReceiptPaidSource(source)) &&
     recognizedSource.length === 1 &&
     integer(source.amountMinor) !== amount
   ) {

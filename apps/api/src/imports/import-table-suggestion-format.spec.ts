@@ -51,6 +51,36 @@ describe('正式欄位建議格式', () => {
     expect(tableSuggestion.parse({ status: 'MAPPING' }, input)).toBeUndefined();
   });
 
+  it.each([
+    [['USD'], 'JPY', 'UNSURE'],
+    [['USD', 'JPY'], 'USD', 'UNSURE'],
+    [['USD'], 'USD', 'MAPPING'],
+    [[], 'JPY', 'MAPPING'],
+  ] as const)('副本幣別 %j 與固定幣別 %s 的結果是 %s', (currencies, fixed, expected) => {
+    const table = readImportTable(
+      Buffer.from('Jour,Valeur,Devise\n01/02/2026,-12,USD\n03/03/2026,-5,JPY\n04/05/2026,-1,USD'),
+      'CSV',
+    );
+    const copy = buildImportTableAssistCopy(table, [], {
+      columns: [1, 2, 3],
+      samples: currencies.map((_, index) => ({
+        row: index + 2,
+        cells: [{ column: 3, kind: 'CURRENCY' }],
+      })),
+    })!;
+    const mapping = {
+      dates: { column: 1, format: 'DMY' },
+      currency: { fixed },
+      amount: { signed: 2, positive: 'DEBIT' },
+      numberFormat: { decimal: 'DOT', grouping: false },
+    };
+    const result = tableSuggestion.parse({ status: 'MAPPING', mapping }, { copy: copy.text });
+    expect(result).toBeDefined();
+    expect(parseImportTableAssistResponse(result!, copy.columns)).toEqual(
+      expected === 'UNSURE' ? 'UNSURE' : mapping,
+    );
+  });
+
   it.each([5, 6])('拒絕未交付的欄號 %i', (column) => {
     expect(
       tableSuggestion.parse(
