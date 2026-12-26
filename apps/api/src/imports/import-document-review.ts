@@ -78,6 +78,7 @@ interface PageProgress {
   seen: Set<number>;
   checked: Set<number>;
   declined: boolean;
+  consentUsed?: boolean;
   expiresAt: number;
 }
 
@@ -248,6 +249,23 @@ export class ImportDocumentReview {
     return this.pages.get(this.key(scope))?.declined ?? false;
   }
 
+  hasImageApproval(scope: DocumentScope, revision: string): boolean {
+    if (!this.options.recognizer) return false;
+    const progress = this.pages.get(this.key(scope));
+    return progress?.revision === revision && this.images.hasApproval(scope, progress.version);
+  }
+
+  interruptApproval(
+    scope: DocumentScope,
+    viewer: string,
+    revision: string,
+    contentVersion: number,
+  ): void {
+    const progress = this.pages.get(this.key(scope));
+    if (progress?.viewer === viewer && progress.revision === revision)
+      this.images.interruptApproval(scope, progress.version, contentVersion);
+  }
+
   invalidate(scope: DocumentScope): void {
     const key = this.key(scope);
     this.pages.delete(key);
@@ -328,6 +346,7 @@ export class ImportDocumentReview {
     if (document.sourceType !== 'PDF' && document.sourceType !== 'IMAGE')
       throw invalidDesktop('請選擇可逐頁預覽的文件');
     if (document.status === 'FAILED' || document.status === 'REVIEW_READY') throw staleDesktop();
+    const skipped = change ? 0 : await this.images.advanceInterruptedPreview(scope);
     const index = page - 1;
     let copy = await this.image(scope, !change);
     let png = copy.pages[index];
@@ -342,7 +361,16 @@ export class ImportDocumentReview {
         viewer,
         version: copy.version,
         revision: randomUUID(),
-        masked: progress?.version === copy.version ? progress.masked : new Set(),
+        masked:
+          skipped && progress
+            ? new Set(
+                [...progress.masked]
+                  .filter((page) => page >= skipped)
+                  .map((page) => page - skipped),
+              )
+            : progress?.version === copy.version
+              ? progress.masked
+              : new Set(),
         checked: new Set(),
         seen: new Set(),
         declined: false,
@@ -396,6 +424,7 @@ export class ImportDocumentReview {
         progress.checked.add(index);
       } else progress.checked.delete(index);
       if (change.kind === 'check') progress.revision = randomUUID();
+      progress.consentUsed = false;
     }
     progress.seen.add(index);
     const sourcePage = document.pageCount - copy.pages.length + page;
@@ -613,21 +642,25 @@ export class ImportDocumentReview {
     stillAuthorized?: OfflineRecognitionAuthorization,
   ) {
     this.prune();
-    const copy = await this.image(scope, false);
     const progress = this.pages.get(this.key(scope));
+    if (action.consent && progress?.consentUsed) throw staleDesktop();
+    if (action.consent) await this.images.advanceInterruptedPreview(scope);
+    const copy = await this.image(scope, false);
     if (
       progress?.viewer !== viewer ||
       progress.revision !== action.revision ||
       progress.version !== copy.version
     )
       throw staleDesktop();
-    progress.revision = randomUUID();
+    // 正式同意只回布林值。外送期間沿用同一版，讓使用者能修改或撤回。
+    if (!this.options.recognizer || !action.consent) progress.revision = randomUUID();
     if (!action.consent) {
       await this.images.confirm(scope, copy.version, [], false);
       progress.checked.clear();
       const renewed = await this.image(scope, false);
       progress.version = renewed.version;
       progress.declined = true;
+      progress.consentUsed = false;
       return;
     }
     if (!this.canRecognize()) throw unavailable();
@@ -641,6 +674,7 @@ export class ImportDocumentReview {
       throw invalidDesktop('請先逐頁預覽並檢查');
     if (!(await this.images.confirm(scope, copy.version, checked, true, stillAuthorized)))
       throw staleDesktop();
+    if (this.options.recognizer) progress.consentUsed = true;
     // 桌機替身回傳本次辨識結果。正式入口在回覆同意後由背景佇列處理。
     if (!this.options.documentTurn) {
       await this.drain(scope);

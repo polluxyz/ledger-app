@@ -47,6 +47,8 @@ export async function claimRecognition(
 /** 額度與交付皆取自同一份補過大小的副本。 */
 export function prepareRecognitionDocument({ sourceType, pages }: DocumentRecognitionInput) {
   try {
+    if (pages.reduce((total, page) => total + page.png.length, 0) > recognizerPngBytes)
+      throw new ImportRecognitionFailure('OTHER');
     const upload = prepareDocumentUpload(pages, (prepared) => ({
       input: serializeClaudeCliInput(
         documentRecognition.toContent({ sourceType, pages: prepared }),

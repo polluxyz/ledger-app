@@ -5,18 +5,22 @@ import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
-import { createConnection, createServer, type Server, type Socket } from 'node:net';
+import net, { createConnection, createServer, type Server, type Socket } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { writeFile } from 'node:fs/promises';
+import { crc32 } from 'node:zlib';
 import { serveRecognizerConnection } from '../claude-cli/import-recognizer-service';
 import { recognizerCredentialName } from '../claude-cli/import-recognizer-credential';
+import * as wire from '../claude-cli/import-recognizer-wire';
 import { encodeRecognizerFrame } from '../claude-cli/import-recognizer-wire';
 import * as processes from '../claude-cli/cli-process';
 import { openGrant } from '../claude-cli/upload-gate-client';
 import { openProxy } from '../claude-cli/upload-gate-proxy';
 import { createUploadGate } from '../claude-cli/upload-gate';
+import { tableSuggestionUploadLimit } from '../claude-cli/upload-gate-budget';
 import { DatabaseSync } from 'node:sqlite';
 import { ConfigService } from '@nestjs/config';
+import { Logger } from '@nestjs/common';
 import { validateEnv } from '../config/env.validation';
 import type { PrismaService } from '../prisma/prisma.service';
 import { manageImportPermit, IMPORT_RELEASE_CONFIRMATION } from './import-boot-permit';
@@ -24,6 +28,7 @@ import { decodeImportFile } from './import-decode';
 import type { OfflineDocumentBatchRecognizer } from './import-document.service';
 import { ImportDocumentReview, type StagedReviewDocument } from './import-document-review';
 import { ImportIntakeModule, type ImportIntakeOptions } from './import-intake.module';
+import { ImportPreview } from './import-preview';
 import { IMPORT_INTAKE_OPTIONS, ImportIntakeService } from './import-intake.service';
 import { ImportRecognizerClient } from './import-recognizer-client';
 import { documentRecognition } from './import-recognition-format';
@@ -42,6 +47,7 @@ import {
 } from './import-staging.types';
 import type { ImportTableAssistTransport } from './import-table-assist';
 import { makePdf } from './import-test-pdf.fixture-spec';
+import { xlsxFixtureParts, xlsxRow, xlsxTexts, zipFixture } from './import-xlsx.fixture-spec';
 
 // 每日頁數案例會實際處理 99 頁並重啟暫存庫，單獨跑就約 5 秒，須保留等候時間。
 jest.setTimeout(30_000);
@@ -132,6 +138,7 @@ function fixturePdf(pages: number): Buffer {
 describe('T15b 正式審核與每日頁數', () => {
   const initial = Date.UTC(2026, 11, 22, 15, 58);
   const owner = { uploaderId: randomUUID(), ledgerId: randomUUID() };
+  const nextOwner = { uploaderId: randomUUID(), ledgerId: randomUUID() };
   const generation = 'recognition';
   const mount = () => ({ device: 'mock-disk', inode: '215' });
   let temp: string, root: string, now: number;
@@ -151,12 +158,18 @@ describe('T15b 正式審核與每日頁數', () => {
   const database = {
     ledgerMember: {
       findUnique: () => ({ role, updatedAt: new Date(1), ledger: { archivedAt: null } }),
+      findFirst: (
+        query: Parameters<PrismaService['ledgerMember']['findFirst']>[0],
+      ): Promise<{ userId: string } | null> =>
+        Promise.resolve(
+          query?.where?.userId === owner.uploaderId ? { userId: owner.uploaderId } : null,
+        ),
     },
     ledger: { findUnique: () => ({ archivedAt: null }) },
     authSession: {
       findUnique: () => ({
         userId: owner.uploaderId,
-        revokedAt: null,
+        revokedAt: null as Date | null,
         expiresAt: new Date(now + DAY),
       }),
     },
@@ -232,7 +245,7 @@ describe('T15b 正式審核與每日頁數', () => {
     await mkdir(root);
     now = initial;
     role = 'EDITOR';
-    allowList = [owner.uploaderId];
+    allowList = [owner.uploaderId, nextOwner.uploaderId];
     const uid = lstatSync(temp).uid;
     permit = { directory: join(temp, 'run'), uid, owner: uid, mount, windowsTestMode: true };
     initializeMountedStaging({ root, generation }, mount);
@@ -321,7 +334,11 @@ describe('T15b 正式審核與每日頁數', () => {
   function ready(socket: Socket, sent: (value: unknown) => void) {
     socket.once('data', () => {
       socket.write(encodeRecognizerFrame({ kind: 'READY' }));
-      socket.once('data', (chunk: Buffer) => sent(JSON.parse(chunk.toString())));
+      const frame = new wire.RecognizerFrame(wire.recognizerPngBytes * 2);
+      socket.on('data', (chunk: Buffer) => {
+        const message = frame.push(chunk);
+        if (message) sent(message.value);
+      });
     });
     socket.once('end', () => socket.end());
   }
@@ -345,20 +362,31 @@ describe('T15b 正式審核與每日頁數', () => {
     const control = createServer({ allowHalfOpen: true });
     const data = createServer({ allowHalfOpen: true });
     const received: Buffer[] = [];
+    const retryUpload = mode === 'retryTableUpload' || mode === 'retryImageUpload';
+    const upstreamPeers = new Set<Socket>();
     const upstream = createServer({ allowHalfOpen: true }, (socket) => {
       const parts: Buffer[] = [];
-      socket.on('data', (chunk: Buffer) => parts.push(chunk));
+      upstreamPeers.add(socket);
+      socket.on('close', () => upstreamPeers.delete(socket));
+      socket.on('data', (chunk: Buffer) => {
+        parts.push(chunk);
+        if (retryUpload && Buffer.concat(parts).subarray(-13).toString() === 'FIXTURE_END\r\n')
+          socket.end('HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n');
+      });
+      if (retryUpload) socket.on('close', () => received.push(Buffer.concat(parts)));
       socket.on('end', () => {
-        received.push(Buffer.concat(parts));
-        socket.end('fixture-ack');
+        if (!retryUpload) received.push(Buffer.concat(parts));
+        if (!retryUpload) socket.end('fixture-ack');
       });
       socket.on('error', () => socket.destroy());
     });
     const controlPath = socketPath('control');
     const dataPath = socketPath('data');
+    const gateLog = jest.fn();
     const gate = createUploadGate({
       control,
       data,
+      log: gateLog,
       upstream: {
         resolve: () => Promise.resolve([{ address: '8.8.8.8', family: 4 }]),
         connect: () => {
@@ -389,14 +417,19 @@ describe('T15b 正式審核與每日頁數', () => {
       await service.close();
       await Promise.all(tasks);
       await gate.close();
+      for (const socket of upstreamPeers) socket.destroy();
       await closeServer(upstream);
     };
-    const client = new ImportRecognizerClient(service.path, (input) =>
-      openGrant(input, controlPath),
-    );
+    const grantLimits: number[] = [];
+    const client = new ImportRecognizerClient(service.path, (input) => {
+      grantLimits.push(input.limitBytes);
+      return openGrant(input, controlPath);
+    });
     useRecognizer(client);
     return {
       received,
+      gateLog,
+      grantLimits,
       shutdown,
       client,
       service,
@@ -741,12 +774,17 @@ describe('T15b 正式審核與每日頁數', () => {
     }
   }
 
-  async function upload(type: SourceType, pages = 1, table = tableBytes): Promise<DocumentScope> {
+  async function upload(
+    type: SourceType,
+    pages = 1,
+    table: Buffer = tableBytes,
+    scope = owner,
+  ): Promise<DocumentScope> {
     const { id: batchId, version } = (await staging.mutate(
-      { action: 'create', scope: owner },
+      { action: 'create', scope },
       randomUUID(),
     )) as { id: string; version: number };
-    const batch = { ...owner, batchId };
+    const batch = { ...scope, batchId };
     const bytes = type === 'PDF' ? fixturePdf(pages) : type === 'IMAGE' ? fixturePng : table;
     const file = await staging.receive(batch, Readable.from([bytes]));
     try {
@@ -836,6 +874,758 @@ describe('T15b 正式審核與每日頁數', () => {
   function revoke() {
     manageImportPermit(['--revoke'], undefined, permit);
   }
+
+  const actor = { sub: owner.uploaderId, sid: randomUUID(), email: 'fixture@example.invalid' };
+
+  function formalIntake(client: ImportRecognizerClient) {
+    const intake = new ImportIntakeService(staging, prisma, {
+      staging: { root, generation, clock },
+      recognition: { recognizer: client },
+      tableSuggestion: { recognizer: client },
+    });
+    const finished = deferred();
+    const drain = staging.drain.bind(staging);
+    jest.spyOn(staging, 'drain').mockImplementation(async (...args) => {
+      try {
+        return await drain(...args);
+      } finally {
+        finished.resolve();
+      }
+    });
+    return { intake, finished: finished.promise };
+  }
+
+  async function consentFormal(intake: ImportIntakeService, file: DocumentScope) {
+    const first = await intake.page(file, actor, 1);
+    const reviewedPages = Array.from({ length: first.pageCount }, (_, index) => index + 1);
+    for (const page of reviewedPages.slice(1)) await intake.page(file, actor, page);
+    await intake.consent(file, actor, {
+      revision: first.revision,
+      consent: true,
+      reviewedPages,
+    });
+    return first.revision;
+  }
+
+  it.each(['改遮蔽', '撤回同意'] as const)('正式入口在扣頁答覆送達前%s', async (action) => {
+    now += DAY;
+    const sends = jest.fn();
+    const service = await scriptRecognizer((socket) => ready(socket, sends));
+    const { client } = scriptedClient(service.path);
+    const { intake, finished } = formalIntake(client);
+    const debited = deferred();
+    const answerDebit = deferred();
+    afterDebit(async () => {
+      debited.resolve();
+      await answerDebit.promise;
+    });
+    try {
+      const file = await upload('PDF');
+      useFixturePreview(1);
+      const revision = await consentFormal(intake, file);
+      await debited.promise;
+      const replay = intake
+        .consent(file, actor, { revision, consent: true, reviewedPages: [1] })
+        .catch((error: unknown) => error);
+      const change =
+        action === '改遮蔽'
+          ? intake.page(file, actor, 1, {
+              revision,
+              kind: 'replace',
+              rectangles: [{ left: 0, top: 0, right: 1, bottom: 1 }],
+            })
+          : intake.consent(file, actor, { revision, consent: false, reviewedPages: [] });
+      const completedBeforeAnswer = await Promise.race([
+        change.then(() => true),
+        delay(400, false),
+      ]);
+      answerDebit.resolve();
+      await finished;
+      expect(completedBeforeAnswer).toBe(true);
+      expect(await replay).toMatchObject({ errorCode: 'IMPORT_VERSION_CONFLICT' });
+      expect(sends).not.toHaveBeenCalled();
+      expect((await document(file)).status).toBe('PAUSED');
+      for (let attempt = 0; debitRecord()?.used && attempt < 20; attempt++) await delay(10);
+      expect(debitRecord()?.used).toBe(0);
+    } finally {
+      answerDebit.resolve();
+      intake.onModuleDestroy();
+    }
+  });
+
+  it.each(['首批等回覆', '第二批未交付'] as const)('正式入口在%s時修改遮蔽', async (stage) => {
+    now += DAY;
+    const blocked = deferred();
+    const late = deferred();
+    const sends = jest.fn();
+    const second = stage === '第二批未交付';
+    const service = await scriptRecognizer((socket) =>
+      ready(socket, (value) => {
+        sends(value);
+        const { pages } = value as { pages: { page: number }[] };
+        const reply = () => {
+          if (!socket.destroyed)
+            socket.end(
+              encodeRecognizerFrame({
+                kind: 'document',
+                pages: pages.map(({ page }) => ({ page, rows: [] })),
+              }),
+            );
+        };
+        if (second) reply();
+        else {
+          blocked.resolve();
+          void late.promise.then(reply);
+        }
+      }),
+    );
+    const { client, close } = scriptedClient(service.path);
+    const { intake, finished } = formalIntake(client);
+    if (second) {
+      let checks = 0;
+      jest.spyOn(database.ledgerMember, 'findFirst').mockImplementation(async () => {
+        if (++checks === 4) {
+          blocked.resolve();
+          await late.promise;
+        }
+        return { userId: owner.uploaderId };
+      });
+    }
+    try {
+      const file = await upload('PDF', second ? 5 : 1);
+      useFixturePreview(second ? 5 : 1);
+      const revision = await consentFormal(intake, file);
+      await blocked.promise;
+      const change = intake.page(file, actor, second ? 5 : 1, {
+        revision,
+        kind: 'replace',
+        rectangles: [{ left: 0, top: 0, right: 1, bottom: 1 }],
+      });
+      await expect(Promise.race([change, delay(700, undefined)])).resolves.toMatchObject({
+        masked: true,
+      });
+      late.resolve();
+      await finished;
+      expect(await document(file)).toMatchObject({ status: 'PAUSED', pagesDone: second ? 4 : 0 });
+      const preview = await intake.page(file, actor, 1);
+      expect(preview.sourcePage).toBe(second ? 5 : 1);
+      expect(preview.masked).toBe(true);
+      expect(preview.canConsent).toBe(true);
+      expect(sends).toHaveBeenCalledTimes(1);
+      expect(close).toHaveBeenCalledTimes(second ? 2 : 1);
+      expect(debitRecord()?.used).toBe(second ? 4 : 1);
+    } finally {
+      late.resolve();
+      intake.onModuleDestroy();
+    }
+  });
+
+  it('未授權、過期版本與檢視請求都保留進行中的外送', async () => {
+    now += DAY;
+    const delivered = deferred();
+    const reply = deferred();
+    const received = jest.fn();
+    const service = await scriptRecognizer((socket) =>
+      ready(socket, (value) => {
+        received(value);
+        delivered.resolve();
+        void reply.promise.then(() => {
+          if (!socket.destroyed)
+            socket.end(encodeRecognizerFrame({ kind: 'document', pages: [{ page: 1, rows: [] }] }));
+        });
+      }),
+    );
+    const { client, close } = scriptedClient(service.path);
+    const { intake, finished } = formalIntake(client);
+    try {
+      const file = await upload('PDF');
+      useFixturePreview(1);
+      const revision = await consentFormal(intake, file);
+      await delivered.promise;
+      await expect(
+        intake.consent(
+          file,
+          { ...actor, sub: randomUUID() },
+          {
+            revision,
+            consent: false,
+            reviewedPages: [],
+          },
+        ),
+      ).rejects.toMatchObject({ errorCode: 'NOT_FOUND' });
+      const stale = intake
+        .page(file, actor, 1, { revision: randomUUID(), kind: 'check', value: false })
+        .catch(() => undefined);
+      const view = intake.page(file, actor, 1).catch(() => undefined);
+      expect(
+        await Promise.race([stale.then(() => true), view.then(() => true), delay(50, false)]),
+      ).toBe(false);
+      expect(close).not.toHaveBeenCalled();
+      reply.resolve();
+      await Promise.all([stale, view, finished]);
+      expect(received).toHaveBeenCalledTimes(1);
+      expect((await document(file)).pagesDone).toBe(1);
+    } finally {
+      reply.resolve();
+      intake.onModuleDestroy();
+    }
+  });
+
+  it('正式欄位建議在並送、成功後重送及換工作表後各只領用同意 1 次', async () => {
+    now += DAY;
+    const sent = deferred();
+    const answerSuggestion = deferred();
+    const sends = jest.fn();
+    const service = await scriptRecognizer((socket, call) =>
+      ready(socket, (value) => {
+        sends(value);
+        sent.resolve();
+        void (call === 1 ? answerSuggestion.promise : Promise.resolve()).then(() =>
+          socket.end(encodeRecognizerFrame({ kind: 'tableSuggestion', suggestion: tableMapping })),
+        );
+      }),
+    );
+    const { client } = scriptedClient(service.path);
+    const { intake } = formalIntake(client);
+    const rows =
+      xlsxRow(1, xlsxTexts(1, 'Day', 'Value', 'Note')) +
+      xlsxRow(2, xlsxTexts(2, '2026-12-22', '-1.25', '虛構')) +
+      xlsxRow(3, xlsxTexts(3, '2026-12-23', '-2.50', '虛構'));
+    try {
+      const file = await upload(
+        'XLSX',
+        1,
+        zipFixture(
+          xlsxFixtureParts([
+            { name: '甲', rows },
+            { name: '乙', rows },
+          ]),
+        ),
+      );
+      const first = await intake.columns(file, actor, { sheet: '甲', headerRow: 1 });
+      const suggest = (revision: string) =>
+        intake.columns(file, actor, { suggestRevision: revision });
+      expect(first.canSuggest).toBe(true);
+      const parallel = suggest(first.revision);
+      await sent.promise;
+      await expect(suggest(first.revision)).rejects.toMatchObject({
+        errorCode: 'IMPORT_RECOGNITION_BUSY',
+      });
+      answerSuggestion.resolve();
+      await expect(parallel).resolves.toMatchObject({ suggested: true });
+      await expect(suggest(first.revision)).rejects.toBeDefined();
+      const second = await intake.columns(file, actor, { sheet: '乙', headerRow: 1 });
+      await expect(suggest(first.revision)).rejects.toBeDefined();
+      await expect(suggest(second.revision)).resolves.toMatchObject({ suggested: true });
+      await expect(suggest(second.revision)).rejects.toBeDefined();
+      expect(sends).toHaveBeenCalledTimes(2);
+      expect(debitRecord()?.used).toBe(2);
+    } finally {
+      answerSuggestion.resolve();
+      intake.onModuleDestroy();
+    }
+  });
+
+  it.each(['台灣午夜', '登入到期'] as const)(
+    '編碼經過%s時扣頁與交付皆為 0 次',
+    async (boundary) => {
+      now += DAY;
+      const expiresAt = now + 5000;
+      const sends = jest.fn();
+      const service = await scriptRecognizer((socket) => ready(socket, sends));
+      const { close } = scriptedClient(service.path);
+      const file = await upload('PDF');
+      useFixturePreview(1);
+      await approve(file, authorized(boundary === '登入到期' ? expiresAt : now + DAY));
+      let encoded = false;
+      const encode = wire.encodeRecognizerFrame;
+      jest.spyOn(wire, 'encodeRecognizerFrame').mockImplementation((value) => {
+        if ((value as { kind?: string }).kind === 'document') {
+          encoded = true;
+          now = boundary === '登入到期' ? expiresAt : now + 120_000;
+        }
+        return encode(value);
+      });
+      await review.drain();
+      expect(encoded).toBe(true);
+      expect(sends).not.toHaveBeenCalled();
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(debitRecord()?.used).toBe(0);
+    },
+  );
+
+  it('扣頁後跨台灣午夜時退回原日的扣頁', async () => {
+    now += DAY;
+    const sends = jest.fn();
+    const service = await scriptRecognizer((socket) => ready(socket, sends));
+    scriptedClient(service.path);
+    const file = await upload('IMAGE');
+    useFixturePreview(1);
+    await approve(file, authorized());
+    afterDebit(() => {
+      expect(debitRecord()?.used).toBe(1);
+      now += 120_000;
+    });
+    await review.drain();
+    expect(sends).not.toHaveBeenCalled();
+    expect(debitRecord()?.used).toBe(0);
+    expect(await staging.recognitionUsage(owner)).toBe(0);
+  });
+
+  it.each(['扣頁前驗權', '扣頁答覆', '扣頁後驗權'] as const)(
+    '單次期限中止%s，下一位取得程序內名額',
+    async (stage) => {
+      now += DAY;
+      const sends = jest.fn();
+      const service = await scriptRecognizer((socket) =>
+        ready(socket, (value) => {
+          sends(value);
+          socket.end(encodeRecognizerFrame({ kind: 'tableSuggestion', suggestion: tableMapping }));
+        }),
+      );
+      const { client, close } = scriptedClient(service.path);
+      const claim = client.claim.bind(client);
+      const fastClaim = jest
+        .spyOn(client, 'claim')
+        .mockImplementationOnce((input) => claim({ ...input, deadlineAtMs: Date.now() + 200 }));
+      const blocked = deferred();
+      const release = deferred();
+      let heldDebit = false;
+      if (stage === '扣頁答覆')
+        afterDebit(() => {
+          if (heldDebit) return;
+          heldDebit = true;
+          blocked.resolve();
+          return release.promise;
+        });
+      let checks = 0;
+      const login = Object.assign(
+        async () => {
+          checks++;
+          if (checks === (stage === '扣頁前驗權' ? 1 : stage === '扣頁後驗權' ? 2 : 0)) {
+            blocked.resolve();
+            await release.promise;
+          }
+          return true;
+        },
+        { sessionExpiresAt: now + DAY },
+      );
+      const file = await upload('PDF');
+      useFixturePreview(1);
+      await approve(file, login);
+      const run = review.drain();
+      try {
+        await blocked.promise;
+        const finished = await Promise.race([run.then(() => true), delay(600, false)]);
+        expect(finished).toBe(true);
+        expect(sends).not.toHaveBeenCalled();
+        expect(close).toHaveBeenCalledTimes(1);
+      } finally {
+        release.resolve();
+        await run;
+      }
+      for (let attempt = 0; debitRecord()?.used && attempt < 20; attempt++) await delay(10);
+      expect(debitRecord()?.used).toBe(0);
+      fastClaim.mockRestore();
+      const other = await table(await upload('CSV', 1, tableBytes, nextOwner));
+      await expect(suggestColumns(other, authorized())).resolves.toMatchObject({ suggested: true });
+      expect(sends).toHaveBeenCalledTimes(1);
+      expect(close).toHaveBeenCalledTimes(2);
+      expect(await staging.recognitionUsage(nextOwner)).toBe(1);
+      expect(await staging.recognitionUsage(owner)).toBe(0);
+    },
+  );
+
+  it('正式背景工作只以固定碼記錄辨識失敗', async () => {
+    now += DAY;
+    const service = await scriptRecognizer((socket) =>
+      ready(socket, () => {
+        socket.end(encodeRecognizerFrame({ kind: 'error', code: 'subscription_limit' }));
+      }),
+    );
+    const { client } = scriptedClient(service.path);
+    const { intake, finished } = formalIntake(client);
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    try {
+      const file = await upload('PDF');
+      useFixturePreview(1);
+      await consentFormal(intake, file);
+      await finished;
+      expect(warn).toHaveBeenCalledWith('IMPORT_RECOGNITION_QUOTA_EXHAUSTED');
+    } finally {
+      intake.onModuleDestroy();
+    }
+  });
+
+  it.each(['PDF', 'CSV'] as const)('%s 登出與成員權限由同一個查詢判定', async (type) => {
+    now += DAY;
+    const sends = jest.fn();
+    const service = await scriptRecognizer((socket) =>
+      ready(socket, (value) => {
+        sends(value);
+        socket.end(encodeRecognizerFrame({ kind: 'error', code: 'auth_failed' }));
+      }),
+    );
+    const { client } = scriptedClient(service.path);
+    const { intake, finished } = formalIntake(client);
+    let debited = false;
+    let checkedSession = false;
+    let revoked = false;
+    afterDebit(() => {
+      debited = true;
+    });
+    jest.spyOn(database.authSession, 'findUnique').mockImplementation(() => {
+      if (debited) checkedSession = true;
+      return {
+        userId: owner.uploaderId,
+        revokedAt: revoked ? new Date(now) : null,
+        expiresAt: new Date(now + DAY),
+      };
+    });
+    jest.spyOn(database.ledger, 'findUnique').mockImplementation(() => {
+      if (checkedSession) revoked = true;
+      return { archivedAt: null };
+    });
+    const combined = jest.spyOn(database.ledgerMember, 'findFirst').mockImplementation((query) => {
+      if (!debited) return Promise.resolve({ userId: owner.uploaderId });
+      revoked = true;
+      const where = query?.where;
+      expect(where).toMatchObject({
+        ledgerId: owner.ledgerId,
+        userId: owner.uploaderId,
+        updatedAt: new Date(1),
+        role: { in: ['OWNER', 'EDITOR'] },
+        ledger: { archivedAt: null },
+        user: {
+          authSessions: {
+            some: { id: actor.sid, revokedAt: null, expiresAt: { gt: new Date(now) } },
+          },
+        },
+      });
+      return Promise.resolve(null);
+    });
+    try {
+      const file = await upload(type, 1, tableBytes);
+      if (type === 'PDF') {
+        useFixturePreview(1);
+        await consentFormal(intake, file);
+        await finished;
+      } else {
+        const preview = await intake.columns(file, actor, {});
+        await intake
+          .columns(file, actor, { suggestRevision: preview.revision })
+          .catch(() => undefined);
+      }
+      expect(combined).toHaveBeenCalled();
+      expect(revoked).toBe(true);
+      expect(role).toBe('EDITOR');
+      expect(sends).not.toHaveBeenCalled();
+      expect(debitRecord()?.used).toBe(0);
+    } finally {
+      intake.onModuleDestroy();
+    }
+  });
+
+  it('退回答覆卡住時以固定碼結束工作，晚到回覆只處理 1 次', async () => {
+    now += DAY;
+    const service = await scriptRecognizer((socket) => ready(socket, jest.fn()));
+    scriptedClient(service.path);
+    const file = await upload('PDF');
+    useFixturePreview(1);
+    const login = authorized(now + 10_000);
+    await approve(file, login);
+    const channel = staging['send'].bind(staging);
+    const settle = deferred();
+    const intercepted = jest
+      .spyOn(
+        staging as unknown as {
+          send(operation: Operation | null, permitId?: string): Promise<unknown>;
+        },
+        'send',
+      )
+      .mockImplementation(async (operation, permitId) => {
+        if (operation?.operation === 'settleRecognitionDebit') await settle.promise;
+        const result = await channel(operation, permitId);
+        if (operation?.operation === 'deductRecognition') now = login.sessionExpiresAt;
+        return result;
+      });
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const run = review.drain();
+    try {
+      expect(await Promise.race([run.then(() => true), delay(5700, false)])).toBe(true);
+      expect(warn).toHaveBeenCalledWith('IMPORT_RECOGNITION_REFUND_TIMEOUT');
+      expect(debitRecord()?.used).toBe(1);
+    } finally {
+      settle.resolve();
+      await run;
+    }
+    expect(
+      intercepted.mock.calls.filter(
+        ([operation]) => operation?.operation === 'settleRecognitionDebit',
+      ),
+    ).toHaveLength(1);
+  });
+
+  it.each(['CSV', 'IMAGE'] as const)('%s 真正重送到額度切斷為止', async (type) => {
+    now += DAY;
+    const fixture = await realRecognizer(type === 'CSV' ? 'retryTableUpload' : 'retryImageUpload');
+    const file = await upload(type);
+    if (type === 'CSV') {
+      const columns = await table(file);
+      await suggestColumns(columns, authorized()).catch(() => undefined);
+    } else {
+      useFixturePreview(1);
+      await approve(file, authorized());
+      await review.drain();
+    }
+    await fixture.settled();
+    const attempts = (await fixture.events()).filter((entry) => 'uploadAttempt' in entry);
+    expect(attempts.length).toBeGreaterThan(1);
+    expect(await fixture.events()).toContainEqual({ uploadCut: attempts.length });
+    const bytes = fixture.received.reduce((sum, request) => sum + request.length, 0);
+    const complete = fixture.received.filter(
+      (request) => request.subarray(-13).toString() === 'FIXTURE_END\r\n',
+    );
+    const limit =
+      type === 'CSV'
+        ? tableSuggestionUploadLimit(' '.repeat(4096))
+        : prepareRecognitionDocument({ sourceType: 'IMAGE', pages: [{ page: 1, png: fixturePng }] })
+            .limitBytes;
+    expect(bytes).toBeLessThanOrEqual(limit);
+    expect(fixture.grantLimits).toEqual([limit]);
+    expect(fixture.service.connections()).toBe(1);
+    expect(fixture.gateLog).toHaveBeenCalledWith('GATE_LIMIT', expect.any(Number));
+    expect(complete.length).toBeGreaterThan(0);
+    expect(complete.length).toBeLessThanOrEqual(type === 'CSV' ? 3 : 1);
+    if (type === 'CSV') {
+      const body = complete[0]!.toString().split('\r\n\r\n')[1]!.split('\n')[0]!;
+      const input = JSON.parse(body) as { message: { content: { text: string }[] } };
+      expect(Buffer.byteLength(input.message.content[0]!.text)).toBe(4096);
+    }
+    process.stdout.write(
+      `T15c ${type} uploads=${attempts.length} complete=${complete.length} bytes=${bytes} limit=${limit}\n`,
+    );
+    expect(debitRecord()?.used).toBe(1);
+  });
+
+  it('不合格大圖在開額度與扣頁前拒絕', async () => {
+    now += DAY;
+    const service = await scriptRecognizer((socket) => ready(socket, jest.fn()));
+    const { grant } = scriptedClient(service.path);
+    const file = await upload('IMAGE');
+    useFixturePreview(1);
+    await approve(file, authorized());
+    const oversized = Buffer.alloc(wire.recognizerPngBytes + 1);
+    const end = fixturePng.length - 12;
+    const added = oversized.length - fixturePng.length;
+    fixturePng.copy(oversized, 0, 0, end);
+    oversized.writeUInt32BE(added - 12, end);
+    oversized.write('paDd', end + 4, 'ascii');
+    const checksum = end + added - 4;
+    oversized.writeUInt32BE(crc32(oversized.subarray(end + 4, checksum)), checksum);
+    fixturePng.copy(oversized, end + added, end);
+    jest
+      .spyOn(ImportPreview.prototype, 'simulateSend')
+      .mockImplementation((_scope, _copy, accept) => {
+        accept([oversized]);
+        return Promise.resolve(true);
+      });
+    await review.drain();
+    expect(grant).not.toHaveBeenCalled();
+    expect(service.connections()).toBe(0);
+    expect(debitRecord()?.used).toBe(0);
+  });
+
+  it.each(['同步寫入丟錯', '交付前接收端斷線', '交付後接收端斷線'] as const)(
+    '%s 時只退回確定未交付的扣頁',
+    async (condition) => {
+      now += DAY;
+      const received = jest.fn();
+      const service = await scriptRecognizer((socket) =>
+        ready(socket, (value) => {
+          received(value);
+          socket.destroy();
+        }),
+      );
+      const { close } = scriptedClient(service.path);
+      const file = await upload('IMAGE');
+      useFixturePreview(1);
+      await approve(file, authorized());
+      const connect = net.createConnection;
+      let apiSocket: Socket | undefined;
+      if (condition === '同步寫入丟錯')
+        jest.spyOn(net, 'createConnection').mockImplementation((options) => {
+          apiSocket = connect(options);
+          return apiSocket;
+        });
+      afterDebit(async () => {
+        if (condition === '交付前接收端斷線') {
+          for (const socket of service.peers) socket.destroy();
+          for (let attempt = 0; !close.mock.calls.length && attempt < 20; attempt++) await delay(5);
+        }
+        if (condition === '同步寫入丟錯') {
+          if (!apiSocket) throw new Error('FIXTURE_SOCKET');
+          jest.spyOn(apiSocket, 'write').mockImplementationOnce(() => {
+            throw new Error('FIXTURE_WRITE');
+          });
+        }
+      });
+      await review.drain();
+      for (
+        let attempt = 0;
+        condition !== '交付後接收端斷線' && debitRecord()?.used && attempt < 20;
+        attempt++
+      )
+        await delay(10);
+      expect(debitRecord()?.used).toBe(condition === '交付後接收端斷線' ? 1 : 0);
+      expect(received).toHaveBeenCalledTimes(condition === '交付後接收端斷線' ? 1 : 0);
+      expect(close).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('並行扣頁及退回只調整未交付的一筆', async () => {
+    now += DAY;
+    const files = await Promise.all([upload('CSV'), upload('CSV')]);
+    const targets = await Promise.all(
+      files.map(async (scope) => ({
+        scope,
+        contentVersion: (await document(scope)).contentVersion,
+      })),
+    );
+    const bothDebited = deferred();
+    let debits = 0;
+    afterDebit(() => {
+      if (++debits === 2) bothDebited.resolve();
+      return bothDebited.promise;
+    });
+    const received = jest.fn();
+    await Promise.all(
+      targets.map((target, index) =>
+        staging.deliverRecognition(
+          target,
+          100,
+          () => true,
+          authorized(),
+          () => {
+            if (index === 0) received();
+          },
+          undefined,
+          () => index === 0,
+        ),
+      ),
+    );
+    expect(debits).toBe(2);
+    expect(received).toHaveBeenCalledTimes(1);
+    expect(debitRecord()?.used).toBe(1);
+    expect(await staging.recognitionUsage(owner)).toBe(1);
+  });
+
+  it.each(['用量毀損', '執行緒退出', '執行緒無回覆'] as const)(
+    '關閉有界並處理%s',
+    async (fault) => {
+      now += DAY;
+      const service = await scriptRecognizer((socket) => ready(socket, jest.fn()));
+      const { close } = scriptedClient(service.path);
+      const file = await upload('IMAGE');
+      useFixturePreview(1);
+      const login = authorized(now + 30_000);
+      await approve(file, login);
+      const worker = staging['worker']!;
+      const post = worker.postMessage.bind(worker);
+      const terminate = jest.spyOn(worker, 'terminate');
+      const settling = deferred();
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      jest
+        .spyOn(worker, 'postMessage')
+        .mockImplementation((message: { request?: Operation | null }) => {
+          if (message.request?.operation === 'settleRecognitionDebit') {
+            settling.resolve();
+            if (fault === '用量毀損') sql("UPDATE recognition_usage SET perUser = 'broken'");
+            if (fault === '執行緒退出') {
+              void worker.terminate();
+              return;
+            }
+            if (fault === '執行緒無回覆') return;
+          }
+          if (fault === '執行緒無回覆' && message.request === null) return;
+          post(message);
+        });
+      afterDebit(() => {
+        now = login.sessionExpiresAt;
+      });
+      const run = review.drain().catch(() => undefined);
+      await settling.promise;
+      const began = performance.now();
+      await Promise.all([staging.onModuleDestroy(), run]);
+      expect(performance.now() - began).toBeLessThan(8500);
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(terminate).toHaveBeenCalled();
+      expect(debitRecord()?.used).toBe(1);
+      expect(warn).toHaveBeenCalledWith(
+        fault === '執行緒無回覆'
+          ? 'IMPORT_RECOGNITION_REFUND_TIMEOUT'
+          : 'IMPORT_STORAGE_UNAVAILABLE',
+      );
+      if (fault === '執行緒無回覆')
+        expect(warn).toHaveBeenCalledWith('IMPORT_STAGING_SHUTDOWN_TIMEOUT');
+    },
+  );
+
+  it.each(['撤權', '登入到期'] as const)(
+    '真用戶端完成後等發布時%s，草稿及殘留皆為 0',
+    async (reason) => {
+      now += DAY;
+      const fixture = await realRecognizer('document');
+      const { intake, finished } = formalIntake(fixture.client);
+      const expiresAt = now + 60_000;
+      jest.spyOn(database.authSession, 'findUnique').mockImplementation(() => ({
+        userId: owner.uploaderId,
+        revokedAt: null,
+        expiresAt: new Date(expiresAt),
+      }));
+      const waiting = deferred();
+      const unblocked = deferred();
+      const original = staging['publishAuthorized'].bind(staging);
+      jest
+        .spyOn(
+          staging as unknown as {
+            publishAuthorized: typeof original;
+          },
+          'publishAuthorized',
+        )
+        .mockImplementation((job, pages, check) => {
+          const lock = staging.serializeWithPosting(job, () => unblocked.promise);
+          waiting.resolve();
+          return original(job, pages, check).finally(() => lock);
+        });
+      try {
+        const file = await upload('IMAGE');
+        useFixturePreview(1);
+        await consentFormal(intake, file);
+        await waiting.promise;
+        await fixture.settled();
+        if (reason === '撤權') role = 'VIEWER';
+        else now = expiresAt;
+        unblocked.resolve();
+        await finished;
+        role = 'EDITOR';
+        expect(await staging.collection(file, 'drafts', { page: 1, limit: 10 })).toMatchObject({
+          total: 0,
+        });
+        expect(intake['files']['images']['reviews'].size).toBe(0);
+        expect(fixture.service.peers.size).toBe(0);
+        expect(debitRecord()?.used).toBe(1);
+        expect(fixture.received).toHaveLength(1);
+        for (const { cwd, pid } of await fixture.events()) {
+          if (cwd) expect(existsSync(cwd)).toBe(false);
+          if (pid) expect(() => process.kill(pid, 0)).toThrow();
+        }
+      } finally {
+        unblocked.resolve();
+        intake.onModuleDestroy();
+      }
+    },
+  );
 
   async function reopen() {
     revoke();

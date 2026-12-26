@@ -3009,8 +3009,13 @@ function handle(request: WorkerRequest): unknown {
     case 'settleRecognitionDebit': {
       const debit = recognitionDebits.get(request.debitId);
       recognitionDebits.delete(request.debitId);
-      if (debit && request.refund) transaction(() => refundRecognitionUsage(db, debit), true);
-      return null;
+      if (debit && request.refund)
+        return transaction(() => {
+          if (performance.now() >= request.refundBefore) return false;
+          refundRecognitionUsage(db, debit);
+          return true;
+        }, true);
+      return true;
     }
     case 'claim':
       return transaction(() => {

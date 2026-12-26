@@ -27,6 +27,7 @@ import {
   type SuggestionWindow,
 } from './import-recognition';
 import { claimRecognition, prepareRecognitionSuggestion } from './import-recognizer-delivery';
+import { taiwanDay } from './import-recognition-day';
 import type { ImportRecognizerClient, ImportRecognizerSlot } from './import-recognizer-client';
 
 export interface ImportTableAssistScope {
@@ -70,6 +71,7 @@ interface Dependencies {
     stillAuthorized: OfflineRecognitionAuthorization | undefined,
     send: () => Promise<string>,
     delivered?: () => boolean,
+    stop?: AbortSignal,
   ) => Promise<{ result: Promise<string> } | undefined>;
   clock?: () => number;
 }
@@ -270,6 +272,7 @@ export class ImportTableAssist {
       let slot: ImportRecognizerSlot | undefined;
       try {
         const request = { ...IMPORT_RECOGNITION_MODEL, copy: attempt.review.copy };
+        const day = taiwanDay(this.clock());
         let sendCopy = () => transport!.suggest(request, activeSignal);
         if (recognizer) {
           if (!hasRecognitionDeadline(stillAuthorized) || !this.dependencies.deliver) return denied;
@@ -295,7 +298,7 @@ export class ImportTableAssist {
           }
           // 名額已取得。同步核對並領用同意，平行請求無法重複領用。
           reviewToSend.consumed = true;
-          sendCopy = () => claimed.suggest(padded.copy);
+          sendCopy = claimed.prepareSuggestion(padded.copy);
         }
         const send = () => {
           const result = sendCopy();
@@ -305,12 +308,16 @@ export class ImportTableAssist {
         if (this.dependencies.deliver) {
           const delivered = await this.dependencies.deliver(
             source,
-            () => currentAttempt() && (slot?.current() ?? true),
+            () =>
+              currentAttempt() &&
+              (slot === undefined || (slot.current() && taiwanDay(this.clock()) === day)),
             stillAuthorized,
             send,
             slot?.delivered,
+            slot?.signal,
           );
           if (delivered) response = await delivered.result;
+          else if (slot?.signal.aborted) return denied;
         } else {
           if (stillAuthorized && !(await stillAuthorized())) return denied;
           if (!currentAttempt()) return denied;

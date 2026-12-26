@@ -297,7 +297,7 @@ export type Operation =
           }
         | { scope: DocumentScope; contentVersion: number };
     }
-  | { operation: 'settleRecognitionDebit'; debitId: string; refund: boolean }
+  | { operation: 'settleRecognitionDebit'; debitId: string; refund: boolean; refundBefore: number }
   | {
       operation: 'readPreviewOriginal';
       scope: DocumentScope;

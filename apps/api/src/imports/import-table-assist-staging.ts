@@ -229,7 +229,7 @@ export class ImportTableAssistStaging {
         clock: this.clock,
         transport: this.options.transport,
         recognizer: this.options.recognizer,
-        deliver: (source, current, stillAuthorized, send, delivered) =>
+        deliver: (source, current, stillAuthorized, send, delivered, stop) =>
           this.options.staging.deliverRecognition(
             { scope, contentVersion: source.contentVersion },
             this.options.dailyPageLimit ?? 100,
@@ -238,11 +238,18 @@ export class ImportTableAssistStaging {
               async () =>
                 (!stillAuthorized || (await stillAuthorized())) &&
                 (await this.options.accessVersion(scope)) === source.accessVersion,
-              { sessionExpiresAt: stillAuthorized?.sessionExpiresAt },
+              {
+                sessionExpiresAt: stillAuthorized?.sessionExpiresAt,
+                checkDelivery: stillAuthorized?.checkDelivery?.bind(
+                  undefined,
+                  source.accessVersion,
+                ),
+              },
             ),
             send,
             attempt.opening,
             delivered,
+            stop,
           ),
         resolve: async () => {
           if (this.current(key) !== attempt) return;

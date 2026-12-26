@@ -135,6 +135,31 @@ const canRetryCleanup = (error: unknown): boolean =>
   error instanceof RetryableStagingLock ||
   (error instanceof AppException && error.errorCode === 'IMPORT_CAPACITY');
 const badFile = () => new AppException(400, 'VALIDATION_FAILED', 'Invalid import document.');
+const refundWaitMs = 5000;
+// 給退回 5 秒，再留 2 秒給執行緒收尾。部署的 API 停止時限為 30 秒。
+const shutdownWaitMs = 7000;
+
+/** 中止只結束等候。已送出的執行緒操作仍可能完成。 */
+async function waitUnlessAborted<T>(
+  result: Promise<T>,
+  signal: AbortSignal,
+): Promise<T | undefined> {
+  if (signal.aborted) {
+    void result.catch(() => undefined);
+    return;
+  }
+  let stop!: () => void;
+  const interrupted = new Promise<undefined>((resolve) => {
+    stop = () => resolve(undefined);
+  });
+  const listener = addAbortListener(signal, stop);
+  try {
+    return await Promise.race([result, interrupted]);
+  } finally {
+    listener[Symbol.dispose]();
+  }
+}
+
 const postingScopeKey = (scope: BatchScope): string =>
   JSON.stringify([scope.ledgerId, scope.uploaderId, scope.batchId]);
 const accessDenied = (error: unknown): boolean =>
@@ -415,14 +440,18 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     this.openingStop.abort();
     this.cancelSchedule();
     this.active?.stop.abort();
-    await this.stopFileWork();
-    await Promise.all(this.recognitionDebits);
-    await this.transition;
-    if (!this.worker) return;
+    const deadline = AbortSignal.timeout(shutdownWaitMs);
+    const finish = async () => {
+      await this.stopFileWork();
+      await Promise.all(this.recognitionDebits);
+      await this.transition;
+      if (!deadline.aborted && this.worker && !this.failed) await this.send(null);
+    };
     try {
-      if (!this.failed) await this.send(null);
+      await waitUnlessAborted(finish(), deadline);
     } finally {
-      await this.worker.terminate();
+      if (deadline.aborted) this.logger.warn('IMPORT_STAGING_SHUTDOWN_TIMEOUT');
+      if (this.worker) await waitUnlessAborted(this.worker.terminate(), deadline);
     }
   }
 
@@ -585,70 +614,67 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     deliver: () => T,
     requestOpening?: RecognitionOpening,
     wasDelivered?: () => boolean,
+    stop?: AbortSignal,
   ): Promise<{ result: T } | undefined> {
     const scope = 'job' in target ? target.job : target.scope;
     const opening = 'job' in target ? target.job.opening : (requestOpening?.id ?? this.opening);
     const sessionExpiresAt = stillAuthorized?.sessionExpiresAt;
-    const openingSignal = this.openingStop.signal;
+    const signals = [this.openingStop.signal, requestOpening?.signal, stop].filter(
+      (signal): signal is AbortSignal => signal !== undefined,
+    );
+    const signal = AbortSignal.any(signals);
     if (wasDelivered && !hasRecognitionDeadline(stillAuthorized)) return;
     const sessionCurrent = () =>
       sessionExpiresAt === undefined || this.options.clock() < sessionExpiresAt;
-    let debitId: string | undefined;
-    let debitedAt: number | null = null;
-    let finishDebit: (() => void) | undefined;
-    let delivered = false;
+    const debitId = wasDelivered ? randomUUID() : undefined;
+    let settle: Promise<void> | undefined;
+    let finishDebit: ((refund: boolean) => void) | undefined;
     const authorize = async () => {
+      if (wasDelivered && stillAuthorized?.checkDelivery) return stillAuthorized.checkDelivery();
       if (stillAuthorized && !(await stillAuthorized())) return false;
       if ('job' in target) await this.checkJobAccess(target.job);
       else await this.access(scope);
       return true;
     };
-    const authorizeAfterDebit = async () => {
+    const permitted = () => !signal.aborted && current();
+    const check = async () => {
       if (!wasDelivered) return authorize();
-      if (openingSignal.aborted || !current() || !sessionCurrent()) return false;
-      let stopped!: () => void;
-      const cancelled = new Promise<boolean>((resolve) => {
-        stopped = () => resolve(false);
-      });
-      const listener = addAbortListener(openingSignal, stopped);
-      try {
-        return await Promise.race([cancelled, authorize()]);
-      } finally {
-        listener[Symbol.dispose]();
-      }
+      const allowed = await waitUnlessAborted(authorize(), signal);
+      if (allowed === false) this.logger.warn('IMPORT_RECOGNITION_AUTHORIZATION_LOST');
+      return allowed;
     };
     try {
       this.requireOpen(scope.uploaderId, opening);
-      if (!current()) return;
-      if (!(await authorize())) return;
+      if (!permitted()) return;
+      if (!(await check())) return;
       this.requireOpen(scope.uploaderId, opening);
       const batchKey = postingScopeKey(scope);
-      if (
-        requestOpening?.signal.aborted ||
-        !current() ||
-        this.posting.has(batchKey) ||
-        (wasDelivered && !sessionCurrent())
-      )
-        return;
+      if (!permitted() || this.posting.has(batchKey) || (wasDelivered && !sessionCurrent())) return;
       const checkedAt = this.options.clock();
-      if (wasDelivered) {
-        debitId = randomUUID();
-        const pending = new Promise<void>((resolve) => {
-          finishDebit = () => {
-            this.recognitionDebits.delete(pending);
-            resolve();
-          };
-        });
-        this.recognitionDebits.add(pending);
-      }
-      debitedAt = await this.send<number | null>(
+      const debit = this.send<number | null>(
         { operation: 'deductRecognition', target, limit, debitId },
         this.permitId,
       );
+      if (debitId) {
+        // 扣頁答覆即使晚到，仍由這一處結算。未交付才退回。
+        const decision = new Promise<boolean>((resolve) => {
+          finishDebit = resolve;
+        });
+        const tracked = Promise.all([debit, decision]).then(
+          ([at, refund]) =>
+            at === null ? undefined : this.settleRecognitionDebit(debitId, refund),
+          () => undefined,
+        );
+        settle = tracked;
+        this.recognitionDebits.add(tracked);
+        void tracked.then(() => this.recognitionDebits.delete(tracked));
+      }
+      const debitedAt = wasDelivered ? await waitUnlessAborted(debit, signal) : await debit;
       const verifyingAt = this.options.clock();
-      if (debitedAt === null || !(await authorizeAfterDebit())) return;
+      if (debitedAt === null && wasDelivered) this.logger.warn('IMPORT_RECOGNITION_DEBIT_DENIED');
+      if (debitedAt == null || !permitted() || !(await check())) return;
       this.requireOpen(scope.uploaderId, opening);
-      if (requestOpening?.signal.aborted || !current() || this.posting.has(batchKey)) return;
+      if (!permitted() || this.posting.has(batchKey)) return;
       const now = this.options.clock();
       if (
         (sessionExpiresAt !== undefined && !(now < sessionExpiresAt)) ||
@@ -657,8 +683,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
       )
         return;
       const result = deliver();
-      delivered = wasDelivered?.() ?? true;
-      if (!delivered) void Promise.resolve(result).catch(() => undefined);
+      if (wasDelivered && !wasDelivered()) void Promise.resolve(result).catch(() => undefined);
       return { result };
     } catch (error) {
       if (
@@ -678,18 +703,27 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
         return;
       throw error;
     } finally {
-      if (debitId && debitedAt !== null) {
-        const settle = this.send({
+      const delivered = wasDelivered?.() ?? true;
+      finishDebit?.(!delivered);
+      if (!delivered && settle) await waitUnlessAborted(settle, signal);
+    }
+  }
+
+  private async settleRecognitionDebit(debitId: string, refund: boolean): Promise<void> {
+    const deadline = AbortSignal.timeout(refundWaitMs);
+    try {
+      const result = await waitUnlessAborted(
+        this.send<boolean>({
           operation: 'settleRecognitionDebit',
           debitId,
-          refund: !delivered,
-        })
-          .catch(() => this.logger.warn('IMPORT_STORAGE_UNAVAILABLE'))
-          .finally(finishDebit);
-        if (!delivered) await settle;
-      } else {
-        finishDebit?.();
-      }
+          refund,
+          refundBefore: performance.now() + refundWaitMs,
+        }),
+        deadline,
+      );
+      if (!result) this.logger.warn('IMPORT_RECOGNITION_REFUND_TIMEOUT');
+    } catch {
+      this.logger.warn('IMPORT_STORAGE_UNAVAILABLE');
     }
   }
 
@@ -1064,6 +1098,8 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
           (error instanceof AppException &&
             ['VALIDATION_FAILED', 'IMPORT_CAPACITY'].includes(error.errorCode));
         if (!documentFailure) throw error;
+        if (error instanceof ImportRecognitionFailure)
+          this.logger.warn(`IMPORT_RECOGNITION_${error.kind}`);
         if (!stop.signal.aborted && !this.closing && pageNumber < job.pageCount) {
           stop.abort();
           await this.fail(

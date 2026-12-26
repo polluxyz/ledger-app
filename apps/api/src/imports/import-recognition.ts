@@ -32,15 +32,16 @@ export class ImportRecognitionFailure extends Error {
 /** 辨識仍查驗登入狀態，並沿用請求開始時取得的固定期限。 */
 export type RecognitionAuthorization = (() => Promise<boolean>) & {
   readonly sessionExpiresAt: number;
+  readonly checkDelivery: (accessVersion?: number) => Promise<boolean>;
 };
 
 /** 離線替身可省略登入期限。正式送件須先用型別守衛確認。 */
 export type OfflineRecognitionAuthorization = (() => Promise<boolean>) &
-  Partial<Pick<RecognitionAuthorization, 'sessionExpiresAt'>>;
+  Partial<Pick<RecognitionAuthorization, 'sessionExpiresAt' | 'checkDelivery'>>;
 
 export function hasRecognitionDeadline(
   authorization: OfflineRecognitionAuthorization | undefined,
-): authorization is RecognitionAuthorization {
+): authorization is OfflineRecognitionAuthorization & { readonly sessionExpiresAt: number } {
   return Number.isSafeInteger(authorization?.sessionExpiresAt);
 }
 

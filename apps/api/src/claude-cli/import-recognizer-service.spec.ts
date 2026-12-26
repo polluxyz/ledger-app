@@ -315,7 +315,7 @@ describe('辨識服務與 API 用戶端', () => {
     const toContent = jest.spyOn(deps.document, 'toContent');
     const parse = jest.spyOn(deps.document, 'parse');
     const input = documentInput(count, sourceType);
-    const result = await (await slot()).recognize(input);
+    const result = await (await slot()).prepareDocument(input)();
     expect(result.map(({ page }) => page)).toEqual(input.pages.map(({ page }) => page));
     expect(toContent).toHaveBeenCalledWith(input);
     expect(parse).toHaveBeenCalledWith(expect.anything(), input);
@@ -354,15 +354,19 @@ describe('辨識服務與 API 用戶端', () => {
 
   it('欄位建議成功，同一名額不可再辨識', async () => {
     const acquired = await slot();
-    await expect(acquired.suggest('日期, 金額')).resolves.toBe('fixture');
-    await expect(acquired.recognize(documentInput())).rejects.toMatchObject({ kind: 'OTHER' });
+    await expect(acquired.prepareSuggestion('日期, 金額')()).resolves.toBe('fixture');
+    await expect(acquired.prepareDocument(documentInput())()).rejects.toMatchObject({
+      kind: 'OTHER',
+    });
     expect((await marks()).filter(({ modelCall }) => modelCall)).toHaveLength(1);
   });
 
   it('第 2 條連線立即忙碌，第 1 條完成', async () => {
     const acquired = await slot();
     await expect(claim()).resolves.toEqual({ kind: 'busy' });
-    await expect(acquired.recognize(documentInput())).resolves.toEqual([{ page: 5, rows: [] }]);
+    await expect(acquired.prepareDocument(documentInput())()).resolves.toEqual([
+      { page: 5, rows: [] },
+    ]);
     expect(accepted).toBe(2);
     expect((await marks()).filter(({ modelCall }) => modelCall)).toHaveLength(1);
   });
@@ -484,7 +488,9 @@ describe('辨識服務與 API 用戶端', () => {
     const client = newClient();
     const adopted: unknown[] = [];
     await expect(
-      (await slot(client)).recognize(documentInput()).then((value) => adopted.push(value)),
+      (await slot(client))
+        .prepareDocument(documentInput())()
+        .then((value) => adopted.push(value)),
     ).rejects.toMatchObject({ kind });
     await verifyFailure(adopted, 1);
     if (disabled) {
@@ -499,7 +505,9 @@ describe('辨識服務與 API 用戶端', () => {
     else input.pages[0]!.png = reason === 'png' ? Buffer.from('fixture') : png.subarray(0, 36);
     const adopted: unknown[] = [];
     await expect(
-      (await slot()).recognize(input).then((value) => adopted.push(value)),
+      (await slot())
+        .prepareDocument(input)()
+        .then((value) => adopted.push(value)),
     ).rejects.toMatchObject({ kind: 'INVALID_FORMAT' });
     await verifyFailure(adopted, 0);
   });
@@ -508,7 +516,9 @@ describe('辨識服務與 API 用戶端', () => {
     deps.document = { ...operations.document, parse: () => [{ page: 8, rows: [] }] };
     const adopted: unknown[] = [];
     await expect(
-      (await slot()).recognize(documentInput()).then((value) => adopted.push(value)),
+      (await slot())
+        .prepareDocument(documentInput())()
+        .then((value) => adopted.push(value)),
     ).rejects.toMatchObject({ kind: 'INVALID_FORMAT' });
     await verifyFailure(adopted, 1);
   });
@@ -527,7 +537,9 @@ describe('辨識服務與 API 用戶端', () => {
       await expect(claim()).resolves.toMatchObject({ kind: 'failed' });
     } else {
       await expect(
-        (await slot()).suggest('fixture').then((value) => adopted.push(value)),
+        (await slot())
+          .prepareSuggestion('fixture')()
+          .then((value) => adopted.push(value)),
       ).rejects.toMatchObject({ kind: 'OTHER' });
     }
     await verifyFailure(adopted, ['open', 'missing'].includes(mode) ? 0 : 1);
@@ -549,7 +561,9 @@ describe('辨識服務與 API 用戶端', () => {
     grantStats = stats;
     const adopted: unknown[] = [];
     await expect(
-      (await slot()).suggest('fixture').then((value) => adopted.push(value)),
+      (await slot())
+        .prepareSuggestion('fixture')()
+        .then((value) => adopted.push(value)),
     ).rejects.toMatchObject({ kind: 'OTHER' });
     await verifyFailure(adopted, 1);
   });
@@ -557,7 +571,9 @@ describe('辨識服務與 API 用戶端', () => {
   it('辨識執行中額度中斷時取消整棵程序樹', async () => {
     useFake('tree');
     const adopted: unknown[] = [];
-    const pending = (await slot()).recognize(documentInput()).then((value) => adopted.push(value));
+    const pending = (await slot())
+      .prepareDocument(documentInput())()
+      .then((value) => adopted.push(value));
     const failed = expect(pending).rejects.toMatchObject({ kind: 'OTHER' });
     await waitFor((events) => events.filter(({ descendant }) => descendant).length === 2);
     lostGrant.abort();
@@ -606,7 +622,9 @@ describe('辨識服務與 API 用戶端', () => {
     });
     const adopted: unknown[] = [];
     await expect(
-      (await slot(undefined, 8_000)).suggest('fixture').then((value) => adopted.push(value)),
+      (await slot(undefined, 8_000))
+        .prepareSuggestion('fixture')()
+        .then((value) => adopted.push(value)),
     ).rejects.toMatchObject({ kind: 'OTHER' });
     await verifyFailure(adopted, 1);
   });
@@ -619,7 +637,7 @@ describe('辨識服務與 API 用戶端', () => {
     const adopted: unknown[] = [];
     await expect(
       (await slot(undefined, duration))
-        .recognize(documentInput())
+        .prepareDocument(documentInput())()
         .then((value) => adopted.push(value)),
     ).rejects.toMatchObject({ kind: 'TIMEOUT' });
     await verifyFailure(adopted, 1, 2);
@@ -640,7 +658,9 @@ describe('辨識服務與 API 用戶端', () => {
     acquired.release();
     const adopted: unknown[] = [];
     await expect(
-      acquired.suggest('fixture').then((value) => adopted.push(value)),
+      acquired
+        .prepareSuggestion('fixture')()
+        .then((value) => adopted.push(value)),
     ).rejects.toBeDefined();
     await verifyFailure(adopted, 0);
   });
@@ -651,8 +671,8 @@ describe('辨識服務與 API 用戶端', () => {
       const socket = connect(options);
       const write = socket.write.bind(socket);
       jest.spyOn(socket, 'write').mockImplementation((chunk) => {
-        if (typeof chunk === 'string' && chunk.startsWith('{"kind":"document"')) {
-          return write(chunk.slice(0, chunk.length / 2), () => controller.abort());
+        if (Buffer.isBuffer(chunk)) {
+          return write(chunk.subarray(0, chunk.length / 2), () => controller.abort());
         }
         return write(chunk);
       });
@@ -660,7 +680,9 @@ describe('辨識服務與 API 用戶端', () => {
     });
     const adopted: unknown[] = [];
     await expect(
-      (await slot()).recognize(documentInput()).then((value) => adopted.push(value)),
+      (await slot())
+        .prepareDocument(documentInput())()
+        .then((value) => adopted.push(value)),
     ).rejects.toBeDefined();
     await verifyFailure(adopted, 0);
   });
@@ -668,7 +690,9 @@ describe('辨識服務與 API 用戶端', () => {
   it('API 在辨識執行中取消，結束整棵程序樹', async () => {
     useFake('tree');
     const adopted: unknown[] = [];
-    const pending = (await slot()).recognize(documentInput()).then((value) => adopted.push(value));
+    const pending = (await slot())
+      .prepareDocument(documentInput())()
+      .then((value) => adopted.push(value));
     const failed = expect(pending).rejects.toBeDefined();
     await waitFor((events) => events.filter(({ descendant }) => descendant).length === 2);
     controller.abort();
@@ -686,7 +710,9 @@ describe('辨識服務與 API 用戶端', () => {
     };
     const adopted: unknown[] = [];
     await expect(
-      (await slot()).recognize(documentInput()).then((value) => adopted.push(value)),
+      (await slot())
+        .prepareDocument(documentInput())()
+        .then((value) => adopted.push(value)),
     ).rejects.toBeDefined();
     await verifyFailure(adopted, 1);
   });
@@ -726,7 +752,9 @@ describe('辨識服務與 API 用戶端', () => {
       return apiSocket;
     });
     const adopted: unknown[] = [];
-    const pending = (await slot()).suggest('fixture').then((value) => adopted.push(value));
+    const pending = (await slot())
+      .prepareSuggestion('fixture')()
+      .then((value) => adopted.push(value));
     const failed = expect(pending).rejects.toMatchObject({ kind: 'INVALID_FORMAT' });
     await waitFor((events) => events.filter(({ descendant }) => descendant).length === 2);
     if (!apiSocket) throw new Error('fixture_not_connected');
@@ -911,7 +939,7 @@ describe('辨識服務與 API 用戶端', () => {
       try {
         const adopted: unknown[] = [];
         const pending = (await slot())
-          .recognize(documentInput())
+          .prepareDocument(documentInput())()
           .then((value) => adopted.push(value));
         const failed = expect(pending).rejects.toMatchObject({ kind: 'OTHER' });
         await waitFor((events) => events.filter(({ descendant }) => descendant).length === 2);

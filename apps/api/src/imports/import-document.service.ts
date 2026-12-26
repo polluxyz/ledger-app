@@ -14,6 +14,7 @@ import {
   type OfflineRecognitionAuthorization,
 } from './import-recognition';
 import { claimRecognition, prepareRecognitionDocument } from './import-recognizer-delivery';
+import { taiwanDay } from './import-recognition-day';
 import type { ImportRecognizerClient, ImportRecognizerSlot } from './import-recognizer-client';
 import { importPreviewPixels } from './import-preview-pixels';
 import type { RedactionRectangle } from './import-preview-image';
@@ -52,6 +53,7 @@ export type OfflineDocumentBatchRecognizer = (
 ) => ImportPage[] | Promise<ImportPage[]>;
 
 interface DocumentReview {
+  interrupted?: boolean;
   scope: DocumentScope;
   contentVersion: number;
   preview?: ImportPreview;
@@ -214,6 +216,31 @@ export class ImportDocumentService {
       review.approved = undefined;
       review.preview?.revokeConsent();
     }
+  }
+
+  hasApproval(scope: DocumentScope, version: string): boolean {
+    const review = this.reviews.get(documentKey(scope));
+    return review?.approved !== undefined && review.approved.version === version;
+  }
+
+  interruptApproval(scope: DocumentScope, version: string, contentVersion: number): void {
+    const review = this.reviews.get(documentKey(scope));
+    if (review?.contentVersion !== contentVersion || review.approved?.version !== version) return;
+    // 保留舊頁碼，讓排程內的遮蔽操作能修改使用者當時看見的那一頁。
+    review.interrupted = true;
+    this.revokeConsent(scope);
+  }
+
+  async advanceInterruptedPreview(scope: DocumentScope): Promise<number> {
+    if (!this.reviews.get(documentKey(scope))?.interrupted) return 0;
+    const state = await this.reviewFor(scope);
+    if (!state?.review.interrupted) return 0;
+    const { review, document } = state;
+    const skipped = document.pagesDone - review.offset;
+    review.preview?.skipPublishedPages(skipped);
+    review.offset = document.pagesDone;
+    review.interrupted = false;
+    return skipped;
   }
 
   async setRedactions(
@@ -473,6 +500,7 @@ export class ImportDocumentService {
       document.contentVersion !== review.contentVersion ||
       (!this.trialPlan &&
         (this.recognizer || this.recognizeBatch) &&
+        !review.interrupted &&
         document.pagesDone !== review.offset) ||
       document.expiresAt <= this.clock() ||
       document.status === 'CANCELLED' ||
@@ -626,7 +654,7 @@ export class ImportDocumentService {
     if (stillAuthorized)
       input.setPublishAuthorization?.(async () => {
         if (approvalCurrent() && (await stillAuthorized()) && approvalCurrent()) return true;
-        revoke();
+        if (!review.interrupted) revoke();
         return false;
       });
     signal.addEventListener('abort', revoke, { once: true });
@@ -706,6 +734,7 @@ export class ImportDocumentService {
       let start = firstPage;
       let rowsDone = job.rowsDone;
       for (let index = 0; index < sizes.length; index += 1) {
+        const day = taiwanDay(this.clock());
         const size = sizes[index]!;
         const end = start + size;
         const copyStart = start - review.offset - 1;
@@ -752,19 +781,27 @@ export class ImportDocumentService {
               prepared.limitBytes,
             );
             slot = claimed;
-            send = () => claimed.recognize(prepared.input);
+            send = claimed.prepareDocument(prepared.input);
           }
           const activeSlot = slot;
           const sent = await this.staging.deliverRecognition(
             target,
             this.dailyPageLimit,
-            () => current() && (activeSlot?.current() ?? true),
+            () =>
+              current() &&
+              (activeSlot === undefined ||
+                (activeSlot.current() && taiwanDay(this.clock()) === day)),
             stillAuthorized,
             send,
             undefined,
             activeSlot?.delivered,
+            activeSlot?.signal,
           );
-          if (!sent) return;
+          if (!sent) {
+            if (activeSlot?.signal.reason instanceof ImportRecognitionFailure)
+              throw activeSlot.signal.reason;
+            return;
+          }
           reply = await sent.result;
         } catch (error) {
           if (!current()) return;

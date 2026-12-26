@@ -52,7 +52,7 @@ function stayAlive() {
   setInterval(() => {}, 100);
 }
 
-async function uploadFixture(input) {
+async function uploadFixture(input, halfClose = true) {
   const proxy = new URL(process.env.HTTPS_PROXY);
   if (proxy.hostname !== '127.0.0.1') throw new Error('FIXTURE_PROXY');
   const socket = createConnection({ host: proxy.hostname, port: Number(proxy.port) });
@@ -60,18 +60,46 @@ async function uploadFixture(input) {
     await once(socket, 'connect');
     socket.write('CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n\r\n');
     let reply = '';
+    const upstream = [];
     for await (const part of socket) {
-      if (reply.includes('\r\n\r\n')) continue;
+      if (reply.includes('\r\n\r\n')) {
+        upstream.push(part.toString());
+        continue;
+      }
       reply += part.toString();
       if (reply.includes('\r\n\r\n')) {
         if (!reply.startsWith('HTTP/1.1 200 ')) throw new Error('FIXTURE_PROXY');
-        socket.end(input);
+        upstream.push(reply.slice(reply.indexOf('\r\n\r\n') + 4));
+        if (halfClose) socket.end(input);
+        else socket.write(input);
       }
     }
     if (!reply.startsWith('HTTP/1.1 200 ')) throw new Error('FIXTURE_PROXY');
+    return upstream.join('');
   } finally {
     socket.destroy();
   }
+}
+
+async function retryFixtureUpload(input) {
+  // 2.1.358 的既有本機量測，補過的欄位副本最短 HTTP 內容為 10,255 位元組。
+  // 用最短內容模擬每次重送。圖片則保留實際輸入中的完整 Base64（圖片轉文字）。
+  const end = 'FIXTURE_END\r\n';
+  const padding =
+    mode === 'retryTableUpload' ? Math.max(0, 10_255 - Buffer.byteLength(input + end)) : 0;
+  const body = input + ' '.repeat(padding) + end;
+  const request =
+    `POST /v1/messages HTTP/1.1\r\nHost: api.anthropic.com\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n` +
+    body;
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    mark({ uploadAttempt: attempt });
+    const reply = await uploadFixture(request, false).catch(() => '');
+    if (!reply.startsWith('HTTP/1.1 401 ')) {
+      mark({ uploadCut: attempt });
+      return;
+    }
+  }
+  throw new Error('FIXTURE_RETRY_NOT_CUT');
 }
 
 async function children() {
@@ -270,6 +298,10 @@ async function run() {
   let input = '';
   for await (const part of process.stdin.setEncoding('utf8')) input += part;
   mark({ modelCall: 1, input: JSON.parse(input) });
+  if (wiring && ['retryTableUpload', 'retryImageUpload'].includes(mode)) {
+    await retryFixtureUpload(input);
+    return stopTrigger({ type: 'system', subtype: 'api_retry', error: 'authentication_failed' });
+  }
   if (wiring) await uploadFixture(input);
   process.stdout.write(event(init));
   if (mode === 'initOnly') return process.stdout.write(event(result));
