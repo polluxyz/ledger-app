@@ -1,7 +1,7 @@
 /** 讓 Linux 子程序從父程序繼承 2 個 Unix 接收端。 */
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rename, rm } from 'node:fs/promises';
+import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { createConnection, createServer } from 'node:net';
 import type { Server, Socket } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -104,8 +104,9 @@ describe('資料端拒絕回覆', () => {
 const describeLinux = process.platform === 'linux' ? describe : describe.skip;
 
 // 模擬尚未完成的系統查詢，讓子程序無須查詢真實網域。
+// 用 -r 載入。--import 會讓入口改走 ESM，找不到沒寫副檔名的模組。
 const childSetup = `
-  import dns from 'node:dns/promises';
+  const dns = require('node:dns/promises');
   process.env.LISTEN_PID = String(process.pid);
   dns.lookup = () => new Promise(() => {
     setTimeout(() => {}, 30_000);
@@ -121,8 +122,10 @@ describeLinux('systemd 接收端啟用', () => {
     const control = createServer();
     const dataPath = join(directory, 'data.sock');
     const controlPath = join(directory, 'control.sock');
+    const setupPath = join(directory, 'setup.cjs');
 
     try {
+      await writeFile(setupPath, childSetup);
       await Promise.all([
         listen(data, dataPath + '.parent'),
         listen(control, controlPath + '.parent'),
@@ -137,8 +140,8 @@ describeLinux('systemd 接收端啟用', () => {
         [
           '-r',
           require.resolve('ts-node/register/transpile-only'),
-          '--import',
-          `data:text/javascript,${encodeURIComponent(childSetup)}`,
+          '-r',
+          setupPath,
           join(__dirname, '../upload-gate.ts'),
         ],
         {
