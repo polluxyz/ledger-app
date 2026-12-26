@@ -1,4 +1,6 @@
 import { validateEnv } from './env.validation';
+import { Logger } from '@nestjs/common';
+import { resolve } from 'node:path';
 
 /**
  * 環境變數 schema 的單元測試。
@@ -13,6 +15,35 @@ describe('validateEnv', () => {
     DATABASE_URL: 'postgresql://user:pass@localhost:5432/db',
     JWT_SECRET: 'a'.repeat(32),
   };
+
+  it.each([undefined, '', '   ', 'private/relative.sock', '/private\0socket'])(
+    '只停用辨識，並且只為無效的連線檔記錄固定碼 (%j)',
+    (socket) => {
+      const warn = jest.spyOn(Logger, 'warn').mockImplementation(() => undefined);
+      try {
+        const env = validateEnv({
+          ...base,
+          IMPORT_ENABLED: 'true',
+          IMPORT_STAGING_ROOT: process.cwd(),
+          IMPORT_STAGING_GENERATION: 'example',
+          IMPORT_RECOGNIZER_SOCKET: socket,
+        });
+        expect(env.importSettings).toMatchObject({ enabled: true, invalid: false });
+        expect(env.importSettings.recognizerSocket).toBeUndefined();
+        const calls = socket?.trim() ? [['IMPORT_RECOGNIZER_CONFIG_INVALID']] : [];
+        expect(warn.mock.calls).toEqual(calls);
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
+
+  it('保留絕對路徑供正式辨識連線使用', () => {
+    const socket = resolve('recognizer.sock');
+    expect(validateEnv({ ...base, IMPORT_RECOGNIZER_SOCKET: socket }).importSettings).toMatchObject(
+      { recognizerSocket: socket },
+    );
+  });
 
   it.each([undefined, '', 'a', 'a'.repeat(31)])(
     'rejects a JWT secret shorter than 32 characters (%s)',

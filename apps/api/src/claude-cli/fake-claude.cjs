@@ -1,6 +1,7 @@
 /** 替身只寫本機測試記號，模擬登入、串流、送出及程序殘留。 */
 const { execFileSync, spawn } = require('node:child_process');
 const { once } = require('node:events');
+const { createConnection } = require('node:net');
 const {
   appendFileSync,
   mkdirSync,
@@ -13,8 +14,9 @@ const { join } = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 
 const [fixture, marker, ...args] = process.argv.slice(2);
-const recognizer = fixture.startsWith('recognizer:');
-const mode = recognizer ? fixture.slice('recognizer:'.length) : fixture;
+const wiring = fixture.startsWith('wiring:');
+const recognizer = fixture.startsWith('recognizer:') || wiring;
+const mode = recognizer ? fixture.split(':')[1] : fixture;
 const secret = 'C1_{機密}"\\路徑 c1-hidden@example.invalid';
 const modelArgument = args.indexOf('--model');
 const model = modelArgument >= 0 ? args[modelArgument + 1] : 'fixture-model-exact';
@@ -48,6 +50,28 @@ function mark(data) {
 function stayAlive() {
   process.on('SIGTERM', () => undefined);
   setInterval(() => {}, 100);
+}
+
+async function uploadFixture(input) {
+  const proxy = new URL(process.env.HTTPS_PROXY);
+  if (proxy.hostname !== '127.0.0.1') throw new Error('FIXTURE_PROXY');
+  const socket = createConnection({ host: proxy.hostname, port: Number(proxy.port) });
+  try {
+    await once(socket, 'connect');
+    socket.write('CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n\r\n');
+    let reply = '';
+    for await (const part of socket) {
+      if (reply.includes('\r\n\r\n')) continue;
+      reply += part.toString();
+      if (reply.includes('\r\n\r\n')) {
+        if (!reply.startsWith('HTTP/1.1 200 ')) throw new Error('FIXTURE_PROXY');
+        socket.end(input);
+      }
+    }
+    if (!reply.startsWith('HTTP/1.1 200 ')) throw new Error('FIXTURE_PROXY');
+  } finally {
+    socket.destroy();
+  }
 }
 
 async function children() {
@@ -246,6 +270,7 @@ async function run() {
   let input = '';
   for await (const part of process.stdin.setEncoding('utf8')) input += part;
   mark({ modelCall: 1, input: JSON.parse(input) });
+  if (wiring) await uploadFixture(input);
   process.stdout.write(event(init));
   if (mode === 'initOnly') return process.stdout.write(event(result));
   if (mode === 'wrongStreamingModel') {
@@ -269,6 +294,42 @@ async function run() {
   }
 
   switch (mode) {
+    case 'table':
+      return process.stdout.write(
+        event({
+          ...result,
+          structured_output: {
+            status: 'MAPPING',
+            mapping: {
+              dates: { column: 1, format: 'ISO' },
+              amount: { signed: 2, positive: 'CREDIT' },
+              currency: { column: 3 },
+              numberFormat: { decimal: 'DOT', grouping: false },
+            },
+          },
+        }),
+      );
+    case 'document': {
+      const { message } = JSON.parse(input);
+      const pages = message.content
+        .filter(({ type }) => type === 'text')
+        .map(({ text }) => ({
+          page: Number(/^第 (\d+) 頁/.exec(text)[1]),
+          rows: [
+            {
+              ...(text.includes('像素區域')
+                ? { region: { x: 0, y: 0, width: 1, height: 1 } }
+                : { row: 1 }),
+              kind: 'TRANSACTION',
+              description: '虛構交易',
+              purchaseDate: '2026-12-22',
+              direction: 'OUT',
+              amount: { value: '1.25', currency: 'TWD' },
+            },
+          ],
+        }));
+      return process.stdout.write(event({ ...result, structured_output: { pages } }));
+    }
     case 'killed':
       return process.kill(process.pid, 'SIGKILL');
     case 'recognizerOversized':

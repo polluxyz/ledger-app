@@ -1,5 +1,6 @@
 /** 驗權後將匯入操作送到隔離暫存。 */
 import { createHash, randomUUID } from 'node:crypto';
+import { addAbortListener } from 'node:events';
 import { close, createWriteStream, existsSync, open, write, writev } from 'node:fs';
 import { lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -54,7 +55,11 @@ import {
   type StagedRecognitionDocument,
   type StagingWorkerOptions,
 } from './import-staging.types';
-import { ImportRecognitionFailure, type RecognitionAuthorization } from './import-recognition';
+import {
+  ImportRecognitionFailure,
+  hasRecognitionDeadline,
+  type OfflineRecognitionAuthorization,
+} from './import-recognition';
 import { taiwanDay } from './import-recognition-day';
 
 export const IMPORT_STAGING_OPTIONS = Symbol('import-staging-options');
@@ -188,6 +193,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
   private readonly previews = new Map<AbortController, Promise<unknown>>();
   private readonly posting = new Map<string, Promise<void>>();
   private readonly postingOpenings = new Map<string, number>();
+  private readonly recognitionDebits = new Set<Promise<void>>();
 
   constructor(
     @Inject(IMPORT_STAGING_OPTIONS) private readonly options: StagingOptions,
@@ -410,6 +416,7 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     this.cancelSchedule();
     this.active?.stop.abort();
     await this.stopFileWork();
+    await Promise.all(this.recognitionDebits);
     await this.transition;
     if (!this.worker) return;
     try {
@@ -522,7 +529,12 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
 
   private send<T>(operation: Operation | null, permitId?: string): Promise<T> {
     const worker = this.worker;
-    if (!worker || this.failed || (this.closing && operation)) return Promise.reject(unavailable());
+    if (
+      !worker ||
+      this.failed ||
+      (this.closing && operation && operation.operation !== 'settleRecognitionDebit')
+    )
+      return Promise.reject(unavailable());
     const id = ++this.nextId;
     return new Promise<unknown>((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
@@ -569,18 +581,41 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     target: Extract<Operation, { operation: 'deductRecognition' }>['target'],
     limit: number,
     current: () => boolean,
-    stillAuthorized: RecognitionAuthorization | undefined,
+    stillAuthorized: OfflineRecognitionAuthorization | undefined,
     deliver: () => T,
     requestOpening?: RecognitionOpening,
+    wasDelivered?: () => boolean,
   ): Promise<{ result: T } | undefined> {
     const scope = 'job' in target ? target.job : target.scope;
     const opening = 'job' in target ? target.job.opening : (requestOpening?.id ?? this.opening);
     const sessionExpiresAt = stillAuthorized?.sessionExpiresAt;
+    const openingSignal = this.openingStop.signal;
+    if (wasDelivered && !hasRecognitionDeadline(stillAuthorized)) return;
+    const sessionCurrent = () =>
+      sessionExpiresAt === undefined || this.options.clock() < sessionExpiresAt;
+    let debitId: string | undefined;
+    let debitedAt: number | null = null;
+    let finishDebit: (() => void) | undefined;
+    let delivered = false;
     const authorize = async () => {
       if (stillAuthorized && !(await stillAuthorized())) return false;
       if ('job' in target) await this.checkJobAccess(target.job);
       else await this.access(scope);
       return true;
+    };
+    const authorizeAfterDebit = async () => {
+      if (!wasDelivered) return authorize();
+      if (openingSignal.aborted || !current() || !sessionCurrent()) return false;
+      let stopped!: () => void;
+      const cancelled = new Promise<boolean>((resolve) => {
+        stopped = () => resolve(false);
+      });
+      const listener = addAbortListener(openingSignal, stopped);
+      try {
+        return await Promise.race([cancelled, authorize()]);
+      } finally {
+        listener[Symbol.dispose]();
+      }
     };
     try {
       this.requireOpen(scope.uploaderId, opening);
@@ -588,14 +623,30 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
       if (!(await authorize())) return;
       this.requireOpen(scope.uploaderId, opening);
       const batchKey = postingScopeKey(scope);
-      if (requestOpening?.signal.aborted || !current() || this.posting.has(batchKey)) return;
+      if (
+        requestOpening?.signal.aborted ||
+        !current() ||
+        this.posting.has(batchKey) ||
+        (wasDelivered && !sessionCurrent())
+      )
+        return;
       const checkedAt = this.options.clock();
-      const debitedAt = await this.send<number | null>(
-        { operation: 'deductRecognition', target, limit },
+      if (wasDelivered) {
+        debitId = randomUUID();
+        const pending = new Promise<void>((resolve) => {
+          finishDebit = () => {
+            this.recognitionDebits.delete(pending);
+            resolve();
+          };
+        });
+        this.recognitionDebits.add(pending);
+      }
+      debitedAt = await this.send<number | null>(
+        { operation: 'deductRecognition', target, limit, debitId },
         this.permitId,
       );
       const verifyingAt = this.options.clock();
-      if (debitedAt === null || !(await authorize())) return;
+      if (debitedAt === null || !(await authorizeAfterDebit())) return;
       this.requireOpen(scope.uploaderId, opening);
       if (requestOpening?.signal.aborted || !current() || this.posting.has(batchKey)) return;
       const now = this.options.clock();
@@ -605,6 +656,10 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
         taiwanDay(now) !== taiwanDay(debitedAt)
       )
         return;
+      const result = deliver();
+      delivered = wasDelivered?.() ?? true;
+      if (!delivered) void Promise.resolve(result).catch(() => undefined);
+      return { result };
     } catch (error) {
       if (
         error instanceof AppException &&
@@ -622,8 +677,20 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
       )
         return;
       throw error;
+    } finally {
+      if (debitId && debitedAt !== null) {
+        const settle = this.send({
+          operation: 'settleRecognitionDebit',
+          debitId,
+          refund: !delivered,
+        })
+          .catch(() => this.logger.warn('IMPORT_STORAGE_UNAVAILABLE'))
+          .finally(finishDebit);
+        if (!delivered) await settle;
+      } else {
+        finishDebit?.();
+      }
     }
-    return { result: deliver() };
   }
 
   private async authorized<T>(

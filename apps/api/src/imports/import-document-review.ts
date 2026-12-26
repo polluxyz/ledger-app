@@ -9,9 +9,10 @@ import {
 import {
   IMPORT_RECOGNITION_DISCLOSURE,
   ImportRecognitionTurn,
-  type RecognitionAuthorization,
+  type OfflineRecognitionAuthorization,
   type SuggestionTurn,
 } from './import-recognition';
+import type { ImportRecognizerClient } from './import-recognizer-client';
 import type { ColumnFields } from './import-review-view.types';
 import type { RedactionRectangle } from './import-preview-image';
 import { invalidDesktop, staleDesktop } from './import-review-view';
@@ -55,6 +56,7 @@ export interface ImportDisclosure {
 
 export interface DocumentReviewOptions {
   recognize?: OfflineDocumentBatchRecognizer;
+  recognizer?: ImportRecognizerClient;
   dailyPageLimit?: number;
   transport?: ImportTableAssistTransport;
   previewPolicy?: {
@@ -219,8 +221,18 @@ export class ImportDocumentReview {
       (input, expiresAt) => staging.decodePreview(input, expiresAt),
       options.recognize,
       this.recognitionTurn,
+      false,
+      options.recognizer,
     );
     this.tables = new ImportTableAssistStaging({ staging, ...options });
+  }
+
+  private canRecognize(): boolean {
+    return this.options.recognizer?.available() ?? this.options.recognize !== undefined;
+  }
+
+  private canSuggest(): boolean {
+    return this.options.recognizer?.available() ?? this.options.transport !== undefined;
   }
 
   close() {
@@ -388,7 +400,8 @@ export class ImportDocumentReview {
     progress.seen.add(index);
     const sourcePage = document.pageCount - copy.pages.length + page;
     const maxPages = await this.images.maxPages(scope);
-    const disclosure = this.options.recognize ? IMPORT_RECOGNITION_DISCLOSURE : disabledDisclosure;
+    const canConsent = this.canRecognize();
+    const disclosure = canConsent ? IMPORT_RECOGNITION_DISCLOSURE : disabledDisclosure;
     return {
       page,
       sourcePage,
@@ -400,11 +413,14 @@ export class ImportDocumentReview {
       accountText: '',
       lines: [],
       image: { pngBase64: png.toString('base64'), alt: `第 ${sourcePage} 頁預覽副本` },
-      canConsent: this.options.recognize !== undefined,
-      disclosure: {
-        ...disclosure,
-        fields: `${disclosure.fields}。這次送 ${copy.pages.length} 頁，每次最多 ${maxPages} 頁。`,
-      },
+      canConsent,
+      disclosure:
+        canConsent || !this.options.recognizer
+          ? {
+              ...disclosure,
+              fields: `${disclosure.fields}。這次送 ${copy.pages.length} 頁，每次最多 ${maxPages} 頁。`,
+            }
+          : disabledDisclosure,
     };
   }
 
@@ -413,7 +429,7 @@ export class ImportDocumentReview {
     document: StagedReviewDocument,
     viewer: string,
     op: Columns,
-    stillAuthorized?: RecognitionAuthorization,
+    stillAuthorized?: OfflineRecognitionAuthorization,
     request?: {
       opening: RecognitionOpening;
       verifyResponse: (current: () => boolean) => Promise<void>;
@@ -497,7 +513,7 @@ export class ImportDocumentReview {
       pending.expiresAt = Math.min(pending.expiresAt, prepared.expiresAt);
       this.schedulePrune();
       const copy = copySchema.parse(JSON.parse(prepared.copy));
-      view.canSuggest = this.options.transport !== undefined;
+      view.canSuggest = this.canSuggest();
       view.sampleHeaders = copy.headers.map(({ label }) => label);
       view.sample = copy.samples.map((sample) =>
         copy.headers.map(
@@ -513,12 +529,12 @@ export class ImportDocumentReview {
     document: StagedReviewDocument,
     viewer: string,
     revision: string,
-    stillAuthorized: RecognitionAuthorization | undefined,
+    stillAuthorized: OfflineRecognitionAuthorization | undefined,
     turn: SuggestionTurn,
     opening: RecognitionOpening,
     verifyResponse?: (current: () => boolean) => Promise<void>,
   ): Promise<ColumnPreview> {
-    if (!this.options.transport) throw unavailable();
+    if (!this.canSuggest()) throw unavailable();
     const pending = this.columns.get(this.key(scope));
     if (
       !pending ||
@@ -529,8 +545,8 @@ export class ImportDocumentReview {
     )
       throw staleDesktop();
     const approval = pending.approval;
-    pending.approval = undefined;
     const result = await this.tables.suggest(scope, approval, stillAuthorized, turn, opening);
+    pending.approval = undefined;
     if (result.status !== 'SUGGESTED' || !result.confirmationId || !result.mapping)
       throw invalidDesktop('無法取得可用建議，請手動指定欄位');
     await verifyResponse?.(turn.current);
@@ -594,7 +610,7 @@ export class ImportDocumentReview {
     scope: DocumentScope,
     viewer: string,
     action: { revision: string; consent: boolean; reviewedPages?: readonly number[] },
-    stillAuthorized?: RecognitionAuthorization,
+    stillAuthorized?: OfflineRecognitionAuthorization,
   ) {
     this.prune();
     const copy = await this.image(scope, false);
@@ -614,7 +630,7 @@ export class ImportDocumentReview {
       progress.declined = true;
       return;
     }
-    if (!this.options.recognize) throw unavailable();
+    if (!this.canRecognize()) throw unavailable();
     const checked = action.reviewedPages?.map((page) => page - 1) ?? [...progress.checked];
     if (
       checked.length !== copy.pages.length ||

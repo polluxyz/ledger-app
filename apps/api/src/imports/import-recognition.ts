@@ -31,11 +31,22 @@ export class ImportRecognitionFailure extends Error {
 
 /** 辨識仍查驗登入狀態，並沿用請求開始時取得的固定期限。 */
 export type RecognitionAuthorization = (() => Promise<boolean>) & {
-  readonly sessionExpiresAt?: number;
+  readonly sessionExpiresAt: number;
 };
+
+/** 離線替身可省略登入期限。正式送件須先用型別守衛確認。 */
+export type OfflineRecognitionAuthorization = (() => Promise<boolean>) &
+  Partial<Pick<RecognitionAuthorization, 'sessionExpiresAt'>>;
+
+export function hasRecognitionDeadline(
+  authorization: OfflineRecognitionAuthorization | undefined,
+): authorization is RecognitionAuthorization {
+  return Number.isSafeInteger(authorization?.sessionExpiresAt);
+}
 
 export interface SuggestionWindow {
   signal: AbortSignal;
+  deadlineAtMs: number;
   current: () => boolean;
   commit: () => boolean;
 }
@@ -52,6 +63,7 @@ export async function withSuggestionDeadline<T>(
 ): Promise<T> {
   const duration = 60_000;
   const deadline = performance.now() + duration;
+  const deadlineAtMs = Date.now() + duration;
   const timeout = new AbortController();
   let committed = false;
   const signal = external ? AbortSignal.any([external, timeout.signal]) : timeout.signal;
@@ -79,7 +91,7 @@ export async function withSuggestionDeadline<T>(
   };
   try {
     const result = await Promise.race([
-      run({ signal, current, commit }).then((value) => ({ value })),
+      run({ signal, deadlineAtMs, current, commit }).then((value) => ({ value })),
       interrupted,
     ]);
     return result && (committed || current()) ? result.value : stopped();

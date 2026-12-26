@@ -9,6 +9,11 @@ import { runCliProcess } from './cli-process';
 import { CliStream } from './cli-stream';
 import type { ClaudeCliFailure, ClaudeCliInput, ClaudeCliResult } from './claude-cli.types';
 
+/** 辨識開立上傳額度時，使用與模型程式標準輸入完全相同的字串。 */
+export function serializeClaudeCliInput(content: ClaudeCliInput['content']): string {
+  return JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n';
+}
+
 const authStatus = z.object({
   loggedIn: z.boolean(),
   authMethod: z.string().nullish(),
@@ -447,9 +452,7 @@ export async function runClaudeCli(
           '--verbose',
           '--include-partial-messages',
         ],
-        input:
-          JSON.stringify({ type: 'user', message: { role: 'user', content: input.content } }) +
-          '\n',
+        input: serializeClaudeCliInput(input.content),
         maxRawOutputBytes: rawOutputLimit,
         onOutput: (chunk) => stream.consume(chunk),
       });

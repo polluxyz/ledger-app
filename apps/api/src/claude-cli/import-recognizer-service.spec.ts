@@ -850,6 +850,42 @@ describe('辨識服務與 API 用戶端', () => {
   );
 
   (process.platform === 'linux' ? it : it.skip)(
+    'Linux 直接啟動時從環境取模型程式，通過正式版本檢查後才開額度',
+    async () => {
+      const shim = join(directory, 'cli-production');
+      await fs.writeFile(
+        shim,
+        `#!/bin/sh\nexec "${process.execPath}" "${fixture}" recognizer:success "${marker}" "$@"\n`,
+        { mode: 0o700 },
+      );
+      server.removeAllListeners('connection');
+      server.on('connection', (socket) => {
+        const child = spawn(process.execPath, directEntryArgs, {
+          cwd: resolve(__dirname, '../..'),
+          env: {
+            IMPORT_RECOGNIZER_EXECUTABLE: shim,
+            CREDENTIALS_DIRECTORY: directory,
+          },
+          stdio: [socket, 'ignore', 'ignore'],
+        });
+        socket.destroy();
+        tasks.push(
+          once(child, 'close').then(([code]) => {
+            expect(code).toBe(0);
+          }),
+        );
+      });
+      (await slot()).release();
+      await verifyFailure([], 0);
+      expect(grantsOpened).toBe(1);
+      expect((await marks()).map(({ args }) => args)).toEqual([
+        ['--version'],
+        ['auth', 'status', '--json'],
+      ]);
+    },
+  );
+
+  (process.platform === 'linux' ? it : it.skip)(
     'Linux 停止服務程序時，API 拒收且整棵 CLI 程序樹與暫存皆已清理',
     async () => {
       const shim = join(directory, 'cli');

@@ -23,6 +23,8 @@ import { ImportRecognitionFailure, type ImportRecognitionFailureKind } from './i
 import type { ImportPage } from './import-staging.types';
 
 export interface ImportRecognizerSlot {
+  current(): boolean;
+  delivered(this: void): boolean;
   recognize(input: DocumentRecognitionInput): Promise<ImportPage[]>;
   suggest(copy: string): Promise<string>;
   release(): void;
@@ -68,12 +70,18 @@ export class ImportRecognizerClient {
     private readonly openGrant: OpenImportRecognizerGrant,
   ) {}
 
+  available(): boolean {
+    return !this.stopped && !hasUnsafeRecognizerDebug();
+  }
+
   claim({
     signal,
+    waiting,
     deadlineAtMs,
     uploadLimitBytes,
   }: {
     signal: AbortSignal;
+    waiting?: AbortSignal;
     deadlineAtMs: number;
     uploadLimitBytes: number;
   }): Promise<ImportRecognizerClaim> {
@@ -86,7 +94,7 @@ export class ImportRecognizerClient {
     const deadline = Math.min(deadlineAtMs, Date.now() + recognizerTimeoutMs);
     if (!Number.isSafeInteger(deadline) || deadline <= Date.now())
       return Promise.resolve(failed('timeout'));
-    if (signal.aborted) return Promise.resolve(failed('aborted'));
+    if (signal.aborted || waiting?.aborted) return Promise.resolve(failed('aborted'));
     if (!Number.isSafeInteger(uploadLimitBytes) || uploadLimitBytes <= 0)
       return Promise.resolve(failed('upload_failed'));
 
@@ -94,6 +102,7 @@ export class ImportRecognizerClient {
       let connected = false;
       let receivedBytes = false;
       let cancelled = false;
+      let delivered = false;
       let state: 'opening' | 'granting' | 'ready' | 'executing' | 'checking' | 'closed' = 'opening';
       let grant: ImportRecognizerGrant | undefined;
       const grantScope = new AbortController();
@@ -128,6 +137,7 @@ export class ImportRecognizerClient {
         execute?.reject(mapFailure(code));
         clearTimeout(timer);
         signal.removeEventListener('abort', cancel);
+        waiting?.removeEventListener('abort', cancel);
         socket.destroy();
         const clean = closeGrant(grant);
         grant = undefined;
@@ -181,6 +191,7 @@ export class ImportRecognizerClient {
         return new Promise((resolve, reject) => {
           execute = { resolve, reject };
           socket.write(encodeRecognizerFrame(request));
+          delivered = true;
         });
       };
       const invalidInput = () => {
@@ -203,9 +214,13 @@ export class ImportRecognizerClient {
         if (performance.now() >= expired) return close('timeout');
         if (this.stopped) return close(this.stopped);
         state = 'ready';
+        waiting?.removeEventListener('abort', cancel);
         offer({
           kind: 'ready',
           slot: {
+            current: () =>
+              state === 'ready' && !this.stopped && !signal.aborted && performance.now() < expired,
+            delivered: () => delivered,
             release: cancel,
             recognize: async ({ sourceType, pages }) => {
               if (
@@ -236,6 +251,7 @@ export class ImportRecognizerClient {
         });
       };
       signal.addEventListener('abort', cancel, { once: true });
+      waiting?.addEventListener('abort', cancel, { once: true });
       socket.on('error', (error: NodeJS.ErrnoException) => {
         const rejected =
           noOpeningReply() && (error.code === 'ECONNRESET' || error.code === 'EPIPE');

@@ -1,17 +1,34 @@
 /** 以真實暫存庫和離線替身驗收 T15b 的呼叫紀錄。 */
 import { createHash, randomUUID } from 'node:crypto';
-import { lstatSync } from 'node:fs';
+import { existsSync, lstatSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
+import { createConnection, createServer, type Server, type Socket } from 'node:net';
+import { setTimeout as delay } from 'node:timers/promises';
+import { writeFile } from 'node:fs/promises';
+import { serveRecognizerConnection } from '../claude-cli/import-recognizer-service';
+import { recognizerCredentialName } from '../claude-cli/import-recognizer-credential';
+import { encodeRecognizerFrame } from '../claude-cli/import-recognizer-wire';
+import * as processes from '../claude-cli/cli-process';
+import { openGrant } from '../claude-cli/upload-gate-client';
+import { openProxy } from '../claude-cli/upload-gate-proxy';
+import { createUploadGate } from '../claude-cli/upload-gate';
 import { DatabaseSync } from 'node:sqlite';
+import { ConfigService } from '@nestjs/config';
+import { validateEnv } from '../config/env.validation';
 import type { PrismaService } from '../prisma/prisma.service';
 import { manageImportPermit, IMPORT_RELEASE_CONFIRMATION } from './import-boot-permit';
 import { decodeImportFile } from './import-decode';
 import type { OfflineDocumentBatchRecognizer } from './import-document.service';
 import { ImportDocumentReview, type StagedReviewDocument } from './import-document-review';
-import { ImportIntakeService } from './import-intake.service';
+import { ImportIntakeModule, type ImportIntakeOptions } from './import-intake.module';
+import { IMPORT_INTAKE_OPTIONS, ImportIntakeService } from './import-intake.service';
+import { ImportRecognizerClient } from './import-recognizer-client';
+import { documentRecognition } from './import-recognition-format';
+import { tableSuggestion } from './import-table-suggestion-format';
+import { prepareRecognitionDocument } from './import-recognizer-delivery';
 import { ImportRecognitionFailure, type ImportRecognitionFailureKind } from './import-recognition';
 import { initializeMountedStaging } from './import-staging-disk';
 import { ImportStagingService } from './import-staging.service';
@@ -32,6 +49,39 @@ jest.setTimeout(30_000);
 type BatchInput = Parameters<OfflineDocumentBatchRecognizer>[0];
 type SuggestInput = Parameters<ImportTableAssistTransport['suggest']>[0];
 const money = { currency: 'TWD', amountMinor: '-125' };
+const realProcess = processes.runCliProcess;
+
+/** 直接呼叫正式工廠，確認兩個用途收到同一個用戶端。 */
+describe('T15c 正式匯入組裝', () => {
+  it('設定連線檔才注入辨識，且共用單一用戶端與每日頁數', () => {
+    const provider = ImportIntakeModule.register({}).providers?.find(
+      (entry) =>
+        typeof entry === 'object' && 'provide' in entry && entry.provide === IMPORT_INTAKE_OPTIONS,
+    );
+    if (!provider || typeof provider !== 'object' || !('useFactory' in provider))
+      throw new Error('FIXTURE_FACTORY');
+    const factory = provider.useFactory as (config: ConfigService) => ImportIntakeOptions;
+    const env = {
+      DATABASE_URL: 'postgresql://fixture@localhost/fixture',
+      JWT_SECRET: 'a'.repeat(32),
+      IMPORT_DAILY_PAGE_LIMIT: '23',
+    };
+    const disabled = factory(new ConfigService(validateEnv(env)));
+    expect(disabled.recognition).toBeUndefined();
+    expect(disabled.tableSuggestion).toBeUndefined();
+    const enabled = factory(
+      new ConfigService(
+        validateEnv({
+          ...env,
+          IMPORT_RECOGNIZER_SOCKET: join(tmpdir(), 'fixture.sock'),
+        }),
+      ),
+    );
+    expect(enabled.recognition?.recognizer).toBeInstanceOf(ImportRecognizerClient);
+    expect(enabled.recognition?.recognizer).toBe(enabled.tableSuggestion?.recognizer);
+    expect(enabled.recognition?.dailyPageLimit).toBe(23);
+  });
+});
 const tableBytes = Buffer.from(
   'Day,Value,Note\n2026-12-22,-1.25,虛構明細\n2026-12-22,-2.50,虛構明細',
 );
@@ -113,6 +163,7 @@ describe('T15b 正式審核與每日頁數', () => {
   };
   const prisma = database as unknown as PrismaService;
   let fixturePng: Buffer;
+  let stopRecognizer: (() => Promise<void>) | undefined;
 
   beforeAll(async () => {
     fixturePng = await readFile(join(__dirname, 'fixtures', 'preview-files', 'transparent.png'));
@@ -197,8 +248,480 @@ describe('T15b 正式審核與每日頁數', () => {
     jest.restoreAllMocks();
     review.close();
     await staging.onModuleDestroy();
+    await stopRecognizer?.();
+    stopRecognizer = undefined;
     await rm(temp, { recursive: true, force: true });
   });
+
+  function useRecognizer(client?: ImportRecognizerClient, report?: (error: unknown) => void): void {
+    review.close();
+    review = new ImportDocumentReview(staging, prisma, {
+      clock,
+      recognizer: client,
+      reportProviderError: report,
+      documentTurn: (_scope, run) => run(),
+      accessVersion: () => Promise.resolve(role === 'EDITOR' ? 1 : undefined),
+    });
+  }
+
+  function authorized(sessionExpiresAt = now + DAY) {
+    return Object.assign(() => Promise.resolve(true), { sessionExpiresAt });
+  }
+
+  function socketPath(name: string): string {
+    return process.platform === 'win32' ? `\\\\.\\pipe\\t15c-${randomUUID()}` : join(temp, name);
+  }
+
+  function listen(server: Server, address: string | number): Promise<void> {
+    return new Promise((resolve, reject) => {
+      server.once('error', reject);
+      if (typeof address === 'string') server.listen(address, resolve);
+      else server.listen(address, '127.0.0.1', resolve);
+    });
+  }
+
+  function closeServer(server: Server): Promise<void> {
+    return new Promise((resolve) => server.close(() => resolve()));
+  }
+
+  async function scriptRecognizer(handle: (socket: Socket, call: number) => void) {
+    let connections = 0;
+    const peers = new Set<Socket>();
+    const path = socketPath('recognizer');
+    const server = createServer({ allowHalfOpen: true }, (socket) => {
+      peers.add(socket);
+      socket.on('error', () => socket.destroy());
+      socket.on('close', () => peers.delete(socket));
+      handle(socket, ++connections);
+    });
+    const close = async () => {
+      for (const peer of peers) peer.destroy();
+      await closeServer(server);
+    };
+    stopRecognizer = close;
+    await listen(server, path);
+    return { path, peers, close, connections: () => connections };
+  }
+
+  function scriptedClient(path: string) {
+    const close = jest.fn();
+    const grant = jest.fn((input: { limitBytes: number }) =>
+      Promise.resolve({
+        close,
+        lost: new AbortController().signal,
+        stats: () => Promise.resolve({ bytes: 1, limit: input.limitBytes, tripped: false }),
+      }),
+    );
+    const client = new ImportRecognizerClient(path, grant);
+    useRecognizer(client);
+    return { client, grant, close };
+  }
+
+  // 替身只接受領件和一次送件。忙碌用關閉連線模擬 systemd 拒絕。
+  function ready(socket: Socket, sent: (value: unknown) => void) {
+    socket.once('data', () => {
+      socket.write(encodeRecognizerFrame({ kind: 'READY' }));
+      socket.once('data', (chunk: Buffer) => sent(JSON.parse(chunk.toString())));
+    });
+    socket.once('end', () => socket.end());
+  }
+
+  async function realRecognizer(mode: string) {
+    const credential = join(temp, recognizerCredentialName);
+    const marker = join(temp, 'model.ndjson');
+    await writeFile(credential, 'fixture-only-token', { mode: 0o400 });
+    jest.spyOn(processes, 'runCliProcess').mockImplementation((options) =>
+      realProcess({
+        ...options,
+        args: [
+          join(__dirname, '../claude-cli/fake-claude.cjs'),
+          `wiring:${mode}`,
+          marker,
+          ...options.args,
+        ],
+      }),
+    );
+
+    const control = createServer({ allowHalfOpen: true });
+    const data = createServer({ allowHalfOpen: true });
+    const received: Buffer[] = [];
+    const upstream = createServer({ allowHalfOpen: true }, (socket) => {
+      const parts: Buffer[] = [];
+      socket.on('data', (chunk: Buffer) => parts.push(chunk));
+      socket.on('end', () => {
+        received.push(Buffer.concat(parts));
+        socket.end('fixture-ack');
+      });
+      socket.on('error', () => socket.destroy());
+    });
+    const controlPath = socketPath('control');
+    const dataPath = socketPath('data');
+    const gate = createUploadGate({
+      control,
+      data,
+      upstream: {
+        resolve: () => Promise.resolve([{ address: '8.8.8.8', family: 4 }]),
+        connect: () => {
+          const address = upstream.address();
+          if (!address || typeof address === 'string') throw new Error('FIXTURE_UPSTREAM');
+          return createConnection({ host: '127.0.0.1', port: address.port, allowHalfOpen: true });
+        },
+      },
+    });
+    await Promise.all([listen(control, controlPath), listen(data, dataPath), listen(upstream, 0)]);
+    const tasks: Promise<void>[] = [];
+    const shutdown = new AbortController();
+    const service = await scriptRecognizer((socket) => {
+      tasks.push(
+        serveRecognizerConnection(socket, {
+          executable: process.execPath,
+          expectedVersion: '2.1.358',
+          environment: { CREDENTIALS_DIRECTORY: temp },
+          document: documentRecognition,
+          tableSuggestion,
+          openProxy: () => openProxy(dataPath),
+          shutdown: shutdown.signal,
+        }),
+      );
+    });
+    stopRecognizer = async () => {
+      shutdown.abort();
+      await service.close();
+      await Promise.all(tasks);
+      await gate.close();
+      await closeServer(upstream);
+    };
+    const client = new ImportRecognizerClient(service.path, (input) =>
+      openGrant(input, controlPath),
+    );
+    useRecognizer(client);
+    return {
+      received,
+      shutdown,
+      client,
+      service,
+      settled: () => Promise.all(tasks),
+      events: async () =>
+        (await readFile(marker, 'utf8'))
+          .trim()
+          .split('\n')
+          .map(
+            (line) =>
+              JSON.parse(line) as {
+                cwd?: string;
+                pid?: number;
+                modelCall?: number;
+                descendant?: number;
+              },
+          ),
+    };
+  }
+
+  it.each(['PDF', 'IMAGE'] as const)(
+    'T15c %s 的額度與模型輸入逐位元組相同，補後 PNG 能辨識',
+    async (sourceType) => {
+      now += DAY;
+      const fixture = await realRecognizer('document');
+      const file = await upload(sourceType);
+      useFixturePreview(1);
+      const view = await approve(file, authorized());
+      const png = Buffer.from(view.image.pngBase64, 'base64');
+      const prepared = prepareRecognitionDocument({ sourceType, pages: [{ page: 1, png }] });
+      expect(prepared.input.pages[0]?.png.length).toBeGreaterThan(png.length);
+      await review.drain();
+      await fixture.settled();
+      expect(fixture.received).toHaveLength(1);
+      expect(fixture.received[0]).toEqual(Buffer.from(prepared.serialized.input));
+      expect((await document(file)).pagesDone).toBe(1);
+      expect(debitRecord()?.used).toBe(1);
+      const events = await fixture.events();
+      expect(events.filter(({ modelCall }) => modelCall)).toHaveLength(1);
+      expect(events.some(({ cwd }) => cwd && existsSync(cwd))).toBe(false);
+    },
+  );
+
+  it.each([
+    ['limit', false, 1],
+    ['overage', true, 1],
+    ['malformed', false, 1],
+    ['recognizerOversized', false, 1],
+    ['wrongStreamingModel', true, 1],
+    ['authRetry', false, 1],
+    ['killed', false, 1],
+    ['wrongVersion', true, 0],
+  ] as const)('T15c 替身 %s 失敗，當次草稿和自動重送皆為 0', async (mode, stopped, pages) => {
+    now += DAY;
+    const fixture = await realRecognizer(mode);
+    const file = await upload('PDF');
+    useFixturePreview(1);
+    await approve(file, authorized());
+    await review.drain();
+    await fixture.settled();
+    const drafts = await staging.collection(file, 'drafts', { page: 1, limit: 10 });
+    expect(drafts).toMatchObject({ total: 0 });
+    expect((await document(file)).pagesDone).toBe(0);
+    expect(debitRecord()?.used).toBe(pages);
+    expect(fixture.service.connections()).toBe(1);
+    expect(fixture.received).toHaveLength(pages);
+    const events = await fixture.events();
+    expect(events.flatMap(({ modelCall }) => modelCall ?? [])).toEqual(pages ? [1] : []);
+    expect(events.some(({ cwd }) => cwd && existsSync(cwd))).toBe(false);
+    for (const { pid } of events) {
+      if (pid) expect(() => process.kill(pid, 0)).toThrow();
+    }
+    if (stopped) {
+      const image = await upload('PDF');
+      const preview = await review.preview(image, await document(image), 'session', 1);
+      expect(preview).toMatchObject({ canConsent: false, disclosure: { recipient: '未啟用' } });
+      const csv = await upload('CSV');
+      await expect(
+        review.readColumns(csv, await document(csv), 'session', {}),
+      ).resolves.toMatchObject({
+        canSuggest: false,
+        disclosure: undefined,
+      });
+    }
+  });
+
+  it('T15c 欄位建議經過正式限制程式，使用補過大小的副本', async () => {
+    now += DAY;
+    const fixture = await realRecognizer('table');
+    const bytes = Buffer.from('Day,Value,Currency\n2026-12-22,-1.25,TWD\n2026-12-23,-2.50,USD');
+    const file = await upload('CSV', 1, bytes);
+    const columns = await table(file);
+    await expect(suggestColumns(columns, authorized())).resolves.toMatchObject({
+      suggested: true,
+      fields: { date: 'Day', amount: 'Value', currency: 'Currency' },
+    });
+    await fixture.settled();
+    expect(fixture.received).toHaveLength(1);
+    const input = JSON.parse(fixture.received[0]!.toString()) as {
+      message: { content: { text: string }[] };
+    };
+    expect(Buffer.byteLength(input.message.content[0]!.text)).toBe(4096);
+    expect(await staging.collection(file, 'drafts', { page: 1, limit: 10 })).toMatchObject({
+      total: 0,
+    });
+    expect(debitRecord()?.used).toBe(1);
+  });
+
+  it.each(['逾時', 'API 中斷', '辨識服務停用'] as const)(
+    'T15c 交付後%s，強制結束不理會結束指令的子程序',
+    async (reason) => {
+      now += DAY;
+      const fixture = await realRecognizer('tree');
+      if (reason === '逾時') {
+        const claim = fixture.client.claim.bind(fixture.client);
+        jest
+          .spyOn(fixture.client, 'claim')
+          .mockImplementation((request) =>
+            claim({ ...request, deadlineAtMs: Math.min(request.deadlineAtMs, Date.now() + 5_000) }),
+          );
+      }
+      const file = await upload('PDF');
+      useFixturePreview(1);
+      await approve(file, authorized());
+      const draining = review.drain();
+      const until = performance.now() + 10_000;
+      try {
+        while (true) {
+          const events = await fixture.events().catch(() => []);
+          if (events.filter(({ descendant }) => descendant).length === 2) break;
+          if (performance.now() >= until) throw new Error('FIXTURE_PROCESS_NOT_READY');
+          await delay(10);
+        }
+      } finally {
+        if (reason === 'API 中斷') review.close();
+        if (reason === '辨識服務停用') fixture.shutdown.abort();
+        await draining;
+      }
+      await fixture.settled();
+      expect(await staging.collection(file, 'drafts', { page: 1, limit: 10 })).toMatchObject({
+        total: 0,
+      });
+      expect(debitRecord()?.used).toBe(1);
+      expect(fixture.received).toHaveLength(1);
+      expect(fixture.service.connections()).toBe(1);
+      const events = await fixture.events();
+      expect(events.flatMap(({ modelCall }) => modelCall ?? [])).toEqual([1]);
+      expect(events.some(({ cwd }) => cwd && existsSync(cwd))).toBe(false);
+      const pids = events.flatMap(({ pid, descendant }) =>
+        [pid ?? descendant].filter((id) => id !== undefined),
+      );
+      for (const pid of pids) {
+        // Linux 上若程序只剩尚待系統回收的紀錄，已無法執行。
+        if (process.platform === 'linux' && existsSync(`/proc/${pid}/stat`)) {
+          const stat = await readFile(`/proc/${pid}/stat`, 'utf8').catch(() => ') Z');
+          expect(stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3)).toMatch(
+            /^[ZX]$/,
+          );
+        } else {
+          expect(() => process.kill(pid, 0)).toThrow();
+        }
+      }
+    },
+  );
+
+  it('T15c 33 頁分 9 次交付，8 個空檔各忙碌 1 次，仍保留全部原頁碼', async () => {
+    now += DAY;
+    const source = await upload('PDF', 33);
+    useFixturePreview(33);
+    const batches: number[][] = [];
+    const service = await scriptRecognizer((socket, call) => {
+      if (call % 2 === 0) {
+        socket.once('data', () => socket.destroy());
+        return;
+      }
+      // 頁圖補過大小後可能跨多塊資料，先讀完整一行。
+      let opening = true;
+      let data = '';
+      socket.on('data', (chunk: Buffer) => {
+        data += chunk.toString();
+        if (!data.endsWith('\n')) return;
+        if (opening) {
+          opening = false;
+          data = '';
+          socket.write(encodeRecognizerFrame({ kind: 'READY' }));
+          return;
+        }
+        const input = JSON.parse(data) as { sourceType: string; pages: { page: number }[] };
+        expect(input.sourceType).toBe('PDF');
+        batches.push(input.pages.map(({ page }) => page));
+        socket.end(
+          encodeRecognizerFrame({
+            kind: 'document',
+            pages: input.pages.map(({ page }) => ({ page, rows: [] })),
+          }),
+        );
+      });
+    });
+    const { close } = scriptedClient(service.path);
+    await approve(source, authorized());
+    await review.drain();
+    expect((await document(source)).pagesDone).toBe(33);
+    expect(batches.map((batch) => batch.length)).toEqual([...Array<number>(8).fill(4), 1]);
+    expect(batches.flat()).toEqual(Array.from({ length: 33 }, (_, index) => index + 1));
+    expect(service.connections()).toBe(17);
+    expect(close).toHaveBeenCalledTimes(9);
+    expect(debitRecord()?.used).toBe(33);
+  });
+
+  it('T15c 欄位建議等滿 10 秒仍忙碌時，使用者可以用原同意再送 1 次', async () => {
+    now += DAY;
+    let busy = true;
+    const sends = jest.fn();
+    const service = await scriptRecognizer((socket) => {
+      if (busy) {
+        socket.once('data', () => socket.destroy());
+        return;
+      }
+      ready(socket, (value) => {
+        sends(value);
+        socket.end(encodeRecognizerFrame({ kind: 'tableSuggestion', suggestion: tableMapping }));
+      });
+    });
+    const { grant, close } = scriptedClient(service.path);
+    const columns = await table();
+    const began = performance.now();
+    await expect(suggestColumns(columns, authorized())).rejects.toMatchObject({
+      errorCode: 'IMPORT_RECOGNITION_BUSY',
+    });
+    expect(performance.now() - began).toBeGreaterThanOrEqual(9_900);
+    expect(debitRecord()?.used).toBe(0);
+    expect(grant).not.toHaveBeenCalled();
+    expect(sends).not.toHaveBeenCalled();
+    busy = false;
+    await expect(suggestColumns(columns, authorized())).resolves.toMatchObject({ suggested: true });
+    await expect(suggestColumns(columns, authorized())).rejects.toBeDefined();
+    expect(sends).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(debitRecord()?.used).toBe(1);
+    const sentCopy = (sends.mock.calls[0] as [{ copy: string }])[0].copy;
+    expect(Buffer.byteLength(sentCopy)).toBe(4096);
+  });
+
+  it('T15c 文件等滿 10 秒仍忙碌時，記錄 BUSY 且扣頁與送出皆為 0', async () => {
+    now += DAY;
+    const service = await scriptRecognizer((socket) => socket.once('data', () => socket.destroy()));
+    const { client, grant } = scriptedClient(service.path);
+    const report = jest.fn();
+    useRecognizer(client, report);
+    const file = await upload('PDF');
+    useFixturePreview(1);
+    await approve(file, authorized());
+    await review.drain(file);
+    expect(grant).not.toHaveBeenCalled();
+    expect(debitRecord()?.used).toBe(0);
+    expect((await document(file)).pagesDone).toBe(0);
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({ kind: 'BUSY' }));
+  });
+
+  it('T15c 未設定辨識時仍可用人工欄位對應產生草稿', async () => {
+    now += DAY;
+    useRecognizer();
+    const pdf = await upload('PDF');
+    const preview = await review.preview(pdf, await document(pdf), 'session', 1);
+    expect(preview).toMatchObject({ canConsent: false, disclosure: { recipient: '未啟用' } });
+    const csv = await upload('CSV');
+    const doc = await document(csv);
+    const columns = await review.readColumns(csv, doc, 'session', {});
+    expect(columns.canSuggest).toBe(false);
+    await review.applyColumns(csv, doc, 'session', {
+      revision: columns.revision,
+      fields: {
+        date: 'Day',
+        amount: 'Value',
+        title: 'Note',
+        direction: '',
+        currency: '',
+        transfer: '',
+      },
+    });
+    expect(await staging.collection(csv, 'drafts', { page: 1, limit: 10 })).toMatchObject({
+      total: 2,
+    });
+    expect(debitRecord()?.used).toBe(0);
+  });
+
+  it.each(['撤銷放行', '失去編輯權', '登入到期', '修改遮蔽', '關閉 API'] as const)(
+    'T15c 已扣頁且交付前%s，退回扣頁並釋放名額',
+    async (reason) => {
+      now += DAY;
+      const sends = jest.fn();
+      const service = await scriptRecognizer((socket) => ready(socket, sends));
+      const { close } = scriptedClient(service.path);
+      const file = await upload('PDF');
+      useFixturePreview(1);
+      const login = authorized(now + 30_000);
+      await approve(file, login);
+      let shutdown: Promise<void> | undefined;
+      const intercepted = afterDebit(async () => {
+        if (reason === '撤銷放行') revoke();
+        if (reason === '失去編輯權') role = 'VIEWER';
+        if (reason === '登入到期') now = login.sessionExpiresAt;
+        if (reason === '修改遮蔽') {
+          expect(
+            await review['images'].setRedactions(file, 0, [
+              { left: 0, top: 0, right: 1, bottom: 1 },
+            ]),
+          ).toBe(true);
+        }
+        if (reason === '關閉 API') shutdown = staging.onModuleDestroy();
+      });
+      await review.drain().catch((error: unknown) => {
+        if (!(error instanceof Error) || !('errorCode' in error)) throw error;
+        expect(String(error.errorCode)).toMatch(/^IMPORT_/);
+      });
+      await shutdown;
+      expect(
+        intercepted.mock.calls.some(([operation]) => operation?.operation === 'deductRecognition'),
+      ).toBe(true);
+      expect(sends).not.toHaveBeenCalled();
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(debitRecord()?.used).toBe(0);
+      expect(service.connections()).toBe(1);
+    },
+  );
 
   function sql(query: string): void {
     const db = new DatabaseSync(join(root, 'staging.sqlite'), { timeout: 1000 });
@@ -218,13 +741,13 @@ describe('T15b 正式審核與每日頁數', () => {
     }
   }
 
-  async function upload(type: SourceType, pages = 1): Promise<DocumentScope> {
+  async function upload(type: SourceType, pages = 1, table = tableBytes): Promise<DocumentScope> {
     const { id: batchId, version } = (await staging.mutate(
       { action: 'create', scope: owner },
       randomUUID(),
     )) as { id: string; version: number };
     const batch = { ...owner, batchId };
-    const bytes = type === 'PDF' ? fixturePdf(pages) : tableBytes;
+    const bytes = type === 'PDF' ? fixturePdf(pages) : type === 'IMAGE' ? fixturePng : table;
     const file = await staging.receive(batch, Readable.from([bytes]));
     try {
       const { documentId } = (await staging.upload(batch, version, type, file, randomUUID())) as {

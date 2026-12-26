@@ -35,6 +35,8 @@ export interface ImportSettings {
   enabled: boolean;
   allowedUserIds: string[];
   dailyPageLimit?: number;
+  recognizerSocket?: string;
+  recognizerSocketInvalid?: boolean;
 }
 
 export function readImportSettings(config: Record<string, unknown>): ImportSettings {
@@ -43,6 +45,17 @@ export function readImportSettings(config: Record<string, unknown>): ImportSetti
   const enabled = enabledSchema.safeParse(config.IMPORT_ENABLED);
   const allowed = allowedUserIdsSchema.safeParse(config.IMPORT_ALLOWED_USER_IDS);
   const dailyPageLimit = dailyPageLimitSchema.safeParse(config.IMPORT_DAILY_PAGE_LIMIT);
+  const socket = config.IMPORT_RECOGNIZER_SOCKET;
+  const socketConfigured = socket !== undefined && !(typeof socket === 'string' && !socket.trim());
+  const recognizerSocket =
+    typeof socket === 'string' &&
+    isAbsolute(socket) &&
+    !socket.includes('\0') &&
+    !socket.includes('\n') &&
+    !socket.includes('\r') &&
+    Buffer.byteLength(socket) <= 107
+      ? socket
+      : undefined;
   const disk =
     root.success && generation.success
       ? { root: root.data, generation: generation.data }
@@ -60,5 +73,7 @@ export function readImportSettings(config: Record<string, unknown>): ImportSetti
     enabled: !invalid && enabled.data === 'true',
     allowedUserIds: allowed.data?.map((id) => id.toLowerCase()) ?? [],
     dailyPageLimit: dailyPageLimit.data,
+    recognizerSocket,
+    recognizerSocketInvalid: socketConfigured && !recognizerSocket,
   };
 }
