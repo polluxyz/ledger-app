@@ -91,7 +91,22 @@ async function decodeRequest(
     }
     pages.push({ page: page.page, png });
   }
-  return { kind: 'document', pages };
+  return { kind: 'document', sourceType: request.sourceType, pages };
+}
+
+function recognizerCliEnvironment(env: NodeJS.ProcessEnv, token: string): NodeJS.ProcessEnv {
+  const { PATH, HOME, TMPDIR, LANG, LC_ALL, TZ, CLAUDE_CONFIG_DIR, TEMP, TMP, USERPROFILE } = env;
+  return {
+    PATH,
+    HOME,
+    TMPDIR,
+    LANG,
+    LC_ALL,
+    TZ,
+    CLAUDE_CONFIG_DIR,
+    ...(process.platform === 'win32' && { TEMP, TMP, USERPROFILE }),
+    CLAUDE_CODE_OAUTH_TOKEN: token,
+  };
 }
 
 async function untilInterrupted<T>(
@@ -161,7 +176,7 @@ async function runWithProxy(
     if (signal.aborted) {
       result = failed('aborted');
     } else if (input.kind === 'document') {
-      const request = { pages: input.pages };
+      const request = { sourceType: input.sourceType, pages: input.pages };
       result = await runOperation(deps.document, request, prepared, proxy.proxyUrl, (pages) => {
         const reply = documentReplySchema.safeParse({ kind: 'document', pages }).data;
         return reply && pagesMatch(reply.pages, request.pages) ? reply : failed('invalid_output');
@@ -199,7 +214,7 @@ async function runWithProxy(
 /** 收到額外訊息時立即取消；斷線後仍等待監督器完成程序清理。 */
 export async function serveRecognizerConnection(
   stream: Duplex,
-  deps: RecognizerConnectionDeps,
+  deps: RecognizerConnectionDeps | { shutdown?: AbortSignal },
 ): Promise<void> {
   const stop = new AbortController();
   const expiry = new AbortController();
@@ -265,7 +280,7 @@ export async function serveRecognizerConnection(
     clearTimeout(timer);
     timer = setTimeout(expire, Math.max(0, deadlineTick - performance.now()));
     if (performance.now() + recognizerReplyMarginMs >= deadlineTick) return failed('timeout');
-    if (!deps.openProxy || !/^\d+\.\d+\.\d+$/.test(deps.expectedVersion))
+    if (!('openProxy' in deps) || !deps.openProxy || !/^\d+\.\d+\.\d+$/.test(deps.expectedVersion))
       return failed('not_configured');
     const env = deps.environment ?? process.env;
     if (hasRecognizerProviderOverride(env)) return failed('not_subscription');
@@ -278,7 +293,7 @@ export async function serveRecognizerConnection(
           Math.min(deadlineAtMs, Date.now() + deadlineTick - performance.now()) -
           recognizerReplyMarginMs,
         signal,
-        allowedEnv: { ...env, CLAUDE_CODE_OAUTH_TOKEN: token },
+        allowedEnv: recognizerCliEnvironment(env, token),
       },
       deps.expectedVersion,
     );

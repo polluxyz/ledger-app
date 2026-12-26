@@ -21,6 +21,7 @@ import {
   type RecognizerConnectionDeps,
 } from './import-recognizer-service';
 import { encodeRecognizerFrame, recognizerTimeoutMs } from './import-recognizer-wire';
+import type { DocumentRecognitionInput } from './recognizer-operation';
 
 const actualRun = processes.runCliProcess;
 const fixture = join(__dirname, 'fake-claude.cjs');
@@ -142,8 +143,11 @@ describe('辨識服務與 API 用戶端', () => {
     return result.slot;
   }
 
-  function pages(count = 1) {
-    return Array.from({ length: count }, (_, index) => ({ page: index + 5, png }));
+  function documentInput(count = 1, sourceType: DocumentRecognitionInput['sourceType'] = 'PDF') {
+    return {
+      sourceType,
+      pages: Array.from({ length: count }, (_, index) => ({ page: index + 5, png })),
+    };
   }
 
   async function verifyFailure(adopted: unknown[], launches: number, descendants = 0) {
@@ -203,6 +207,11 @@ describe('辨識服務與 API 用戶端', () => {
       expectedVersion: '2.1.358',
       environment: {
         CREDENTIALS_DIRECTORY: directory,
+        LISTEN_FDS: '1',
+        DATABASE_URL: 'postgresql://fixture:fake-password@db.invalid/fixture',
+        NODE_OPTIONS: '--no-warnings',
+        XDG_CONFIG_HOME: join(directory, 'config'),
+        TZ: 'Asia/Taipei',
         HTTP_PROXY: 'http://external.invalid',
         https_proxy: 'http://external.invalid',
         ALL_PROXY: 'http://external.invalid',
@@ -236,17 +245,46 @@ describe('辨識服務與 API 用戶端', () => {
     await fs.rm(directory, { recursive: true, force: true });
   });
 
-  it.each([1, 2, 4])('收下 %i 頁並固定執行參數', async (count) => {
-    const result = await (await slot()).recognize(pages(count));
-    expect(result.map(({ page }) => page)).toEqual(pages(count).map(({ page }) => page));
+  it.each([
+    [1, 'PDF'],
+    [2, 'IMAGE'],
+    [4, 'PDF'],
+  ] as const)('收下 %i 頁 %s 並固定執行參數', async (count, sourceType) => {
+    const toContent = jest.spyOn(deps.document, 'toContent');
+    const parse = jest.spyOn(deps.document, 'parse');
+    const input = documentInput(count, sourceType);
+    const result = await (await slot()).recognize(input);
+    expect(result.map(({ page }) => page)).toEqual(input.pages.map(({ page }) => page));
+    expect(toContent).toHaveBeenCalledWith(input);
+    expect(parse).toHaveBeenCalledWith(expect.anything(), input);
     const log = await marks();
-    expect(log.map(({ args }) => args?.[0])).toEqual(['--version', 'auth', '--safe-mode']);
-    expect(log[0]?.env).not.toContain('CLAUDE_CODE_OAUTH_TOKEN');
-    expect(log[1]?.env).toContain('CLAUDE_CODE_OAUTH_TOKEN');
-    expect(log[1]?.env).not.toContain('HTTPS_PROXY');
-    expect(log[2]).toMatchObject({ httpProxy: proxyUrl, httpsProxy: proxyUrl, bypassProxy: '' });
-    expect(log[2]?.args).toContain('claude-sonnet-5-5');
-    expect(log[2]?.args).toContain('medium');
+    const launches = log.filter(({ args }) => args !== undefined);
+    expect(launches.map(({ args }) => args?.[0])).toStrictEqual([
+      '--version',
+      'auth',
+      '--safe-mode',
+    ]);
+    for (const { env } of launches) {
+      expect(env).toContain('TZ');
+      for (const name of [
+        'CREDENTIALS_DIRECTORY',
+        'LISTEN_FDS',
+        'DATABASE_URL',
+        'NODE_OPTIONS',
+        'XDG_CONFIG_HOME',
+      ])
+        expect(env).not.toContain(name);
+    }
+    expect(launches[0]?.env).not.toContain('CLAUDE_CODE_OAUTH_TOKEN');
+    expect(launches[1]?.env).toContain('CLAUDE_CODE_OAUTH_TOKEN');
+    expect(launches[1]?.env).not.toContain('HTTPS_PROXY');
+    expect(launches[2]).toMatchObject({
+      httpProxy: proxyUrl,
+      httpsProxy: proxyUrl,
+      bypassProxy: '',
+    });
+    expect(launches[2]?.args).toContain('claude-sonnet-5-5');
+    expect(launches[2]?.args).toContain('medium');
     expect(JSON.stringify(log)).not.toContain(token);
     expect(grantsOpened).toBe(1);
     expect(grantsClosed).toBe(1);
@@ -255,14 +293,14 @@ describe('辨識服務與 API 用戶端', () => {
   it('欄位建議成功，同一名額不可再辨識', async () => {
     const acquired = await slot();
     await expect(acquired.suggest('日期, 金額')).resolves.toBe('fixture');
-    await expect(acquired.recognize(pages())).rejects.toMatchObject({ kind: 'OTHER' });
+    await expect(acquired.recognize(documentInput())).rejects.toMatchObject({ kind: 'OTHER' });
     expect((await marks()).filter(({ modelCall }) => modelCall)).toHaveLength(1);
   });
 
   it('第 2 條連線立即忙碌，第 1 條完成', async () => {
     const acquired = await slot();
     await expect(claim()).resolves.toEqual({ kind: 'busy' });
-    await expect(acquired.recognize(pages())).resolves.toEqual([{ page: 5, rows: [] }]);
+    await expect(acquired.recognize(documentInput())).resolves.toEqual([{ page: 5, rows: [] }]);
     expect(accepted).toBe(2);
     expect((await marks()).filter(({ modelCall }) => modelCall)).toHaveLength(1);
   });
@@ -332,7 +370,7 @@ describe('辨識服務與 API 用戶端', () => {
     const client = newClient();
     const adopted: unknown[] = [];
     await expect(
-      (await slot(client)).recognize(pages()).then((value) => adopted.push(value)),
+      (await slot(client)).recognize(documentInput()).then((value) => adopted.push(value)),
     ).rejects.toMatchObject({ kind });
     await verifyFailure(adopted, 1);
     if (disabled) {
@@ -342,9 +380,9 @@ describe('辨識服務與 API 用戶端', () => {
   });
 
   it.each(['page', 'png', 'truncated'])('輸入 %s 不符時不啟動辨識', async (reason) => {
-    const input = pages(2);
-    if (reason === 'page') input[1]!.page += 1;
-    else input[0]!.png = reason === 'png' ? Buffer.from('fixture') : png.subarray(0, 36);
+    const input = documentInput(2);
+    if (reason === 'page') input.pages[1]!.page += 1;
+    else input.pages[0]!.png = reason === 'png' ? Buffer.from('fixture') : png.subarray(0, 36);
     const adopted: unknown[] = [];
     await expect(
       (await slot()).recognize(input).then((value) => adopted.push(value)),
@@ -356,7 +394,7 @@ describe('辨識服務與 API 用戶端', () => {
     deps.document = { ...operations.document, parse: () => [{ page: 8, rows: [] }] };
     const adopted: unknown[] = [];
     await expect(
-      (await slot()).recognize(pages()).then((value) => adopted.push(value)),
+      (await slot()).recognize(documentInput()).then((value) => adopted.push(value)),
     ).rejects.toMatchObject({ kind: 'INVALID_FORMAT' });
     await verifyFailure(adopted, 1);
   });
@@ -405,7 +443,7 @@ describe('辨識服務與 API 用戶端', () => {
   it('辨識執行中額度中斷時取消整棵程序樹', async () => {
     useFake('tree');
     const adopted: unknown[] = [];
-    const pending = (await slot()).recognize(pages()).then((value) => adopted.push(value));
+    const pending = (await slot()).recognize(documentInput()).then((value) => adopted.push(value));
     const failed = expect(pending).rejects.toMatchObject({ kind: 'OTHER' });
     await waitFor((events) => events.filter(({ descendant }) => descendant).length === 2);
     lostGrant.abort();
@@ -466,7 +504,9 @@ describe('辨識服務與 API 用戶端', () => {
     const start = performance.now();
     const adopted: unknown[] = [];
     await expect(
-      (await slot(undefined, duration)).recognize(pages()).then((value) => adopted.push(value)),
+      (await slot(undefined, duration))
+        .recognize(documentInput())
+        .then((value) => adopted.push(value)),
     ).rejects.toMatchObject({ kind: 'TIMEOUT' });
     await verifyFailure(adopted, 1, 2);
     expect(performance.now() - start).toBeLessThan(duration);
@@ -506,7 +546,7 @@ describe('辨識服務與 API 用戶端', () => {
     });
     const adopted: unknown[] = [];
     await expect(
-      (await slot()).recognize(pages()).then((value) => adopted.push(value)),
+      (await slot()).recognize(documentInput()).then((value) => adopted.push(value)),
     ).rejects.toBeDefined();
     await verifyFailure(adopted, 0);
   });
@@ -514,7 +554,7 @@ describe('辨識服務與 API 用戶端', () => {
   it('API 在辨識執行中取消，結束整棵程序樹', async () => {
     useFake('tree');
     const adopted: unknown[] = [];
-    const pending = (await slot()).recognize(pages()).then((value) => adopted.push(value));
+    const pending = (await slot()).recognize(documentInput()).then((value) => adopted.push(value));
     const failed = expect(pending).rejects.toBeDefined();
     await waitFor((events) => events.filter(({ descendant }) => descendant).length === 2);
     controller.abort();
@@ -532,30 +572,36 @@ describe('辨識服務與 API 用戶端', () => {
     };
     const adopted: unknown[] = [];
     await expect(
-      (await slot()).recognize(pages()).then((value) => adopted.push(value)),
+      (await slot()).recognize(documentInput()).then((value) => adopted.push(value)),
     ).rejects.toBeDefined();
     await verifyFailure(adopted, 1);
   });
 
-  it.each(['kind', 'field', 'second'] as const)('拒絕額外的請求 %s', async (mode) => {
-    const socket = net.createConnection({ path });
-    socket.on('error', () => undefined);
-    await once(socket, 'connect');
-    socket.write(encodeRecognizerFrame({ version: 1, deadlineAtMs: Date.now() + 15_000 }));
-    const ready = await new Promise<Buffer>((done) => socket.once('data', done));
-    expect(ready.toString()).toBe('{"kind":"READY"}\n');
-    const valid = encodeRecognizerFrame({ kind: 'tableSuggestion', copy: 'fixture' });
-    const rejected = {
-      kind: encodeRecognizerFrame({ kind: 'unknown', copy: 'fixture' }),
-      field: encodeRecognizerFrame({ kind: 'tableSuggestion', copy: 'fixture', field: true }),
-      second: valid + valid,
-    }[mode];
-    socket.write(rejected);
-    const failure = await new Promise<Buffer>((done) => socket.once('data', done));
-    expect(failure.toString()).toContain('invalid_request');
-    socket.destroy();
-    await verifyFailure([], 0);
-  });
+  it.each(['kind', 'field', 'second', 'missingSource', 'invalidSource'] as const)(
+    '拒絕無效請求 %s',
+    async (mode) => {
+      const socket = net.createConnection({ path });
+      socket.on('error', () => undefined);
+      await once(socket, 'connect');
+      socket.write(encodeRecognizerFrame({ version: 1, deadlineAtMs: Date.now() + 15_000 }));
+      const ready = await new Promise<Buffer>((done) => socket.once('data', done));
+      expect(ready.toString()).toBe('{"kind":"READY"}\n');
+      const valid = encodeRecognizerFrame({ kind: 'tableSuggestion', copy: 'fixture' });
+      const document = { kind: 'document', pages: [{ page: 5, png: png.toString('base64') }] };
+      const rejected = {
+        kind: encodeRecognizerFrame({ kind: 'unknown', copy: 'fixture' }),
+        field: encodeRecognizerFrame({ kind: 'tableSuggestion', copy: 'fixture', field: true }),
+        second: valid + valid,
+        missingSource: encodeRecognizerFrame(document),
+        invalidSource: encodeRecognizerFrame({ ...document, sourceType: 'OTHER' }),
+      }[mode];
+      socket.write(rejected);
+      const failure = await new Promise<Buffer>((done) => socket.once('data', done));
+      expect(failure.toString()).toContain('invalid_request');
+      socket.destroy();
+      await verifyFailure([], 0);
+    },
+  );
 
   it('辨識開始後又收到一份請求時取消整棵程序樹', async () => {
     useFake('tree');
@@ -574,6 +620,45 @@ describe('辨識服務與 API 用戶端', () => {
     await failed;
     await verifyFailure(adopted, 1, 2);
   });
+
+  it('入口的標準輸入不是連線時，標準錯誤只寫固定錯誤碼', async () => {
+    const child = spawn(
+      process.execPath,
+      ['-r', 'ts-node/register/transpile-only', 'src/import-recognizer.ts'],
+      { cwd: resolve(__dirname, '../..'), stdio: ['pipe', 'pipe', 'pipe'] },
+    );
+    const stderr: Buffer[] = [];
+    const stdout: Buffer[] = [];
+    child.stderr.on('data', (data: Buffer) => stderr.push(data));
+    child.stdout.on('data', (data: Buffer) => stdout.push(data));
+    const status: unknown = (await once(child, 'close'))[0];
+    expect(status).toBe(1);
+    expect(Buffer.concat(stderr).toString()).toBe('not_configured\n');
+    expect(stdout).toHaveLength(0);
+  });
+
+  (process.platform === 'linux' ? it : it.skip)(
+    'Linux 入口缺少組裝時，API 取得失敗而非忙碌',
+    async () => {
+      server.removeAllListeners('connection');
+      server.on('connection', (socket) => {
+        const child = spawn(
+          process.execPath,
+          ['-r', 'ts-node/register/transpile-only', 'src/import-recognizer.ts'],
+          { cwd: resolve(__dirname, '../..'), stdio: [socket, 'ignore', 'ignore'] },
+        );
+        socket.destroy();
+        tasks.push(
+          once(child, 'close').then(([code]) => {
+            expect(code).toBe(1);
+          }),
+        );
+      });
+      await expect(claim()).resolves.toMatchObject({ kind: 'failed', failure: { kind: 'OTHER' } });
+      await verifyFailure([], 0);
+      expect(grantsOpened).toBe(0);
+    },
+  );
 
   (process.platform === 'linux' ? it : it.skip)(
     'Linux 停止服務程序時，API 拒收且整棵 CLI 程序樹與暫存皆已清理',
@@ -618,7 +703,9 @@ describe('辨識服務與 API 用戶端', () => {
       });
       try {
         const adopted: unknown[] = [];
-        const pending = (await slot()).recognize(pages()).then((value) => adopted.push(value));
+        const pending = (await slot())
+          .recognize(documentInput())
+          .then((value) => adopted.push(value));
         const failed = expect(pending).rejects.toMatchObject({ kind: 'OTHER' });
         await waitFor((events) => events.filter(({ descendant }) => descendant).length === 2);
         expect(child?.kill('SIGTERM')).toBe(true);

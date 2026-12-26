@@ -44,6 +44,7 @@ export const failureSchema = z.strictObject({
 const positive = z.int().positive();
 const documentRequest = z.strictObject({
   kind: z.literal('document'),
+  sourceType: z.enum(['PDF', 'IMAGE']),
   pages: z
     .array(z.strictObject({ page: positive, png: z.string().min(1).max(maxBase64Bytes) }))
     .min(1)

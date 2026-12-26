@@ -68,12 +68,16 @@ function containsApiCredential(env: NodeJS.ProcessEnv): boolean {
 
 function buildEnvironment(
   input: Pick<ClaudeCliInput, 'allowedEnv' | 'effort' | 'uploadProxyUrl'>,
+  recognizer = false,
 ): NodeJS.ProcessEnv {
   // 僅傳入呼叫端明示的必要鍵，且不能以同名的 Windows 環境變數改寫固定設定。
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(input.allowedEnv)) {
     const normalized = key.toUpperCase();
-    if (allowedKeys.has(normalized) && value !== undefined) {
+    if (
+      (allowedKeys.has(normalized) || (recognizer && normalized === 'TZ')) &&
+      value !== undefined
+    ) {
       env[process.platform === 'win32' ? normalized : key] = value;
     }
   }
@@ -318,7 +322,7 @@ export async function prepareClaudeCli(
   const failure = checkRuntime(input);
   if (failure) return { kind: failure };
   const timing = processWindow(input.deadlineAtMs);
-  const env = buildEnvironment({ ...input, effort: 'medium' });
+  const env = buildEnvironment({ ...input, effort: 'medium' }, true);
   const versionEnv = { ...env };
   delete versionEnv.CLAUDE_CODE_OAUTH_TOKEN;
   const versionFailure = await probeCli(input, timing, versionEnv, ['--version'], (data, code) => {
@@ -389,7 +393,7 @@ export async function runClaudeCli(
   }
 
   const { executable, signal } = input;
-  const env = buildEnvironment(input);
+  const env = buildEnvironment(input, checked === checkedSubscription);
   const options = { executable, env, signal, stopAt, confirmBy };
   if (checked !== checkedSubscription) {
     const authFailure = await verifyAuth(input, timing, env);

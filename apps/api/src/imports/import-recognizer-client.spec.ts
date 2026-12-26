@@ -100,7 +100,10 @@ describe('辨識用戶端的連線邊界', () => {
     const result = await claim();
     if (result.kind !== 'ready') throw new Error('fixture_not_ready');
     await expect(
-      result.slot.recognize([{ page: 1, png: Buffer.from('fixture') }]),
+      result.slot.recognize({
+        sourceType: 'PDF',
+        pages: [{ page: 1, png: Buffer.from('fixture') }],
+      }),
     ).rejects.toMatchObject({ kind });
   });
 

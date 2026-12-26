@@ -12,6 +12,8 @@ export interface RecognizerOperation<Input, Output> {
 
 /** 文件辨識只交付頁碼與已確認的 PNG。 */
 export interface DocumentRecognitionInput {
+  /** 決定位置的填法。PDF 用頁內列號，圖片用像素區域。 */
+  readonly sourceType: 'PDF' | 'IMAGE';
   readonly pages: readonly { readonly page: number; readonly png: Buffer }[];
 }
 

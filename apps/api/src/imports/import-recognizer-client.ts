@@ -21,10 +21,8 @@ import {
 import { ImportRecognitionFailure, type ImportRecognitionFailureKind } from './import-recognition';
 import type { ImportPage } from './import-staging.types';
 
-type Pages = DocumentRecognitionInput['pages'];
-
 export interface ImportRecognizerSlot {
-  recognize(pages: Pages): Promise<ImportPage[]>;
+  recognize(input: DocumentRecognitionInput): Promise<ImportPage[]>;
   suggest(copy: string): Promise<string>;
   release(): void;
 }
@@ -197,7 +195,7 @@ export class ImportRecognizerClient {
           kind: 'ready',
           slot: {
             release: cancel,
-            recognize: async (pages) => {
+            recognize: async ({ sourceType, pages }) => {
               if (
                 ![1, 2, 4].includes(pages.length) ||
                 pages.reduce((total, page) => total + page.png.length, 0) > recognizerPngBytes
@@ -205,6 +203,7 @@ export class ImportRecognizerClient {
                 throw invalidInput();
               const response = await send({
                 kind: 'document',
+                sourceType,
                 pages: pages.map(({ page, png }) => ({ page, png: png.toString('base64') })),
               });
               const parsed = documentReplySchema.safeParse(response).data;
