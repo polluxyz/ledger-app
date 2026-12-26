@@ -1025,18 +1025,34 @@ describe('正式文件辨識格式', () => {
   );
 
   it.each([
-    ['DMY', '03/03/2026', true],
-    ['MDY', '03/03/2026', true],
-    ['DMY', '29/03/2026', false],
-    ['MDY', '03/29/2026', false],
-  ] as const)('欄位建議 %s 檢查未送出的日期 %s', async (format, secondDate, ambiguous) => {
+    ['DMY', [['03/03/2026', true]], true],
+    ['MDY', [['03/03/2026', true]], true],
+    ['DMY', [['29/03/2026', true]], false],
+    ['MDY', [['03/29/2026', true]], false],
+    ['DMY', [['03/29/2026', false]], true],
+    ['MDY', [['29/03/2026', false]], true],
+    [
+      'DMY',
+      [
+        ['29/03/2026', true],
+        ['03/29/2026', false],
+      ],
+      true,
+    ],
+  ] as const)('欄位建議 %s 檢查未送出的日期 %j', async (format, otherDates, ambiguous) => {
     const { id: batchId } = (await staging.mutate(
       { action: 'create', scope: owner },
       randomUUID(),
     )) as { id: string };
     const batch = { ...owner, batchId };
     const { version } = (await staging.batch(batch)) as { version: number };
-    const bytes = Buffer.from(`Jour,Valeur,Devise\n01/02/2026,-12,USD\n${secondDate},-5,USD`);
+    const bytes = Buffer.from(
+      [
+        'Jour,Valeur,Devise',
+        '01/02/2026,-12,USD',
+        ...otherDates.map(([date]) => `${date},-5,USD`),
+      ].join('\n'),
+    );
     const incoming = await staging.receive(batch, Readable.from([bytes]));
     const { documentId } = (await staging.upload(
       batch,
@@ -1097,22 +1113,46 @@ describe('正式文件辨識格式', () => {
           { accountId: 'wallet', categoryId: 'food' },
         ]),
       );
-      const checked = await service.review(scope, snapshot, {
+      const options = {
         details,
-        controls: { [documentId]: [{ kind: 'NET', currency: 'USD', expectedMinor: '-1700' }] },
-      });
-      const [first, second] = checked.rows;
+        controls: {
+          [documentId]: [
+            {
+              kind: 'NET' as const,
+              currency: 'USD',
+              expectedMinor: String(-1200 - 500 * otherDates.length),
+            },
+          ],
+        },
+      };
+      const checked = await service.review(scope, snapshot, options);
+      const [first, ...otherRows] = checked.rows;
       expect(first!.issues).toEqual(ambiguous ? ['TABLE_DATE_ORDER_REVIEW'] : []);
-      expect(second!.issues).toEqual([]);
-      expect(checked.entries).toHaveLength(ambiguous ? 1 : 2);
+      for (const [index, [, valid]] of otherDates.entries()) {
+        const { issues } = otherRows[index]!;
+        if (valid) expect(issues).toEqual([]);
+        else {
+          expect(issues).toContain('TABLE_DATE_INVALID');
+          expect(issues).not.toContain('TABLE_DATE_ORDER_REVIEW');
+        }
+      }
+      const firstDraftId = first!.draftIds[0]!;
+      const validOtherRows = otherDates.filter(([, valid]) => valid).length;
+      expect(checked.entries).toHaveLength(validOtherRows + (ambiguous ? 0 : 1));
+      expect(checked.entries.some(({ draftIds }) => draftIds.includes(firstDraftId))).toBe(
+        !ambiguous,
+      );
       expect(reviewReceipts(snapshot.documents, checked, {}, checked.rows).size).toBe(0);
+      const correctedDate = format === 'DMY' ? '2026-01-02' : '2026-02-01';
       const corrected = await service.review(scope, snapshot, {
-        details,
-        controls: { [documentId]: [{ kind: 'NET', currency: 'USD', expectedMinor: '-1700' }] },
-        corrections: { [first!.draftIds[0]!]: { date: '2026-02-01' } },
+        ...options,
+        corrections: { [firstDraftId]: { date: correctedDate } },
       });
       expect(corrected.rows[0]!.issues).toEqual([]);
-      expect(corrected.entries).toHaveLength(2);
+      expect(corrected.entries).toHaveLength(validOtherRows + 1);
+      expect(corrected.entries.find(({ draftIds }) => draftIds.includes(firstDraftId))?.date).toBe(
+        correctedDate,
+      );
     } finally {
       table.close();
       await staging.discard(incoming.fileId);

@@ -260,6 +260,29 @@ function formulaColumnsByRow(
   return result;
 }
 
+function confirmsDateOrder(
+  table: ImportTable,
+  column: number,
+  format: 'DMY' | 'MDY',
+  formulas: ReadonlyMap<number, readonly number[]>,
+): boolean {
+  const monthIndex = format === 'DMY' ? 1 : 0;
+  let supported = false;
+  for (const row of table.rows) {
+    if (
+      row.repeatedHeader ||
+      row.formulaColumns?.includes(column) ||
+      formulas.get(row.row)?.includes(column)
+    )
+      continue;
+    const parts = dayMonthParts(row.cells[column - 1]);
+    if (!parts) continue;
+    if (parts[monthIndex] > 12) return false;
+    if (Math.max(...parts) > 12) supported = true;
+  }
+  return supported;
+}
+
 export function convertWithImportTableAssist(
   table: ImportTable,
   formulaCells: readonly ImportTableFormulaCell[],
@@ -272,23 +295,14 @@ export function convertWithImportTableAssist(
   const dates = extended ? dateColumns(extended.dates) : [];
   const usedColumns = mappingColumns(mapping, typed);
   const formulas = formulaColumnsByRow(formulaCells);
-  // 遮蔽副本無法證明日月順序，只採用本機表格中可分辨日月的值。
+  // 整欄須有支持建議的證據。反向證據代表同欄可能混用了順序。
   const ambiguousColumns = new Set(
     reviewSuggestedDates
       ? dates
           .filter(
             ({ column, format }) =>
               (format === 'DMY' || format === 'MDY') &&
-              !table.rows.some((entry) => {
-                if (
-                  entry.repeatedHeader ||
-                  entry.formulaColumns?.includes(column) ||
-                  formulas.get(entry.row)?.includes(column)
-                )
-                  return false;
-                const parts = dayMonthParts(entry.cells[column - 1]);
-                return parts !== undefined && Math.max(...parts) > 12;
-              }),
+              !confirmsDateOrder(table, column, format, formulas),
           )
           .map(({ column }) => column)
       : [],
@@ -308,7 +322,8 @@ export function convertWithImportTableAssist(
     for (const { column, format } of dates) {
       if (ambiguousColumns.has(column)) {
         const parts = dayMonthParts(cells[column - 1]);
-        if (parts && parts[0] !== parts[1]) issueCodes.push('TABLE_DATE_ORDER_REVIEW');
+        if (parts && parts[0] !== parts[1] && Math.max(...parts) <= 12)
+          issueCodes.push('TABLE_DATE_ORDER_REVIEW');
       }
       cells[column - 1] = asDate(cells[column - 1], format);
     }

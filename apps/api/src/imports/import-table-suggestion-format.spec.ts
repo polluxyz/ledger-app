@@ -51,6 +51,15 @@ describe('正式欄位建議格式', () => {
     expect(tableSuggestion.parse({ status: 'MAPPING' }, input)).toBeUndefined();
   });
 
+  it('辨別日月順序的責任由可見線索和本機檢查共同承擔', () => {
+    expect(tableSuggestion.systemPrompt).toContain('依欄名、語言與幣別等可見線索');
+    expect(tableSuggestion.systemPrompt).toContain('本機會用整份表格再核對');
+    expect(tableSuggestion.systemPrompt).toContain(
+      '只有年月日三段的位置都看不出來時才因日期回 UNSURE',
+    );
+    expect(tableSuggestion.systemPrompt).not.toContain('日期順序或借貸方向有歧義');
+  });
+
   it.each([
     [['USD'], 'JPY', 'UNSURE'],
     [['USD', 'JPY'], 'USD', 'UNSURE'],
