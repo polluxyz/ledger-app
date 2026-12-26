@@ -245,6 +245,11 @@ export class ImportDocumentService {
     return skipped;
   }
 
+  /** 遮蔽或撤回已換版。頁碼也沒變時，使用者可直接檢查並同意，不必重開預覽。 */
+  private settleInterruption(review: DocumentReview, document: StagedRecognitionDocument): void {
+    if (document.pagesDone === review.offset) review.interrupted = false;
+  }
+
   async setRedactions(
     scope: DocumentScope,
     pageIndex: number,
@@ -252,11 +257,13 @@ export class ImportDocumentService {
     version?: string,
   ): Promise<boolean> {
     return (
-      (await this.withPixels(scope, (review) => {
+      (await this.withPixels(scope, (review, document) => {
         if (version !== undefined && review.preview?.version !== version) return false;
         review.approved?.stop.abort();
         review.approved = undefined;
-        return review.preview?.setRedactions(scope, pageIndex, rectangles) ?? false;
+        const changed = review.preview?.setRedactions(scope, pageIndex, rectangles) ?? false;
+        if (changed) this.settleInterruption(review, document);
+        return changed;
       })) ?? false
     );
   }
@@ -273,10 +280,11 @@ export class ImportDocumentService {
     if (consent === false) {
       const state = await this.reviewFor(scope);
       if (state) {
-        const { review } = state;
+        const { review, document } = state;
         review.approved?.stop.abort();
         review.approved = undefined;
         review.preview?.confirm(scope, version, [], false);
+        this.settleInterruption(review, document);
       }
       return false;
     }

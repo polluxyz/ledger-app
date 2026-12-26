@@ -1446,6 +1446,25 @@ describe('T15b 正式審核與每日頁數', () => {
       late.resolve();
       await finished;
       expect(await document(file)).toMatchObject({ status: 'PAUSED', pagesDone: second ? 4 : 0 });
+      if (!second) {
+        // 沒有已發布的頁時，頁碼不變。遮蔽成功後可直接檢查並同意，不必重開預覽。
+        const inspected = await intake.page(file, actor, 1, {
+          revision: (await change).revision,
+          kind: 'check',
+          value: true,
+        });
+        await expect(
+          intake.consent(file, actor, {
+            revision: inspected.revision,
+            consent: true,
+            reviewedPages: [1],
+          }),
+        ).resolves.toEqual({ consent: true });
+        for (let attempt = 0; sends.mock.calls.length < 2 && attempt < 50; attempt++)
+          await delay(10);
+        expect(sends).toHaveBeenCalledTimes(2);
+        return;
+      }
       const preview = await intake.page(file, actor, 1);
       expect(preview.sourcePage).toBe(second ? 5 : 1);
       expect(preview.masked).toBe(true);
