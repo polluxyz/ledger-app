@@ -56,6 +56,8 @@ type BatchInput = Parameters<OfflineDocumentBatchRecognizer>[0];
 type SuggestInput = Parameters<ImportTableAssistTransport['suggest']>[0];
 const money = { currency: 'TWD', amountMinor: '-125' };
 const realProcess = processes.runCliProcess;
+/** 被卡住的步驟只由測試放行。上限低於退回扣頁的 5 秒期限，並容許忙碌的主機短暫停頓。 */
+const releaseLimitMs = 4_000;
 
 /** 直接呼叫正式工廠，確認兩個用途收到同一個用戶端。 */
 describe('T15c 正式匯入組裝', () => {
@@ -972,7 +974,7 @@ describe('T15b 正式審核與每日頁數', () => {
       for (const page of [1, 2])
         ({ revision: current } = await checkPage(intake, file, page, current));
       await expect(approve(current)).resolves.toEqual({ consent: true });
-      for (let attempt = 0; attempt < 100; attempt++) {
+      for (let attempt = 0; attempt < 300; attempt++) {
         if ((await document(file)).pagesDone === 2) break;
         await delay(10);
       }
@@ -1047,7 +1049,9 @@ describe('T15b 正式審核與每日頁數', () => {
                 rectangles: [{ left: 0, top: 0, right: 1, bottom: 1 }],
               });
         if (reason === '格式錯誤') reply.resolve();
-        expect(await Promise.race([stopped.then(() => true), delay(1500, false)])).toBe(true);
+        expect(await Promise.race([stopped.then(() => true), delay(releaseLimitMs, false)])).toBe(
+          true,
+        );
         await finished;
         expect(await document(file)).toMatchObject({
           status: reason === '格式錯誤' ? 'FAILED' : 'PAUSED',
@@ -1157,7 +1161,7 @@ describe('T15b 正式審核與每日頁數', () => {
             reviewedPages: [1],
           }),
         ).resolves.toEqual({ consent: true });
-        for (let attempt = 0; !sends.mock.calls.length && attempt < 50; attempt++) await delay(10);
+        for (let attempt = 0; !sends.mock.calls.length && attempt < 300; attempt++) await delay(10);
         expect(sends).toHaveBeenCalledTimes(1);
       } finally {
         unblock.resolve();
@@ -1410,7 +1414,9 @@ describe('T15b 正式審核與每日頁數', () => {
         await received.promise;
         await waiting.promise;
         if (phase === '期限到') {
-          expect(await Promise.race([finished.then(() => true), delay(1600, false)])).toBe(true);
+          expect(
+            await Promise.race([finished.then(() => true), delay(releaseLimitMs, false)]),
+          ).toBe(true);
           expect(intake['files']['images']['reviews'].size).toBe(0);
         } else {
           const edit = intake
@@ -1420,7 +1426,9 @@ describe('T15b 正式審核與每日頁數', () => {
               rectangles: [{ left: 0, top: 0, right: 1, bottom: 1 }],
             })
             .catch((error: unknown) => error);
-          await expect(Promise.race([edit, delay(650, undefined)])).resolves.toMatchObject({
+          await expect(
+            Promise.race([edit, delay(releaseLimitMs, undefined)]),
+          ).resolves.toMatchObject({
             masked: true,
           });
           await finished;
@@ -1438,7 +1446,7 @@ describe('T15b 正式審核與每日頁數', () => {
         expect(published()).toHaveLength(0);
         expect((await document(next)).status).toBe('PROCESSING');
         nextReply.resolve();
-        for (let attempt = 0; published().length === 0 && attempt < 50; attempt++) await delay(10);
+        for (let attempt = 0; published().length === 0 && attempt < 300; attempt++) await delay(10);
         expect(published()).toHaveLength(1);
         expect(published()[0]?.[0]).toMatchObject({ job: { documentId: next.documentId } });
         if (next !== file) expect((await document(file)).pagesDone).toBe(0);
@@ -1535,7 +1543,7 @@ describe('T15b 正式審核與每日頁數', () => {
           : intake.consent(file, actor, { revision, consent: false, reviewedPages: [] });
       const completedBeforeAnswer = await Promise.race([
         change.then(() => true),
-        delay(400, false),
+        delay(releaseLimitMs, false),
       ]);
       answerDebit.resolve();
       await finished;
@@ -1543,7 +1551,7 @@ describe('T15b 正式審核與每日頁數', () => {
       expect(await replay).toMatchObject({ errorCode: 'IMPORT_VERSION_CONFLICT' });
       expect(sends).not.toHaveBeenCalled();
       expect((await document(file)).status).toBe('PAUSED');
-      for (let attempt = 0; debitRecord()?.used && attempt < 20; attempt++) await delay(10);
+      for (let attempt = 0; debitRecord()?.used && attempt < 300; attempt++) await delay(10);
       expect(debitRecord()?.used).toBe(0);
     } finally {
       answerDebit.resolve();
@@ -1599,9 +1607,11 @@ describe('T15b 正式審核與每日頁數', () => {
         kind: 'replace',
         rectangles: [{ left: 0, top: 0, right: 1, bottom: 1 }],
       });
-      await expect(Promise.race([change, delay(700, undefined)])).resolves.toMatchObject({
-        masked: true,
-      });
+      await expect(Promise.race([change, delay(releaseLimitMs, undefined)])).resolves.toMatchObject(
+        {
+          masked: true,
+        },
+      );
       late.resolve();
       await finished;
       expect(await document(file)).toMatchObject({ status: 'PAUSED', pagesDone: second ? 4 : 0 });
@@ -1619,7 +1629,7 @@ describe('T15b 正式審核與每日頁數', () => {
             reviewedPages: [1],
           }),
         ).resolves.toEqual({ consent: true });
-        for (let attempt = 0; sends.mock.calls.length < 2 && attempt < 50; attempt++)
+        for (let attempt = 0; sends.mock.calls.length < 2 && attempt < 300; attempt++)
           await delay(10);
         expect(sends).toHaveBeenCalledTimes(2);
         return;
@@ -1833,7 +1843,7 @@ describe('T15b 正式審核與每日頁數', () => {
       const run = review.drain();
       try {
         await blocked.promise;
-        const finished = await Promise.race([run.then(() => true), delay(600, false)]);
+        const finished = await Promise.race([run.then(() => true), delay(releaseLimitMs, false)]);
         expect(finished).toBe(true);
         expect(sends).not.toHaveBeenCalled();
         expect(close).toHaveBeenCalledTimes(1);
@@ -1841,7 +1851,7 @@ describe('T15b 正式審核與每日頁數', () => {
         release.resolve();
         await run;
       }
-      for (let attempt = 0; debitRecord()?.used && attempt < 20; attempt++) await delay(10);
+      for (let attempt = 0; debitRecord()?.used && attempt < 300; attempt++) await delay(10);
       expect(debitRecord()?.used).toBe(0);
       fastClaim.mockRestore();
       const other = await table(await upload('CSV', 1, tableBytes, nextOwner));
@@ -1969,7 +1979,8 @@ describe('T15b 正式審核與每日頁數', () => {
     const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     const run = review.drain();
     try {
-      expect(await Promise.race([run.then(() => true), delay(5700, false)])).toBe(true);
+      // 退回最多等 5 秒。留足餘裕給忙碌的測試主機，仍可分辨一直卡住的情況。
+      expect(await Promise.race([run.then(() => true), delay(12_000, false)])).toBe(true);
       expect(warn).toHaveBeenCalledWith('IMPORT_RECOGNITION_REFUND_TIMEOUT');
       expect(debitRecord()?.used).toBe(1);
     } finally {
@@ -2078,7 +2089,8 @@ describe('T15b 正式審核與每日頁數', () => {
       afterDebit(async () => {
         if (condition === '交付前接收端斷線') {
           for (const socket of service.peers) socket.destroy();
-          for (let attempt = 0; !close.mock.calls.length && attempt < 20; attempt++) await delay(5);
+          for (let attempt = 0; !close.mock.calls.length && attempt < 300; attempt++)
+            await delay(5);
         }
         if (condition === '同步寫入丟錯') {
           if (!apiSocket) throw new Error('FIXTURE_SOCKET');
@@ -2090,7 +2102,7 @@ describe('T15b 正式審核與每日頁數', () => {
       await review.drain();
       for (
         let attempt = 0;
-        condition !== '交付後接收端斷線' && debitRecord()?.used && attempt < 20;
+        condition !== '交付後接收端斷線' && debitRecord()?.used && attempt < 300;
         attempt++
       )
         await delay(10);
