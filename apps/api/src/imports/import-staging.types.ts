@@ -42,6 +42,8 @@ export interface SourceRow {
   currency?: string;
   amountMinor?: string;
   minorUnitDigits?: number;
+  /** 跨次接續時核對來源明示的方向。 */
+  continuationDirection?: 'IN' | 'OUT';
 }
 
 export type SourcePosition =

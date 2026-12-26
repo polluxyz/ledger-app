@@ -2,8 +2,12 @@
 import {
   checkReceipt,
   correctedSource,
+  isReceiptComponent,
+  isReceiptContextRow,
   isReceiptPaidSource,
   money,
+  receiptDirectionIssue,
+  receiptDirectionReason,
 } from './import-reconciliation-amounts';
 import type {
   ReceiptControl,
@@ -35,8 +39,6 @@ export interface ReceiptReview {
   issues: string[];
 }
 
-const component = 'receipt-component';
-const subtotalLabel = /^(?:subtotal|小計|未稅小計)$/i;
 const nonItemLabel =
   /\b(?:tax|vat|gst|discount|coupon|rebate|total|subtotal|paid|payment|balance|change|rounding|fee)\b|稅|折扣|優惠|折抵|合計|小計|實付|應付|收款|找零|四捨五入|手續費/iu;
 
@@ -57,18 +59,23 @@ function adjustmentLabel(value: string): { kind: AdjustmentKind; item: string } 
 }
 
 export function hasReceiptComponents(doc: Pick<ReconciliationDocument, 'rows'>): boolean {
-  return doc.rows.some(({ disposition }) => disposition === component);
+  return doc.rows.some((row) => row.disposition === 'receipt-paid' || isReceiptComponent(row));
 }
 
 function classifyReceipt(doc: ReconciliationDocument) {
   const issues: string[] = [];
   const paidRows = doc.rows.filter(isReceiptPaidSource);
   const paid = paidRows.length === 1 ? paidRows[0] : undefined;
-  const components = doc.rows.filter(({ disposition }) => disposition === component);
+  const components = doc.rows.filter(isReceiptComponent);
   const items: SourceRow[] = [];
   const adjustments: { row: SourceRow; kind: AdjustmentKind; item: string }[] = [];
   let unknown = false;
   for (const row of components) {
+    if (row.disposition === 'receipt-item') {
+      if (title(row)) items.push(row);
+      else unknown = true;
+      continue;
+    }
     const name = title(row);
     const label = adjustmentLabel(name);
     if (label) adjustments.push({ row, ...label });
@@ -76,21 +83,18 @@ function classifyReceipt(doc: ReconciliationDocument) {
       unknown = true;
     else items.push(row);
   }
-  const extra = doc.rows.some(
-    (row) =>
-      row !== paid &&
-      row.disposition !== component &&
-      !(row.disposition === 'header' && row.amountMinor === undefined) &&
-      !(row.disposition === 'subtotal' && subtotalLabel.test(title(row))),
-  );
+  const extra = doc.rows.some((row) => row !== paid && !isReceiptContextRow(row));
   const candidate = doc.drafts.length === 1 ? doc.drafts[0] : undefined;
   const draft = paid && candidate?.sourceOrdinals.includes(paid.ordinal) ? candidate : undefined;
   if (paidRows.length > 1 || doc.drafts.length > 1 || (paid && extra))
     issues.push('同份文件有其他來源列，無法確定是同一張收據');
   if (paidRows.length === 0) issues.push('找不到可辨識的實付來源');
   if (paid && !draft) issues.push('實付來源無法對應唯一草稿');
-  if (unknown || !items.length) issues.push('有品項或調整無法從來源辨識');
+  if (unknown || (!items.length && components.length > 0))
+    issues.push('有品項或調整無法從來源辨識');
   if (paid && (money(paid) ?? 0n) <= 0n) issues.push('實付金額不明');
+  if (doc.drafts.some(({ issueCodes }) => issueCodes.includes(receiptDirectionIssue)))
+    issues.push(receiptDirectionReason);
   if (doc.status !== 'REVIEW_READY' || doc.pagesDone !== doc.pageCount)
     issues.push('文件尚未完整，請補齊來源');
   const targets = new Map<string, number[]>();
@@ -101,7 +105,7 @@ function classifyReceipt(doc: ReconciliationDocument) {
   return {
     paid,
     draftId: draft?.id,
-    anchor: (paid ?? components[0]!).ordinal,
+    anchor: (paid ?? components[0] ?? paidRows[0]!).ordinal,
     items,
     adjustments: adjustments.map(({ row, kind, item }): Adjustment => {
       const matches = targets.get(item);

@@ -180,7 +180,9 @@ export function matchingSources(snapshot: ImportMatchingSnapshot, now: number): 
   );
   const receiptDocuments = new Set(
     snapshot.sourceRows.flatMap(({ documentId, disposition }) =>
-      disposition === 'receipt-component' ? [documentId] : [],
+      ['receipt-paid', 'receipt-item', 'receipt-component'].includes(disposition)
+        ? [documentId]
+        : [],
     ),
   );
   const documentHints = new Map<string, MatchingHint>();
