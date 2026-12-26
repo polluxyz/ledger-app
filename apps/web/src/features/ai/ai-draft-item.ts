@@ -1,7 +1,9 @@
 import {
+  CATEGORY_NAME_MAX_LENGTH,
   centsToInput,
   isDraftComplete,
   parseMoneyInput,
+  type Category,
   type LedgerSummary,
   type ManualTransactionType,
   type TransactionDraft,
@@ -47,7 +49,7 @@ export function isDraftRetyping(item: AiDraftItem): boolean {
   return item.retype !== undefined && item.retype.error === undefined;
 }
 
-export const proposedCategory = '__proposed_category__';
+export const newCategoryOption = '__new_category__';
 
 export interface DraftEditFields {
   amount: string;
@@ -55,6 +57,7 @@ export interface DraftEditFields {
   date: string;
   note: string;
   category: string;
+  newCategoryName: string;
   account: string;
   toAccount: string;
 }
@@ -64,12 +67,15 @@ export function draftEditFields({
   draft,
   note,
 }: Pick<AiDraftItem, 'draft' | 'note'>): DraftEditFields {
+  const newCategoryName =
+    draft.type !== 'TRANSFER' && !draft.categoryId ? draft.newCategoryName : null;
   return {
     amount: draft.amount === null ? '' : centsToInput(draft.amount),
     title: draft.title ?? '',
     date: draft.date ?? '',
     note: note ?? '',
-    category: draft.categoryId ?? (draft.newCategoryName ? proposedCategory : ''),
+    category: draft.categoryId ?? (newCategoryName ? newCategoryOption : ''),
+    newCategoryName: newCategoryName ?? '',
     account: draft.accountId ?? '',
     toAccount: draft.toAccountId ?? '',
   };
@@ -88,7 +94,9 @@ export function draftEditIfChanged(
   values: DraftEditFields,
 ): DraftEditFields | undefined {
   const changed = (Object.keys(original) as Array<keyof DraftEditFields>).some(
-    (field) => original[field] !== values[field],
+    (field) =>
+      (field !== 'newCategoryName' || values.category === newCategoryOption) &&
+      original[field] !== values[field],
   );
   return changed ? values : undefined;
 }
@@ -115,9 +123,17 @@ export function applyDraftFieldEdit(
 export function draftFromEditFields(
   draft: TransactionDraft,
   fields: DraftEditFields,
+  ledgerCategories: readonly Pick<Category, 'id' | 'name' | 'type'>[] = [],
 ): TransactionDraft {
   const cents = parseMoneyInput(fields.amount);
   const transfer = draft.type === 'TRANSFER';
+  const addingCategory = fields.category === newCategoryOption;
+  const newCategoryName =
+    !transfer && addingCategory ? validNewCategoryName(fields.newCategoryName) : null;
+  const matchingCategory = newCategoryName
+    ? ledgerCategories.find((entry) => entry.type === draft.type && entry.name === newCategoryName)
+    : undefined;
+  const selectedCategoryId = addingCategory ? matchingCategory?.id : fields.category;
   return {
     ...draft,
     amount: cents !== null && cents > 0 ? cents : null,
@@ -127,9 +143,14 @@ export function draftFromEditFields(
     accountCandidateIds: [],
     toAccountId: transfer ? fields.toAccount || null : null,
     toAccountCandidateIds: [],
-    categoryId: transfer || fields.category === proposedCategory ? null : fields.category || null,
-    newCategoryName: fields.category === proposedCategory ? draft.newCategoryName : null,
+    categoryId: transfer ? null : selectedCategoryId || null,
+    newCategoryName: matchingCategory ? null : newCategoryName,
   };
+}
+
+function validNewCategoryName(value: string | null): string | null {
+  const name = value?.trim();
+  return name && name.length <= CATEGORY_NAME_MAX_LENGTH ? name : null;
 }
 
 export function draftLedgerBlockReason(ledger: LedgerSummary | undefined): string | undefined {
@@ -143,7 +164,11 @@ export function missingDraftFields({ draft }: AiDraftItem): string[] {
   return [
     ...(draft.amount === null ? ['金額'] : []),
     ...(draft.date === null ? ['日期'] : []),
-    ...(draft.type !== 'TRANSFER' && !draft.categoryId && !draft.newCategoryName ? ['分類'] : []),
+    ...(draft.type !== 'TRANSFER' &&
+    !draft.categoryId &&
+    !validNewCategoryName(draft.newCategoryName)
+      ? ['分類']
+      : []),
     ...(draft.accountId === null ? [draft.type === 'TRANSFER' ? '轉出帳戶' : '帳戶'] : []),
     ...(draft.type === 'TRANSFER' && (!draft.toAccountId || draft.accountId === draft.toAccountId)
       ? ['轉入帳戶']

@@ -2246,6 +2246,124 @@ describe('AI drafts on the transactions page', () => {
     return within(screen.getByRole('region', { name: `修改${transactionType}草稿` }));
   }
 
+  it('W243 將書籍改名為烹飪，更新後才用新名稱入帳', async () => {
+    vi.unstubAllGlobals();
+    const title = '餅乾食譜';
+    const { assistant, user } = await openDesktopDrafts([
+      makeDraft({ title, categoryId: null, newCategoryName: '書籍' }),
+    ]);
+    expect(within(assistant).getByText('＋書籍')).toBeVisible();
+
+    const editor = await openRetypeEditor(assistant, user, '支出', title);
+    const category = editor.getByLabelText('分類');
+    expect(
+      editor
+        .getAllByRole('option')
+        .slice(0, 2)
+        .map((option) => option.textContent),
+    ).toEqual(['請選擇', '＋新增分類']);
+    expect(category).toHaveDisplayValue('＋新增分類');
+    expect(editor.queryByRole('option', { name: '＋書籍' })).toBeNull();
+    const name = editor.getByLabelText('新分類名稱');
+    expect(name).toBeRequired();
+    expect(name).toHaveAttribute('maxlength', '50');
+    expect(name).toHaveValue('書籍');
+    await user.clear(name);
+    await user.type(name, ' 烹飪 ');
+    await user.click(editor.getByRole('button', { name: '回到助手' }));
+
+    const confirm = within(assistant).getByRole('button', { name: `確認入帳：${title}` });
+    expect(confirm).toBeDisabled();
+    const reopened = await openRetypeEditor(assistant, user, '支出', title);
+    expect(reopened.getByLabelText('新分類名稱')).toHaveValue(' 烹飪 ');
+    await user.click(reopened.getByRole('button', { name: '更新草稿' }));
+    expect(within(assistant).getByText('＋烹飪')).toBeVisible();
+    expect(transactionRequests).toHaveLength(0);
+    await user.click(within(assistant).getByRole('button', { name: `確認入帳：${title}` }));
+    await waitFor(() => expect(transactionRequests).toHaveLength(1), WAIT);
+    expect(transactionRequests[0]?.body).toHaveProperty('newCategoryName', '烹飪');
+    expect(transactionRequests[0]?.body).not.toHaveProperty('categoryId');
+  });
+
+  it('W243 無提議的收入可新增分類，空白名稱不能更新，同名則用現有分類', async () => {
+    vi.unstubAllGlobals();
+    const title = '工作收入';
+    const { assistant, user } = await openDesktopDrafts([
+      makeDraft({ title, type: 'INCOME', categoryId: null }),
+    ]);
+    const editor = await openRetypeEditor(assistant, user, '收入', title);
+    const category = editor.getByLabelText('分類');
+    expect(category).toHaveDisplayValue('請選擇');
+    expect(editor.queryByLabelText('新分類名稱')).toBeNull();
+    await user.selectOptions(category, editor.getByRole('option', { name: '＋新增分類' }));
+    const name = editor.getByLabelText('新分類名稱');
+    expect(name).toHaveValue('');
+    await user.type(name, '  ');
+    expect(editor.getByRole('button', { name: '更新草稿' })).toBeDisabled();
+    expect(editor.getByText('待補').parentElement).toHaveTextContent('待補 分類');
+    await user.type(name, '薪資 ');
+    await editor.findByRole('option', { name: '薪資' }, WAIT);
+    expect(requestApi).toHaveBeenCalledWith('/ledgers/ledger-1/categories?type=INCOME');
+    await user.click(editor.getByRole('button', { name: '更新草稿' }));
+    expect(within(assistant).getByText('薪資')).toBeVisible();
+    expect(within(assistant).queryByText('＋薪資')).toBeNull();
+    await user.click(within(assistant).getByRole('button', { name: `確認入帳：${title}` }));
+    await waitFor(() => expect(transactionRequests).toHaveLength(1), WAIT);
+    expect(transactionRequests[0]?.body).toHaveProperty('categoryId', 'cat-salary');
+    expect(transactionRequests[0]?.body).not.toHaveProperty('newCategoryName');
+  });
+
+  it.each([null, '書籍'])('W243 恢復原本的分類或新名稱可直接入帳，原提議=%s', async (proposal) => {
+    vi.unstubAllGlobals();
+    const title = '餅乾食譜';
+    const { assistant, user } = await openDesktopDrafts([
+      makeDraft({ title, categoryId: proposal ? null : 'cat-food', newCategoryName: proposal }),
+    ]);
+    const editor = await openRetypeEditor(assistant, user, '支出', title);
+    const category = editor.getByLabelText('分類');
+    if (!proposal) {
+      await user.selectOptions(category, editor.getByRole('option', { name: '＋新增分類' }));
+      expect(editor.getByLabelText('新分類名稱')).toHaveValue('');
+    }
+    const name = editor.getByLabelText('新分類名稱');
+    await user.clear(name);
+    await user.type(name, '烹飪');
+    if (proposal) {
+      await user.clear(name);
+      await user.type(name, proposal);
+    } else {
+      await user.selectOptions(category, 'cat-food');
+      expect(editor.queryByLabelText('新分類名稱')).toBeNull();
+    }
+    await user.click(editor.getByRole('button', { name: '回到助手' }));
+    expect(within(assistant).getByRole('button', { name: `確認入帳：${title}` })).toBeEnabled();
+  });
+
+  it('W243 切成轉帳時不帶入修改中的分類名稱，也不顯示分類欄位', async () => {
+    vi.unstubAllGlobals();
+    const { assistant, user } = await openDesktopDrafts([
+      makeDraft({ categoryId: null, newCategoryName: '書籍' }),
+    ]);
+    const editor = await openRetypeEditor(assistant, user, '支出', '早餐');
+    const name = editor.getByLabelText('新分類名稱');
+    await user.clear(name);
+    await user.type(name, '烹飪');
+    await user.click(editor.getByRole('button', { name: '回到助手' }));
+    parseResponses.push({ drafts: [transferDraft()] });
+    await retype(assistant, user);
+
+    await within(assistant).findByRole('region', { name: '原草稿已取代' }, WAIT);
+    const transfer = await openRetypeEditor(assistant, user, '轉帳', 'AI 轉帳');
+    expect(transfer.queryByLabelText('分類')).toBeNull();
+    expect(transfer.queryByLabelText('新分類名稱')).toBeNull();
+    await user.click(transfer.getByRole('button', { name: '更新草稿' }));
+    await user.click(within(assistant).getByRole('button', { name: '確認入帳：AI 轉帳' }));
+    await waitFor(() => expect(transactionRequests).toHaveLength(1), WAIT);
+    expect(transactionRequests[0]?.body).toHaveProperty('type', 'TRANSFER');
+    expect(transactionRequests[0]?.body).not.toHaveProperty('newCategoryName');
+    expect(transactionRequests[0]?.body).not.toHaveProperty('categoryId');
+  });
+
   it('T17a 複查：人工值與 AI 相同也保留紀錄，更新後再次切換仍保留 5 個欄位', async () => {
     vi.unstubAllGlobals();
     const { assistant, user } = await openDesktopDrafts([makeDraft()]);
