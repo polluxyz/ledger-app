@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, rename, rm } from 'node:fs/promises';
 import { createConnection, createServer } from 'node:net';
-import type { Server } from 'node:net';
+import type { Server, Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openGrant } from './upload-gate-client';
@@ -24,8 +24,7 @@ function close(server: Server): Promise<void> {
   return new Promise((resolve) => server.close(() => resolve()));
 }
 
-async function deniedData(path: string): Promise<string> {
-  const socket = createConnection(path);
+async function deniedData(socket: Socket): Promise<string> {
   const content: Buffer[] = [];
   socket.on('data', (chunk: Buffer) => content.push(chunk));
   const closed = once(socket, 'close', { signal: AbortSignal.timeout(5_000) });
@@ -37,10 +36,12 @@ async function deniedData(path: string): Promise<string> {
   } catch (error) {
     const text = Buffer.concat(content).toString();
     if (
-      error instanceof Error &&
+      text.startsWith('HTTP/1.1 403 Forbidden\r\n') &&
+      text.includes('\r\n\r\n') &&
+      typeof error === 'object' &&
+      error !== null &&
       'code' in error &&
-      error.code === 'ECONNRESET' &&
-      text.includes('403 Forbidden')
+      error.code === 'ECONNRESET'
     )
       return text;
     throw error;
@@ -48,6 +49,57 @@ async function deniedData(path: string): Promise<string> {
     socket.destroy();
   }
 }
+
+// 用本機 TCP 重現讀完拒絕回覆後收到的原生連線重設。
+describe('資料端拒絕回覆', () => {
+  it('讀完 403 後接受連線重設，沒收到 403 就保留錯誤', async () => {
+    const response = 'HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n';
+    const sockets = new Set<Socket>();
+    const server = createServer((socket) => {
+      sockets.add(socket);
+      socket.once('close', () => sockets.delete(socket));
+      socket.resume();
+    });
+    try {
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('FIXTURE_NO_TCP_ADDRESS');
+
+      for (const withResponse of [false, true]) {
+        const incoming = new Promise<Socket>((resolve) => server.once('connection', resolve));
+        const client = createConnection({ host: '127.0.0.1', port: address.port });
+        sockets.add(client);
+        client.once('close', () => sockets.delete(client));
+        const reset = once(client, 'error');
+        const denied = deniedData(client);
+        const checked = withResponse
+          ? expect(denied).resolves.toBe(response)
+          : expect(denied).rejects.toMatchObject({ code: 'ECONNRESET' });
+        const peer = await incoming;
+        if (withResponse) {
+          const received = new Promise<void>((resolve) => {
+            let bytes = 0;
+            client.on('data', (chunk: Buffer) => {
+              bytes += chunk.length;
+              if (bytes >= response.length) resolve();
+            });
+          });
+          peer.write(response);
+          await received;
+        }
+        peer.resetAndDestroy();
+        await Promise.all([
+          checked,
+          expect(reset).resolves.toEqual([expect.objectContaining({ code: 'ECONNRESET' })]),
+        ]);
+      }
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      await close(server);
+    }
+  });
+});
 
 const describeLinux = process.platform === 'linux' ? describe : describe.skip;
 
@@ -121,7 +173,7 @@ describeLinux('systemd 接收端啟用', () => {
 
       try {
         await Promise.all([once(child, 'spawn'), close(data), close(control)]);
-        expect(await deniedData(dataPath)).toContain('403 Forbidden');
+        expect(await deniedData(createConnection(dataPath))).toContain('403 Forbidden');
         const grant = await openGrant(
           {
             limitBytes: 20,

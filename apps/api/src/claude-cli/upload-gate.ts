@@ -59,7 +59,11 @@ function stopServer(server: Server): Promise<void> {
   return new Promise((resolve) => server.close(() => resolve()));
 }
 
-/** 前一輪由 systemd 以 MaxConnections=1、KillMode=control-group 保證結束。API 收到新程序的 READY 才開額度。 */
+/**
+ * 前一輪由 systemd 以 MaxConnections=1、KillMode=control-group 保證結束。API 收到新程序的 READY 才開額度。
+ * 上一輪留在接收佇列的連線已失去對端，無法完成 TLS 握手或上傳圖片。
+ * 先前排隊的位元組仍可能扣掉新額度，或使當次辨識失敗。
+ */
 export function createUploadGate({
   control,
   data,
