@@ -134,12 +134,23 @@ function editDecisions(
     ? decimalAmount(currency, fields.amount, negative)
     : draft.amountMinor;
   const decisions: ReviewDecision[] = [];
-  if (draft.amountMinor !== amountMinor || draft.date !== (fields.date || undefined)) {
+  const dateChanged = draft.date !== (fields.date || undefined);
+  if (draft.amountMinor !== amountMinor || dateChanged) {
+    // 日期順序待查時，只保留使用者先前的日期更正。
+    const dateValues =
+      !dateChanged && draft.issueCodes.includes('TABLE_DATE_ORDER_REVIEW')
+        ? {
+            date: draft.correction?.date,
+            dateBasis: draft.correction?.dateBasis,
+            purchaseDate: draft.correction?.purchaseDate,
+            postingDate: draft.correction?.postingDate,
+          }
+        : { date: fields.date || undefined };
     decisions.push({
       ...base,
       kind: 'CORRECTION',
       values: {
-        date: fields.date || undefined,
+        ...dateValues,
         currency,
         amountMinor,
         minorUnitDigits: currencyDigits(currency),

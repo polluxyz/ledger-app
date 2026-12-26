@@ -1,5 +1,6 @@
 /** 驗證欄位建議，整理成 T05 能逐列轉換的表格，再核對來源和草稿。 */
 import { z } from 'zod';
+import { parsePostingDay } from './import-posting-plan';
 import { type ImportTableFormulaCell } from './import-table-assist-copy';
 import { type ImportTable, type ImportTableCell } from './import-table-reader';
 import { convertImportTable, type ImportTableMapping } from './import-table';
@@ -8,6 +9,7 @@ import { type DraftValues, type ImportPage } from './import-staging.types';
 const column = z.number().int().min(1).max(128);
 const dateFormat = z.enum(['ISO', 'YMD', 'DMY', 'MDY']);
 const dateColumn = z.strictObject({ column, format: dateFormat });
+const trailingYearDate = /^(\d{1,2})([-/.])(\d{1,2})\2(\d{4})$/;
 const label = z
   .string()
   .min(1)
@@ -154,7 +156,7 @@ function asDate(value: ImportTableCell, format: DateColumn['format']): ImportTab
   const parts =
     format === 'YMD'
       ? /^(\d{4})([-/.])(\d{1,2})\2(\d{1,2})$/.exec(text)
-      : /^(\d{1,2})([-/.])(\d{1,2})\2(\d{4})$/.exec(text);
+      : trailingYearDate.exec(text);
   if (!parts) return false; // 交由 T05 標記日期格式錯誤。
   const [first, second, third] = [parts[1]!, parts[3]!, parts[4]!];
   const [year, month, day] =
@@ -164,6 +166,15 @@ function asDate(value: ImportTableCell, format: DateColumn['format']): ImportTab
         ? [third, second, first]
         : [third, first, second];
   return `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`;
+}
+
+function dayMonthParts(value: ImportTableCell): [number, number] | undefined {
+  const parts = typeof value === 'string' && trailingYearDate.exec(value.trim());
+  if (!parts) return;
+  const first = Number(parts[1]);
+  const second = Number(parts[3]);
+  if (first >= 1 && second >= 1 && Math.max(first, second) <= 31 && Math.min(first, second) <= 12)
+    return [first, second];
 }
 
 function asSigned(
@@ -250,17 +261,56 @@ function formulaColumnsByRow(
   return result;
 }
 
+function confirmsDateOrder(
+  table: ImportTable,
+  column: number,
+  format: 'DMY' | 'MDY',
+  formulas: ReadonlyMap<number, readonly number[]>,
+): boolean {
+  const monthIndex = format === 'DMY' ? 1 : 0;
+  let supported = false;
+  for (const row of table.rows) {
+    if (
+      row.repeatedHeader ||
+      row.formulaColumns?.includes(column) ||
+      formulas.get(row.row)?.includes(column)
+    )
+      continue;
+    const value = row.cells[column - 1];
+    const parts = dayMonthParts(value);
+    if (!parts || Math.max(...parts) <= 12) continue;
+    const day = asDate(value, parts[0] > 12 ? 'DMY' : 'MDY');
+    if (typeof day !== 'string' || !parsePostingDay(day)) continue;
+    if (parts[monthIndex] > 12) return false;
+    supported = true;
+  }
+  return supported;
+}
+
 export function convertWithImportTableAssist(
   table: ImportTable,
   formulaCells: readonly ImportTableFormulaCell[],
   mapping: ImportTableMapping,
   extended?: ImportTableAssistMapping,
+  reviewSuggestedDates = false,
 ): ImportTableAssistPreview {
   const typed = extended && 'unsigned' in extended.amount ? extended.amount : undefined;
   const types = typed ? typeLookup(typed) : undefined;
   const dates = extended ? dateColumns(extended.dates) : [];
   const usedColumns = mappingColumns(mapping, typed);
   const formulas = formulaColumnsByRow(formulaCells);
+  // 整欄須有支持建議的證據。反向證據代表同欄可能混用了順序。
+  const ambiguousColumns = new Set(
+    reviewSuggestedDates
+      ? dates
+          .filter(
+            ({ column, format }) =>
+              (format === 'DMY' || format === 'MDY') &&
+              !confirmsDateOrder(table, column, format, formulas),
+          )
+          .map(({ column }) => column)
+      : [],
+  );
   const rows: LocalRow[] = [];
   const normalizedRows = table.rows.map((entry, index) => {
     if (entry.repeatedHeader) return entry;
@@ -273,7 +323,14 @@ export function convertWithImportTableAssist(
       cells[column - 1] = undefined;
       if (usedColumns.has(column)) issueCodes.push('TABLE_FORMULA_REVIEW');
     }
-    for (const { column, format } of dates) cells[column - 1] = asDate(cells[column - 1], format);
+    for (const { column, format } of dates) {
+      if (ambiguousColumns.has(column)) {
+        const parts = dayMonthParts(cells[column - 1]);
+        if (parts && parts[0] !== parts[1] && Math.max(...parts) <= 12)
+          issueCodes.push('TABLE_DATE_ORDER_REVIEW');
+      }
+      cells[column - 1] = asDate(cells[column - 1], format);
+    }
     const local: LocalRow = {
       row: entry.row,
       ordinal: index + 1,
@@ -303,8 +360,15 @@ export function applyImportTableAssistMapping(
   table: ImportTable,
   formulaCells: readonly ImportTableFormulaCell[],
   mapping: ManualImportTableMapping,
+  reviewSuggestedDates = false,
 ): ImportTableAssistPreview {
-  return convertWithImportTableAssist(table, formulaCells, canonicalMapping(mapping), mapping);
+  return convertWithImportTableAssist(
+    table,
+    formulaCells,
+    canonicalMapping(mapping),
+    mapping,
+    reviewSuggestedDates,
+  );
 }
 
 interface Tally {

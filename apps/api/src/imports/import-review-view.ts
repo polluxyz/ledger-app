@@ -2,7 +2,13 @@
 import { AppException } from '../common/exceptions/app.exception';
 import { requiresIndividualReview } from './import-individual-review';
 import type { ReviewViewScope } from './import-review-view.types';
-import { currencyDigits, integer, money as exactMoney } from './import-reconciliation-amounts';
+import {
+  currencyDigits,
+  integer,
+  money as exactMoney,
+  receiptDirectionIssue,
+  receiptDirectionReason,
+} from './import-reconciliation-amounts';
 import type { DuplicateCandidate, MoneyAmount, RowPointer } from './import-reconciliation.types';
 import type { SourceRow } from './import-staging.types';
 import type { ImportReviewSession } from './import-review-session';
@@ -62,6 +68,12 @@ export function sourceTitle(source: SourceRow): string {
 const reasonText: Readonly<Record<string, string>> = {
   TOTAL_UNAVAILABLE: '缺少可核對的帳單總額，請逐筆複核',
   CONTINUATION_REVIEW_REQUIRED: '跨頁交易待核對，請逐筆複核',
+  RECOGNIZED_PAYMENT_MATCH: '繳款待核對，請標為轉帳並配對兩端',
+  RECOGNIZED_TRANSFER_MATCH: '轉帳待核對，請標為轉帳並配對兩端',
+  RECOGNIZED_REFUND_REVIEW: '退款待核對，請標為退款並核對原交易',
+  RECOGNIZED_FEE_DIRECTION: '手續費方向待核對，請更正為流出金額',
+  [receiptDirectionIssue]: receiptDirectionReason,
+  TABLE_DATE_ORDER_REVIEW: '日期的日月順序不明，請更正日期，或確認無誤後逐筆複核',
   LEDGER_SETTLEMENT_REQUIRED: '缺少可精確表示的帳本幣別結算額',
   GROUP_SELECTION_INCOMPLETE: '請在可見範圍內核對並明選整組',
   STATEMENT_DIFFERENCE: '帳單合計與草稿不符',
