@@ -13,7 +13,11 @@ test "$(findmnt -n -T /dev/shm -o FSTYPE)" = tmpfs
 work=$(mktemp -d /dev/shm/t15e-marker.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
 IFS= read -rs -p 'T15e marker: ' marker
-test -n "$marker"
+# 限用各種文字編碼與跳脫規則都不會改寫的字元。
+if [[ ! "$marker" =~ ^[A-Za-z0-9_-]+$ ]]; then
+  printf '標記只能使用英文字母、數字、_ 與 -\n' >&2
+  exit 2
+fi
 printf '%s\n' "$marker" >"$work/pattern"
 printf 'positive %s control\n' "$marker" >"$work/positive"
 printf 'LPKSHHRH' >"$work/journal-magic"
@@ -39,14 +43,15 @@ read_journal "$work/positive.journal" | matches
 
 format() {
   local mime
-  mime=$(sudo env LC_ALL=C file -Eb --mime-type -- "$1") || return 1
+  mime=$(sudo env LC_ALL=C file -Eb --mime -- "$1") || return 1
   case "$mime" in
-    # 純文字可直接比對字串。空檔沒有內容。
-    text/plain|inode/x-empty|application/x-empty) printf 'raw\n' ;;
-    application/gzip|application/x-gzip) printf 'gzip\n' ;;
-    application/x-xz) printf 'xz\n' ;;
-    application/x-bzip2) printf 'bzip2\n' ;;
-    application/zstd|application/x-zstd) printf 'zstd\n' ;;
+    # 這 2 種編碼保留標記的原始位元組。空檔沒有內容。UTF-16 等其他編碼列待驗。
+    'text/plain; charset=us-ascii'|'text/plain; charset=utf-8') printf 'raw\n' ;;
+    inode/x-empty\;*|application/x-empty\;*) printf 'raw\n' ;;
+    application/gzip\;*|application/x-gzip\;*) printf 'gzip\n' ;;
+    application/x-xz\;*) printf 'xz\n' ;;
+    application/x-bzip2\;*) printf 'bzip2\n' ;;
+    application/zstd\;*|application/x-zstd\;*) printf 'zstd\n' ;;
     *)
       # 有些 file 版本只回傳 application/octet-stream。
       if sudo head -c 8 -- "$1" | cmp -s - "$work/journal-magic"; then

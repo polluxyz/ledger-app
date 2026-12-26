@@ -817,11 +817,11 @@ sudo -u ledger /usr/bin/test -r /opt/ledger/current/apps/api/dist/imports/import
 5. 核對 `/usr/sbin/sysctl -n kernel.core_pattern` 回傳 `/dev/null`。執行 `sudo nginx -t` 後才套用 nginx。執行 `sudo systemctl daemon-reload` 後重啟 API 與 nginx。確認兩個服務的 `MemorySwapMax` 都是 `0`。
 6. 依[辨識手冊](import-recognizer.md#防火牆與檔案)安裝檔案與單元。API 維持匯入關閉。完成 [T15e 離線檢查](import-recognizer.md#t15e-實機檢查)，包括隔離、名額、暫存、連線與防火牆。依[替身收尾](import-recognizer.md#替身收尾)移除替身。
 7. 在 `/etc/ledger/api.env` 以不加引號的 `名稱=值` 格式填好 `IMPORT_STAGING_ROOT` 與 `IMPORT_STAGING_GENERATION`，沿用初始化的路徑與世代。`IMPORT_ALLOWED_USER_IDS` 只填 1 位驗收者的 UUID。以正整數設定 `IMPORT_DAILY_PAGE_LIMIT`，預設 100。設 `IMPORT_ENABLED=true`，並設 `IMPORT_RECOGNIZER_SOCKET=/run/ledger-import-recognizer/recognizer.sock`。此時許可仍撤銷。
-8. 用 `sudo systemctl restart ledger-api` 載入設定。依 §3.2 第 4 步核對 API。
+8. 用 `sudo systemctl restart ledger-api` 載入設定。依 §3.2 第 4 步核對 API。首次成功啟動後，記下當時的台灣日期。程式從這次啟動起算新的暫存世代。
 9. 依[啟動並查驗](import-recognizer.md#啟動並查驗)核對正式入口。
-10. 等到第 3 步初始化日的下一個台灣日期。新的暫存世代在初始化當天不開放辨識，重啟也不會提前開放。確認 T15d 核可的次數尚足，且 T15e 核可本次主機操作與請求。依 [§9.2](#92-放行匯入)為驗收放行 1 次。完成同節的放行後檢查，以及[正式辨識驗收](import-recognizer.md#正式辨識驗收)。2 個辨識案例都會送真實請求，須計入核可次數。
-11. 2 個案例一結束，或任一項檢查失敗，立即依[停接](import-recognizer.md#停接)撤銷許可並停止匯入單元。隨後依[系統碟與備份標記](import-recognizer.md#系統碟與備份標記)掃描，並完成[掃描後收尾](import-recognizer.md#掃描後收尾)。
-12. 掃描與其餘驗收全部通過，才依 [§9.2](#92-放行匯入)正式放行。若正式名單與驗收名單不同，先將 `IMPORT_ALLOWED_USER_IDS` 改成核可的正式名單，再依第 8 步載入。正式名單以逗號分隔使用者 UUID，空名單表示無人可用。任一項失敗即維持撤銷。
+10. 等到第 8 步所記日期的下一個台灣日期。新的暫存世代在首次啟動當天不開放辨識，重啟也不會提前開放。確認 T15d 核可的次數尚足，且 T15e 核可本次主機操作與請求。依 [§9.2](#92-放行匯入)為驗收放行 1 次。完成同節的放行後檢查，以及[正式辨識驗收](import-recognizer.md#正式辨識驗收)。2 個辨識案例都會送真實請求，須計入核可次數。
+11. 2 個案例都通過後，立即依[停接](import-recognizer.md#停接)撤銷許可並停止匯入單元。第 10 步任一項失敗，或撤銷、停接未成功時，改走[失敗收尾](#失敗收尾)。確認已關閉後，才依[系統碟與備份標記](import-recognizer.md#系統碟與備份標記)掃描，並完成[掃描後收尾](import-recognizer.md#掃描後收尾)。
+12. 掃描與其餘驗收全部通過，才依 [§9.2](#92-放行匯入)正式放行。若正式名單與驗收名單不同，先將 `IMPORT_ALLOWED_USER_IDS` 改成核可的正式名單，再依第 8 步載入。正式名單以逗號分隔使用者 UUID，空名單表示無人可用。掃描、其餘驗收或正式放行後的檢查有任一項失敗，都走[失敗收尾](#失敗收尾)。
 
 ### 9.2 放行匯入
 
@@ -840,7 +840,20 @@ sudo -u ledger /usr/bin/test -r /opt/ledger/current/apps/api/dist/imports/import
      --confirm-no-restore-or-restore-complete
    ```
 
-2. 用名單內帳號開啟匯入頁，並確認名單外帳號顯示「匯入尚未開放」。確認兩者都可依原有權限查自己的歷史紀錄與撤銷。測試慢速上傳 16 MiB 檔案時，以及開啟預覽後，檢查 nginx 的 `client_body_temp_path` 與 `proxy_temp_path` 沒有新增檔案。檢查原有的 2 個防嵌入標頭都隨匯入回應送出。任何放行後的檢查失敗，立即依 §9.3 撤銷許可。
+2. 用名單內帳號開啟匯入頁，並確認名單外帳號顯示「匯入尚未開放」。確認兩者都可依原有權限查自己的歷史紀錄與撤銷。測試慢速上傳 16 MiB 檔案時，以及開啟預覽後，檢查 nginx 的 `client_body_temp_path` 與 `proxy_temp_path` 沒有新增檔案。檢查原有的 2 個防嵌入標頭都隨匯入回應送出。任何放行後的檢查失敗，立即走[失敗收尾](#失敗收尾)。
+
+#### 失敗收尾
+
+驗收與正式放行共用這一段。前一步失敗時仍要做完後面各步。
+
+1. 執行 [§9.3](#93-停用切回與還原) 的撤銷指令。
+2. 在 `/etc/ledger/api.env` 設 `IMPORT_ENABLED=false`，再重啟 API。這會關閉 API 的匯入入口，不受撤銷結果影響。無法改檔或重啟失敗時，執行 `sudo systemctl stop ledger-api`。
+3. 執行[停接](import-recognizer.md#停接)的停止單元指令。
+4. 核對關閉狀態。`sudo test ! -e /run/ledger-import/permit` 須成功。API 須以 `IMPORT_ENABLED=false` 運行，或已停止。停接指令須成功結束。
+5. 許可檔刪不掉時，保持 `IMPORT_ENABLED=false`。排除原因並撤銷成功前，不可再設為 `true`。
+6. 將這次驗收記為失敗。之後的掃描沒有命中，也不能改判為通過。修正後從第 7 步重做。
+
+第 4 步未確認前，不開始掃描，也不重新放行。
 
 ### 9.3 停用、切回與還原
 
