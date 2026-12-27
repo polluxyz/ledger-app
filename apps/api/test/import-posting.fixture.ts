@@ -221,6 +221,12 @@ export class ImportPostingFixture {
     });
   }
 
+  createTemporaryAccount() {
+    return this.prisma.account.create({
+      data: { userId: this.uploaderId, isTemporary: true, name: '虛構臨時帳戶' },
+    });
+  }
+
   match(
     accountId: string,
     role: 'ACCOUNT' | 'TRANSFER_ACCOUNT' = 'ACCOUNT',
