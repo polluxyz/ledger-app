@@ -497,9 +497,9 @@ export class ImportPostingService {
         if (!payer) throw matchConflict();
         payerPersonId = payer.id;
       }
-      await recheckCandidates(tx, scope, group, evidence);
       const confirmationId = await this.idempotency.readResult(tx, params);
       const write = async (id: string) => {
+        await recheckCandidates(tx, { ...scope, confirmationId: id }, group, evidence);
         await this.writeGroup(tx, scope, group, id, payerPersonId);
         await this.options.interrupt?.('beforeCommit');
         // 最後一次許可核對與 PostgreSQL 提交之間仍有極短空隙。

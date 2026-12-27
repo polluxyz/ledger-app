@@ -9,11 +9,18 @@ import { AppException } from '../src/common/exceptions/app.exception';
 import { IdempotencyService } from '../src/idempotency/idempotency.service';
 import { IMPORT_RELEASE_CONFIRMATION, manageImportPermit } from '../src/imports/import-boot-permit';
 import type { OwnerScope } from '../src/imports/import-staging.types';
+import * as postingData from '../src/imports/import-posting-data';
 import { postingCatalog, postingReferences } from '../src/imports/import-posting-data';
 import {
   postingCandidateFields,
   postingDuplicateReferences,
 } from '../src/imports/import-posting-duplicates';
+import {
+  catalogTargets,
+  postingGroups,
+  type PostingGroup,
+} from '../src/imports/import-posting-plan';
+import { reviewDigest } from '../src/imports/import-review-session-digest';
 import { createStagedReviewSession } from '../src/imports/import-review-staging';
 import { reviewRowView } from '../src/imports/import-review-view';
 import { ImportReviewViewService } from '../src/imports/import-review-view.service';
@@ -1764,6 +1771,242 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
     const invalid = after.rows.find(({ documentId }) => documentId === invalidDocument);
     expect(invalid?.drafts[0]?.date).toBe(invalidDate);
     expect(invalid?.issues).not.toContain('DATE_REQUIRED');
+  });
+
+  it('一般收入和支出沿用原預覽編號與入帳結果', async () => {
+    const { prisma, scope } = fixture;
+    const account = await fixture.createAccount('虛構收支帳戶');
+    const expense = await fixture.createCategory('虛構支出');
+    const income = await prisma.category.create({
+      data: { ledgerId: scope.ledgerId, name: '虛構收入', type: 'INCOME' },
+    });
+    const spent = '2026-01-01';
+    const earned = '2026-01-02';
+    const historical = await prisma.transaction.create({
+      data: {
+        ledgerId: scope.ledgerId,
+        creatorId: scope.uploaderId,
+        accountId: account.id,
+        type: 'EXPENSE',
+        date: new Date(spent),
+        amount: 50,
+      },
+    });
+    const documentId = await fixture.publish({
+      page: 1,
+      rows: [postingSource(1, -100), postingSource(2, 200), postingSource(3, 100, 'subtotal')],
+      drafts: [
+        [spent, '-100', expense.id],
+        [earned, '200', income.id],
+      ].map(([date, amountMinor, categoryId], index) => ({
+        date: date!,
+        currency: 'TWD',
+        amountMinor: amountMinor!,
+        rowOrdinals: [index + 1],
+        issueCodes: [],
+        candidateGroups: [fixture.match(account.id), fixture.categoryMatch(categoryId!)],
+      })),
+    });
+    await fixture.control(documentId, 3);
+    const preview = await fixture.pick([1, 2].map((ordinal) => ({ documentId, ordinal })));
+    const selection = await fixture.posting.reviewSession().postingSelection(scope, preview.review);
+    const catalog = await postingCatalog(prisma, scope);
+    const rows = await prisma.transaction.findMany({
+      where: { id: historical.id },
+      select: postingCandidateFields(scope),
+    });
+    // 基準版只把同帳戶同日的歷史放進該組摘要。收入組沒有歷史。
+    const legacyGroups = postingGroups(selection).map((group) => [
+      group,
+      reviewDigest([catalogTargets(group, catalog), group.draftDates.includes(spent) ? rows : []]),
+    ]);
+    expect(preview.previewId).toBe(reviewDigest([preview.review, legacyGroups]));
+    expect((await fixture.confirm(preview)).groups).toMatchObject([
+      { status: 'POSTED' },
+      { status: 'POSTED' },
+    ]);
+    expect((await fixture.transactions()).filter(({ id }) => id !== historical.id)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'EXPENSE',
+          date: new Date(spent),
+          amount: 100,
+          categoryId: expense.id,
+        }),
+        expect.objectContaining({
+          type: 'INCOME',
+          date: new Date(earned),
+          amount: 200,
+          categoryId: income.id,
+        }),
+      ]),
+    );
+    expect(await fixture.counts()).toMatchObject({ transactions: 3, groups: 2, claims: 2 });
+  });
+
+  it.each([false, true])(
+    '每組重查使用同一次確認編號，含第 2 組與續辦（續辦 %s）',
+    async (resume) => {
+      const preview = await fixture.prepare(2, { equal: true });
+      const key = randomUUID();
+      const recheck = jest.spyOn(postingData, 'recheckCandidates');
+      try {
+        if (resume) {
+          fixture.interrupt('afterCommit');
+          await expect(fixture.confirm(preview, key)).rejects.toThrow('中斷驗收');
+          await fixture.restart();
+        }
+        const result = await fixture.confirm(preview, key, resume);
+        expect(result.groups).toMatchObject([{ status: 'POSTED' }, { status: 'POSTED' }]);
+        expect(result.confirmationId).toBeDefined();
+        expect(recheck.mock.calls.map(([, { confirmationId }]) => confirmationId)).toEqual([
+          result.confirmationId,
+          result.confirmationId,
+        ]);
+      } finally {
+        recheck.mockRestore();
+      }
+    },
+  );
+
+  it('鎖內實際查詢沿用預覽的同日邊界與純連結條件', async () => {
+    const { prisma, scope } = fixture;
+    const account = await fixture.createAccount('虛構付款帳戶');
+    const destination = await fixture.createAccount('虛構收款帳戶');
+    const common = {
+      ledgerId: scope.ledgerId,
+      creatorId: scope.uploaderId,
+      accountId: account.id,
+      amount: 100,
+    };
+    const transactions = await prisma.transaction.createManyAndReturn({
+      data: [
+        { ...common, type: 'EXPENSE', date: new Date('2026-01-31T00:00:00.000Z') },
+        { ...common, type: 'EXPENSE', date: new Date('2026-01-31T23:59:59.999Z') },
+        {
+          ...common,
+          type: 'TRANSFER',
+          toAccountId: destination.id,
+          date: new Date('2026-02-01T00:00:00.000Z'),
+        },
+      ],
+      select: { id: true, type: true },
+    });
+    const linked = transactions.find(({ type }) => type === 'TRANSFER')!;
+    const history = await prisma.transaction.findMany({
+      where: { ledgerId: scope.ledgerId },
+      orderBy: { id: 'asc' },
+      select: postingCandidateFields(scope),
+    });
+    const day = '2026-01-31';
+    const expense: PostingGroup = {
+      id: 'expense',
+      entries: [
+        {
+          type: 'EXPENSE',
+          date: day,
+          amount: 100,
+          account: { id: account.id, proposal: false },
+          sources: [],
+        },
+      ],
+      links: [],
+      sources: [],
+      proposals: [],
+      draftDates: [day],
+    };
+    const linkOnly: PostingGroup = {
+      ...expense,
+      id: 'link-only',
+      entries: [],
+      links: [{ id: linked.id, sources: [] }],
+    };
+    const catalog = await postingCatalog(prisma, scope);
+    const expenseEvidence = postingData.groupEvidence(expense, catalog, history);
+    const linkEvidence = postingData.groupEvidence(linkOnly, catalog, history);
+    expect(expenseEvidence.related.map(({ id }) => id)).toEqual(
+      history.filter(({ id }) => id !== linked.id).map(({ id }) => id),
+    );
+    expect(linkEvidence.related.map(({ id }) => id)).toEqual([linked.id]);
+    await prisma.$transaction(async (tx) => {
+      const recheckScope = { ...scope, confirmationId: randomUUID() };
+      await postingData.recheckCandidates(tx, recheckScope, expense, expenseEvidence);
+      await postingData.recheckCandidates(tx, recheckScope, linkOnly, linkEvidence);
+    });
+  });
+
+  it('鎖定前查無候選，鎖定後出現同日支出時新增 0 筆', async () => {
+    const preview = await fixture.prepare(1);
+    const key = randomUUID();
+    const { prisma, ledgerId, uploaderId } = fixture;
+    const account = await prisma.account.findFirstOrThrow({ where: { userId: uploaderId } });
+    const existing = await prisma.transaction.create({
+      data: {
+        ledgerId,
+        creatorId: uploaderId,
+        accountId: account.id,
+        type: 'EXPENSE',
+        date: new Date('2025-12-31'),
+        amount: 100,
+      },
+    });
+    const recheckCandidates = postingData.recheckCandidates;
+    const recheck = jest
+      .spyOn(postingData, 'recheckCandidates')
+      .mockImplementationOnce(async (tx, ...args) => {
+        const delegate = tx.transaction;
+        const findMany = delegate.findMany.bind(delegate);
+        const before = jest.spyOn(delegate, 'findMany').mockImplementationOnce(
+          (query) =>
+            findMany(query).then(async (rows) => {
+              expect(rows).toHaveLength(0);
+              // 只改日期，不必等入帳交易持有的帳戶鎖。
+              await prisma.transaction.update({
+                where: { id: existing.id },
+                data: { date: new Date('2026-01-01') },
+              });
+              return rows;
+            }) as ReturnType<typeof findMany>,
+        );
+        try {
+          await recheckCandidates(tx, ...args);
+        } finally {
+          const called = before.mock.calls.length > 0;
+          before.mockRestore();
+          expect(called).toBe(true);
+        }
+      });
+    try {
+      const result = await fixture.confirm(preview, key);
+      expect(result.groups).toMatchObject([{ status: 'FAILED', code: 'IMPORT_MATCH_CONFLICT' }]);
+      expect(result.confirmationId).toBeUndefined();
+      expect(await fixture.counts()).toMatchObject({
+        transactions: 1,
+        groups: 0,
+        claims: 0,
+        keys: 0,
+        batches: 0,
+        confirmations: 0,
+      });
+      expect(await fixture.transactions()).toMatchObject([
+        { id: existing.id, date: new Date('2026-01-01') },
+      ]);
+    } finally {
+      recheck.mockRestore();
+    }
+    // 把外部交易移回原日期，讓同一個預覽與防重鍵可以再送。
+    await prisma.transaction.update({ where: { id: existing.id }, data: { date: existing.date } });
+    const retried = await fixture.confirm(preview, key);
+    expect(retried.groups).toMatchObject([{ status: 'POSTED' }]);
+    expect(retried.confirmationId).toBeDefined();
+    expect(await fixture.counts()).toMatchObject({
+      transactions: 2,
+      groups: 1,
+      claims: 1,
+      keys: 1,
+      batches: 1,
+      confirmations: 1,
+    });
   });
 
   it('IMP-06：鎖內重查抓到只符合入帳日的新借出，第二組寫入 0 筆', async () => {
