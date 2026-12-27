@@ -25,6 +25,118 @@ function uploadFiles(...names: string[]) {
 
 /** 用固定回應核對桌機互動及每次確認的範圍。 */
 describe('隔離匯入審核', () => {
+  it('改種類時提示流向，分類只列同方向且送出識別碼', async () => {
+    const service = createFixtureReviewService('虛構使用者甲');
+    const apply = vi.spyOn(service, 'apply');
+    render(<ImportReviewApp identity="虛構使用者甲" createService={() => service} />);
+    await openExample();
+    const row = await screen.findByRole('button', { name: '核對 山丘旅店' });
+    const rowId = row.closest('tr')?.getAttribute('data-review-row');
+    await user.click(row);
+    await user.click(screen.getByRole('button', { name: '修正草稿' }));
+    const dialog = screen.getByRole('dialog', { name: '修正草稿' });
+    const form = within(dialog);
+    expect(form.queryByLabelText('方向')).toBeNull();
+    await user.selectOptions(form.getByLabelText('種類'), 'REFUND');
+    expect(form.getByText('方向改為流入')).toBeInTheDocument();
+    const category = within(form.getByLabelText('分類'));
+    expect(category.queryByRole('option', { name: '其他支出' })).toBeNull();
+    const income = category.getByRole<HTMLOptionElement>('option', { name: '其他收入' });
+    expect(income.value).not.toBe(income.textContent);
+    await user.selectOptions(form.getByLabelText('分類'), income.value);
+    await user.click(form.getByRole('button', { name: '儲存修正' }));
+    expect(
+      await within(screen.getByRole('region', { name: '逐列核對' })).findByText('退款'),
+    ).toBeInTheDocument();
+    expect(apply.mock.calls.map(([, action]) => action)).toEqual([
+      {
+        kind: 'setType',
+        id: rowId,
+        type: 'REFUND',
+        flow: 'IN',
+        categoryId: income.value,
+      },
+    ]);
+  });
+
+  it('第二個請求失敗後保留金額，重試只送未儲存的修正', async () => {
+    const service = createFixtureReviewService('虛構使用者甲');
+    const save = service.apply.bind(service);
+    const apply = vi.spyOn(service, 'apply').mockImplementation((request, action) => {
+      if (action.kind === 'edit' && apply.mock.calls.length === 2)
+        return Promise.reject(new Error('金額暫時無法儲存'));
+      return save(request, action);
+    });
+    render(<ImportReviewApp identity="虛構使用者甲" createService={() => service} />);
+    await openExample();
+    await user.click(await screen.findByRole('button', { name: '核對 山丘旅店' }));
+    await user.click(screen.getByRole('button', { name: '修正草稿' }));
+    const dialog = screen.getByRole('dialog', { name: '修正草稿' });
+    const form = within(dialog);
+    await user.selectOptions(form.getByLabelText('種類'), 'REFUND');
+    const amount = form.getByLabelText('金額 TWD');
+    await user.clear(amount);
+    await user.type(amount, '300');
+    await user.click(form.getByRole('button', { name: '儲存修正' }));
+    expect(await form.findByRole('alert')).toHaveTextContent('種類與分類已儲存。金額暫時無法儲存');
+    expect(form.getByLabelText('種類')).toHaveValue('REFUND');
+    expect(form.queryByText('方向改為流入')).toBeNull();
+    expect(amount).toHaveValue('300');
+    expect(apply.mock.calls[0]?.[0].version).not.toBe(apply.mock.calls[1]?.[0].version);
+    await user.click(form.getByRole('button', { name: '儲存修正' }));
+    expect(apply.mock.calls.map(([, action]) => action.kind)).toEqual(['setType', 'edit', 'edit']);
+    expect(apply.mock.calls[2]?.[0].version).toBe(apply.mock.calls[1]?.[0].version);
+  });
+
+  it('退款參考顯示範圍與可用的參考文字，轉帳不開放種類與分類', async () => {
+    const service = createFixtureReviewService('虛構使用者甲');
+    const read = service.review.bind(service);
+    vi.spyOn(service, 'review').mockImplementation(async (request) => {
+      const view = await read(request);
+      return {
+        ...view,
+        rows: view.rows.map((row) => {
+          if (row.title === '島線車票')
+            return {
+              ...row,
+              type: 'TRANSFER',
+              direction: '轉帳',
+              canSetType: false,
+            };
+          if (row.title !== '山丘旅店') return row;
+          return {
+            ...row,
+            type: 'REFUND',
+            flow: 'IN',
+            direction: '收入',
+            refundReferences: [
+              { id: 'refund-internal-1', extent: 'FULL' },
+              {
+                id: 'refund-internal-2',
+                extent: 'PARTIAL',
+                reference: '2026-11-01 山丘旅店 2,480',
+              },
+            ],
+          };
+        }),
+      };
+    });
+    render(<ImportReviewApp identity="虛構使用者甲" createService={() => service} />);
+    await openExample();
+    await user.click(await screen.findByRole('button', { name: '核對 山丘旅店' }));
+    const details = within(screen.getByRole('region', { name: '逐列核對' }));
+    expect(details.getByText('退款')).toBeInTheDocument();
+    expect(details.getByText('全額')).toBeInTheDocument();
+    expect(details.getByText('部分 · 2026-11-01 山丘旅店 2,480')).toBeInTheDocument();
+    expect(details.queryByText(/refund-internal/)).toBeNull();
+    await user.click(screen.getByRole('button', { name: '核對 島線車票' }));
+    await user.click(screen.getByRole('button', { name: '修正草稿' }));
+    const dialog = within(screen.getByRole('dialog', { name: '修正草稿' }));
+    expect(dialog.queryByLabelText('種類')).toBeNull();
+    expect(dialog.queryByLabelText('分類')).toBeNull();
+    expect(dialog.queryByRole('combobox')).toBeNull();
+  });
+
   it('共用附件入口，逐頁確認與遮蔽後才允許模擬外傳', async () => {
     openApp();
     await user.click(screen.getByRole('button', { name: '上傳附件' }));

@@ -5,6 +5,7 @@ import { ReceiptReview } from './ReceiptReview';
 import { showAmount } from './review-amount';
 import {
   REVIEW_FILTERS,
+  REVIEW_TYPE_LABELS,
   type ReceiptSource,
   type ReviewAction,
   type ReviewDocument,
@@ -306,7 +307,9 @@ function DraftList({
               {compact && <td>{row.date || '待補'}</td>}
               <td className={styles.number} data-direction={row.direction}>
                 {showAmount(row.money)}
-                {!compact && <small>{row.direction}</small>}
+                {(row.type || !compact) && (
+                  <small>{row.type ? REVIEW_TYPE_LABELS[row.type] : row.direction}</small>
+                )}
               </td>
               <td hidden={compact}>
                 {row.account || '帳戶待配對'}
@@ -498,6 +501,21 @@ function DraftInspection({
           <dd>{showAmount(row.sourceMoney)}</dd>
           <dt>草稿金額</dt>
           <dd>{showAmount(row.money)}</dd>
+          <dt>種類</dt>
+          <dd>{row.type ? REVIEW_TYPE_LABELS[row.type] : row.direction}</dd>
+          {row.type === 'REFUND' && !!row.refundReferences?.length && (
+            <>
+              <dt>原消費參考</dt>
+              <dd>
+                {row.refundReferences.map(({ id, extent, reference }) => (
+                  <div key={id}>
+                    {extent === 'FULL' ? '全額' : '部分'}
+                    {reference ? ` · ${reference}` : ''}
+                  </div>
+                ))}
+              </dd>
+            </>
+          )}
           <dt>帳戶</dt>
           <dd>{row.account || '待配對'}</dd>
           <dt>分類</dt>

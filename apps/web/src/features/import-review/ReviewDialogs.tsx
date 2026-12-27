@@ -4,14 +4,23 @@ import { Dialog } from '../../components/Dialog';
 import { PostingDetails } from './AccountingViews';
 import { useImportReviewSession } from './import-review-context';
 import { showAmount } from './review-amount';
-import { draftDefaults } from './review-form-fields';
+import {
+  draftDefaults,
+  draftTypeDefaults,
+  pruneFields,
+  REVIEW_CATEGORY_TYPES,
+} from './review-form-fields';
 import { useReviewFormFields } from './use-review-form-fields';
+import { REVIEW_TYPE_LABELS } from './review-service';
 import type {
   ConfirmationPreview,
   DraftFields,
+  EditDraft,
+  EditableReviewType,
   MatchingPreview,
   ReviewAction,
   ReviewDraft,
+  SetDraftType,
 } from './review-service';
 import styles from './ImportReview.module.css';
 
@@ -180,20 +189,51 @@ export function DraftEditDialog({
   row,
   accounts,
   categories,
-  onApply,
+  onSave,
   ...state
 }: DialogState & {
   row: ReviewDraft;
   accounts: string[];
   categories: string[];
-  onApply: OnApply;
+  onSave: (edit?: EditDraft, setType?: SetDraftType) => void;
 }) {
-  const document = useImportReviewSession()?.view?.documents.find(
-    ({ id }) => id === row.documentId,
+  const view = useImportReviewSession()?.view;
+  const document = view?.documents.find(({ id }) => id === row.documentId);
+  const categoryOptions = view?.categoryOptions ?? [];
+  const defaults = draftDefaults(row);
+  const typeDefaults = draftTypeDefaults(row, categoryOptions);
+  const [fields, setFields] = useReviewFormFields<DraftFields>(
+    'draft',
+    row.id,
+    document,
+    () => defaults,
   );
-  const [fields, setFields] = useReviewFormFields<DraftFields>('draft', row.id, document, () =>
-    draftDefaults(row),
+  const [typeFields, setTypeFields] = useReviewFormFields(
+    'draft-type',
+    row.id,
+    document,
+    () => typeDefaults,
   );
+  const transfer = row.type === 'TRANSFER' || row.direction === '轉帳';
+  const canSetType = row.canSetType && !transfer;
+  const type = typeFields.type;
+  const categoryType = type && REVIEW_CATEGORY_TYPES[type];
+  const flow = categoryType === 'INCOME' ? 'IN' : 'OUT';
+  const setType: SetDraftType | undefined =
+    canSetType &&
+    type &&
+    (type !== typeDefaults.type || typeFields.categoryId !== typeDefaults.categoryId)
+      ? {
+          kind: 'setType',
+          id: row.id,
+          type,
+          flow,
+          ...(typeFields.categoryId ? { categoryId: typeFields.categoryId } : {}),
+        }
+      : undefined;
+  const edit: EditDraft | undefined = Object.keys(pruneFields(fields, defaults)).length
+    ? { kind: 'edit', id: row.id, fields }
+    : undefined;
   const currency = row.money?.currency ?? row.sourceMoney?.currency;
   return (
     <Dialog open title="修正草稿" className={styles.dialog} onClose={state.onClose}>
@@ -202,13 +242,7 @@ export function DraftEditDialog({
         autoComplete="off"
         onSubmit={(event) => {
           event.preventDefault();
-          onApply({
-            kind: 'edit',
-            id: row.id,
-            fields: row.staged
-              ? { ...fields, account: row.account, category: row.category }
-              : fields,
-          });
+          if (edit || setType) onSave(edit, setType);
         }}
       >
         <fieldset disabled={state.busy} className={styles.formGrid}>
@@ -237,24 +271,75 @@ export function DraftEditDialog({
               onChange={(event) => setFields({ amount: event.target.value })}
             />
           </label>
-          <label>
-            方向
-            <select
-              disabled={row.staged}
-              value={fields.direction}
-              onChange={(event) => {
-                const direction = event.target.value;
-                if (direction === '支出' || direction === '收入' || direction === '轉帳') {
-                  setFields({ direction });
-                }
-              }}
-            >
-              <option>支出</option>
-              <option>收入</option>
-              <option>轉帳</option>
-            </select>
-          </label>
-          {!row.staged && (
+          {canSetType ? (
+            <>
+              <label>
+                種類
+                <select
+                  value={type ?? ''}
+                  onChange={(event) => {
+                    const next = event.target.value as EditableReviewType;
+                    const nextCategoryType = REVIEW_CATEGORY_TYPES[next];
+                    const categoryId =
+                      nextCategoryType === categoryType
+                        ? typeFields.categoryId
+                        : typeDefaults.type &&
+                            nextCategoryType === REVIEW_CATEGORY_TYPES[typeDefaults.type]
+                          ? typeDefaults.categoryId
+                          : '';
+                    setTypeFields({ type: next, categoryId });
+                  }}
+                >
+                  <option value="" disabled>
+                    請選擇
+                  </option>
+                  {Object.keys(REVIEW_CATEGORY_TYPES).map((value) => (
+                    <option key={value} value={value}>
+                      {REVIEW_TYPE_LABELS[value as EditableReviewType]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                分類
+                <select
+                  value={typeFields.categoryId}
+                  disabled={!type}
+                  onChange={(event) => setTypeFields({ categoryId: event.target.value })}
+                >
+                  <option value="" disabled>
+                    請選擇
+                  </option>
+                  {categoryOptions
+                    .filter((item) => item.type === categoryType)
+                    .map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.name}
+                      </option>
+                    ))}
+                </select>
+              </label>
+            </>
+          ) : !transfer ? (
+            <label>
+              方向
+              <select
+                disabled={row.staged}
+                value={fields.direction}
+                onChange={(event) => {
+                  const direction = event.target.value;
+                  if (direction === '支出' || direction === '收入' || direction === '轉帳') {
+                    setFields({ direction });
+                  }
+                }}
+              >
+                <option>支出</option>
+                <option>收入</option>
+                <option>轉帳</option>
+              </select>
+            </label>
+          ) : null}
+          {!row.staged && !transfer && (
             <Options
               label="帳戶"
               value={fields.account}
@@ -263,7 +348,7 @@ export function DraftEditDialog({
               onChange={(account) => setFields({ account })}
             />
           )}
-          {!row.staged && (
+          {!row.staged && !transfer && !canSetType && (
             <Options
               label="分類"
               value={fields.category}
@@ -302,6 +387,11 @@ export function DraftEditDialog({
             </>
           )}
         </fieldset>
+        {setType && row.flow && flow !== row.flow && (
+          <span className={styles.warning} role="status">
+            {flow === 'IN' ? '方向改為流入' : '方向改為流出'}
+          </span>
+        )}
         {row.duplicateReference && (
           <div className={styles.callout}>
             <p>比對對象 · {row.duplicateReference}</p>
@@ -321,7 +411,11 @@ export function DraftEditDialog({
           <button type="button" onClick={state.onClose}>
             取消
           </button>
-          <button type="submit" className={styles.primary} disabled={state.busy}>
+          <button
+            type="submit"
+            className={styles.primary}
+            disabled={state.busy || (!edit && !setType)}
+          >
             儲存修正
           </button>
         </div>

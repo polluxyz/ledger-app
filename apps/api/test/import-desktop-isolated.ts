@@ -35,6 +35,8 @@ const ids = {
 };
 const cashId = '89e3e646-5f15-4423-833b-12cf858b4be3';
 const categoryId = '613c7a62-54ce-4a9e-8ffa-bc4910216e68';
+const incomeCategoryId = '613c7a62-54ce-4a9e-8ffa-bc4910216e69';
+const suppliesCategoryId = '613c7a62-54ce-4a9e-8ffa-bc4910216e70';
 
 async function serve(
   app: INestApplication,
@@ -180,7 +182,11 @@ async function start() {
               isTemporary: false,
             },
           ],
-          categories: [{ id: categoryId, ledgerId, name: '旅遊花費', type: 'EXPENSE' }],
+          categories: [
+            { id: categoryId, ledgerId, name: '旅遊花費', type: 'EXPENSE' },
+            { id: incomeCategoryId, ledgerId, name: '其他收入', type: 'INCOME' },
+            { id: suppliesCategoryId, ledgerId, name: '日常用品', type: 'EXPENSE' },
+          ],
         }),
         references: ({ ledgerId, uploaderId }) => [
           {

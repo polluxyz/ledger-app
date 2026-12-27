@@ -7,6 +7,7 @@ import type { ReviewDocument } from './review-service';
 export function useReviewFormFields<T extends object>(
   form:
     | 'draft'
+    | 'draft-type'
     | 'correction'
     | 'assignments'
     | 'columns'

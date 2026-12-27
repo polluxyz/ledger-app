@@ -21,13 +21,20 @@ import {
   type MatchingPreview,
   type ReviewAction,
   type ReviewBatch,
+  type ReviewCategory,
   type ReviewDraft,
   type ReviewScope,
   type ReviewView,
   type VersionedReviewRequest,
 } from './review-service';
+import { REVIEW_CATEGORY_TYPES } from './review-form-fields';
 
 const PAGE_SIZE = 12;
+const CATEGORY_OPTIONS: ReviewCategory[] = EXAMPLE_CATEGORIES.map((name, index) => ({
+  id: `demo-category-${index + 1}`,
+  name,
+  type: name === '其他收入' ? 'INCOME' : 'EXPENSE',
+}));
 const HEADERS = ['交易日期', '原摘要', '交易說明', '收支方向', '交易金額', '貨幣', '對應帳戶'];
 const TABLE_ROWS = [
   ['2026-11-14', '午後工作坊', '服務收入', '收入', '1800', 'TWD', '已遮蔽'],
@@ -92,8 +99,14 @@ function buildReview(batch: FixtureBatch, scope: ReviewScope): ReviewView {
   const drafts = staged.map((row): ReviewDraft => {
     const { status, reasons } = classify(row);
     const selection = status !== 'ready' ? 'none' : row.explicitOnly ? 'explicit' : 'bulk';
+    const type =
+      row.type ??
+      (row.direction === '轉帳' ? 'TRANSFER' : row.direction === '收入' ? 'INCOME' : 'EXPENSE');
     return {
       ...row,
+      type,
+      flow: row.direction === '轉帳' ? null : row.direction === '收入' ? 'IN' : 'OUT',
+      canSetType: !row.booked && !row.skipped && type !== 'TRANSFER',
       status,
       reasons,
       selection,
@@ -157,6 +170,7 @@ function buildReview(batch: FixtureBatch, scope: ReviewScope): ReviewView {
     canMatch: drafts.some((row) => row.status === 'match'),
     accounts: EXAMPLE_ACCOUNTS,
     categories: EXAMPLE_CATEGORIES,
+    categoryOptions: CATEGORY_OPTIONS,
     selection: {
       selected: selected.length,
       remaining: drafts.length - booked - selected.length,
@@ -238,6 +252,25 @@ function editRow(batch: FixtureBatch, action: ReviewAction, scope: ReviewScope):
       parsed === null ? null : money(parsed, row.money?.currency ?? row.sourceMoney?.currency);
     if (row.money?.minor !== parsed || row.date !== action.fields.date) row.reviewed = false;
     Object.assign(row, action.fields, { money: nextMoney });
+  }
+  if (action.kind === 'setType') {
+    const type = REVIEW_CATEGORY_TYPES[action.type];
+    const category = CATEGORY_OPTIONS.find(
+      (item) => item.id === action.categoryId && item.type === type,
+    );
+    if (
+      row.direction === '轉帳' ||
+      action.flow !== (type === 'INCOME' ? 'IN' : 'OUT') ||
+      (action.categoryId && !category)
+    )
+      throw new Error('請選擇適用的種類與分類。');
+    const direction = action.flow === 'IN' ? '收入' : '支出';
+    row.category = category?.name ?? (row.direction === direction ? row.category : '');
+    row.type = action.type;
+    row.direction = direction;
+    row.keepDuplicate = false;
+    row.reviewed = false;
+    batch.selected.delete(row.id);
   }
   if (action.kind === 'skip') row.skipped = action.skipped;
   if (action.kind === 'reviewIndividually') row.reviewed = true;

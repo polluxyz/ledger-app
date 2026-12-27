@@ -137,6 +137,24 @@ export interface DraftFields {
   statementReason?: string;
 }
 
+export const REVIEW_TYPE_LABELS = {
+  EXPENSE: '支出',
+  INCOME: '收入',
+  REFUND: '退款',
+  FEE: '手續費',
+  TRANSFER: '轉帳',
+} as const;
+
+export type ReviewType = keyof typeof REVIEW_TYPE_LABELS;
+export type EditableReviewType = Exclude<ReviewType, 'TRANSFER'>;
+export type ReviewFlow = 'IN' | 'OUT';
+
+export interface ReviewCategory {
+  id: string;
+  name: string;
+  type: 'EXPENSE' | 'INCOME';
+}
+
 export interface ReviewDraft extends DraftFields {
   id: string;
   /** 收據決定使用的草稿識別碼。一般操作仍使用清單列的 id。 */
@@ -158,6 +176,10 @@ export interface ReviewDraft extends DraftFields {
   canSelectGroup?: boolean;
   staged?: boolean;
   settlementCurrency?: string;
+  type?: ReviewType | null;
+  flow?: ReviewFlow | null;
+  canSetType?: boolean;
+  refundReferences?: { id: string; extent: 'FULL' | 'PARTIAL'; reference?: string }[];
 }
 
 export type ReviewStatusCode =
@@ -186,6 +208,7 @@ export interface ReviewView {
   canMatch: boolean;
   accounts: string[];
   categories: string[];
+  categoryOptions?: ReviewCategory[];
   selection: {
     selected: number;
     remaining: number;
@@ -228,12 +251,22 @@ export interface ConfirmationPreview {
   posting?: PostingSummary;
 }
 
+export type SetDraftType = {
+  kind: 'setType';
+  id: string;
+  type: EditableReviewType;
+  flow: ReviewFlow;
+  categoryId?: string;
+};
+export type EditDraft = { kind: 'edit'; id: string; fields: DraftFields };
+
 export type ReviewAction =
   | { kind: 'select'; id: string; selected: boolean }
   | { kind: 'selectGroup'; id: string; selected: boolean }
   | { kind: 'selectPage'; selected: boolean }
   | { kind: 'selectScope' | 'clearScope' }
-  | { kind: 'edit'; id: string; fields: DraftFields }
+  | EditDraft
+  | SetDraftType
   | {
       kind: 'receipt';
       id: string;

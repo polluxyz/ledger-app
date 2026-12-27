@@ -111,6 +111,7 @@ export function ReviewSession({
     changeScope,
     request,
     apply,
+    saveDraft,
     preview,
     columns,
     unavailable,
@@ -420,7 +421,9 @@ export function ReviewSession({
           row={editing}
           accounts={view.accounts}
           categories={view.categories}
-          onApply={applyDialog}
+          onSave={(edit, setType) => {
+            if (isDialogCurrent(operationDialog)) saveDraft(edit, setType, inPanel);
+          }}
         />
       )}
       {dialog?.kind === 'correctReceipt' && view && (

@@ -17,6 +17,8 @@ import {
   assignmentDefaults,
   columnFormId,
   draftDefaults,
+  draftTypeDefaults,
+  pruneFields,
   reconcileSavedFields,
   worksheetDefaults,
 } from './review-form-fields';
@@ -41,6 +43,7 @@ import {
   type ColumnPreview,
   type ConfirmationPreview,
   type DocumentPreview,
+  type EditDraft,
   type ImportReviewService,
   type MatchingPreview,
   type ProductionReviewService,
@@ -52,6 +55,7 @@ import {
   type ReviewDraft,
   type ReviewScope,
   type ReviewView,
+  type SetDraftType,
 } from './review-service';
 
 type PreviewDialog = {
@@ -388,6 +392,12 @@ export function useSessionState({
           const receipt = receipts.get(id);
           if (form === 'draft' && row)
             reconcileSavedFields(pendingFields.current, key, draftDefaults(row));
+          if (form === 'draft-type' && row)
+            reconcileSavedFields(
+              pendingFields.current,
+              key,
+              draftTypeDefaults(row, next.categoryOptions),
+            );
           if (form === 'assignments' && receipt)
             reconcileSavedFields(
               pendingFields.current,
@@ -1141,18 +1151,23 @@ export function useSessionState({
     );
   }
 
-  function request(signal: AbortSignal) {
-    if (!view) throw new Error('請先選擇批次。');
+  function request(signal: AbortSignal, snapshot = view) {
+    if (!snapshot) throw new Error('請先選擇批次。');
     return {
-      batchId: view.batch.id,
-      version: view.version,
-      coreVersion: view.reviewVersion,
-      scope: view.scope,
+      batchId: snapshot.batch.id,
+      version: snapshot.version,
+      coreVersion: snapshot.reviewVersion,
+      scope: snapshot.scope,
       signal,
     };
   }
 
-  function apply(action: ReviewAction, panel = false, doc?: ReviewDocument) {
+  function apply(
+    action: ReviewAction,
+    panel = false,
+    doc?: ReviewDocument,
+    beforeEdit?: SetDraftType,
+  ) {
     if (
       action.kind === 'consent' &&
       submittedCopies.get(checkKey(action.documentId)) === action.revision
@@ -1164,7 +1179,9 @@ export function useSessionState({
         const [batchId, docId, , form, id] = JSON.parse(key) as string[];
         if (batchId !== view?.batch.id) continue;
         if (
-          (action.kind === 'edit' && form === 'draft' && id === action.id) ||
+          ((action.kind === 'edit' || action.kind === 'setType') &&
+            (form === 'draft-type' || (action.kind === 'edit' && form === 'draft')) &&
+            id === action.id) ||
           (action.kind === 'match' && (form === 'matching' || form === 'matching-selection')) ||
           (action.kind === 'correctRow' &&
             form === 'correction' &&
@@ -1191,6 +1208,47 @@ export function useSessionState({
     }
     run(
       async (signal) => {
+        if (beforeEdit && action.kind === 'edit' && view) {
+          const original = view.rows.find(({ id }) => id === action.id);
+          if (!original) throw new Error('找不到可處理的草稿。');
+          const changes = pruneFields(action.fields, draftDefaults(original));
+          let typed = await service.apply(request(signal), beforeEdit);
+          signal.throwIfAborted();
+          try {
+            let row = typed.rows.find(({ id }) => id === action.id);
+            if (!row) {
+              // 種類可能改變狀態。改用該文件的全部草稿定位同一列。
+              for (let page = 1; ; page++) {
+                typed = await service.review({
+                  batchId: view.batch.id,
+                  scope: { ...INITIAL_SCOPE, documentId: original.documentId, page },
+                  signal,
+                });
+                row = typed.rows.find(({ id }) => id === action.id);
+                if (row || page >= typed.pages) break;
+              }
+            }
+            signal.throwIfAborted();
+            acceptSnapshot(typed);
+            if (!row) throw new Error('找不到可處理的草稿。');
+            if (row.type !== beforeEdit.type || row.flow !== beforeEdit.flow || !row.canEdit)
+              throw new Error('草稿已變更，請重新核對。');
+            return await service.apply(request(signal, typed), {
+              ...action,
+              fields: { ...draftDefaults(row), ...changes },
+            });
+          } catch (reason) {
+            if (signal.aborted || loseAccess(reason)) return null;
+            const message = accounting ? toUserMessage(reason) : errorMessage(reason);
+            if (isReviewReadConflict(reason)) {
+              const latest = await service.review(request(signal, typed)).catch(() => null);
+              if (latest?.rows.some(({ id }) => id === action.id) && !signal.aborted)
+                acceptSnapshot(latest);
+            }
+            setError(`種類與分類已儲存。${message}`);
+            return null;
+          }
+        }
         try {
           return await service.apply(request(signal), action, accepted);
         } catch (reason) {
@@ -1204,12 +1262,22 @@ export function useSessionState({
         }
       },
       (next) => {
+        if (!next) return;
         acceptSnapshot(next);
         accepted();
       },
       panel,
       doc,
     );
+  }
+
+  function saveDraft(
+    edit: EditDraft | undefined,
+    setType: SetDraftType | undefined,
+    panel: boolean,
+  ) {
+    if (edit) apply(edit, panel, undefined, setType);
+    else if (setType) apply(setType, panel);
   }
 
   function openMatching(inPanel: boolean) {
@@ -1611,6 +1679,7 @@ export function useSessionState({
     changeScope,
     request,
     apply,
+    saveDraft,
     preview,
     columns,
     unavailable,
