@@ -289,6 +289,7 @@ describe('正式文件辨識格式', () => {
     const query = { filter: 'all', documentId: scope.documentId, page: 1 } as const;
     let screen = await view.view(scope, query);
     const refund = screen.rows.at(-1)!;
+    expect(refund).toMatchObject({ typeConfirmationRequired: true });
     const income = screen.categoryOptions.find(({ type }) => type === 'INCOME')!;
     const setRefund = () =>
       view.apply(scope, query, screen.version, {
@@ -314,6 +315,7 @@ describe('正式文件辨識格式', () => {
     }
     expect(refund.reasons).toContain('退款待核對，請確認種類');
     screen = await setRefund();
+    expect(screen.rows.at(-1)).toMatchObject({ typeConfirmationRequired: false });
     for (const item of screen.rows) {
       screen = await view.apply(scope, query, screen.version, {
         kind: 'edit',
@@ -332,9 +334,13 @@ describe('正式文件辨識格式', () => {
         },
       });
     }
-    expect(screen.rows.at(-1)?.refundReferences).toEqual(
-      hasPurchase ? [expect.objectContaining({ extent: 'PARTIAL' })] : [],
-    );
+    const references = screen.rows.at(-1)?.refundReferences;
+    expect(references).toHaveLength(hasPurchase ? 1 : 0);
+    if (hasPurchase)
+      expect(references?.[0]).toMatchObject({
+        extent: 'PARTIAL',
+        reference: `${screen.rows[0]?.date} · 虛構商店 · 支出 TWD 1000.00`,
+      });
     screen = await view.apply(scope, query, screen.version, { kind: 'selectScope' });
     const preview = await session.postingSelection(scope, screen.reviewVersion);
     expect(preview.summary.counts.plannedEntries).toBe(hasPurchase ? 2 : 1);
@@ -364,6 +370,51 @@ describe('正式文件辨識格式', () => {
       const reopened = await session.preview(scope, { filter: 'ALL' });
       expect([...reopened.confirmedKinds.values()]).toEqual(['INCOME']);
     }
+  });
+
+  it('在同版本編輯已確認種類但離開篩選的列', async () => {
+    reply = () => ({ pages: [{ page: 1, rows: [{ ...flow(1, '300', 'IN'), kind: 'REFUND' }] }] });
+    const scope = await importFile(1);
+    const { view } = desktop('TWD', 'CREDIT_CARD');
+    const all = { filter: 'all', documentId: scope.documentId, page: 1 } as const;
+    const original = await view.view(scope, all);
+    const refund = original.rows[0]!;
+    const income = original.categoryOptions.find(({ type }) => type === 'INCOME')!;
+    const changed = await view.apply(scope, all, original.version, {
+      kind: 'setType',
+      id: refund.id,
+      type: 'REFUND',
+      flow: 'IN',
+      categoryId: income.id,
+    });
+    const query = { ...all, filter: 'booked' } as const;
+    const filtered = await view.view(scope, query);
+    expect(filtered.rows).toEqual([]);
+    const action = {
+      kind: 'edit',
+      id: refund.id,
+      fields: {
+        title: refund.title,
+        date: refund.date,
+        amount: '250',
+        direction: '收入',
+        account: refund.account,
+        category: refund.category,
+        keepDuplicate: false,
+      },
+    } as const;
+    await expect(view.apply(scope, query, filtered.version, action)).resolves.toMatchObject({
+      scope: query,
+      rows: [],
+    });
+    await expect(view.apply(scope, query, filtered.version, action)).rejects.toMatchObject({
+      status: 409,
+    });
+    expect((await view.view(scope, all)).rows[0]).toMatchObject({
+      category: income.name,
+      money: { minor: '25000' },
+    });
+    expect(changed.rows[0]?.typeConfirmationRequired).toBe(false);
   });
 
   it('IMP-23 正式操作預覽 2 筆支出，核對核心將消費與手續費分開', async () => {

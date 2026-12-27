@@ -76,8 +76,12 @@ const drafts = record(
     type: { type: 'string', enum: [...editableTransactionKinds, 'TRANSFER', null], nullable: true },
     flow: { type: 'string', enum: [...transactionFlows, null], nullable: true },
     canSetType: boolean,
+    typeConfirmationRequired: boolean,
     refundReferences: array(
-      record({ id: uuid, extent: { type: 'string', enum: ['FULL', 'PARTIAL'] } }),
+      record(
+        { id: uuid, extent: { type: 'string', enum: ['FULL', 'PARTIAL'] }, reference: string },
+        ['reference'],
+      ),
     ),
     account: string,
     category: string,
@@ -102,7 +106,16 @@ const drafts = record(
     draftId: uuid,
     receipt,
   },
-  ['settlementCurrency', 'draftId', 'receipt', 'type', 'flow', 'canSetType', 'refundReferences'],
+  [
+    'settlementCurrency',
+    'draftId',
+    'receipt',
+    'type',
+    'flow',
+    'canSetType',
+    'typeConfirmationRequired',
+    'refundReferences',
+  ],
 );
 
 export const reviewResponse: Schema = record(

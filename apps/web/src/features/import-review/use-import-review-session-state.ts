@@ -20,6 +20,7 @@ import {
   draftTypeDefaults,
   pruneFields,
   reconcileSavedFields,
+  REVIEW_CATEGORY_TYPES,
   worksheetDefaults,
 } from './review-form-fields';
 import {
@@ -71,7 +72,7 @@ export type ReviewDialog =
   | PreviewDialog
   | { kind: 'columns'; doc: ReviewDocument; data: ColumnPreview; panel?: boolean }
   | { kind: 'matching'; data: MatchingPreview }
-  | { kind: 'edit'; row: ReviewDraft }
+  | { kind: 'edit'; row: ReviewDraft; afterType?: boolean }
   | { kind: 'correctReceipt'; draftId: string; item: ReceiptSource }
   | { kind: 'summary'; data: ConfirmationPreview; key: string }
   | { kind: 'posted'; data: ConfirmationPreview; key: string; result: PostingResult }
@@ -468,7 +469,9 @@ export function useSessionState({
       setNeedsRefresh(false);
       setInspectedId((current) => (next.rows.some(({ id }) => id === current) ? current : null));
       setDialog((current) =>
-        current?.kind === 'edit' && !next.rows.some(({ id }) => id === current.row.id)
+        current?.kind === 'edit' &&
+        !current.afterType &&
+        !next.rows.some(({ id }) => id === current.row.id)
           ? null
           : current,
       );
@@ -1209,28 +1212,42 @@ export function useSessionState({
     run(
       async (signal) => {
         if (beforeEdit && action.kind === 'edit' && view) {
-          const original = view.rows.find(({ id }) => id === action.id);
+          const original =
+            view.rows.find(({ id }) => id === action.id) ??
+            (dialog?.kind === 'edit' && dialog.row.id === action.id ? dialog.row : undefined);
           if (!original) throw new Error('找不到可處理的草稿。');
           const changes = pruneFields(action.fields, draftDefaults(original));
-          let typed = await service.apply(request(signal), beforeEdit);
+          const typed = await service.apply(request(signal), beforeEdit);
           signal.throwIfAborted();
+          const sameCategoryType =
+            original.type && original.type !== 'TRANSFER'
+              ? REVIEW_CATEGORY_TYPES[original.type] === REVIEW_CATEGORY_TYPES[beforeEdit.type]
+              : original.flow === beforeEdit.flow;
+          const row =
+            typed.rows.find(({ id }) => id === action.id) ??
+            ({
+              ...original,
+              type: beforeEdit.type,
+              flow: beforeEdit.flow,
+              direction: beforeEdit.flow === 'IN' ? '收入' : '支出',
+              category: beforeEdit.categoryId
+                ? ((typed.categoryOptions ?? view.categoryOptions)?.find(
+                    ({ id }) => id === beforeEdit.categoryId,
+                  )?.name ?? '')
+                : sameCategoryType
+                  ? original.category
+                  : '',
+              typeConfirmationRequired: false,
+              duplicateReference: null,
+              keepDuplicate: false,
+            } satisfies ReviewDraft);
+          setDialog((current) =>
+            current?.kind === 'edit' && current.row.id === action.id
+              ? { ...current, row, afterType: true }
+              : current,
+          );
+          acceptSnapshot(typed);
           try {
-            let row = typed.rows.find(({ id }) => id === action.id);
-            if (!row) {
-              // 種類可能改變狀態。改用該文件的全部草稿定位同一列。
-              for (let page = 1; ; page++) {
-                typed = await service.review({
-                  batchId: view.batch.id,
-                  scope: { ...INITIAL_SCOPE, documentId: original.documentId, page },
-                  signal,
-                });
-                row = typed.rows.find(({ id }) => id === action.id);
-                if (row || page >= typed.pages) break;
-              }
-            }
-            signal.throwIfAborted();
-            acceptSnapshot(typed);
-            if (!row) throw new Error('找不到可處理的草稿。');
             if (row.type !== beforeEdit.type || row.flow !== beforeEdit.flow || !row.canEdit)
               throw new Error('草稿已變更，請重新核對。');
             return await service.apply(request(signal, typed), {
@@ -1241,9 +1258,12 @@ export function useSessionState({
             if (signal.aborted || loseAccess(reason)) return null;
             const message = accounting ? toUserMessage(reason) : errorMessage(reason);
             if (isReviewReadConflict(reason)) {
-              const latest = await service.review(request(signal, typed)).catch(() => null);
-              if (latest?.rows.some(({ id }) => id === action.id) && !signal.aborted)
-                acceptSnapshot(latest);
+              try {
+                const latest = await service.review(request(signal, typed));
+                if (!signal.aborted) acceptSnapshot(latest);
+              } catch (readError) {
+                if (signal.aborted || loseAccess(readError)) return null;
+              }
             }
             setError(`種類與分類已儲存。${message}`);
             return null;

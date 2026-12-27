@@ -349,11 +349,12 @@ export class ImportReviewViewService {
   }
 
   async view(scope: BatchScope, requested: Scope, provided?: DesktopReview) {
-    let current = provided ?? (await this.review.preview(scope, reviewPage(requested)));
+    let current =
+      provided ?? (await this.review.preview(scope, reviewPage(requested), { refunds: true }));
     const pages = Math.max(1, Math.ceil(current.total / PAGE_SIZE));
     const query = { ...requested, page: Math.min(requested.page, pages) };
     if (query.page !== requested.page)
-      current = await this.review.preview(scope, reviewPage(query));
+      current = await this.review.preview(scope, reviewPage(query), { refunds: true });
     const docs = await this.documents(scope, current.sourceVersion);
     const summary = summaryView(current.selection, query);
     const documents = docs
@@ -441,14 +442,23 @@ export class ImportReviewViewService {
     return members;
   }
 
-  async current(scope: BatchScope, query: Scope, version: string) {
-    const snapshot = await this.review.preview(scope, reviewPage(query));
+  async current(scope: BatchScope, query: Scope, version: string, editRowId?: string) {
+    const snapshot = await this.review.preview(
+      scope,
+      reviewPage(query),
+      editRowId ? { editRowId } : undefined,
+    );
     if (version !== snapshot.version) throw staleDesktop();
     return snapshot;
   }
 
   async apply(scope: BatchScope, query: Scope, version: string, action: ReviewViewAction) {
-    const current = await this.current(scope, query, version);
+    const current = await this.current(
+      scope,
+      query,
+      version,
+      action.kind === 'edit' ? action.id : undefined,
+    );
     const request = { ...reviewPage(query), version: current.version };
     switch (action.kind) {
       case 'selectScope':
@@ -499,7 +509,8 @@ export class ImportReviewViewService {
       case 'setType':
       case 'skip':
       case 'reviewIndividually': {
-        const row = current.rows.find((item) => rowId(item) === action.id);
+        const visible = current.rows.find((item) => rowId(item) === action.id);
+        const row = visible ?? current.editRow;
         const receipt = row && current.receipts.get(row.documentId);
         if (receipt && action.kind !== 'skip') throw invalidDesktop('請使用收據核對方式更正品項');
         const receiptSkip =
@@ -528,7 +539,9 @@ export class ImportReviewViewService {
           });
           break;
         }
-        const matching = action.kind === 'edit' ? editMatching(current, row, action.fields) : [];
+        // 離開篩選時沿用剛存下的配對。編輯表單只能從舊畫面帶入原欄位。
+        const matching =
+          action.kind === 'edit' && visible ? editMatching(current, row, action.fields) : [];
         const decisions: ReviewDecision[] =
           action.kind === 'edit'
             ? editDecisions(row, current, action.fields)

@@ -128,9 +128,9 @@ const duplicateTypeLabels = {
   REPAY: '還款',
 };
 
-function describeDuplicate(
+function describeTransaction(
   review: DesktopReview,
-  { details, reasons }: DuplicateCandidate,
+  details: DuplicateCandidate['details'],
 ): string {
   const amount = displayMoney(details);
   const direction = amount?.minor.startsWith('-') ? '支出' : '收入';
@@ -144,13 +144,19 @@ function describeDuplicate(
     (category ? category.name : undefined) ||
     typeName ||
     direction;
-  const description = [
+  return [
     details.date || '日期未明',
     name,
     amount ? `${direction} ${amount.currency} ${decimalText(amount)}` : '金額未明',
-  ];
-  if (reasons.includes('DIFFERENT_AMOUNT')) description.push('金額不同，可能漏記代付');
-  return description.join(' · ');
+  ].join(' · ');
+}
+
+function describeDuplicate(
+  review: DesktopReview,
+  { details, reasons }: DuplicateCandidate,
+): string {
+  const reference = describeTransaction(review, details);
+  return reasons.includes('DIFFERENT_AMOUNT') ? `${reference} · 金額不同，可能漏記代付` : reference;
 }
 
 function sourcePositions({ positions }: SourceRow, showRegion = false): string[] {
@@ -232,6 +238,7 @@ export function reviewRowView(review: DesktopReview, row: SessionReviewRow) {
     !row.exclusion &&
     row.status !== 'POSTED' &&
     row.status !== 'UNDONE';
+  const canSetType = editable && type !== 'TRANSFER';
   // 失效的複核會擋住入帳，即使總額相符也須能重做。其他決定的衝突不受影響。
   const staleReview = review.decisionConflicts.some(
     (decision) =>
@@ -251,8 +258,22 @@ export function reviewRowView(review: DesktopReview, row: SessionReviewRow) {
     direction: draft?.kind === 'TRANSFER' ? '轉帳' : flow === 'OUT' ? '支出' : '收入',
     type,
     flow,
-    canSetType: editable && type !== 'TRANSFER',
-    refundReferences: row.refundCandidates,
+    canSetType,
+    typeConfirmationRequired:
+      canSetType &&
+      row.issues.some((issue) =>
+        [
+          'RECOGNIZED_REFUND_REVIEW',
+          'RECOGNIZED_FEE_DIRECTION',
+          'TABLE_DIRECTION_UNKNOWN',
+        ].includes(issue),
+      ),
+    refundReferences: row.refundCandidates.map((candidate) => {
+      const details = review.refundDetails.get(candidate.id);
+      return details
+        ? { ...candidate, reference: describeTransaction(review, details) }
+        : candidate;
+    }),
     account: account?.name ?? '',
     category: category?.name ?? '',
     positions: sourcePositions(row.source),

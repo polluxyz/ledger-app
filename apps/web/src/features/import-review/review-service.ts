@@ -179,6 +179,7 @@ export interface ReviewDraft extends DraftFields {
   type?: ReviewType | null;
   flow?: ReviewFlow | null;
   canSetType?: boolean;
+  typeConfirmationRequired?: boolean;
   refundReferences?: { id: string; extent: 'FULL' | 'PARTIAL'; reference?: string }[];
 }
 

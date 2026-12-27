@@ -83,6 +83,39 @@ export function receiptPng() {
     .toBuffer();
 }
 
+export function refundStatementPdf(): Buffer {
+  return makePdf([{ box: '0 0 240 328', paint: '0.6 0.1 0.7 rg 219 1 20 20 re f' }]);
+}
+
+function refundPage(): ImportPage {
+  const amountMinor = '15500';
+  return {
+    page: 1,
+    rows: [
+      {
+        ordinal: 1,
+        reference: '松丘咖啡',
+        description: '松丘咖啡',
+        disposition: 'keep',
+        currency: 'TWD',
+        amountMinor,
+        minorUnitDigits: 2,
+        positions: [{ page: 1, row: 2 }],
+      },
+    ],
+    drafts: [
+      {
+        rowOrdinals: [1],
+        currency: 'TWD',
+        amountMinor,
+        minorUnitDigits: 2,
+        issueCodes: ['RECOGNIZED_REFUND_REVIEW'],
+        date: fixtureDate(35),
+      },
+    ],
+  };
+}
+
 function demoPage(page: number, image: boolean): ImportPage {
   const first = page === 1 ? 0 : pageSize - 1;
   const entries = image
@@ -130,11 +163,16 @@ function demoPage(page: number, image: boolean): ImportPage {
   return { page, rows, drafts };
 }
 
-export function fixtureRecognizer(statement: Buffer, receipt: Buffer): OfflineDocumentRecognizer {
+export function fixtureRecognizer(
+  statement: Buffer,
+  receipt: Buffer,
+  refund?: Buffer,
+): OfflineDocumentRecognizer {
   async function register() {
     const answers = new Map<string, ImportPage>();
     await registerSample(answers, statement, [demoPage(1, false), demoPage(2, false)]);
     await registerSample(answers, receipt, [demoPage(1, true)]);
+    if (refund) await registerSample(answers, refund, [refundPage()]);
     await registerSourceFixtures(answers);
     return answers;
   }

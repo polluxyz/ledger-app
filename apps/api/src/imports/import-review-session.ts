@@ -9,6 +9,7 @@ import {
   type SavedMatchingDecision,
 } from './import-matching.service';
 import { currencyDigits, integer } from './import-reconciliation-amounts';
+import { duplicateDetails, visibleReferences } from './import-reconciliation-candidates';
 import { hasNegativeRecognizedRefund, hasTransferIndicators } from './import-reconciliation-drafts';
 import type { formalSourceClaims } from './import-posting-data';
 import { postedSourceConflict, reviewSnapshotConflict } from './import-reconciliation.service';
@@ -160,7 +161,11 @@ export class ImportReviewSession {
     return { filter: 'ALL' };
   }
 
-  async preview(scope: BatchScope, query: ReviewPage) {
+  async preview(
+    scope: BatchScope,
+    query: ReviewPage,
+    display?: { editRowId?: string; refunds?: boolean },
+  ) {
     const { filter } = query;
     const { offset, limit } = validPage(query);
     const context = await this.read({ ...scope }, filter, query.documentId);
@@ -175,7 +180,39 @@ export class ImportReviewSession {
     );
     for (const row of documentRows) for (const status of row.statuses) filterCounts[status]++;
     const page = rows.slice(offset, offset + limit);
-    const receipts = reviewReceipts(context.documents, reconciliation, context.options, page);
+    // 桌機的第二段編輯可能已移出篩選。只補同文件範圍內已確認種類的列。
+    const editRow =
+      display?.editRowId &&
+      documentRows.find(
+        (row) =>
+          `${row.documentId}:${row.ordinal}` === display.editRowId &&
+          row.drafts.some(({ id }) => context.options.details?.[id]?.kind !== undefined),
+      );
+    const receipts = reviewReceipts(
+      context.documents,
+      reconciliation,
+      context.options,
+      editRow ? [...page, editRow] : page,
+    );
+    const refundDetails = new Map<string, ReturnType<typeof duplicateDetails>>();
+    const refundIds = new Set(
+      display?.refunds ? page.flatMap((row) => row.refundCandidates.map(({ id }) => id)) : [],
+    );
+    if (refundIds.size) {
+      for (const reference of visibleReferences(scope, (await context.references) ?? [])) {
+        if (reference.usage !== 'duplicates' && refundIds.has(reference.id))
+          refundDetails.set(reference.id, duplicateDetails(reference));
+      }
+      for (const row of reconciliation.rows) {
+        for (const draft of row.drafts) {
+          if (refundIds.has(draft.id) && !refundDetails.has(draft.id))
+            refundDetails.set(
+              draft.id,
+              duplicateDetails({ ...draft, merchant: draft.merchant ?? row.title }),
+            );
+        }
+      }
+    }
     await Promise.all(
       [...receipts].map(async ([id, receipt]) => {
         if (
@@ -220,6 +257,10 @@ export class ImportReviewSession {
         .map(({ documentId, ordinal }) => ({ documentId, ordinal })),
       ledgerCurrency: context.ledgerCurrency,
       rows: page,
+      editRow: editRow
+        ? { ...editRow, selected: false, selectable: { explicit: false, allFiltered: false } }
+        : undefined,
+      refundDetails,
       receipts,
       statusCounts: reconciliation.statusCounts,
       filterCounts,
@@ -795,6 +836,7 @@ export class ImportReviewSession {
       controls: ordinary.flatMap(({ decision }) => (decision.kind === 'CONTROL' ? [decision] : [])),
       related,
       reconciliation,
+      references,
       options,
       selection,
       restored,

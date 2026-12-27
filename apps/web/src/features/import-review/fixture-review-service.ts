@@ -18,6 +18,7 @@ import {
   type CreateReviewService,
   type CurrencyTotals,
   type DocumentRequest,
+  type DraftFields,
   type MatchingPreview,
   type ReviewAction,
   type ReviewBatch,
@@ -104,6 +105,7 @@ function buildReview(batch: FixtureBatch, scope: ReviewScope): ReviewView {
       (row.direction === '轉帳' ? 'TRANSFER' : row.direction === '收入' ? 'INCOME' : 'EXPENSE');
     return {
       ...row,
+      settlement: row.settlement?.replace(/^-/, ''),
       type,
       flow: row.direction === '轉帳' ? null : row.direction === '收入' ? 'IN' : 'OUT',
       canSetType: !row.booked && !row.skipped && type !== 'TRANSFER',
@@ -248,10 +250,24 @@ function editRow(batch: FixtureBatch, action: ReviewAction, scope: ReviewScope):
   }
   if (action.kind === 'edit') {
     const parsed = parseFixtureAmount(action.fields.amount);
+    const direction = row.type
+      ? REVIEW_CATEGORY_TYPES[row.type] === 'INCOME'
+        ? '收入'
+        : '支出'
+      : action.fields.direction;
     const nextMoney =
-      parsed === null ? null : money(parsed, row.money?.currency ?? row.sourceMoney?.currency);
-    if (row.money?.minor !== parsed || row.date !== action.fields.date) row.reviewed = false;
-    Object.assign(row, action.fields, { money: nextMoney });
+      parsed === null
+        ? null
+        : money(
+            row.type && direction === '支出' ? -parsed : parsed,
+            row.money?.currency ?? row.sourceMoney?.currency,
+          );
+    const settlement = action.fields.settlement
+      ? fixtureSettlement(action.fields.settlement, direction)
+      : action.fields.settlement;
+    if (row.money?.minor !== nextMoney?.minor || row.date !== action.fields.date)
+      row.reviewed = false;
+    Object.assign(row, action.fields, { direction, money: nextMoney, settlement });
   }
   if (action.kind === 'setType') {
     const type = REVIEW_CATEGORY_TYPES[action.type];
@@ -268,13 +284,24 @@ function editRow(batch: FixtureBatch, action: ReviewAction, scope: ReviewScope):
     row.category = category?.name ?? (row.direction === direction ? row.category : '');
     row.type = action.type;
     row.direction = direction;
+    if (row.money)
+      row.money = {
+        ...row.money,
+        minor: Math.abs(Number(row.money.minor)) * (direction === '支出' ? -1 : 1),
+      };
+    if (row.settlement) row.settlement = fixtureSettlement(row.settlement, direction);
     row.keepDuplicate = false;
     row.reviewed = false;
-    batch.selected.delete(row.id);
+    batch.selected.clear();
   }
   if (action.kind === 'skip') row.skipped = action.skipped;
   if (action.kind === 'reviewIndividually') row.reviewed = true;
   if (classify(row).status !== 'ready') batch.selected.delete(row.id);
+}
+
+function fixtureSettlement(amount: string, direction: DraftFields['direction']): string {
+  const magnitude = amount.replace(/^-/, '');
+  return direction === '支出' && parseFixtureAmount(magnitude) ? `-${magnitude}` : magnitude;
 }
 
 function applyAction(batch: FixtureBatch, scope: ReviewScope, action: ReviewAction): void {
@@ -357,7 +384,7 @@ function fixtureTotals(rows: Pick<FixtureRow, 'money' | 'direction'>[]): Currenc
     };
     const key =
       row.direction === '收入' ? 'income' : row.direction === '轉帳' ? 'transfer' : 'expense';
-    total[key].minor = Number(total[key].minor) + Number(minor);
+    total[key].minor = Number(total[key].minor) + Math.abs(Number(minor));
     total.count += 1;
     totals.set(currency, total);
   }

@@ -136,7 +136,10 @@ export function ReviewSession({
       ? record
       : null;
   const editing =
-    dialog?.kind === 'edit' ? view?.rows.find(({ id }) => id === dialog.row.id) : undefined;
+    dialog?.kind === 'edit'
+      ? (view?.rows.find(({ id }) => id === dialog.row.id) ??
+        (dialog.afterType ? dialog.row : undefined))
+      : undefined;
   const scopeStale =
     (activeView && staleReview) ||
     (activeRecord && staleRecord) ||

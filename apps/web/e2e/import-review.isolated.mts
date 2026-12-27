@@ -697,12 +697,25 @@ test('表格草稿轉成退款、改回支出及單獨更換分類', async ({ pa
     await expect(dialog.getByRole('status')).toHaveText('方向改為流入');
     await expect(category.locator('option')).toHaveText(['請選擇', '其他收入']);
     await category.selectOption({ label: '其他收入' });
+    await dialog.getByRole('textbox', { name: '金額 TWD' }).fill('2.15');
+    const editResponse = page.waitForResponse(
+      (reply) =>
+        reply.url().endsWith('/desktop-review') &&
+        reply.request().postDataJSON()?.command?.operation?.action?.kind === 'edit',
+    );
     expect(await save()).toMatchObject({
       kind: 'setType',
       type: 'REFUND',
       flow: 'IN',
       categoryId: expect.any(String),
     });
+    const edited = await editResponse;
+    expect(edited.status()).toBe(200);
+    const updated = (await edited.json()) as ReviewView;
+    const { id: editedId } = edited.request().postDataJSON().command.operation.action as {
+      id: string;
+    };
+    expect(updated.rows.find(({ id }) => id === editedId)?.money?.minor).toBe('215');
     await expect(draft.getByText('退款', { exact: true })).toBeVisible();
     await expect(inspection.getByText('其他收入', { exact: true })).toBeVisible();
 
@@ -714,6 +727,7 @@ test('表格草稿轉成退款、改回支出及單獨更換分類', async ({ pa
     expect(await save()).toMatchObject({ kind: 'setType', type: 'EXPENSE', flow: 'OUT' });
     await expect(draft.getByText('支出', { exact: true })).toBeVisible();
     await expect(inspection.getByText('旅遊花費', { exact: true })).toBeVisible();
+    await expect(inspection.getByText('TWD −2.15', { exact: true })).toBeVisible();
 
     await open();
     await category.selectOption({ label: '日常用品' });
@@ -725,6 +739,38 @@ test('表格草稿轉成退款、改回支出及單獨更換分類', async ({ pa
     await harness.close();
   }
   expect(harness.reports).toEqual([{ recognized: 0, suggested: 0, writes: 0, outgoing: 0 }]);
+});
+
+test('直接確認辨識預填的退款種類', async ({ page, context }) => {
+  const harness = await startImportReviewHarness();
+  const blocked = await restrictNetwork(context, harness);
+  try {
+    await page.goto(harness.url);
+    await upload(page, harness.refund);
+    await page.getByRole('button', { name: /^預覽 PDF/ }).click();
+    await checkPage(page, 1, 1);
+    await consent(page);
+    const details = await inspect(page, '松丘咖啡');
+    await expect(details.getByText('退款待核對，請確認種類')).toBeVisible();
+    await details.getByRole('button', { name: '修正草稿' }).click();
+    const dialog = page.getByRole('dialog', { name: '修正草稿' });
+    await expect(dialog.getByRole('combobox', { name: '種類' })).toHaveValue('REFUND');
+    const save = dialog.getByRole('button', { name: '儲存修正' });
+    await expect(save).toBeEnabled();
+    const response = page.waitForResponse(
+      (reply) =>
+        reply.url().endsWith('/desktop-review') &&
+        reply.request().postDataJSON()?.command?.operation?.action?.kind === 'setType',
+    );
+    await save.click();
+    expect((await response).status()).toBe(200);
+    await expect(dialog).toBeHidden();
+    await expect(details.getByText('退款待核對，請確認種類')).toHaveCount(0);
+    expect(blocked).toEqual([]);
+  } finally {
+    await harness.close();
+  }
+  expect(harness.reports).toEqual([{ recognized: 1, suggested: 0, writes: 0, outgoing: 0 }]);
 });
 
 test('未同意、漏頁、改遮蔽及換檔都不能交付副本', async ({ page, context, request }) => {

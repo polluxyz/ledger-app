@@ -218,11 +218,17 @@ export function DraftEditDialog({
   const canSetType = row.canSetType && !transfer;
   const type = typeFields.type;
   const categoryType = type && REVIEW_CATEGORY_TYPES[type];
+  const availableCategories = categoryOptions.filter((item) => item.type === categoryType);
+  const originalCategoryType = typeDefaults.type && REVIEW_CATEGORY_TYPES[typeDefaults.type];
+  const missingCategoryName =
+    categoryType === originalCategoryType && !typeDefaults.categoryId ? row.category : '';
   const flow = categoryType === 'INCOME' ? 'IN' : 'OUT';
   const setType: SetDraftType | undefined =
     canSetType &&
     type &&
-    (type !== typeDefaults.type || typeFields.categoryId !== typeDefaults.categoryId)
+    (row.typeConfirmationRequired ||
+      type !== typeDefaults.type ||
+      typeFields.categoryId !== typeDefaults.categoryId)
       ? {
           kind: 'setType',
           id: row.id,
@@ -234,6 +240,7 @@ export function DraftEditDialog({
   const edit: EditDraft | undefined = Object.keys(pruneFields(fields, defaults)).length
     ? { kind: 'edit', id: row.id, fields }
     : undefined;
+  const confirmFeeDirection = type === 'FEE' && row.type === type && row.typeConfirmationRequired;
   const currency = row.money?.currency ?? row.sourceMoney?.currency;
   return (
     <Dialog open title="修正草稿" className={styles.dialog} onClose={state.onClose}>
@@ -257,8 +264,8 @@ export function DraftEditDialog({
           <label>
             摘要
             <input
-              required
-              readOnly={row.staged}
+              required={!row.staged}
+              readOnly={row.staged && !canSetType}
               value={fields.title}
               onChange={(event) => setFields({ title: event.target.value })}
             />
@@ -304,19 +311,21 @@ export function DraftEditDialog({
                 分類
                 <select
                   value={typeFields.categoryId}
-                  disabled={!type}
+                  disabled={!type || !availableCategories.length}
                   onChange={(event) => setTypeFields({ categoryId: event.target.value })}
                 >
                   <option value="" disabled>
-                    請選擇
+                    {missingCategoryName ||
+                      (availableCategories.length ? '請選擇' : '沒有適用分類')}
                   </option>
-                  {categoryOptions
-                    .filter((item) => item.type === categoryType)
-                    .map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.name}
-                      </option>
-                    ))}
+                  {missingCategoryName && !availableCategories.length && (
+                    <option disabled>沒有適用分類</option>
+                  )}
+                  {availableCategories.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
                 </select>
               </label>
             </>
@@ -387,11 +396,13 @@ export function DraftEditDialog({
             </>
           )}
         </fieldset>
-        {setType && row.flow && flow !== row.flow && (
-          <span className={styles.warning} role="status">
-            {flow === 'IN' ? '方向改為流入' : '方向改為流出'}
-          </span>
-        )}
+        {setType &&
+          (confirmFeeDirection ||
+            (row.flow ? flow !== row.flow : row.typeConfirmationRequired)) && (
+            <span className={styles.warning} role="status">
+              {flow === 'IN' ? '方向改為流入' : '方向改為流出'}
+            </span>
+          )}
         {row.duplicateReference && (
           <div className={styles.callout}>
             <p>比對對象 · {row.duplicateReference}</p>

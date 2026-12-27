@@ -21,6 +21,7 @@ import { initializeGenerationMarker } from '../src/imports/import-staging-disk';
 import {
   fixtureRecognizer,
   receiptPng,
+  refundStatementPdf,
   statementPdf,
   fixtureDate,
 } from './import-desktop-fixtures';
@@ -119,7 +120,8 @@ async function start() {
   }
   const statement = statementPdf();
   const receipt = await receiptPng();
-  const recognize = fixtureRecognizer(statement, receipt);
+  const refund = refundStatementPdf();
+  const recognize = fixtureRecognizer(statement, receipt, refund);
   function denyWrite(): never {
     counts.writes++;
     throw new Error('桌機測試不允許正式寫入');
@@ -264,6 +266,7 @@ async function start() {
     {
       statement: statement.toString('base64'),
       receipt: receipt.toString('base64'),
+      refund: refund.toString('base64'),
       workbook: zipFixture(
         xlsxFixtureParts([
           { name: '匯出', rows: xlsxAppRows(3) },
