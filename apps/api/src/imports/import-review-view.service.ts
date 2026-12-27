@@ -157,11 +157,12 @@ function editDecisions(
     throw invalidDesktop('請先確認交易種類與流向');
   const decisions: ReviewDecision[] = [];
   const dateChanged = draft.date !== (fields.date || undefined);
-  // 核對顯示會補預設精度。重填金額時仍要檢查原本保存的值。
+  // 只缺精度時會使用幣別預設值，不必更正。缺幣別或精度錯誤時，重填金額就寫入更正。
   const savedDigits =
     draft.correction?.minorUnitDigits ?? (draft.recognized ?? draft).minorUnitDigits;
   const amountMetadataChanged =
-    fields.amount && (draft.currency !== currency || savedDigits !== minorUnitDigits);
+    fields.amount &&
+    (draft.currency !== currency || (savedDigits !== undefined && savedDigits !== minorUnitDigits));
   if (previousAmount !== integer(amountMinor) || dateChanged || amountMetadataChanged) {
     // 日期順序待查時，只保留使用者先前的日期更正。
     const dateValues =

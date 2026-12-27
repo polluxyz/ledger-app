@@ -9,7 +9,6 @@ import { DecisionDto, ReceiptDetailsActionDto, SetTypeActionDto } from './import
 import { desktopCommand } from './import-desktop-test.dto';
 import { connectGroup, hasPostedReceiptSource as findPostedReceipt } from './import-posting-data';
 import { postingGroups } from './import-posting-plan';
-import { currencyDigits } from './import-reconciliation-amounts';
 import type { ReconciliationReference, ReconciliationReview } from './import-reconciliation.types';
 import { ImportPostingService } from './import-posting.service';
 import { reviewPages, type ImportReviewSnapshot } from './import-review-integration';
@@ -295,7 +294,7 @@ describe('T09 審核續辦', () => {
   it.each([
     ['缺少幣別', undefined, 2, true],
     ['小數位不符', 'TWD', 3, true],
-    ['缺少小數位', 'TWD', undefined, true],
+    ['只缺小數位', 'TWD', undefined, false],
     ['金額資料完整', 'TWD', 2, false],
   ] as const)(
     '重填同一金額時處理%s',
@@ -337,10 +336,7 @@ describe('T09 審核續辦', () => {
       {
         page: 1,
         rows: [debit, copy],
-        drafts: [
-          draft(debit, { issueCodes: ['TABLE_TRANSFER_REVIEW'], minorUnitDigits: 2 }),
-          draft(copy),
-        ],
+        drafts: [draft(debit, { issueCodes: ['TABLE_TRANSFER_REVIEW'] }), draft(copy)],
       },
     ]);
     const session = open();
@@ -1055,7 +1051,7 @@ describe('T09 審核續辦', () => {
         {
           page: 1,
           rows: [credit],
-          drafts: [draft(credit, { issueCodes: ['RECOGNIZED_REFUND_REVIEW'], minorUnitDigits: 2 })],
+          drafts: [draft(credit, { issueCodes: ['RECOGNIZED_REFUND_REVIEW'] })],
         },
       ],
       1,
@@ -1700,7 +1696,6 @@ describe('T09 審核續辦', () => {
     const creditDraft = draft(credit, {
       date,
       purchaseDate: date,
-      minorUnitDigits: currencyDigits(currency),
     });
     creditDraft.candidateGroups![0]!.candidates = [
       { target: { kind: 'ACCOUNT', id: accountId, ownerId: 'owner' }, reason: 'verified' },
@@ -1713,11 +1708,7 @@ describe('T09 審核續辦', () => {
       pages: [{ page: 1, rows: [source], drafts: [item] }],
     });
     snapshot = reviewPages(scope, 1, [
-      doc(
-        'card',
-        debit,
-        draft(debit, { issueCodes: ['RECOGNIZED_PAYMENT_MATCH'], minorUnitDigits: 2 }),
-      ),
+      doc('card', debit, draft(debit, { issueCodes: ['RECOGNIZED_PAYMENT_MATCH'] })),
       doc('bank', credit, creditDraft),
     ]);
     state.sourceVersion = 1;
