@@ -276,20 +276,24 @@ export async function postingReferences(
   return { rows, references: postingDuplicateReferences(rows, scope, currency) };
 }
 
-function relatedCandidates<T extends Pick<PostingCandidates[number], 'id' | 'accountId' | 'date'>>(
-  group: PostingGroup,
-  targets: ReturnType<typeof catalogTargets>,
-  rows: readonly T[],
-): T[] {
-  const dates = new Set(group.draftDates);
+function groupCandidateCondition(group: PostingGroup, targets: ReturnType<typeof catalogTargets>) {
   const accountIds = new Set(targets.accounts.map(({ id }) => id));
-  const links = new Set(group.links.map(({ id }) => id));
-  // 保留同帳戶同日的分帳與借還列，鎖內用同一份欄位重讀。
-  return rows.filter(
-    ({ id, accountId, date }) =>
-      links.has(id) ||
-      (accountId && accountIds.has(accountId) && dates.has(date.toISOString().slice(0, 10))),
-  );
+  const linkIds = new Set(group.links.map(({ id }) => id));
+  const days = new Set(group.draftDates);
+  const where: Prisma.TransactionWhereInput = {
+    OR: [
+      { id: { in: [...linkIds] } },
+      {
+        accountId: { in: [...accountIds] },
+        OR: [...days].map((day) => dayRange(postingDate(day))),
+      },
+    ],
+  };
+  // 預覽已讀取整批歷史。從同一組條件篩出各組證據，鎖內才向資料庫重讀。
+  const matches = ({ id, accountId, date }: PostingCandidates[number]) =>
+    linkIds.has(id) ||
+    (accountId !== null && accountIds.has(accountId) && days.has(date.toISOString().slice(0, 10)));
+  return { where, matches, linkIds };
 }
 
 export function groupEvidence(
@@ -298,17 +302,19 @@ export function groupEvidence(
   rows: PostingCandidates,
 ) {
   const targets = catalogTargets(group, catalog);
-  const related = relatedCandidates(group, targets, rows);
-  return { targets, related, digest: reviewDigest([targets, related]) };
+  const condition = groupCandidateCondition(group, targets);
+  const related = rows.filter(condition.matches);
+  return { targets, related, condition, digest: reviewDigest([targets, related]) };
 }
 
+// 目前仍排除整批建立的交易，T18d 才改為只排除本次確認。
 export async function recheckCandidates(
   tx: Client,
-  scope: BatchScope,
+  scope: BatchScope & { confirmationId: string },
   group: PostingGroup,
   expected: ReturnType<typeof groupEvidence>,
 ): Promise<void> {
-  const linkIds = new Set(group.links.map(({ id }) => id));
+  const { linkIds, where } = expected.condition;
   const linkAccounts = expected.related.flatMap(({ id, accountId, toAccountId }) =>
     linkIds.has(id) ? [accountId, toAccountId].filter((accountId) => accountId !== null) : [],
   );
@@ -323,24 +329,19 @@ export async function recheckCandidates(
     await tx.$queryRaw`SELECT id FROM "Category" WHERE "ledgerId" = ${scope.ledgerId}
       AND id IN (${Prisma.join(categoryIds)}) ORDER BY id FOR UPDATE`;
   const catalog = await postingCatalog(tx, scope);
-  const ranges = group.draftDates.map((value) => dayRange(postingDate(value)));
-  const relevant = {
-    AND: [{ OR: [{ id: { in: [...linkIds] } }, { accountId: { in: accountIds }, OR: ranges }] }],
-  };
   // 鎖定前只找出要鎖的交易。關聯資料在鎖定後讀一次，供版本摘要比對。
   const before = await tx.transaction.findMany({
-    where: candidateWhere(scope, relevant),
-    select: { id: true, accountId: true, date: true },
+    where: candidateWhere(scope, where),
+    select: { id: true },
   });
-  const ids = relatedCandidates(group, catalogTargets(group, catalog), before).map(({ id }) => id);
+  const ids = before.map(({ id }) => id);
   if (ids.length)
     await tx.$queryRaw`SELECT id FROM "Transaction" WHERE "ledgerId" = ${scope.ledgerId}
       AND id = ANY(${ids}::text[]) ORDER BY id FOR UPDATE`;
-  if (
-    groupEvidence(group, catalog, ids.length ? await candidates(tx, scope, relevant) : [])
-      .digest !== expected.digest
-  )
-    throw matchConflict();
+  // 即使鎖定前沒有候選，查詢期間也可能出現符合條件的交易。
+  const related = await candidates(tx, scope, where);
+  const targets = catalogTargets(group, catalog);
+  if (reviewDigest([targets, related]) !== expected.digest) throw matchConflict();
 }
 
 /** 同一句查詢讀取占用及撤銷，並限制帳本、批次與上傳者。 */

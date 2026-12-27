@@ -110,6 +110,10 @@ T02 進度見[計畫 §8](phase-4d-transaction-import-plan.md#8-執行紀錄)。
   - [x] T16a 檢查工具與還原手冊
   - [ ] T16b 至 T16e 主機操作（未核可）
 
+## 核對畫面補件（規格 2026-12-27、計畫 2026-12-28 核可）
+
+- [ ] T18 轉帳、退款與收據補件，見[計畫](phase-4d-review-corrections-plan.md)與[任務清單](phase-4d-review-corrections-todo.md)。驗收為 IMP-15 至 IMP-28。
+
 ## 重複提示、查詢速度與 CI（2026-12-22 核可）
 
 - [x] D1 重複提示依[規格 §3.2](../docs/specs/phase-4d-transaction-import.md#32-重複提示規則)。三條規則各測命中與不命中。提示不含內部編號。既有交易變動 0 筆。匯入整合測試全過。
