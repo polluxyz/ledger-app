@@ -21,7 +21,6 @@ import type { BatchScope } from './import-staging.types';
 
 export const missingBatch = () => new AppException(404, 'NOT_FOUND', '找不到匯入批次');
 type Client = Prisma.TransactionClient;
-type CandidateScope = BatchScope & { confirmationId?: string };
 export function batchWhere({ ledgerId, batchId }: BatchScope) {
   return { ledgerId, batchId };
 }
@@ -140,7 +139,7 @@ export async function postingCatalog(tx: Client, scope: BatchScope) {
 }
 
 function candidateWhere(
-  scope: CandidateScope,
+  scope: BatchScope,
   relevant: Prisma.TransactionWhereInput,
   after?: string,
 ): Prisma.TransactionWhereInput {
@@ -150,14 +149,13 @@ function candidateWhere(
     deletedAt: null,
     account: { userId: scope.uploaderId, isTemporary: false },
     OR: [{ toAccountId: null }, { toAccount: { userId: scope.uploaderId, isTemporary: false } }],
-    // 鎖內有本次確認編號。此階段仍排除整批建立的交易。
     importGroupLinks: { none: { ...batchWhere(scope), disposition: 'CREATED' } },
   };
 }
 
 function candidatePage(
   tx: Client,
-  scope: CandidateScope,
+  scope: BatchScope,
   relevant: Prisma.TransactionWhereInput,
   after?: string,
 ) {
@@ -182,7 +180,7 @@ export type PostingCatalog = Awaited<ReturnType<typeof postingCatalog>>;
 
 async function candidates(
   tx: Client,
-  scope: CandidateScope,
+  scope: BatchScope,
   relevant: Prisma.TransactionWhereInput,
 ): Promise<PostingCandidates> {
   const rows: PostingCandidates = [];
@@ -309,9 +307,10 @@ export function groupEvidence(
   return { targets, related, condition, digest: reviewDigest([targets, related]) };
 }
 
+// 目前仍排除整批建立的交易，T18d 才改為只排除本次確認。
 export async function recheckCandidates(
   tx: Client,
-  scope: CandidateScope & { confirmationId: string },
+  scope: BatchScope & { confirmationId: string },
   group: PostingGroup,
   expected: ReturnType<typeof groupEvidence>,
 ): Promise<void> {

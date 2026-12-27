@@ -1,5 +1,7 @@
 /** 用虛構交易列驗證付款組合與有號金額。 */
+import { groupEvidence, type PostingCatalog } from './import-posting-data';
 import { postingDuplicateReferences } from './import-posting-duplicates';
+import type { PostingGroup } from './import-posting-plan';
 
 const scope = { uploaderId: 'owner', ledgerId: 'ledger', batchId: 'batch' };
 const date = new Date('2026-01-31');
@@ -46,6 +48,70 @@ const split: NonNullable<Row['split']> = {
   category: { name: '餐飲', ledgerId: scope.ledgerId },
   _count: { transactions: 2 },
 };
+
+// 用完整交易列檢查記憶體端的候選條件。
+describe('入帳組的候選範圍', () => {
+  const draftDay = '2026-01-31';
+  const midnight = candidate('midnight', 'EXPENSE', 100);
+  const lastMoment = candidate('last', 'EXPENSE', 100, {
+    date: new Date('2026-01-31T23:59:59.999Z'),
+  });
+  const nextDay = candidate('next', 'TRANSFER', 100, {
+    date: new Date('2026-02-01T00:00:00.000Z'),
+    toAccountId: 'other',
+  });
+  const history = [midnight, lastMoment, nextDay];
+  const group: PostingGroup = {
+    id: 'group',
+    entries: [],
+    links: [],
+    sources: [],
+    proposals: [],
+    draftDates: [draftDay],
+  };
+  const catalog: PostingCatalog = {
+    accounts: [
+      {
+        id: 'cash',
+        name: '現金',
+        ownerId: scope.uploaderId,
+        type: 'CASH',
+        institutionId: null,
+        isTemporary: false,
+      },
+    ],
+    categories: [],
+  };
+
+  it('同日條件含當日 00:00 與最後 1 毫秒，排除次日 00:00', () => {
+    const evidence = groupEvidence(
+      {
+        ...group,
+        entries: [
+          {
+            type: 'EXPENSE',
+            date: draftDay,
+            amount: 100,
+            account: { id: 'cash', proposal: false },
+            sources: [],
+          },
+        ],
+      },
+      catalog,
+      history,
+    );
+    expect(evidence.related).toEqual([midnight, lastMoment]);
+  });
+
+  it('純連結只依交易編號納入候選，包含跨日期的連結', () => {
+    const evidence = groupEvidence(
+      { ...group, links: [{ id: nextDay.id, sources: [] }] },
+      catalog,
+      history,
+    );
+    expect(evidence.related).toEqual([nextDay]);
+  });
+});
 
 // 只核對能證明完整的組別。收入與支出用相反方向計算。
 describe('匯入查重的付款還原', () => {

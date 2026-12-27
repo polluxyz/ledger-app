@@ -15,7 +15,11 @@ import {
   postingCandidateFields,
   postingDuplicateReferences,
 } from '../src/imports/import-posting-duplicates';
-import { catalogTargets, postingGroups } from '../src/imports/import-posting-plan';
+import {
+  catalogTargets,
+  postingGroups,
+  type PostingGroup,
+} from '../src/imports/import-posting-plan';
 import { reviewDigest } from '../src/imports/import-review-session-digest';
 import { createStagedReviewSession } from '../src/imports/import-review-staging';
 import { reviewRowView } from '../src/imports/import-review-view';
@@ -1865,8 +1869,75 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
     },
   );
 
+  it('鎖內實際查詢沿用預覽的同日邊界與純連結條件', async () => {
+    const { prisma, scope } = fixture;
+    const account = await fixture.createAccount('虛構付款帳戶');
+    const destination = await fixture.createAccount('虛構收款帳戶');
+    const common = {
+      ledgerId: scope.ledgerId,
+      creatorId: scope.uploaderId,
+      accountId: account.id,
+      amount: 100,
+    };
+    const transactions = await prisma.transaction.createManyAndReturn({
+      data: [
+        { ...common, type: 'EXPENSE', date: new Date('2026-01-31T00:00:00.000Z') },
+        { ...common, type: 'EXPENSE', date: new Date('2026-01-31T23:59:59.999Z') },
+        {
+          ...common,
+          type: 'TRANSFER',
+          toAccountId: destination.id,
+          date: new Date('2026-02-01T00:00:00.000Z'),
+        },
+      ],
+      select: { id: true, type: true },
+    });
+    const linked = transactions.find(({ type }) => type === 'TRANSFER')!;
+    const history = await prisma.transaction.findMany({
+      where: { ledgerId: scope.ledgerId },
+      orderBy: { id: 'asc' },
+      select: postingCandidateFields(scope),
+    });
+    const day = '2026-01-31';
+    const expense: PostingGroup = {
+      id: 'expense',
+      entries: [
+        {
+          type: 'EXPENSE',
+          date: day,
+          amount: 100,
+          account: { id: account.id, proposal: false },
+          sources: [],
+        },
+      ],
+      links: [],
+      sources: [],
+      proposals: [],
+      draftDates: [day],
+    };
+    const linkOnly: PostingGroup = {
+      ...expense,
+      id: 'link-only',
+      entries: [],
+      links: [{ id: linked.id, sources: [] }],
+    };
+    const catalog = await postingCatalog(prisma, scope);
+    const expenseEvidence = postingData.groupEvidence(expense, catalog, history);
+    const linkEvidence = postingData.groupEvidence(linkOnly, catalog, history);
+    expect(expenseEvidence.related.map(({ id }) => id)).toEqual(
+      history.filter(({ id }) => id !== linked.id).map(({ id }) => id),
+    );
+    expect(linkEvidence.related.map(({ id }) => id)).toEqual([linked.id]);
+    await prisma.$transaction(async (tx) => {
+      const recheckScope = { ...scope, confirmationId: randomUUID() };
+      await postingData.recheckCandidates(tx, recheckScope, expense, expenseEvidence);
+      await postingData.recheckCandidates(tx, recheckScope, linkOnly, linkEvidence);
+    });
+  });
+
   it('鎖定前查無候選，鎖定後出現同日支出時新增 0 筆', async () => {
     const preview = await fixture.prepare(1);
+    const key = randomUUID();
     const { prisma, ledgerId, uploaderId } = fixture;
     const account = await prisma.account.findFirstOrThrow({ where: { userId: uploaderId } });
     const existing = await prisma.transaction.create({
@@ -1906,15 +1977,36 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
         }
       });
     try {
-      const result = await fixture.confirm(preview);
+      const result = await fixture.confirm(preview, key);
       expect(result.groups).toMatchObject([{ status: 'FAILED', code: 'IMPORT_MATCH_CONFLICT' }]);
-      expect(await fixture.counts()).toMatchObject({ transactions: 1, groups: 0, claims: 0 });
+      expect(result.confirmationId).toBeUndefined();
+      expect(await fixture.counts()).toMatchObject({
+        transactions: 1,
+        groups: 0,
+        claims: 0,
+        keys: 0,
+        batches: 0,
+        confirmations: 0,
+      });
       expect(await fixture.transactions()).toMatchObject([
         { id: existing.id, date: new Date('2026-01-01') },
       ]);
     } finally {
       recheck.mockRestore();
     }
+    // 把外部交易移回原日期，讓同一個預覽與防重鍵可以再送。
+    await prisma.transaction.update({ where: { id: existing.id }, data: { date: existing.date } });
+    const retried = await fixture.confirm(preview, key);
+    expect(retried.groups).toMatchObject([{ status: 'POSTED' }]);
+    expect(retried.confirmationId).toBeDefined();
+    expect(await fixture.counts()).toMatchObject({
+      transactions: 2,
+      groups: 1,
+      claims: 1,
+      keys: 1,
+      batches: 1,
+      confirmations: 1,
+    });
   });
 
   it('IMP-06：鎖內重查抓到只符合入帳日的新借出，第二組寫入 0 筆', async () => {

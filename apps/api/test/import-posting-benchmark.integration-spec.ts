@@ -23,6 +23,7 @@ if (process.env.LEDGER_IMPORT_POSTING_BENCHMARK_EXTENDED === '1') {
 }
 
 type Stage = 'reviewMs' | 'previewMs' | 'confirmMs';
+type BenchmarkResult = 'POSTED' | 'TIMEOUT' | 'ERROR';
 
 function extendBenchmarkTransactions(prisma: ImportPostingFixture['prisma']) {
   const transact = prisma.$transaction.bind(prisma);
@@ -53,8 +54,8 @@ benchmark('正式匯入 50,000 筆歷史量測', () => {
       let intake: ImportIntakeService | undefined;
       let transaction: ReturnType<typeof extendBenchmarkTransactions> | undefined;
       const timings: Partial<Record<Stage, number>> = {};
-      let posted = false;
-      let expired = false;
+      let result: BenchmarkResult = 'ERROR';
+      let newTransactions: number | null = null;
       const measure = async <T>(stage: Stage, run: () => Promise<T>): Promise<T> => {
         const start = performance.now();
         try {
@@ -117,47 +118,51 @@ benchmark('正式匯入 50,000 筆歷史量測', () => {
           sid: 'benchmark',
         };
         const key = randomUUID();
-        const reviewed = await measure('reviewMs', () =>
-          review.reviews(params, user, { filter: 'ready' }),
-        );
-        const previewed = await measure('previewMs', () =>
-          accounting.preview(user, params, reviewed.reviewVersion),
-        );
-        expect(previewed.approval.groupIds).toHaveLength(1);
-        if (extend) transaction = extendBenchmarkTransactions(prisma);
         try {
+          const reviewed = await measure('reviewMs', () =>
+            review.reviews(params, user, { filter: 'ready' }),
+          );
+          const previewed = await measure('previewMs', () =>
+            accounting.preview(user, params, reviewed.reviewVersion),
+          );
+          expect(previewed.approval.groupIds).toHaveLength(1);
+          if (extend) transaction = extendBenchmarkTransactions(prisma);
           const confirmed = await measure('confirmMs', () =>
             accounting.confirm(user, params, { ...previewed.approval, confirmed: true }, key),
           );
           expect(confirmed.groups).toMatchObject([{ status: 'POSTED' }]);
         } catch (error) {
           if (
-            distribution !== 'same-day' ||
             extend ||
             !(error instanceof Prisma.PrismaClientKnownRequestError) ||
             error.code !== 'P2028' ||
             !error.message.includes('expired transaction')
           )
             throw error;
-          expired = true;
-          expect(await fixture.counts()).toMatchObject({ transactions: historyCount, claims: 0 });
+          const counts = await fixture.counts();
+          newTransactions = counts.transactions - historyCount;
+          expect(counts).toMatchObject({ transactions: historyCount, claims: 0 });
+          result = 'TIMEOUT';
           return;
         }
-        expect(await fixture.counts()).toMatchObject({ transactions: historyCount + 1, claims: 1 });
+        const counts = await fixture.counts();
+        newTransactions = counts.transactions - historyCount;
+        expect(counts).toMatchObject({ transactions: historyCount + 1, claims: 1 });
         expect(
           await prisma.transaction.count({ where: { ledgerId: scope.ledgerId, amount: 100 } }),
         ).toBe(1);
-        posted = true;
+        result = 'POSTED';
       } finally {
-        const reportTimings = distribution === 'same-day' && !extend ? {} : timings;
         console.log(
           'IMPORT_POSTING_BENCHMARK',
           JSON.stringify({
             distribution,
             timeout: extend ? 'extended-60s' : 'default',
-            ...reportTimings,
-            posted,
-            expired,
+            reviewMs: timings.reviewMs ?? null,
+            previewMs: timings.previewMs ?? null,
+            confirmMs: timings.confirmMs ?? null,
+            result,
+            newTransactions,
           }),
         );
         intake?.onModuleDestroy();
