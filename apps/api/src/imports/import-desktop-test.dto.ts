@@ -3,15 +3,23 @@ import { ApiProperty, getSchemaPath } from '@nestjs/swagger';
 import { IsObject } from 'class-validator';
 import { z } from 'zod';
 
-import { desktopFilters, receiptAdjustmentKinds, receiptModes } from './import-review-view.types';
+import {
+  compatibleTypeFields,
+  desktopFilters,
+  receiptAdjustmentKinds,
+  receiptModes,
+} from './import-review-view.types';
 import { parsePostingDay } from './import-posting-plan';
-import { editableTransactionKinds, transactionFlows } from './import-reconciliation.types';
+import { transactionFlows } from './import-reconciliation.types';
 import {
   CorrectRowActionDto,
   ReceiptActionDto,
   receiptDetailsActionSchema,
   SetTypeActionDto,
   MatchingActionDto,
+  reviewTransactionKinds,
+  SkipActionDto,
+  transferActionModels,
 } from './import-intake.dto';
 
 const id = z.uuid();
@@ -44,15 +52,31 @@ const action = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('selectGroup'), id: name, selected: z.boolean() }),
   z.strictObject({ kind: z.literal('selectPage'), selected: z.boolean() }),
   z.strictObject({ kind: z.enum(['selectScope', 'clearScope']) }),
-  z.strictObject({ kind: z.literal('skip'), id: name, skipped: z.boolean() }),
-  z.strictObject({ kind: z.literal('reviewIndividually'), id: name }),
   z.strictObject({
-    kind: z.literal('setType'),
-    id: z.string().regex(/^[0-9a-f-]{36}:[1-9]\d*$/i),
-    type: z.enum(editableTransactionKinds),
-    flow: z.enum(transactionFlows),
-    categoryId: id.optional(),
+    kind: z.literal('skip'),
+    id: rowId,
+    skipped: z.boolean(),
+    existingId: id.optional(),
   }),
+  z.strictObject({ kind: z.literal('reviewIndividually'), id: name }),
+  z
+    .strictObject({
+      kind: z.literal('setType'),
+      id: z.string().regex(/^[0-9a-f-]{36}:[1-9]\d*$/i),
+      type: z.enum(reviewTransactionKinds),
+      flow: z.enum(transactionFlows),
+      categoryId: id.optional(),
+      transferAccountId: id.optional(),
+    })
+    .refine(compatibleTypeFields),
+  z.strictObject({
+    kind: z.literal('pairTransfer'),
+    id: rowId,
+    otherDraftId: id,
+    existingId: id.optional(),
+  }),
+  z.strictObject({ kind: z.literal('linkTransfer'), id: rowId, existingId: id }),
+  z.strictObject({ kind: z.literal('unlinkTransfer'), id: rowId }),
   z.strictObject({
     kind: z.literal('edit'),
     id: name,
@@ -169,6 +193,8 @@ export class DesktopReviewBody {
           action: {
             oneOf: [
               { $ref: getSchemaPath(SetTypeActionDto) },
+              { $ref: getSchemaPath(SkipActionDto) },
+              ...transferActionModels.map((model) => ({ $ref: getSchemaPath(model) })),
               { $ref: getSchemaPath(ReceiptActionDto) },
               receiptDetailsActionSchema,
               { $ref: getSchemaPath(CorrectRowActionDto) },
@@ -177,7 +203,19 @@ export class DesktopReviewBody {
                 type: 'object',
                 not: {
                   properties: {
-                    kind: { enum: ['setType', 'receipt', 'receiptDetails', 'correctRow', 'match'] },
+                    kind: {
+                      enum: [
+                        'setType',
+                        'skip',
+                        'pairTransfer',
+                        'linkTransfer',
+                        'unlinkTransfer',
+                        'receipt',
+                        'receiptDetails',
+                        'correctRow',
+                        'match',
+                      ],
+                    },
                   },
                 },
                 additionalProperties: true,

@@ -1,7 +1,7 @@
 /** 將 T09 核對與選取轉成畫面資料。所有決定交由共用審核服務保存。 */
 import type { StagedReviewDocument } from './import-document-review';
 import type { ApplyMatching } from './import-matching.service';
-import { currencyDigits, exactTransactionAmount } from './import-reconciliation-amounts';
+import { currencyDigits, exactTransactionAmount, integer } from './import-reconciliation-amounts';
 import { categoryTypeByKind } from './import-reconciliation.types';
 import { postedSourceConflict } from './import-reconciliation.service';
 import type { ReviewDecision, SessionReviewRow } from './import-review-session.types';
@@ -19,6 +19,7 @@ import {
   batchLabel,
   decimalAmount,
   reviewRowView,
+  reviewRowTitle,
   filterCounts,
   filters,
   invalidDesktop,
@@ -140,9 +141,9 @@ function editDecisions(
     ? decimalAmount(currency, fields.amount, negative)
     : draft.amountMinor;
   const type = rowType(draft);
-  if (type === 'TRANSFER' && fields.direction !== '轉帳')
+  if ((type === 'TRANSFER') !== (fields.direction === '轉帳'))
     throw invalidDesktop('請使用種類欄位更改轉帳流向');
-  if (type && type !== 'TRANSFER' && (amountMinor !== undefined || fields.settlement)) {
+  if (type && type !== 'TRANSFER') {
     const expected = categoryTypeByKind[type] === 'EXPENSE' ? '支出' : '收入';
     if (
       fields.direction !== expected ||
@@ -150,6 +151,9 @@ function editDecisions(
     )
       throw invalidDesktop('交易種類與金額流向不符');
   }
+  const previousAmount = integer(draft.amountMinor);
+  if (!type && previousAmount && previousAmount < 0n !== negative)
+    throw invalidDesktop('請先確認交易種類與流向');
   const decisions: ReviewDecision[] = [];
   const dateChanged = draft.date !== (fields.date || undefined);
   if (draft.amountMinor !== amountMinor || dateChanged) {
@@ -175,7 +179,8 @@ function editDecisions(
     });
   }
   const title = fields.title.trim();
-  const titleChanged = title !== row.title;
+  const titleChanged =
+    title !== reviewRowTitle(row, !!review.transferRows.get(rowId(row))?.transfer?.otherDraftId);
   if (fields.settlement || titleChanged) {
     const settlementCurrency = review.ledgerCurrency;
     decisions.push({
@@ -363,11 +368,15 @@ export class ImportReviewViewService {
 
   async view(scope: BatchScope, requested: Scope, provided?: DesktopReview) {
     let current =
-      provided ?? (await this.review.preview(scope, reviewPage(requested), { refunds: true }));
+      provided ??
+      (await this.review.preview(scope, reviewPage(requested), { refunds: true, transfers: true }));
     const pages = Math.max(1, Math.ceil(current.total / PAGE_SIZE));
     const query = { ...requested, page: Math.min(requested.page, pages) };
     if (query.page !== requested.page)
-      current = await this.review.preview(scope, reviewPage(query), { refunds: true });
+      current = await this.review.preview(scope, reviewPage(query), {
+        refunds: true,
+        transfers: true,
+      });
     const docs = await this.documents(scope, current.sourceVersion);
     const summary = summaryView(current.selection, query);
     const documents = docs
@@ -437,6 +446,7 @@ export class ImportReviewViewService {
       bulkCount: current.bulkCount,
       canMatch: current.matching.groups.length > 0,
       accounts: current.matching.accountOptions.map(({ name }) => name),
+      accountOptions: current.matching.accountOptions.map(({ id, name }) => ({ id, name })),
       categories: current.matching.categoryOptions.map(({ name }) => name),
       categoryOptions: current.matching.categoryOptions.map(({ id, name, type }) => ({
         id,
@@ -448,19 +458,14 @@ export class ImportReviewViewService {
   }
 
   private visibleGroup(review: DesktopReview, row: SessionReviewRow) {
-    if (!row.groupId || (row.groupSize ?? 0) < 2) return [];
-    const members = review.rows.filter((item) => item.groupId === row.groupId);
-    if (members.length !== row.groupSize || members.some((item) => !item.selectable.explicit))
-      return [];
-    return members;
+    return row.selectable.explicit ? (review.groupMembers.get(rowId(row)) ?? []) : [];
   }
 
   async current(scope: BatchScope, query: Scope, version: string, editRowId?: string) {
-    const snapshot = await this.review.preview(
-      scope,
-      reviewPage(query),
-      editRowId ? { editRowId } : undefined,
-    );
+    const snapshot = await this.review.preview(scope, reviewPage(query), {
+      editRowId,
+      transfers: true,
+    });
     if (version !== snapshot.version) throw staleDesktop();
     return snapshot;
   }
@@ -530,6 +535,9 @@ export class ImportReviewViewService {
         break;
       case 'edit':
       case 'setType':
+      case 'pairTransfer':
+      case 'linkTransfer':
+      case 'unlinkTransfer':
       case 'skip':
       case 'reviewIndividually': {
         const visible = current.rows.find((item) => rowId(item) === action.id);
@@ -559,7 +567,27 @@ export class ImportReviewViewService {
             type: action.type,
             flow: action.flow,
             categoryId: action.categoryId,
+            transferAccountId: action.transferAccountId,
           });
+          break;
+        }
+        if (action.kind === 'pairTransfer') {
+          await this.review.pairTransfer(scope, request, {
+            ...base,
+            otherDraftId: action.otherDraftId,
+            existingId: action.existingId,
+          });
+          break;
+        }
+        if (action.kind === 'linkTransfer') {
+          await this.review.linkTransfer(scope, request, {
+            ...base,
+            existingId: action.existingId,
+          });
+          break;
+        }
+        if (action.kind === 'unlinkTransfer') {
+          await this.review.unlinkTransfer(scope, request, base);
           break;
         }
         if (action.kind === 'edit' && !visible) {
@@ -574,7 +602,7 @@ export class ImportReviewViewService {
           action.kind === 'edit'
             ? editDecisions(row, current, action.fields)
             : action.kind === 'skip'
-              ? [{ ...base, kind: 'SKIP', skipped: action.skipped }]
+              ? [{ ...base, kind: 'SKIP', skipped: action.skipped, existingId: action.existingId }]
               : [{ ...base, kind: 'REVIEWED' }];
         if (!decisions.length && !matching.length) throw invalidDesktop('請填寫至少一項修正');
         await this.review.setDecisions(

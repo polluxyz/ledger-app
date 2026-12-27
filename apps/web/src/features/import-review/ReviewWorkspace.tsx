@@ -1,8 +1,10 @@
 /** 桌機審核清單、來源文件及逐列核對。 */
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { FileText, ScanLine, Tags } from 'lucide-react';
+import { Dialog } from '../../components/Dialog';
 import { ReceiptReview } from './ReceiptReview';
 import { showAmount } from './review-amount';
+import { draftDefaults } from './review-form-fields';
 import {
   REVIEW_FILTERS,
   REVIEW_TYPE_LABELS,
@@ -12,6 +14,7 @@ import {
   type ReviewDraft,
   type ReviewFilter,
   type ReviewScope,
+  type ReviewTransferCandidate,
   type ReviewView,
 } from './review-service';
 import styles from './ImportReview.module.css';
@@ -111,6 +114,12 @@ export function ReviewWorkspace(props: WorkspaceProps) {
               onEdit={props.onEdit}
               onCorrectReceipt={props.onCorrectReceipt}
               onAction={props.onAction}
+              onAllDocuments={
+                view.scope.documentId
+                  ? () => props.onScope({ filter: 'all', documentId: '', page: 1 })
+                  : undefined
+              }
+              documents={view.documents}
             />
           )}
           {(!row || onlyDraft) && <SourceDocuments {...props} />}
@@ -267,21 +276,22 @@ function DraftList({
               data-selected={row.selected ? '' : undefined}
             >
               <td hidden={compact}>
-                {!(row.receipt && row.status === 'duplicate') && (
-                  <input
-                    type="checkbox"
-                    aria-label={`選取 ${row.title || row.positions[0]}${row.canSelectGroup ? ' 所屬整組' : ''}`}
-                    checked={row.selected}
-                    disabled={busy || row.selection === 'none'}
-                    onChange={(event) =>
-                      onAction({
-                        kind: row.canSelectGroup ? 'selectGroup' : 'select',
-                        id: row.id,
-                        selected: event.target.checked,
-                      })
-                    }
-                  />
-                )}
+                {!(row.receipt && row.status === 'duplicate') &&
+                  !(row.transfer && row.groupMembers?.length) && (
+                    <input
+                      type="checkbox"
+                      aria-label={`選取 ${row.title || row.positions[0]}${row.canSelectGroup ? ' 所屬整組' : ''}`}
+                      checked={row.selected}
+                      disabled={busy || row.selection === 'none'}
+                      onChange={(event) =>
+                        onAction({
+                          kind: row.canSelectGroup ? 'selectGroup' : 'select',
+                          id: row.id,
+                          selected: event.target.checked,
+                        })
+                      }
+                    />
+                  )}
               </td>
               <td>
                 <button
@@ -313,7 +323,9 @@ function DraftList({
               </td>
               <td hidden={compact}>
                 {row.account || '帳戶待配對'}
-                <small>{row.category || '分類待配對'}</small>
+                {row.type !== 'TRANSFER' && !row.transfer && (
+                  <small>{row.category || '分類待配對'}</small>
+                )}
               </td>
               <td>
                 <span className={styles.status} data-status={row.status}>
@@ -453,6 +465,8 @@ function DraftInspection({
   onEdit,
   onCorrectReceipt,
   onAction,
+  onAllDocuments,
+  documents,
 }: {
   row: ReviewDraft;
   panel?: boolean;
@@ -463,13 +477,39 @@ function DraftInspection({
   onEdit: (row: ReviewDraft) => void;
   onCorrectReceipt: WorkspaceProps['onCorrectReceipt'];
   onAction: (action: ReviewAction) => void;
+  onAllDocuments?: () => void;
+  documents: ReviewDocument[];
 }) {
   const duplicateReceipt = panel && row.receipt && row.status === 'duplicate';
+  const [link, setLink] = useState<ReviewTransferCandidate | null>(null);
+  const linkTrigger = useRef<HTMLButtonElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const focusedVersion = useRef<string>(undefined);
+  useEffect(() => {
+    if (focusedVersion.current && focusedVersion.current !== version) {
+      focusedVersion.current = undefined;
+      heading.current?.focus();
+    }
+  }, [version]);
+  useEffect(() => {
+    if (link || !linkTrigger.current) return;
+    linkTrigger.current.focus();
+    linkTrigger.current = null;
+  }, [link]);
+  const changeTransfer = (action: ReviewAction) => {
+    focusedVersion.current = version;
+    onAction(action);
+  };
+  const mutable = row.canEdit && row.status !== 'skipped';
+  const candidates = row.transferCandidates ?? [];
+  const crossDocument = [...(row.groupMembers ?? []), ...candidates].some(
+    ({ documentId }) => documentId && documentId !== row.documentId,
+  );
   return (
     <section className={styles.card} aria-label="逐列核對">
       <div className={styles.cardHeader}>
         <div className={styles.spread}>
-          <h2>
+          <h2 tabIndex={-1} ref={heading}>
             <ScanLine size={17} aria-hidden="true" /> 逐列核對
           </h2>
           {onClose && (
@@ -518,21 +558,175 @@ function DraftInspection({
           )}
           <dt>帳戶</dt>
           <dd>{row.account || '待配對'}</dd>
-          <dt>分類</dt>
-          <dd>{row.category || '待配對'}</dd>
+          {row.type !== 'TRANSFER' && !row.transfer && (
+            <>
+              <dt>分類</dt>
+              <dd>{row.category || '待配對'}</dd>
+            </>
+          )}
           {row.group && (
             <>
               <dt>組別</dt>
               <dd>{row.group}</dd>
             </>
           )}
-          {row.duplicateReference && (
+          {row.duplicateReference && !candidates.length && (
             <>
               <dt>比對對象</dt>
               <dd>{row.duplicateReference}</dd>
             </>
           )}
         </dl>
+        {row.transfer && (
+          <section className={styles.callout} aria-label="已核對的轉帳">
+            <strong>
+              {row.transfer.kind === 'LINK'
+                ? '已連結'
+                : row.transfer.kind === 'PAIR'
+                  ? '已配對'
+                  : '已選另一個帳戶'}
+            </strong>
+            <div>
+              {row.transfer.from || '待核對'} → {row.transfer.to || '待核對'}
+            </div>
+            {mutable && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => changeTransfer({ kind: 'unlinkTransfer', id: row.id })}
+              >
+                解除
+              </button>
+            )}
+          </section>
+        )}
+        {!!row.groupMembers?.length && (
+          <ul aria-label="整組成員" className={styles.transferList}>
+            {row.groupMembers.map((member) => (
+              <li key={member.id}>
+                {member.title}
+                {crossDocument &&
+                  ` · ${documents.find(({ id }) => id === member.documentId)?.name ?? ''}`}
+              </li>
+            ))}
+          </ul>
+        )}
+        {!!candidates.length && (
+          <section className={styles.callout} aria-label="轉帳候選">
+            <h4>轉帳候選</h4>
+            <ul className={styles.transferList}>
+              {candidates.map((candidate) => (
+                <li key={candidate.id}>
+                  <div>
+                    {[
+                      candidate.date.slice(0, 10),
+                      candidate.title,
+                      candidate.account,
+                      showAmount(candidate.money),
+                      candidate.dayGap !== null && `相差 ${candidate.dayGap} 天`,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </div>
+                  {mutable && (
+                    <div className={styles.actions}>
+                      {candidate.kind === 'PAIR' && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            changeTransfer({
+                              kind: 'pairTransfer',
+                              id: row.id,
+                              otherDraftId: candidate.id,
+                            })
+                          }
+                        >
+                          配對
+                        </button>
+                      )}
+                      {candidate.canLink && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={(event) => {
+                            linkTrigger.current = event.currentTarget;
+                            setLink(candidate);
+                          }}
+                        >
+                          連結
+                        </button>
+                      )}
+                      {candidate.kind !== 'PAIR' && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            changeTransfer({
+                              kind: 'skip',
+                              id: row.id,
+                              skipped: true,
+                              ...(candidate.canSkipDuplicate && { existingId: candidate.id }),
+                            })
+                          }
+                        >
+                          略過
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+            {mutable && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  changeTransfer({
+                    kind: 'edit',
+                    id: row.id,
+                    fields: { ...draftDefaults(row), keepDuplicate: true },
+                  })
+                }
+              >
+                不同筆
+              </button>
+            )}
+          </section>
+        )}
+        {crossDocument && onAllDocuments && (
+          <button type="button" disabled={busy} onClick={onAllDocuments}>
+            顯示全部文件
+          </button>
+        )}
+        {link && (
+          <Dialog open title="確認連結" className={styles.dialog} onClose={() => setLink(null)}>
+            <div className={styles.dialogBody}>
+              <p>連結後，原批次無法撤銷這筆。</p>
+              <div className={styles.dialogActions}>
+                <button type="button" onClick={() => setLink(null)}>
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className={styles.primary}
+                  onClick={() => {
+                    const otherDraftId = row.transfer?.otherDraftId;
+                    setLink(null);
+                    changeTransfer(
+                      otherDraftId
+                        ? { kind: 'pairTransfer', id: row.id, otherDraftId, existingId: link.id }
+                        : { kind: 'linkTransfer', id: row.id, existingId: link.id },
+                    );
+                  }}
+                >
+                  確認連結
+                </button>
+              </div>
+            </div>
+          </Dialog>
+        )}
         {row.receipt && (
           <ReceiptReview
             receipt={row.receipt}
@@ -575,7 +769,7 @@ function DraftInspection({
               disabled={busy}
               onClick={() => onAction({ kind: 'selectGroup', id: row.id, selected: !row.selected })}
             >
-              {row.selected ? '取消整組選取' : '明選可見整組'}
+              {row.selected ? '取消整組選取' : row.transfer ? '選取整組一起入帳' : '明選可見整組'}
             </button>
           )}
           {row.canEdit && !row.receipt && (

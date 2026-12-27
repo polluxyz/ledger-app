@@ -55,6 +55,7 @@ import {
   SelectionDto,
   SkipActionDto,
   SuggestColumnsDto,
+  transferActionModels,
 } from './import-intake.dto';
 import {
   columnsResponse,
@@ -96,6 +97,7 @@ function reviewScope(input: ReviewQueryDto) {
   SkipActionDto,
   ReviewActionDto,
   SetTypeActionDto,
+  ...transferActionModels,
   ReceiptActionDto,
   ReceiptDetailsActionDto,
   CorrectRowActionDto,

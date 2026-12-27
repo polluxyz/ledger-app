@@ -709,3 +709,9 @@
     padding: var(--space-xl);
   }
 }
+.transferList {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0.4rem 0;
+  padding-inline-start: 1rem;
+}

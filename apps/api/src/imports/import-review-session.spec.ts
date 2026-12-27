@@ -220,7 +220,9 @@ describe('T09 審核續辦', () => {
   const kinds = Object.keys(directions) as (keyof typeof directions)[];
 
   function reviewView(session: ImportReviewSession) {
-    const staging = { collection: () => Promise.resolve({ version: 1, total: 0, items: [] }) };
+    const staging = {
+      collection: () => Promise.resolve({ version: snapshot.version, total: 0, items: [] }),
+    };
     return new ImportReviewViewService(
       staging as unknown as ImportStagingService,
       session,
@@ -530,6 +532,21 @@ describe('T09 審核續辦', () => {
     expect(decision.action).toBeInstanceOf(SetTypeActionDto);
     expect(validateSync(decision, rules)).toEqual([]);
     expect(desktopCommand.safeParse(command).success).toBe(true);
+    for (const operation of [
+      { kind: 'setType', id: action.id, type: 'TRANSFER', flow: 'OUT', transferAccountId: uuid },
+      { kind: 'pairTransfer', id: action.id, otherDraftId: uuid, existingId: uuid },
+      { kind: 'linkTransfer', id: action.id, existingId: uuid },
+      { kind: 'unlinkTransfer', id: action.id },
+      { kind: 'skip', id: action.id, skipped: true, existingId: uuid },
+    ]) {
+      expect(validateSync(parse(operation), rules)).toEqual([]);
+      expect(
+        desktopCommand.safeParse({
+          ...command,
+          operation: { ...command.operation, action: operation },
+        }).success,
+      ).toBe(true);
+    }
     for (const changes of [
       { type: 'TRANSFER' },
       { flow: 'CREDIT' },
@@ -1520,6 +1537,55 @@ describe('T09 審核續辦', () => {
     { documentId: 'bank', draftId: 'draft-2', otherDraftId: 'draft-1' },
   ] as const;
 
+  it('桌機在文件篩選內配對另一文件，可看到兩端並從全部文件明選整組', async () => {
+    pairSource();
+    for (let i = 1; i <= 12; i++) addReviewRow(String(-100 - i), 'cash');
+    snapshot = {
+      ...snapshot,
+      documents: [
+        ...snapshot.documents.filter(({ documentId }) => documentId !== 'bank'),
+        snapshot.documents.find(({ documentId }) => documentId === 'bank')!,
+      ],
+    };
+    const session = open();
+    await pairControls(session);
+    const desktop = reviewView(session);
+    const filtered = { ...screenScope, documentId: 'card' };
+    const initial = await desktop.view(scope, filtered);
+    expect(initial.rows[0]).toMatchObject({
+      accountId: 'cash',
+      transferCandidates: [{ id: 'draft-2', kind: 'PAIR', account: '銀行', dayGap: 3 }],
+    });
+    const paired = await desktop.apply(scope, filtered, initial.version, {
+      kind: 'pairTransfer',
+      id: 'card:1',
+      otherDraftId: 'draft-2',
+    });
+    expect(paired.rows[0]).toMatchObject({
+      transfer: { kind: 'PAIR', from: '現金', to: '銀行' },
+      canSelectGroup: false,
+    });
+    expect(paired.rows[0]?.groupMembers?.map(({ id, documentId }) => [id, documentId])).toEqual([
+      ['card:1', 'card'],
+      ['bank:2', 'bank'],
+    ]);
+    const allDocuments = await desktop.view(scope, screenScope);
+    expect(allDocuments.rows.some(({ id }) => id === 'bank:2')).toBe(false);
+    const selected = await desktop.apply(scope, screenScope, allDocuments.version, {
+      kind: 'selectGroup',
+      id: 'card:1',
+      selected: true,
+    });
+    expect(selected.selection.expected).toBe(1);
+    const nextPage = { ...screenScope, page: 2 };
+    const second = await desktop.view(scope, nextPage);
+    const undone = await desktop.apply(scope, nextPage, second.version, {
+      kind: 'unlinkTransfer',
+      id: 'bank:2',
+    });
+    expect(undone.selection.expected).toBe(0);
+  });
+
   it('跨頁的單列轉帳仍須通過接續列複核', async () => {
     const debit = row(1);
     const continued = row(2, {
@@ -1601,7 +1667,7 @@ describe('T09 審核續辦', () => {
     expect(state).toEqual(before);
   });
 
-  it('單列可更正來源誤用同一帳戶的衝突', async () => {
+  it('單列可手動更正帳戶衝突，來源猜測的對方帳戶不預選', async () => {
     const input = statement(1);
     input.drafts![0]!.candidateGroups!.push({
       role: 'TRANSFER_ACCOUNT',
@@ -1630,6 +1696,22 @@ describe('T09 審核續辦', () => {
       status: 'READY',
       drafts: [{ accountId: 'cash', transferAccountId: 'bank' }],
     });
+
+    const inferred = statement(1);
+    inferred.drafts![0]!.candidateGroups!.push({
+      role: 'TRANSFER_ACCOUNT',
+      candidates: [
+        { target: { kind: 'ACCOUNT', id: 'bank', ownerId: 'owner' }, reason: 'verified' },
+      ],
+      selection: { candidateIndex: 0, reason: 'verified' },
+    });
+    changeSource([inferred], 2);
+    state.decisions = [];
+    const reopened = open();
+    const reloaded = await reopened.preview(scope, all);
+    expect(reloaded.rows[0]?.drafts[0]?.transferAccountId).toBe('bank');
+    const display = await reviewView(reopened).view(scope, screenScope);
+    expect(display.rows[0]?.transferAccountId).toBeUndefined();
   });
 
   it.each(pairEnds)('已知單列轉帳的另一端可從 $documentId 解除', async (target) => {

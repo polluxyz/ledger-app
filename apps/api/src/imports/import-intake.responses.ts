@@ -86,6 +86,35 @@ const drafts = record(
       ),
     ),
     account: string,
+    accountId: uuid,
+    transferAccountId: uuid,
+    transfer: record(
+      {
+        kind: { type: 'string', enum: ['PAIR', 'ACCOUNT', 'LINK'] },
+        from: string,
+        to: string,
+        otherDraftId: uuid,
+      },
+      ['otherDraftId'],
+    ),
+    transferCandidates: array(
+      record(
+        {
+          id: uuid,
+          kind: { type: 'string', enum: ['PAIR', 'EXISTING', 'DUPLICATE'] },
+          documentId: uuid,
+          date: string,
+          title: string,
+          account: string,
+          money: { ...money, nullable: true },
+          dayGap: { ...integer, nullable: true },
+          canLink: boolean,
+          canSkipDuplicate: boolean,
+        },
+        ['documentId'],
+      ),
+    ),
+    groupMembers: array(record({ id: string, documentId: uuid, title: string })),
     category: string,
     money: { ...money, nullable: true },
     sourceMoney: { ...money, nullable: true },
@@ -117,6 +146,11 @@ const drafts = record(
     'canSetType',
     'typeConfirmationRequired',
     'refundReferences',
+    'accountId',
+    'transferAccountId',
+    'transfer',
+    'transferCandidates',
+    'groupMembers',
   ],
 );
 
@@ -172,6 +206,7 @@ export const reviewResponse: Schema = record(
     bulkCount: integer,
     canMatch: boolean,
     accounts: array(string),
+    accountOptions: array(record({ id: uuid, name: string })),
     categories: array(string),
     categoryOptions: array(
       record({ id: uuid, name: string, type: { type: 'string', enum: ['EXPENSE', 'INCOME'] } }),
@@ -199,7 +234,7 @@ export const reviewResponse: Schema = record(
       canSummarize: boolean,
     }),
   },
-  ['categoryOptions'],
+  ['categoryOptions', 'accountOptions'],
 );
 
 const proposal = record({ kind: string, name: string, type: string, institutionId: optionalText }, [

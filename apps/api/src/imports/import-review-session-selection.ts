@@ -194,6 +194,10 @@ export function prepareSelection(
     });
   }
 
+  function members(row: ReviewRow): readonly ReviewRow[] {
+    return byRow.get(reviewRowKey(row))?.rows ?? [];
+  }
+
   function summarize(selected: readonly Group[]): SessionSelectionSummary {
     const draftIds = new Set(selected.flatMap(({ draftIds }) => draftIds));
     const rowKeys = new Set(selected.flatMap(({ rows }) => rows.map(reviewRowKey)));
@@ -229,5 +233,5 @@ export function prepareSelection(
     };
   }
 
-  return { choose, restore, view, summarize, postedDraftIds };
+  return { choose, restore, view, summarize, postedDraftIds, members };
 }

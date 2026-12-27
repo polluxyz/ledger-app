@@ -32,6 +32,7 @@ import {
 } from 'class-validator';
 import {
   desktopFilters,
+  compatibleTypeFields,
   receiptAdjustmentKinds,
   receiptModes,
   receiptDatePattern,
@@ -51,6 +52,7 @@ const rowId = /^[0-9a-f-]{36}:[1-9]\d*$/i;
 const decimal = /^(?:\d{1,15}(?:\.\d{1,6})?)?$/;
 const receiptAmount = /^\d{1,15}(?:\.\d{1,6})?$/;
 const optional = () => ValidateIf((_object, value: unknown) => value !== undefined);
+export const reviewTransactionKinds = [...editableTransactionKinds, 'TRANSFER'] as const;
 
 export class ReviewQueryDto {
   @ApiPropertyOptional({ enum: desktopFilters, default: 'all' })
@@ -186,14 +188,22 @@ export class EditActionDto extends RowTargetDto {
   fields!: EditFieldsDto;
 }
 
-/** 這一批只開放 4 種非轉帳種類。 */
+/** 轉帳可指定另一個帳戶，其餘種類可指定分類。 */
 export class SetTypeActionDto extends RowTargetDto implements SetTypeAction {
   @ApiProperty({ enum: ['setType'] })
   @IsIn(['setType'])
   kind!: 'setType';
 
-  @ApiProperty({ enum: editableTransactionKinds })
-  @IsIn(editableTransactionKinds)
+  @ApiProperty({ enum: reviewTransactionKinds })
+  @IsIn(reviewTransactionKinds)
+  @ValidateBy({
+    name: 'compatibleTypeFields',
+    validator: {
+      validate: (_value: unknown, args) =>
+        args?.object instanceof SetTypeActionDto && compatibleTypeFields(args.object),
+      defaultMessage: () => '交易種類、流向、分類或另一個帳戶不相符',
+    },
+  })
   type!: SetTypeAction['type'];
 
   @ApiProperty({ enum: transactionFlows })
@@ -204,6 +214,11 @@ export class SetTypeActionDto extends RowTargetDto implements SetTypeAction {
   @optional()
   @IsUUID()
   categoryId?: string;
+
+  @ApiPropertyOptional({ format: 'uuid' })
+  @optional()
+  @IsUUID()
+  transferAccountId?: string;
 }
 
 export class SkipActionDto extends RowTargetDto {
@@ -214,7 +229,49 @@ export class SkipActionDto extends RowTargetDto {
   @ApiProperty()
   @IsBoolean()
   skipped!: boolean;
+
+  @ApiPropertyOptional({ format: 'uuid', description: '同批已入帳的重複交易' })
+  @optional()
+  @IsUUID()
+  existingId?: string;
 }
+
+export class PairTransferActionDto extends RowTargetDto {
+  @ApiProperty({ enum: ['pairTransfer'] })
+  @IsIn(['pairTransfer'])
+  kind!: 'pairTransfer';
+
+  @ApiProperty({ format: 'uuid' })
+  @IsUUID()
+  otherDraftId!: string;
+
+  @ApiPropertyOptional({ format: 'uuid' })
+  @optional()
+  @IsUUID()
+  existingId?: string;
+}
+
+export class LinkTransferActionDto extends RowTargetDto {
+  @ApiProperty({ enum: ['linkTransfer'] })
+  @IsIn(['linkTransfer'])
+  kind!: 'linkTransfer';
+
+  @ApiProperty({ format: 'uuid' })
+  @IsUUID()
+  existingId!: string;
+}
+
+export class UnlinkTransferActionDto extends RowTargetDto {
+  @ApiProperty({ enum: ['unlinkTransfer'] })
+  @IsIn(['unlinkTransfer'])
+  kind!: 'unlinkTransfer';
+}
+
+export const transferActionModels = [
+  PairTransferActionDto,
+  LinkTransferActionDto,
+  UnlinkTransferActionDto,
+];
 
 export class ReviewActionDto extends RowTargetDto {
   @ApiProperty({ enum: ['reviewIndividually'] })
@@ -350,6 +407,7 @@ const decisionActions = [
   ReviewActionDto,
   ReceiptActionDto,
   CorrectRowActionDto,
+  ...transferActionModels,
 ];
 
 export class DecisionDto extends ReviewMutationDto {
@@ -369,6 +427,9 @@ export class DecisionDto extends ReviewMutationDto {
       subTypes: [
         { name: 'edit', value: EditActionDto },
         { name: 'setType', value: SetTypeActionDto },
+        { name: 'pairTransfer', value: PairTransferActionDto },
+        { name: 'linkTransfer', value: LinkTransferActionDto },
+        { name: 'unlinkTransfer', value: UnlinkTransferActionDto },
         { name: 'skip', value: SkipActionDto },
         { name: 'reviewIndividually', value: ReviewActionDto },
         { name: 'receipt', value: ReceiptActionDto },
@@ -380,6 +441,9 @@ export class DecisionDto extends ReviewMutationDto {
   action!:
     | EditActionDto
     | SetTypeActionDto
+    | PairTransferActionDto
+    | LinkTransferActionDto
+    | UnlinkTransferActionDto
     | SkipActionDto
     | ReviewActionDto
     | ReceiptActionDto

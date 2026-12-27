@@ -226,6 +226,7 @@ export function DraftEditDialog({
   const view = useImportReviewSession()?.view;
   const document = view?.documents.find(({ id }) => id === row.documentId);
   const categoryOptions = view?.categoryOptions ?? [];
+  const accountOptions = view?.accountOptions ?? [];
   const defaults = draftDefaults(row);
   const typeDefaults = draftTypeDefaults(row, categoryOptions);
   const [fields, setFields] = useReviewFormFields<DraftFields>(
@@ -242,27 +243,42 @@ export function DraftEditDialog({
     typeVersion,
   );
   const transfer = row.type === 'TRANSFER' || row.direction === '轉帳';
-  const canSetType = row.canSetType && !transfer;
+  const canSetType = row.canSetType;
   const type = typeFields.type;
+  const choosingTransfer = type === 'TRANSFER';
   const categoryType = type && REVIEW_CATEGORY_TYPES[type];
   const availableCategories = categoryOptions.filter((item) => item.type === categoryType);
   const originalCategoryType = typeDefaults.type && REVIEW_CATEGORY_TYPES[typeDefaults.type];
   const missingCategoryName =
     categoryType === originalCategoryType && !typeDefaults.categoryId ? row.category : '';
-  const flow = categoryType === 'INCOME' ? 'IN' : 'OUT';
+  const flow = choosingTransfer ? typeFields.flow : categoryType === 'INCOME' ? 'IN' : 'OUT';
+  const transferChanged =
+    choosingTransfer &&
+    (type !== typeDefaults.type ||
+      flow !== typeDefaults.flow ||
+      typeFields.transferAccountId !== typeDefaults.transferAccountId);
+  const missingTransferAccount =
+    transferChanged && (!row.accountId || !typeFields.transferAccountId);
   const setType: SetDraftType | undefined =
     canSetType &&
     !typeLocked &&
     type &&
+    !missingTransferAccount &&
     (row.typeConfirmationRequired ||
       type !== typeDefaults.type ||
-      typeFields.categoryId !== typeDefaults.categoryId)
+      (choosingTransfer ? transferChanged : typeFields.categoryId !== typeDefaults.categoryId))
       ? {
           kind: 'setType',
           id: row.id,
           type,
           flow,
-          ...(typeFields.categoryId ? { categoryId: typeFields.categoryId } : {}),
+          ...(choosingTransfer
+            ? typeFields.transferAccountId
+              ? { transferAccountId: typeFields.transferAccountId }
+              : {}
+            : typeFields.categoryId
+              ? { categoryId: typeFields.categoryId }
+              : {}),
         }
       : undefined;
   const edit: EditDraft | undefined = Object.keys(pruneFields(fields, defaults)).length
@@ -277,7 +293,7 @@ export function DraftEditDialog({
         autoComplete="off"
         onSubmit={(event) => {
           event.preventDefault();
-          if (edit || setType) onSave(edit, setType);
+          if (!missingTransferAccount && (edit || setType)) onSave(edit, setType);
         }}
       >
         <fieldset disabled={state.busy} className={styles.formGrid}>
@@ -336,27 +352,62 @@ export function DraftEditDialog({
                   ))}
                 </select>
               </label>
-              <label>
-                分類
-                <select
-                  value={typeFields.categoryId}
-                  disabled={typeLocked || !type || !availableCategories.length}
-                  onChange={(event) => setTypeFields({ categoryId: event.target.value })}
-                >
-                  <option value="" disabled>
-                    {missingCategoryName ||
-                      (availableCategories.length ? '請選擇' : '沒有適用分類')}
-                  </option>
-                  {missingCategoryName && !availableCategories.length && (
-                    <option disabled>沒有適用分類</option>
-                  )}
-                  {availableCategories.map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.name}
+              {choosingTransfer ? (
+                <>
+                  <label>
+                    流向
+                    <select
+                      value={typeFields.flow}
+                      disabled={typeLocked}
+                      onChange={(event) => {
+                        setTypeFields({ flow: event.target.value === 'IN' ? 'IN' : 'OUT' });
+                      }}
+                    >
+                      <option value="OUT">流出</option>
+                      <option value="IN">流入</option>
+                    </select>
+                  </label>
+                  <label>
+                    另一個帳戶
+                    <select
+                      value={typeFields.transferAccountId}
+                      disabled={typeLocked || !row.accountId}
+                      onChange={(event) => setTypeFields({ transferAccountId: event.target.value })}
+                    >
+                      <option value="" disabled>
+                        {row.accountId ? '請選擇' : '請先配對本列帳戶'}
+                      </option>
+                      {accountOptions.map(({ id, name }) => (
+                        <option key={id} value={id} disabled={id === row.accountId}>
+                          {name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </>
+              ) : (
+                <label>
+                  分類
+                  <select
+                    value={typeFields.categoryId}
+                    disabled={typeLocked || !type || !availableCategories.length}
+                    onChange={(event) => setTypeFields({ categoryId: event.target.value })}
+                  >
+                    <option value="" disabled>
+                      {missingCategoryName ||
+                        (availableCategories.length ? '請選擇' : '沒有適用分類')}
                     </option>
-                  ))}
-                </select>
-              </label>
+                    {missingCategoryName && !availableCategories.length && (
+                      <option disabled>沒有適用分類</option>
+                    )}
+                    {availableCategories.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
             </>
           ) : !transfer ? (
             <label>
@@ -454,7 +505,7 @@ export function DraftEditDialog({
           <button
             type="submit"
             className={styles.primary}
-            disabled={state.busy || (!edit && !setType)}
+            disabled={state.busy || missingTransferAccount || (!edit && !setType)}
           >
             儲存修正
           </button>

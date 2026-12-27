@@ -29,6 +29,9 @@ export interface FixtureDocument extends ReviewDocument {
 
 export interface FixtureRow extends DraftFields {
   type?: EditableReviewType;
+  transferAccountId?: string;
+  pairedWith?: string;
+  linkedTransferId?: string;
   receipt?: ReviewReceipt;
   id: string;
   documentId: string;

@@ -20,7 +20,10 @@ interface FixtureFiles {
   refund: string;
 }
 
-async function startApi(root: string, mode: 'review' | 'ordinary' | 'receipts' = 'review') {
+async function startApi(
+  root: string,
+  mode: 'review' | 'ordinary' | 'receipts' | 'transfers' = 'review',
+) {
   const child = spawn(
     process.execPath,
     [
@@ -104,7 +107,9 @@ export async function startOrdinaryImportHarness() {
   }
 }
 
-export async function startImportReviewHarness(mode: 'review' | 'receipts' = 'review') {
+export async function startImportReviewHarness(
+  mode: 'review' | 'receipts' | 'transfers' = 'review',
+) {
   const sandbox = await createSandbox();
   const { root } = sandbox;
   let api: Awaited<ReturnType<typeof startApi>> | undefined;

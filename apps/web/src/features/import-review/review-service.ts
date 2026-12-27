@@ -148,13 +148,26 @@ export const REVIEW_TYPE_LABELS = {
 } as const;
 
 export type ReviewType = keyof typeof REVIEW_TYPE_LABELS;
-export type EditableReviewType = Exclude<ReviewType, 'TRANSFER'>;
+export type EditableReviewType = ReviewType;
 export type ReviewFlow = 'IN' | 'OUT';
 
 export interface ReviewCategory {
   id: string;
   name: string;
   type: 'EXPENSE' | 'INCOME';
+}
+
+export interface ReviewTransferCandidate {
+  id: string;
+  kind: 'PAIR' | 'EXISTING' | 'DUPLICATE';
+  documentId?: string;
+  title: string;
+  date: string;
+  account: string;
+  money: ReviewAmount | null;
+  dayGap: number | null;
+  canLink: boolean;
+  canSkipDuplicate: boolean;
 }
 
 export interface ReviewDraft extends DraftFields {
@@ -176,6 +189,11 @@ export interface ReviewDraft extends DraftFields {
   duplicateReference: string | null;
   group: string | null;
   canSelectGroup?: boolean;
+  accountId?: string;
+  transferAccountId?: string;
+  transfer?: { kind: 'PAIR' | 'ACCOUNT' | 'LINK'; from: string; to: string; otherDraftId?: string };
+  transferCandidates?: ReviewTransferCandidate[];
+  groupMembers?: { id: string; documentId: string; title: string }[];
   staged?: boolean;
   settlementCurrency?: string;
   type?: ReviewType | null;
@@ -212,6 +230,7 @@ export interface ReviewView {
   accounts: string[];
   categories: string[];
   categoryOptions?: ReviewCategory[];
+  accountOptions?: { id: string; name: string }[];
   selection: {
     selected: number;
     remaining: number;
@@ -261,6 +280,7 @@ export type SetDraftType = {
   type: EditableReviewType;
   flow: ReviewFlow;
   categoryId?: string;
+  transferAccountId?: string;
 };
 export type EditDraft = { kind: 'edit'; id: string; fields: DraftFields };
 
@@ -281,7 +301,10 @@ export type ReviewAction =
     }
   | { kind: 'receiptDetails'; id: string; date?: string; merchant?: string }
   | { kind: 'correctRow'; id: string; itemId: string; amount: string; reason: string }
-  | { kind: 'skip'; id: string; skipped: boolean }
+  | { kind: 'skip'; id: string; skipped: boolean; existingId?: string }
+  | { kind: 'pairTransfer'; id: string; otherDraftId: string; existingId?: string }
+  | { kind: 'linkTransfer'; id: string; existingId: string }
+  | { kind: 'unlinkTransfer'; id: string }
   | { kind: 'reviewIndividually'; id: string }
   | {
       kind: 'match';

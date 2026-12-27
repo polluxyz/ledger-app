@@ -20,6 +20,7 @@ import { validateEnv } from '../src/config/env.validation';
 import { ImportStagingTestModule } from '../src/imports/import-staging-test.module';
 import { ImportStagingService } from '../src/imports/import-staging.service';
 import { initializeGenerationMarker } from '../src/imports/import-staging-disk';
+import { createStagedReviewSession } from '../src/imports/import-review-staging';
 import type { ImportPage } from '../src/imports/import-staging.types';
 import {
   fixtureRecognizer,
@@ -38,6 +39,7 @@ const ids = {
   b: 'e7905f39-14c8-4b4b-8541-946ced9f8989',
 };
 const cashId = '89e3e646-5f15-4423-833b-12cf858b4be3';
+const cardId = '89e3e646-5f15-4423-833b-12cf858b4be4';
 const categoryId = '613c7a62-54ce-4a9e-8ffa-bc4910216e68';
 const incomeCategoryId = '613c7a62-54ce-4a9e-8ffa-bc4910216e69';
 const suppliesCategoryId = '613c7a62-54ce-4a9e-8ffa-bc4910216e70';
@@ -134,6 +136,129 @@ async function seedReceipts(staging: ImportStagingService, image: Buffer) {
   }
 }
 
+const transferDate = '2026-12-10';
+const transferReferences = [
+  { id: 'a4c6d3e0-400b-4ebd-9a37-0f0c986d1c51', amount: 50000, title: '虛構既有繳款' },
+  { id: 'a4c6d3e0-400b-4ebd-9a37-0f0c986d1c52', amount: 60000, title: '虛構本批已入帳' },
+  { id: 'a4c6d3e0-400b-4ebd-9a37-0f0c986d1c53', amount: 80000, title: '虛構比對交易' },
+] as const;
+
+function transferCatalog(uploaderId: string) {
+  return {
+    accounts: [
+      { id: cashId, name: '虛構錢包', type: 'CASH' as const },
+      { id: cardId, name: '虛構信用卡', type: 'CREDIT_CARD' as const },
+    ].map((item) => ({ ...item, ownerId: uploaderId, institutionId: null, isTemporary: false })),
+    categories: [
+      { id: categoryId, ledgerId, name: '旅遊花費', type: 'EXPENSE' as const },
+      { id: incomeCategoryId, ledgerId, name: '其他收入', type: 'INCOME' as const },
+      { id: suppliesCategoryId, ledgerId, name: '日常用品', type: 'EXPENSE' as const },
+    ],
+  };
+}
+
+/** 直接保存虛構帳單的核對資料，整套瀏覽器操作都不送辨識。 */
+async function seedTransfers(staging: ImportStagingService) {
+  const owner = { ledgerId, uploaderId: ids.a };
+  const batch = (await staging.mutate({ action: 'create', scope: owner }, randomUUID())) as {
+    id: string;
+    version: number;
+  };
+  const scope = { ...owner, batchId: batch.id };
+  const session = createStagedReviewSession(staging, {
+    canEdit: () => true,
+    readLedgerCurrency: () => 'TWD',
+    readCatalog: () => transferCatalog(ids.a),
+  });
+  let { version } = batch;
+  for (const entries of [
+    [
+      ['同頁扣款', -10000, true],
+      ['同頁繳款', 10000, false],
+      ['跨文件扣款', -20000, true],
+      ['單列轉出', -30000, false],
+      ['單列轉入', 40000, false],
+      ['可連結繳款', 50000, false],
+      ['本批重複繳款', 60000, false],
+      ['另筆繳款', 80000, false],
+    ],
+    [['跨文件繳款', 20000, false]],
+  ] as const) {
+    const file = await staging.receive(scope, Readable.from(['title,amount\nfiction,1\n']));
+    const uploaded = (await staging.upload(scope, version, 'CSV', file, randomUUID())) as {
+      documentId: string;
+    };
+    const document = { ...scope, documentId: uploaded.documentId };
+    const rows: ImportPage['rows'] = entries.map(([title, amount], index) => ({
+      ordinal: index + 1,
+      reference: title,
+      description: title,
+      currency: 'TWD',
+      amountMinor: String(amount),
+      disposition: 'keep',
+      positions: [{ sheet: '虛構帳單', row: index + 1 }],
+    }));
+    await staging.publishPage(await staging.claim(document), {
+      page: 1,
+      rows,
+      drafts: entries.map(([, amount, transfer], index) => ({
+        date: amount === 20000 ? '2026-12-13' : transferDate,
+        currency: 'TWD',
+        amountMinor: String(amount),
+        rowOrdinals: [index + 1],
+        issueCodes: transfer ? ['RECOGNIZED_PAYMENT_MATCH'] : [],
+        candidateGroups: [
+          {
+            role: 'ACCOUNT',
+            candidates: [
+              {
+                target: {
+                  kind: 'ACCOUNT',
+                  id: amount < 0 ? cashId : cardId,
+                  ownerId: ids.a,
+                },
+                reason: '虛構已核對帳戶',
+              },
+            ],
+            selection: { candidateIndex: 0, reason: '虛構已核對' },
+          },
+          {
+            role: 'CATEGORY',
+            candidates: [
+              {
+                target: {
+                  kind: 'CATEGORY',
+                  id: amount < 0 ? categoryId : incomeCategoryId,
+                  ledgerId,
+                },
+                reason: '虛構已核對分類',
+              },
+            ],
+            selection: { candidateIndex: 0, reason: '虛構已核對' },
+          },
+        ],
+      })),
+    });
+    const query = { filter: 'ALL' } as const;
+    await session.setDecision(scope, {
+      ...query,
+      version: (await session.preview(scope, query)).version,
+      decision: {
+        kind: 'CONTROL',
+        documentId: document.documentId,
+        origin: 'MANUAL',
+        reason: '虛構帳單淨額',
+        control: {
+          kind: 'NET',
+          currency: 'TWD',
+          expectedMinor: String(entries.reduce((total, [, amount]) => total + amount, 0)),
+        },
+      },
+    });
+    version = ((await staging.batch(scope)) as { version: number }).version;
+  }
+}
+
 async function startOrdinary(outbound: { outgoing: number }) {
   // 用一般根模組註冊路由。換掉設定、資料庫及模型，避免載入開發環境或發出請求。
   mock.method(ConfigModule, 'forRoot', () =>
@@ -219,6 +344,7 @@ async function start() {
     transaction: { create: denyWrite },
   };
   let initializingUsage = true;
+  const transfers = process.argv[3] === 'transfers';
   const clock = () => Date.now() - (initializingUsage ? 86_400_000 : 0);
   const result = await Test.createTestingModule({
     imports: [
@@ -242,23 +368,26 @@ async function start() {
                 ]
               : [],
           ),
-        readCatalog: ({ ledgerId, uploaderId }) => ({
-          accounts: [
-            {
-              id: cashId,
-              ownerId: uploaderId,
-              name: '虛構錢包',
-              type: 'CASH',
-              institutionId: null,
-              isTemporary: false,
-            },
-          ],
-          categories: [
-            { id: categoryId, ledgerId, name: '旅遊花費', type: 'EXPENSE' },
-            { id: incomeCategoryId, ledgerId, name: '其他收入', type: 'INCOME' },
-            { id: suppliesCategoryId, ledgerId, name: '日常用品', type: 'EXPENSE' },
-          ],
-        }),
+        readCatalog: ({ ledgerId, uploaderId }) =>
+          transfers
+            ? transferCatalog(uploaderId)
+            : {
+                accounts: [
+                  {
+                    id: cashId,
+                    ownerId: uploaderId,
+                    name: '虛構錢包',
+                    type: 'CASH',
+                    institutionId: null,
+                    isTemporary: false,
+                  },
+                ],
+                categories: [
+                  { id: categoryId, ledgerId, name: '旅遊花費', type: 'EXPENSE' },
+                  { id: incomeCategoryId, ledgerId, name: '其他收入', type: 'INCOME' },
+                  { id: suppliesCategoryId, ledgerId, name: '日常用品', type: 'EXPENSE' },
+                ],
+              },
         references: ({ ledgerId, uploaderId }) => [
           {
             id: 'existing-demo',
@@ -274,6 +403,26 @@ async function start() {
             merchant: '松丘咖啡',
             reference: '松丘咖啡',
           },
+          ...(transfers
+            ? transferReferences.map(({ id, amount, title }, index) => ({
+                id,
+                origin: 'EXISTING' as const,
+                ledgerId,
+                visibleTo: uploaderId,
+                accountId: cashId,
+                transferAccountId: cardId,
+                transactionType: 'TRANSFER' as const,
+                currency: 'TWD',
+                amountMinor: String(-amount),
+                date: transferDate,
+                merchant: title,
+                transferEvidence: {
+                  cents: amount,
+                  at: new Date(transferDate),
+                  ...(index === 1 && { batchDisposition: 'CREATED' as const }),
+                },
+              }))
+            : []),
         ],
         recognize: async ({ pages, ...settings }) => {
           counts.recognized += pages.length;
@@ -347,6 +496,7 @@ async function start() {
       initializingUsage = false;
       if (process.argv[3] === 'receipts')
         await seedReceipts(result.get(ImportStagingService), receipt);
+      if (transfers) await seedTransfers(result.get(ImportStagingService));
     },
   );
 }

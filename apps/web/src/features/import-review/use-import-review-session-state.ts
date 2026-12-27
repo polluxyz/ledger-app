@@ -1275,14 +1275,23 @@ export function useSessionState({
               ...original,
               type: beforeEdit.type,
               flow: beforeEdit.flow,
-              direction: beforeEdit.flow === 'IN' ? '收入' : '支出',
-              category: beforeEdit.categoryId
-                ? ((typed.categoryOptions ?? view.categoryOptions)?.find(
-                    ({ id }) => id === beforeEdit.categoryId,
-                  )?.name ?? '')
-                : sameCategoryType
-                  ? original.category
-                  : '',
+              direction:
+                beforeEdit.type === 'TRANSFER'
+                  ? '轉帳'
+                  : beforeEdit.flow === 'IN'
+                    ? '收入'
+                    : '支出',
+              transferAccountId: beforeEdit.transferAccountId,
+              category:
+                beforeEdit.type === 'TRANSFER'
+                  ? ''
+                  : beforeEdit.categoryId
+                    ? ((typed.categoryOptions ?? view.categoryOptions)?.find(
+                        ({ id }) => id === beforeEdit.categoryId,
+                      )?.name ?? '')
+                    : sameCategoryType
+                      ? original.category
+                      : '',
               typeConfirmationRequired: false,
               duplicateReference: null,
               keepDuplicate: false,

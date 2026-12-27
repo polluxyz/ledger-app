@@ -67,7 +67,14 @@ export function sourceTitle(source: SourceRow): string {
   return source.reference.trim() || `來源第 ${source.ordinal} 列`;
 }
 
-function displayMoney(value: Partial<MoneyAmount>) {
+export function reviewRowTitle(row: ReviewRow, paired = false): string {
+  const draft = row.drafts[0];
+  if (paired && draft?.kind === 'TRANSFER')
+    return draft.merchant ?? (row.source.description?.trim() || sourceTitle(row.source));
+  return row.title;
+}
+
+export function displayMoney(value: Partial<MoneyAmount>) {
   const { currency, amountMinor } = value;
   const minor = integer(amountMinor);
   const decimalPlaces = currencyDigits(currency);
@@ -183,8 +190,8 @@ function receiptView(
 
 export function rowType(draft: SessionReviewRow['drafts'][number] | undefined) {
   if (!draft) return null;
-  if (hasTransferIndicators(draft)) return 'TRANSFER';
   if (draft.kind) return draft.kind;
+  if (hasTransferIndicators(draft)) return 'TRANSFER';
   if (draft.issueCodes.includes('RECOGNIZED_FEE_DIRECTION')) return 'FEE';
   if (
     draft.issueCodes.some((code) =>
@@ -219,6 +226,8 @@ export function reviewRowView(review: DesktopReview, row: SessionReviewRow) {
   const category = review.matching.categoryOptions.find(({ id }) => id === draft?.categoryId);
   const receipt = review.receipts.get(row.documentId);
   const receiptAnchor = receipt?.anchor === row.ordinal ? receipt : undefined;
+  const transfer = review.transferRows.get(rowId(row));
+  const paired = !!transfer?.transfer?.otherDraftId;
   const type = receipt ? 'EXPENSE' : rowType(draft);
   const signed = integer(draft ? draft.amountMinor : row.source.amountMinor);
   const flow = receipt
@@ -244,7 +253,7 @@ export function reviewRowView(review: DesktopReview, row: SessionReviewRow) {
   return {
     id: rowId(row),
     documentId: row.documentId,
-    title: row.title,
+    title: reviewRowTitle(row, paired),
     status,
     date: draft?.date ?? '',
     amount: decimalText(money),
@@ -270,6 +279,14 @@ export function reviewRowView(review: DesktopReview, row: SessionReviewRow) {
         : candidate;
     }),
     account: account?.name ?? '',
+    accountId: account?.id,
+    transferAccountId: review.accountChoices.get(rowId(row)),
+    ...transfer,
+    groupMembers: review.groupMembers.get(rowId(row))?.map((member) => ({
+      id: rowId(member),
+      documentId: member.documentId,
+      title: reviewRowTitle(member, paired) || sourceTitle(member.source),
+    })),
     category: category?.name ?? '',
     positions: sourcePositions(row.source),
     reasons: reviewReasons(

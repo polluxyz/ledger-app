@@ -291,7 +291,7 @@ describe('隔離匯入審核', () => {
     expect(apply.mock.calls[2]?.[0].version).toBe(apply.mock.calls[1]?.[0].version);
   });
 
-  it('退款參考顯示範圍與可用的參考文字，轉帳不開放種類與分類', async () => {
+  it('退款參考顯示範圍與可用的參考文字，鎖定的轉帳不開放編輯種類', async () => {
     const service = createFixtureReviewService('虛構使用者甲');
     const read = service.review.bind(service);
     vi.spyOn(service, 'review').mockImplementation(async (request) => {

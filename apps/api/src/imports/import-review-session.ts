@@ -52,6 +52,7 @@ import type {
 } from './import-review-session.types';
 import type { BatchScope } from './import-staging.types';
 import { canSetReviewRowType, rowId } from './import-review-view';
+import { desktopTransfers } from './import-review-view-transfers';
 import type { ReceiptDetailsAction, SetTypeAction } from './import-review-view.types';
 
 const filters: readonly ReviewStatus[] = [
@@ -315,7 +316,7 @@ export class ImportReviewSession {
   async preview(
     scope: BatchScope,
     query: ReviewPage,
-    display?: { editRowId?: string; refunds?: boolean },
+    display?: { editRowId?: string; refunds?: boolean; transfers?: boolean },
   ) {
     const { filter } = query;
     const { offset, limit } = validPage(query);
@@ -436,6 +437,21 @@ export class ImportReviewSession {
         .map(({ documentId, ordinal }) => ({ documentId, ordinal })),
       ledgerCurrency: context.ledgerCurrency,
       rows: page,
+      groupMembers: new Map(
+        page.flatMap((row) =>
+          (row.groupSize ?? 0) > 1 ? [[rowId(row), selection.members(row)] as const] : [],
+        ),
+      ),
+      accountChoices: new Map(
+        page.flatMap((row) => {
+          const draft = row.drafts[0];
+          const account = draft && context.options.details?.[draft.id]?.transferAccountId;
+          return account ? [[rowId(row), account] as const] : [];
+        }),
+      ),
+      transferRows: display?.transfers
+        ? desktopTransfers(page, reconciliation.rows, context.options, context.catalog.accounts)
+        : new Map<string, never>(),
       editRow: editRow
         ? { ...editRow, selected: false, selectable: { explicit: false, allFiltered: false } }
         : undefined,

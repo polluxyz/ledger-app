@@ -256,14 +256,20 @@ export class ImportPostingFixture {
     };
   }
 
-  async publish(page: ImportPage): Promise<string> {
+  async publish(page: ImportPage, pdf?: Buffer): Promise<string> {
     const stage = this.stage();
     const { version } = (await stage.batch(this.scope)) as { version: number };
     const file = await stage.receive(
       this.scope,
-      Readable.from([Buffer.from('name,amount\nsynthetic,50\n')]),
+      Readable.from([pdf ?? Buffer.from('name,amount\nsynthetic,50\n')]),
     );
-    const { documentId } = (await stage.upload(this.scope, version, 'CSV', file, randomUUID())) as {
+    const { documentId } = (await stage.upload(
+      this.scope,
+      version,
+      pdf ? 'PDF' : 'CSV',
+      file,
+      randomUUID(),
+    )) as {
       documentId: string;
     };
     await stage.publishPage(await stage.claim({ ...this.scope, documentId }), page);

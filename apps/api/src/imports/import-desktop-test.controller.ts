@@ -18,6 +18,8 @@ import {
   ReceiptItemDto,
   ReceiptAdjustmentDto,
   SetTypeActionDto,
+  SkipActionDto,
+  transferActionModels,
 } from './import-intake.dto';
 import { reviewResponse } from './import-intake.responses';
 
@@ -25,6 +27,8 @@ import { reviewResponse } from './import-intake.responses';
 @ApiTags('Desktop import review (offline test)')
 @ApiExtraModels(
   SetTypeActionDto,
+  SkipActionDto,
+  ...transferActionModels,
   ReceiptDetailsActionDto,
   ReceiptActionDto,
   ReceiptItemDto,

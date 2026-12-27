@@ -4,6 +4,7 @@ import type {
   ReceiptControl,
   TransactionFlow,
 } from './import-reconciliation.types';
+import { categoryTypeByKind } from './import-reconciliation.types';
 
 export const desktopFilters = [
   'all',
@@ -79,22 +80,37 @@ export type CorrectRowAction = {
 export type SetTypeAction = {
   kind: 'setType';
   id: string;
-  type: EditableTransactionKind;
+  type: EditableTransactionKind | 'TRANSFER';
   flow: TransactionFlow;
   categoryId?: string;
+  transferAccountId?: string;
 };
+
+export function compatibleTypeFields(action: SetTypeAction): boolean {
+  if (action.type === 'TRANSFER') return action.categoryId === undefined;
+  return (
+    action.transferAccountId === undefined &&
+    action.flow === (categoryTypeByKind[action.type] === 'EXPENSE' ? 'OUT' : 'IN')
+  );
+}
+
+export type TransferReviewAction =
+  | { kind: 'pairTransfer'; id: string; otherDraftId: string; existingId?: string }
+  | { kind: 'linkTransfer'; id: string; existingId: string }
+  | { kind: 'unlinkTransfer'; id: string };
 
 export type ReviewViewAction =
   | { kind: 'select' | 'selectGroup'; id: string; selected: boolean }
   | { kind: 'selectPage'; selected: boolean }
   | { kind: 'selectScope' | 'clearScope' }
   | { kind: 'edit'; id: string; fields: DraftFields }
-  | { kind: 'skip'; id: string; skipped: boolean }
+  | { kind: 'skip'; id: string; skipped: boolean; existingId?: string }
   | { kind: 'reviewIndividually'; id: string }
   | ReceiptAction
   | ReceiptDetailsAction
   | CorrectRowAction
   | SetTypeAction
+  | TransferReviewAction
   | {
       kind: 'match';
       revision: string;

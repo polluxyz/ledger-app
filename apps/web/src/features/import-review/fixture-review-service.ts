@@ -31,6 +31,21 @@ import {
 import { REVIEW_CATEGORY_TYPES } from './review-form-fields';
 
 const PAGE_SIZE = 12;
+const ACCOUNT_OPTIONS = EXAMPLE_ACCOUNTS.map((name, index) => ({
+  id: `demo-account-${index + 1}`,
+  name,
+}));
+const DEMO_PRIOR_ID = 'demo-existing-transfer';
+
+function demoPrior(row: FixtureRow) {
+  const other = ACCOUNT_OPTIONS.find(({ name }) => name !== row.account);
+  return row.duplicateReference &&
+    row.account &&
+    row.money?.currency === 'TWD' &&
+    Math.abs(Number(row.money.minor)) === 15500
+    ? other
+    : undefined;
+}
 const CATEGORY_OPTIONS: ReviewCategory[] = EXAMPLE_CATEGORIES.map((name, index) => ({
   id: `demo-category-${index + 1}`,
   name,
@@ -61,17 +76,28 @@ function classify(row: FixtureRow): { status: ReviewDraft['status']; reasons: st
   const missing = [!row.date ? '缺少日期。' : '', row.money === null ? '缺少金額。' : ''].filter(
     Boolean,
   );
-  const duplicate = row.duplicateReference && !row.keepDuplicate ? ['有相似的既有紀錄。'] : [];
+  const duplicate =
+    row.duplicateReference && !row.keepDuplicate && !row.linkedTransferId
+      ? ['有相似的既有紀錄。']
+      : [];
   const match = [
     !row.account ? '尚未指定帳戶。' : '',
-    !row.category ? '尚未指定分類。' : '',
+    row.type === 'TRANSFER' || row.direction === '轉帳'
+      ? !row.pairedWith && !row.transferAccountId && !row.linkedTransferId
+        ? '請配對轉帳兩端'
+        : ''
+      : !row.category
+        ? '尚未指定分類。'
+        : '',
   ].filter(Boolean);
   const issues = [
     row.sourceMoney !== null && row.money?.minor !== row.sourceMoney.minor
       ? '草稿金額與來源不同。'
       : '',
     row.receipt && !row.receipt.mode ? '請核對收據與記法' : '',
-    row.explicitOnly && !row.reviewed ? '來源缺少總額，須逐筆複核。' : '',
+    row.explicitOnly && row.type !== 'TRANSFER' && !row.reviewed
+      ? '來源缺少總額，須逐筆複核。'
+      : '',
   ].filter(Boolean);
   const statuses = [
     { status: 'booked', reasons: row.booked ? ['來源已入帳。'] : [] },
@@ -84,6 +110,53 @@ function classify(row: FixtureRow): { status: ReviewDraft['status']; reasons: st
   return {
     status: statuses.find(({ reasons }) => reasons.length > 0)?.status ?? 'ready',
     reasons: statuses.flatMap(({ reasons }) => reasons),
+  };
+}
+
+function fixturePairGap(row: FixtureRow, other: FixtureRow): number | undefined {
+  const amount = Number(row.money?.minor);
+  if (
+    row === other ||
+    row.receipt ||
+    other.receipt ||
+    row.booked ||
+    other.booked ||
+    row.skipped ||
+    other.skipped ||
+    row.transferAccountId ||
+    other.transferAccountId ||
+    row.pairedWith ||
+    other.pairedWith ||
+    row.linkedTransferId ||
+    other.linkedTransferId ||
+    row.keepDuplicate ||
+    other.keepDuplicate ||
+    (row.direction !== '轉帳' && other.direction !== '轉帳') ||
+    !amount ||
+    amount !== -Number(other.money?.minor) ||
+    !row.account ||
+    !other.account ||
+    row.account === other.account ||
+    row.money?.currency !== other.money?.currency
+  )
+    return;
+  const gap = Math.abs(Date.parse(row.date) - Date.parse(other.date)) / 86_400_000;
+  if (Number.isFinite(gap) && gap <= 5) return gap;
+}
+
+function demoTransfer(row: FixtureRow, other?: FixtureRow) {
+  const opposite =
+    other?.account ?? ACCOUNT_OPTIONS.find(({ id }) => id === row.transferAccountId)?.name;
+  if (!opposite) return;
+  return {
+    kind: other
+      ? ('PAIR' as const)
+      : row.linkedTransferId
+        ? ('LINK' as const)
+        : ('ACCOUNT' as const),
+    from: Number(row.money?.minor) < 0 ? row.account : opposite,
+    to: Number(row.money?.minor) < 0 ? opposite : row.account,
+    otherDraftId: other?.id,
   };
 }
 
@@ -100,16 +173,80 @@ function buildReview(batch: FixtureBatch, scope: ReviewScope): ReviewView {
   const staged = stagedRows(batch);
   const drafts = staged.map((row): ReviewDraft => {
     const { status, reasons } = classify(row);
-    const selection = status !== 'ready' ? 'none' : row.explicitOnly ? 'explicit' : 'bulk';
+    const partner = staged.find(({ id }) => id === row.pairedWith);
     const type =
       row.type ??
       (row.direction === '轉帳' ? 'TRANSFER' : row.direction === '收入' ? 'INCOME' : 'EXPENSE');
+    const groupOutside =
+      partner &&
+      ((scope.documentId && scope.documentId !== partner.documentId) ||
+        (scope.filter !== 'all' && scope.filter !== classify(partner).status));
+    const selection =
+      status !== 'ready' || groupOutside || (partner && classify(partner).status !== 'ready')
+        ? 'none'
+        : row.explicitOnly || type === 'TRANSFER' || row.linkedTransferId
+          ? 'explicit'
+          : 'bulk';
+    const candidates = staged
+      .flatMap((other) => {
+        const dayGap = fixturePairGap(row, other);
+        return dayGap === undefined
+          ? []
+          : [
+              {
+                kind: 'PAIR' as const,
+                id: other.id,
+                documentId: other.documentId,
+                title: other.title,
+                date: other.date,
+                account: other.account,
+                money: other.money,
+                dayGap,
+                canLink: false,
+                canSkipDuplicate: false,
+              },
+            ];
+      })
+      .sort((a, b) => a.dayGap - b.dayGap || a.id.localeCompare(b.id));
+    const prior = demoPrior(row);
+    const transferCandidates = [
+      ...candidates,
+      ...(prior
+        ? [
+            {
+              kind: 'EXISTING' as const,
+              id: DEMO_PRIOR_ID,
+              title: row.duplicateReference ?? '',
+              date: row.date,
+              account: `${row.account} → ${prior.name}`,
+              money: row.money,
+              dayGap: 0,
+              canLink: !row.pairedWith && !row.transferAccountId && !row.linkedTransferId,
+              canSkipDuplicate: false,
+            },
+          ]
+        : []),
+    ];
     return {
       ...row,
       settlement: row.settlement?.replace(/^-/, ''),
       type,
-      flow: row.direction === '轉帳' ? null : row.direction === '收入' ? 'IN' : 'OUT',
-      canSetType: !row.receipt && !row.booked && !row.skipped && type !== 'TRANSFER',
+      flow:
+        type === 'TRANSFER'
+          ? Number(row.money?.minor) > 0
+            ? 'IN'
+            : 'OUT'
+          : row.direction === '收入'
+            ? 'IN'
+            : 'OUT',
+      canSetType: !row.receipt && !row.booked && !row.skipped,
+      accountId: ACCOUNT_OPTIONS.find(({ name }) => row.account === name)?.id,
+      transfer: demoTransfer(row, partner),
+      transferCandidates,
+      groupMembers: partner
+        ? [row, partner].map(({ id, documentId, title }) => ({ id, documentId, title }))
+        : undefined,
+      canSelectGroup: !!partner && selection !== 'none',
       ...(row.receipt && {
         draftId: row.id,
         receipt: {
@@ -155,6 +292,10 @@ function buildReview(batch: FixtureBatch, scope: ReviewScope): ReviewView {
   const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const page = Math.max(1, Math.min(scope.page, pages));
   const booked = drafts.filter((row) => row.status === 'booked').length;
+  const planned = selected.filter(
+    ({ id, transfer }) =>
+      transfer?.kind !== 'LINK' && (!transfer?.otherDraftId || id < transfer.otherDraftId),
+  );
   return {
     batch: describeBatch(batch),
     version: String(batch.revision),
@@ -180,16 +321,17 @@ function buildReview(batch: FixtureBatch, scope: ReviewScope): ReviewView {
     bulkCount: filtered.filter((row) => row.selection === 'bulk').length,
     canMatch: drafts.some((row) => row.status === 'match'),
     accounts: EXAMPLE_ACCOUNTS,
+    accountOptions: ACCOUNT_OPTIONS,
     categories: EXAMPLE_CATEGORIES,
     categoryOptions: CATEGORY_OPTIONS,
     selection: {
       selected: selected.length,
       remaining: drafts.length - booked - selected.length,
-      expected: notices.length === 0 ? selected.length : 0,
-      links: 0,
+      expected: notices.length === 0 ? planned.length : 0,
+      links: selected.filter(({ transfer }) => transfer?.kind === 'LINK').length,
       notices,
       canSummarize: selected.length > 0 && notices.length === 0,
-      totals: fixtureTotals(selected),
+      totals: fixtureTotals(planned),
     },
   };
 }
@@ -245,7 +387,46 @@ function editRow(batch: FixtureBatch, action: ReviewAction, scope: ReviewScope):
   if (!('id' in action)) return;
   const row = stagedRows(batch).find(({ id }) => id === action.id);
   if (!row || row.booked) throw new Error('找不到可處理的草稿。');
-  if (action.kind === 'select') {
+  if (action.kind === 'pairTransfer') {
+    const other = stagedRows(batch).find(({ id }) => id === action.otherDraftId);
+    if (!other || action.existingId || fixturePairGap(row, other) === undefined)
+      throw new Error('請選擇可配對的轉帳。');
+    for (const [source, target] of [
+      [row, other],
+      [other, row],
+    ] as const) {
+      source.type = 'TRANSFER';
+      source.direction = '轉帳';
+      source.category = '';
+      source.pairedWith = target.id;
+      source.group = [source.id, target.id].sort().join('-');
+    }
+    batch.selected.clear();
+    return;
+  }
+  if (action.kind === 'unlinkTransfer') {
+    if (!row.pairedWith && !row.transferAccountId && !row.linkedTransferId)
+      throw new Error('請選擇已核對的轉帳。');
+    clearDemoTransfer(batch, row);
+    return;
+  }
+  if (action.kind === 'linkTransfer') {
+    const prior = demoPrior(row);
+    if (
+      !prior ||
+      row.skipped ||
+      row.pairedWith ||
+      row.transferAccountId ||
+      action.existingId !== DEMO_PRIOR_ID ||
+      batch.rows.some(({ linkedTransferId }) => linkedTransferId === DEMO_PRIOR_ID)
+    )
+      throw new Error('找不到可連結的轉帳。');
+    row.linkedTransferId = action.existingId;
+    row.transferAccountId = prior.id;
+    batch.selected.clear();
+    return;
+  }
+  if (action.kind === 'select' || action.kind === 'selectGroup') {
     const { status } = classify(row);
     if (
       status !== 'ready' ||
@@ -254,8 +435,13 @@ function editRow(batch: FixtureBatch, action: ReviewAction, scope: ReviewScope):
     ) {
       throw new Error('草稿不在本次選取範圍。');
     }
-    if (action.selected) batch.selected.add(row.id);
-    else batch.selected.delete(row.id);
+    if (action.kind === 'select' && row.pairedWith) throw new Error('請明選整組。');
+    const target = buildReview(batch, scope).rows.find(({ id }) => id === row.id);
+    if (action.kind === 'selectGroup' && !target?.canSelectGroup) throw new Error('請明選整組。');
+    for (const id of action.kind === 'selectGroup' ? [row.id, row.pairedWith!] : [row.id]) {
+      if (action.selected) batch.selected.add(id);
+      else batch.selected.delete(id);
+    }
     return;
   }
   if (action.kind === 'receiptDetails' || action.kind === 'receipt') {
@@ -285,16 +471,22 @@ function editRow(batch: FixtureBatch, action: ReviewAction, scope: ReviewScope):
     throw new Error('請使用收據核對方式更正。');
   if (action.kind === 'edit') {
     const parsed = parseFixtureAmount(action.fields.amount);
-    const direction = row.type
-      ? REVIEW_CATEGORY_TYPES[row.type] === 'INCOME'
-        ? '收入'
-        : '支出'
-      : action.fields.direction;
+    const direction =
+      row.type === 'TRANSFER'
+        ? '轉帳'
+        : row.type
+          ? REVIEW_CATEGORY_TYPES[row.type] === 'INCOME'
+            ? '收入'
+            : '支出'
+          : action.fields.direction;
     const nextMoney =
       parsed === null
         ? null
         : money(
-            row.type && direction === '支出' ? -parsed : parsed,
+            row.type &&
+              (direction === '支出' || (direction === '轉帳' && Number(row.money?.minor) < 0))
+              ? -parsed
+              : parsed,
             row.money?.currency ?? row.sourceMoney?.currency,
           );
     const settlement = action.fields.settlement
@@ -309,35 +501,62 @@ function editRow(batch: FixtureBatch, action: ReviewAction, scope: ReviewScope):
     const category = CATEGORY_OPTIONS.find(
       (item) => item.id === action.categoryId && item.type === type,
     );
+    const transfer = action.type === 'TRANSFER';
+    const opposite = ACCOUNT_OPTIONS.find(({ id }) => id === action.transferAccountId);
     if (
-      row.direction === '轉帳' ||
-      action.flow !== (type === 'INCOME' ? 'IN' : 'OUT') ||
-      (action.categoryId && !category)
+      row.skipped ||
+      (transfer
+        ? !!action.categoryId ||
+          (action.transferAccountId !== undefined && (!opposite || opposite.name === row.account))
+        : !!action.transferAccountId ||
+          action.flow !== (type === 'INCOME' ? 'IN' : 'OUT') ||
+          (action.categoryId && !category))
     )
       throw new Error('請選擇適用的種類與分類。');
-    const direction = action.flow === 'IN' ? '收入' : '支出';
+    const direction = transfer ? '轉帳' : action.flow === 'IN' ? '收入' : '支出';
     // 舊示範列以絕對值存來源金額。首次確認種類時依原流向補上符號。
     if (row.sourceMoney && !row.type)
       row.sourceMoney = {
         ...row.sourceMoney,
         minor: Math.abs(Number(row.sourceMoney.minor)) * (row.direction === '支出' ? -1 : 1),
       };
-    row.category = category?.name ?? (row.direction === direction ? row.category : '');
+    clearDemoTransfer(batch, row);
+    row.category = transfer
+      ? ''
+      : (category?.name ?? (row.direction === direction ? row.category : ''));
     row.type = action.type;
     row.direction = direction;
+    row.transferAccountId = action.transferAccountId;
     if (row.money)
       row.money = {
         ...row.money,
-        minor: Math.abs(Number(row.money.minor)) * (direction === '支出' ? -1 : 1),
+        minor: Math.abs(Number(row.money.minor)) * (action.flow === 'OUT' ? -1 : 1),
       };
-    if (row.settlement) row.settlement = fixtureSettlement(row.settlement, direction);
+    if (row.settlement)
+      row.settlement = fixtureSettlement(row.settlement, action.flow === 'OUT' ? '支出' : '收入');
     row.keepDuplicate = false;
     row.reviewed = false;
     batch.selected.clear();
   }
-  if (action.kind === 'skip') row.skipped = action.skipped;
+  if (action.kind === 'skip') {
+    if (action.skipped) clearDemoTransfer(batch, row);
+    row.skipped = action.skipped;
+  }
   if (action.kind === 'reviewIndividually') row.reviewed = true;
   if (classify(row).status !== 'ready') batch.selected.delete(row.id);
+}
+
+function clearDemoTransfer(batch: FixtureBatch, row: FixtureRow): void {
+  const other = stagedRows(batch).find(({ id }) => id === row.pairedWith);
+  for (const end of other ? [row, other] : [row]) {
+    end.pairedWith = undefined;
+    end.transferAccountId = undefined;
+    end.linkedTransferId = undefined;
+    end.group = null;
+    end.reviewed = false;
+    end.keepDuplicate = false;
+    batch.selected.delete(end.id);
+  }
 }
 
 function fixtureSettlement(amount: string, direction: DraftFields['direction']): string {
@@ -359,7 +578,13 @@ function applyAction(batch: FixtureBatch, scope: ReviewScope, action: ReviewActi
       const { status } = classify(row);
       if (scope.filter !== 'all' && scope.filter !== status) continue;
       if (action.kind === 'clearScope') batch.selected.delete(row.id);
-      else if (status === 'ready' && !row.explicitOnly) batch.selected.add(row.id);
+      else if (
+        status === 'ready' &&
+        !row.explicitOnly &&
+        row.type !== 'TRANSFER' &&
+        !row.linkedTransferId
+      )
+        batch.selected.add(row.id);
     }
     return;
   }
