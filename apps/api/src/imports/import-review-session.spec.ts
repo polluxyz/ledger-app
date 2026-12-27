@@ -1660,7 +1660,66 @@ describe('T09 審核續辦', () => {
       state.decisions.some(
         ({ decision }) => decision.kind === 'REVIEWED' || decision.kind === 'DUPLICATE',
       ),
-    ).toBe(false);
+    ).toBe(target.draftId === 'draft-2');
+  });
+
+  it.each(pairEnds)('解除 $documentId 的配對時保留第 3 列的單列轉帳', async (target) => {
+    pairSource();
+    const session = open();
+    await session.pairTransfer(
+      scope,
+      { ...all, version: (await session.preview(scope, all)).version },
+      target,
+    );
+    const credit = target.draftId === 'draft-1';
+    const third = row(3, { amountMinor: credit ? '1500000' : '-1500000' });
+    const item = draft(third);
+    item.candidateGroups![0]!.candidates = [
+      {
+        target: { kind: 'ACCOUNT', id: credit ? 'bank' : 'cash', ownerId: 'owner' },
+        reason: 'verified',
+      },
+    ];
+    const added = reviewPages(scope, 2, [
+      {
+        documentId: 'another',
+        pageCount: 1,
+        expiresAt,
+        pages: [{ page: 1, rows: [third], drafts: [item] }],
+      },
+    ]);
+    snapshot = {
+      ...snapshot,
+      version: 2,
+      documents: [...snapshot.documents, ...added.documents],
+      drafts: [...snapshot.drafts, ...added.drafts],
+      sourceRows: [...snapshot.sourceRows, ...added.sourceRows],
+    };
+    state.sourceVersion = 2;
+    const otherAccount = credit ? 'cash' : 'bank';
+    await session.setType(
+      scope,
+      { ...all, version: (await session.preview(scope, all)).version },
+      {
+        documentId: 'another',
+        draftId: 'draft-3',
+        type: 'TRANSFER',
+        flow: credit ? 'IN' : 'OUT',
+        transferAccountId: otherAccount,
+      },
+    );
+    const before = await session.preview(scope, all);
+    expect(
+      before.rows
+        .find(({ documentId }) => documentId === target.documentId)
+        ?.duplicates.map(({ id }) => id),
+    ).toContain('draft-3');
+    await session.unlinkTransfer(scope, { ...all, version: before.version }, target);
+    expect(state.decisions.some(({ decision }) => decision.kind === 'TRANSFER')).toBe(false);
+    const after = await open().preview(scope, all);
+    expect(
+      after.rows.find(({ documentId }) => documentId === 'another')?.drafts[0]?.transferAccountId,
+    ).toBe(otherAccount);
   });
 
   it.each(pairEnds)('IMP-15 可從 $documentId 配對、明選和解除', async (target) => {

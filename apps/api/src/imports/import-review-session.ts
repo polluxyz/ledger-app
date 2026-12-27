@@ -559,25 +559,23 @@ export class ImportReviewSession {
           context.options.details?.[id]?.transferAccountId === draft.accountId,
       );
       const direct = context.options.details?.[target.draftId]?.transferAccountId !== undefined;
-      const single = direct
-        ? target
-        : incoming.length === 1 && incoming[0]?.documentId
+      // 已保存的決定優先。只有本列沒有決定時，才從重複提示找對端。
+      const reverse =
+        !direct && !transfers.length && incoming.length === 1 && incoming[0]?.documentId
           ? { documentId: incoming[0].documentId, draftId: incoming[0].id }
           : undefined;
+      const single = direct ? target : reverse;
       const detail = single && context.options.details?.[single.draftId];
       if (
         (!transfers.length && !single) ||
         (single && context.selection.postedDraftIds.has(single.draftId))
       )
         throw invalidReviewDecision();
-      const otherIds = new Set(
-        direct ? opposite.map(({ id }) => id) : single ? [target.draftId] : [],
-      );
       const otherAttestations = context.decisions.filter(
         ({ decision }) =>
+          reverse &&
           (decision.kind === 'REVIEWED' || (decision.kind === 'DUPLICATE' && decision.keep)) &&
-          otherIds.has(decision.draftId) &&
-          !context.selection.postedDraftIds.has(decision.draftId),
+          decision.draftId === target.draftId,
       );
       await this.saveDecisions(scope, context, [
         ...transfers.map(({ decision }) => ({ decision, remove: true })),
