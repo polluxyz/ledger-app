@@ -18,11 +18,19 @@ import {
   validTransactionAmount,
 } from './import-reconciliation-amounts';
 import { canPair, findCandidates, visibleReferences } from './import-reconciliation-candidates';
-import { checkDraft, checkFeeLink, posted, undone } from './import-reconciliation-drafts';
+import {
+  checkDraft,
+  checkFeeLink,
+  independentFeeDraftIds,
+  posted,
+  undone,
+} from './import-reconciliation-drafts';
 import {
   checkFormalTransfers,
   checkPairedTransferDuplicates,
   checkSingleTransfers,
+  legacyPairedLinks,
+  type CheckedTransferPair,
   type TransferMovements,
 } from './import-reconciliation-transfers';
 import type { ReviewReason } from './import-review-reasons';
@@ -171,17 +179,11 @@ function draftPointers(draft: CheckedDraft): RowPointer[] {
 function plannedTransfers(byId: ReadonlyMap<string, CheckedDraft>, options: ReconciliationOptions) {
   const counts = new Map<string, number>();
   const singles = new Set(options.singleTransferDraftIds);
-  const fees = new Set(
-    [...byId.values()].flatMap(({ data }) =>
-      !data.fee?.included && data.fee?.draftId ? [data.fee.draftId] : [],
-    ),
-  );
-  const existingCounts = new Map<string, number>();
-  for (const { fromDraftId, toDraftId, existingId } of options.transfers ?? []) {
+  const fees = independentFeeDraftIds([...byId.values()].map(({ data }) => data));
+  for (const { fromDraftId, toDraftId } of options.transfers ?? []) {
     for (const id of [fromDraftId, toDraftId]) counts.set(id, (counts.get(id) ?? 0) + 1);
-    if (existingId) existingCounts.set(existingId, (existingCounts.get(existingId) ?? 0) + 1);
   }
-  const paired = new Map<string, { from: CheckedDraft; to: CheckedDraft; existingId?: string }>();
+  const paired = new Map<string, CheckedTransferPair>();
   const invalid: NonNullable<ReconciliationReview['invalidTransfers']> = [];
   for (const transfer of options.transfers ?? []) {
     const { fromDraftId, toDraftId, existingId } = transfer;
@@ -192,7 +194,6 @@ function plannedTransfers(byId: ReadonlyMap<string, CheckedDraft>, options: Reco
       !to ||
       counts.get(fromDraftId) !== 1 ||
       counts.get(toDraftId) !== 1 ||
-      (existingId !== undefined && existingCounts.get(existingId) !== 1) ||
       singles.has(fromDraftId) ||
       singles.has(toDraftId) ||
       fees.has(fromDraftId) ||
@@ -216,8 +217,10 @@ function plannedTransfers(byId: ReadonlyMap<string, CheckedDraft>, options: Reco
 function checkTransferPairs(
   paired: ReturnType<typeof plannedTransfers>['paired'],
   history: ReconciliationReference[],
+  pairLinks: ReadonlySet<CheckedTransferPair>,
 ): void {
-  for (const { from, to, existingId } of new Set(paired.values())) {
+  for (const pair of new Set(paired.values())) {
+    const { from, to, existingId } = pair;
     if (from.data.settlement || to.data.settlement) {
       const debit = from.data.settlement && money(from.data.settlement);
       const credit = to.data.settlement && money(to.data.settlement);
@@ -226,34 +229,12 @@ function checkTransferPairs(
         to.issues.set('TRANSFER_SETTLEMENT_MISMATCH', 'NEEDS_DATA');
       }
     }
-    const legacyExisting = history
-      .filter(
-        (entry) =>
-          !entry.transferEvidence &&
-          entry.origin === 'EXISTING' &&
-          entry.accountId === from.data.accountId &&
-          entry.transferAccountId === to.data.accountId &&
-          entry.currency === from.data.currency &&
-          money(entry) === from.amount &&
-          (entry.date === from.data.date || entry.date === to.data.date),
-      )
-      .map(({ id }) => id);
+    const legacyExisting = legacyPairedLinks(pair, history);
     const formal = [...new Set([...from.existingTransfers, ...to.existingTransfers])];
-    const linkedFormal = [...from.duplicates, ...to.duplicates].some(
-      ({ id, details }) =>
-        id === existingId &&
-        formal.includes(id) &&
-        details.transferMatch &&
-        !details.transferMatch.batchDisposition,
-    );
     const existing = [...formal, ...legacyExisting];
     from.existingTransfers = [...new Set([...from.existingTransfers, ...existing])];
     to.existingTransfers = [...new Set([...to.existingTransfers, ...existing])];
-    if (
-      existingId === undefined
-        ? legacyExisting.length > 0
-        : !linkedFormal && !legacyExisting.includes(existingId)
-    ) {
+    if (existingId === undefined ? legacyExisting.length > 0 : !pairLinks.has(pair)) {
       from.issues.set('TRANSFER_MATCH_REQUIRED', 'NEEDS_MATCH');
       to.issues.set('TRANSFER_MATCH_REQUIRED', 'NEEDS_MATCH');
     }
@@ -542,7 +523,13 @@ function reconcile(
     return { doc, drafts, byOrdinal, checks, receipt, postedOrdinals, undoneOrdinals };
   });
 
-  const formalLinks = checkFormalTransfers(allDrafts, history, options, access.ledgerCurrency);
+  const { links: formalLinks, pairLinks } = checkFormalTransfers(
+    allDrafts,
+    history,
+    options,
+    access.ledgerCurrency,
+    pairs,
+  );
   const resolvedTransfers = new Set([
     ...pairs.keys(),
     ...formalLinks.keys(),
@@ -573,7 +560,7 @@ function reconcile(
     )
       draft.issues.set('TRANSFER_MATCH_REQUIRED', 'NEEDS_MATCH');
   }
-  checkTransferPairs(pairs, history);
+  checkTransferPairs(pairs, history, pairLinks);
   const selected = options.selectedDraftIds && new Set(options.selectedDraftIds);
   const reviewed = new Set(options.reviewedDraftIds);
   const eligible = (draft: CheckedDraft): boolean =>

@@ -270,20 +270,16 @@ export async function reconcileImportReview(
     },
     references &&
       ((requested) => {
-        const reviewed = documents.flatMap(({ drafts }) =>
-          drafts.map((draft) => reviewDraftValues(draft, options)),
+        const paired = new Set(
+          command.transfers?.flatMap(({ fromDraftId, toDraftId }) => [fromDraftId, toDraftId]),
         );
-        const byId = new Map(reviewed.map((draft) => [draft.id, draft]));
-        const paired = (options.transfers ?? []).flatMap(({ fromDraftId, toDraftId }) => {
-          const from = byId.get(fromDraftId);
-          const to = byId.get(toDraftId);
-          if (!from?.accountId || !to?.accountId) return [];
-          return [
-            { ...from, transferAccountId: to.accountId, pairedTransfer: true as const },
-            { ...to, transferAccountId: from.accountId, pairedTransfer: true as const },
-          ];
-        });
-        return references(requested, [...reviewed, ...paired]);
+        const reviewed = documents.flatMap(({ drafts }) =>
+          drafts.map((draft) => {
+            const values = reviewDraftValues(draft, options);
+            return paired.has(draft.id) ? { ...values, transferAccountId: undefined } : values;
+          }),
+        );
+        return references(requested, reviewed);
       }),
   ).review(scope, { scope, version: snapshot.version, documents }, options);
 }

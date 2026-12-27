@@ -915,6 +915,10 @@ export class ImportStagingService implements OnModuleInit, OnModuleDestroy {
     return this.authorized(scope, { operation: 'readPostingFailures', scope, previewId });
   }
 
+  readFailedPostingPreviewIds(scope: BatchScope, code: string): Promise<string[]> {
+    return this.authorized(scope, { operation: 'readFailedPostingPreviewIds', scope, code });
+  }
+
   recordPostingFailure(
     scope: BatchScope,
     previewId: string,

@@ -1,7 +1,7 @@
 /** 比對重複、轉帳及退款。只讀本批與取得權限的既有交易。 */
 import type { BatchScope, DraftValues, SourceRow } from './import-staging.types';
 import { absolute, money } from './import-reconciliation-amounts';
-import { posted, undone } from './import-reconciliation-drafts';
+import { posted, transferDateValues, undone } from './import-reconciliation-drafts';
 import { taiwanDay } from './import-recognition-day';
 import type {
   CheckedDraft,
@@ -284,7 +284,7 @@ export function transferDays(values: DraftValues): number[] {
         const inTaiwan =
           date.includes('T') && !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(date) ? date + '+08:00' : date;
         const time = Date.parse(inTaiwan);
-        return Number.isFinite(time) ? [taiwanDay(time)] : [];
+        return Number.isFinite(time) && !date.startsWith('0000') ? [taiwanDay(time)] : [];
       }),
     ),
   ];
@@ -314,8 +314,8 @@ export function canPair(from: CheckedDraft, to: CheckedDraft): boolean {
     (!from.data.transferAccountId || from.data.transferAccountId === to.data.accountId) &&
     (!to.data.transferAccountId || to.data.transferAccountId === from.data.accountId) &&
     transferDayGap(
-      transferDays(from.data.transferDates ?? from.data),
-      transferDays(to.data.transferDates ?? to.data),
+      transferDays(transferDateValues(from.data)),
+      transferDays(transferDateValues(to.data)),
     ) <= transferWindow
   );
 }
@@ -340,7 +340,7 @@ function findTransferCandidates(drafts: CheckedDraft[], resolved: ReadonlySet<st
       draft.issues.has('ACCOUNT_REQUIRED')
     )
       return [];
-    const values = data.transferDates ?? data;
+    const values = transferDateValues(data);
     const dateKey = JSON.stringify([values.date, values.purchaseDate, values.postingDate]);
     let days = dateCache.get(dateKey);
     if (!days) {

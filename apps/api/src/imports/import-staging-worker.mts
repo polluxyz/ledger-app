@@ -2813,6 +2813,14 @@ function handle(request: WorkerRequest): unknown {
         request.previewId,
         now,
       );
+    case 'readFailedPostingPreviewIds':
+      return all<{ previewId: string }>(
+        `SELECT DISTINCT previewId FROM posting_failures
+        WHERE ${scoped} AND code = ? AND expiresAt > ?`,
+        ...batch(request.scope),
+        request.code,
+        now,
+      ).map(({ previewId }) => previewId);
     case 'recordPostingFailure':
       return transaction(() => {
         const { scope, groupId, previewId, code, expiresAt } = request;

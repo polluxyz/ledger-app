@@ -9,7 +9,7 @@ import { DecisionDto, ReceiptDetailsActionDto, SetTypeActionDto } from './import
 import { desktopCommand } from './import-desktop-test.dto';
 import { connectGroup, hasPostedReceiptSource as findPostedReceipt } from './import-posting-data';
 import { postingGroups } from './import-posting-plan';
-import type { ReconciliationReview } from './import-reconciliation.types';
+import type { ReconciliationReference, ReconciliationReview } from './import-reconciliation.types';
 import { ImportPostingService } from './import-posting.service';
 import { reviewPages, type ImportReviewSnapshot } from './import-review-integration';
 import { reasonText } from './import-review-reasons';
@@ -1873,6 +1873,162 @@ describe('T09 審核續辦', () => {
     return { documentId, draftId: `draft-${ordinal}`, ordinal };
   }
 
+  function formalReference(transferAccountId = 'bank'): ReconciliationReference {
+    return {
+      id: 'prior',
+      origin: 'EXISTING',
+      ledgerId: 'ledger',
+      visibleTo: 'owner',
+      accountId: 'cash',
+      transferAccountId,
+      transactionType: 'TRANSFER',
+      currency: 'TWD',
+      amountMinor: '-1500000',
+      transferEvidence: { at: new Date('2025-12-03T16:00:00Z'), cents: 1500000 },
+    };
+  }
+
+  async function linkPrior(
+    session: ImportReviewSession,
+    target: { documentId: string; draftId: string },
+  ) {
+    return session.linkTransfer(
+      scope,
+      { ...all, version: (await session.preview(scope, all)).version },
+      { ...target, existingId: 'prior' },
+    );
+  }
+
+  it('B1：選帳戶仍提示同端既有轉帳', async () => {
+    pairSource();
+    references = () => [formalReference('other')];
+    const session = open();
+    await typeAt(session, pairEnds[0], 'TRANSFER', 'bank');
+    expect((await open().preview(scope, all)).rows[0]?.existingTransferCandidates).toContain(
+      'prior',
+    );
+  });
+
+  it('B1：配對只能連結兩端相符的交易', async () => {
+    pairSource();
+    let reference = formalReference('other');
+    references = () => [reference];
+    const session = open();
+    const pair = async () =>
+      session.pairTransfer(
+        scope,
+        {
+          ...all,
+          version: (await session.preview(scope, all)).version,
+        },
+        { ...pairEnds[0], existingId: 'prior' },
+      );
+    await expect(pair()).rejects.toMatchObject({ status: 400 });
+    reference = {
+      ...formalReference(),
+      transferEvidence: {
+        at: new Date('2025-12-08T00:00:00Z'),
+        cents: 1500000,
+      },
+    };
+    await expect(pair()).rejects.toMatchObject({ status: 400 });
+    reference = formalReference();
+    await expect(pair()).resolves.toBeUndefined();
+  });
+
+  it('B3：獨立費用與連結互斥', async () => {
+    pairSource();
+    references = () => [formalReference()];
+    const session = open();
+    const fee = {
+      ...pairEnds[0],
+      kind: 'DETAIL' as const,
+      detail: {
+        fee: {
+          currency: 'TWD',
+          amountMinor: '1500000',
+          included: false,
+          draftId: 'draft-2',
+        },
+      },
+    };
+    await decide(session, fee);
+    await expect(linkPrior(session, pairEnds[1])).rejects.toMatchObject({ status: 400 });
+    await decide(session, fee, true);
+    await linkPrior(session, pairEnds[1]);
+    await expect(decide(session, fee)).rejects.toMatchObject({ status: 400 });
+  });
+
+  it.each(['SKIP', 'ROW_SKIP', 'DUPLICATE'] as const)(
+    'B4：%s 略過時移除連結，取消略過也不還原',
+    async (kind) => {
+      pairSource();
+      references = () => [formalReference()];
+      const session = open();
+      await linkPrior(session, pairEnds[1]);
+      await decide(session, { ...pairEnds[1], kind: 'REVIEWED' });
+      const skip =
+        kind === 'DUPLICATE'
+          ? { ...pairEnds[1], kind, keep: false }
+          : kind === 'ROW_SKIP'
+            ? { documentId: 'bank', kind, ordinal: 2, skipped: true }
+            : { ...pairEnds[1], kind, skipped: true };
+      await decide(session, skip);
+      expect((await open().preview(scope, all)).rows[1]?.status).toBe('SKIPPED');
+      expect(
+        state.decisions.some(
+          ({ decision }) =>
+            decision.kind === 'REVIEWED' ||
+            (decision.kind === 'DETAIL' && decision.detail.linkedTransferId === 'prior'),
+        ),
+      ).toBe(false);
+      await decide(session, skip, true);
+      expect((await open().preview(scope, all)).rows[1]?.issues).toContain('POSSIBLE_DUPLICATE');
+      await expect(linkPrior(session, pairEnds[0])).resolves.toBeUndefined();
+    },
+  );
+
+  it('B4：失效的連結釋出交易，兩個連結再次相符時兩列都受阻', async () => {
+    pairSource();
+    references = () => [formalReference()];
+    const session = open();
+    await linkPrior(session, pairEnds[1]);
+    const correction = {
+      ...pairEnds[1],
+      kind: 'CORRECTION' as const,
+      values: { amountMinor: '1400000' },
+    };
+    await decide(session, correction);
+    await linkPrior(session, pairEnds[0]);
+    await decide(session, correction, true);
+    const after = await open().preview(scope, all);
+    for (const row of after.rows) expect(row.issues).toContain('TRANSFER_MATCH_REQUIRED');
+    expect(after.selection.links).toEqual([]);
+  });
+
+  it('B7：手改一般列日期後可還原 957aaf84 的選取', async () => {
+    const session = open();
+    await control(session, 2);
+    await decide(session, {
+      documentId: 'card',
+      draftId: 'draft-1',
+      kind: 'CORRECTION',
+      values: { date: '2025-12-19' },
+    });
+    await session.select(scope, {
+      ...all,
+      version: (await session.preview(scope, all)).version,
+      mode: 'EXPLICIT',
+      rows: [pointer(1)],
+    });
+    const baseline = '98082716d00d3a96685d27f87126775cda65eea0af6a84ea273747fef6b00b3e';
+    expect(state.selections[0]?.basisDigest).toBe(baseline);
+    state.selections[0]!.basisDigest = baseline;
+    const restarted = await open().preview(scope, all);
+    expect(restarted.selection.counts.plannedEntries).toBe(1);
+    expect(restarted.rows[0]?.drafts[0]).not.toHaveProperty('transferDates');
+  });
+
   async function typeAt(
     session: ImportReviewSession,
     target: { documentId: string; draftId: string },
@@ -2246,6 +2402,8 @@ describe('T09 審核續辦', () => {
     pairSource();
     const targets: { documentId: string; draftId: string }[] = [...pairEnds];
     if (count === 3) targets.push(addReviewRow('1500000', 'bank', '2025-12-05'));
+    let withReference = false;
+    references = () => (withReference ? [formalReference()] : []);
     const session = open();
     await pairControls(session);
     await session.pairTransfer(
@@ -2256,10 +2414,11 @@ describe('T09 審核續辦', () => {
     let seed = 41218;
     const draw = (size: number) => {
       seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-      return seed % size;
+      return (seed >>> 16) % size;
     };
     let transfers = 0;
     for (let step = 0; step < 42; step++) {
+      if (step === 10) withReference = true;
       const before = await open().preview(scope, all);
       expect(before.rows).toHaveLength(count);
       await session.select(scope, {
@@ -2292,6 +2451,14 @@ describe('T09 審核續辦', () => {
           used.add(key);
         }
       }
+      for (const link of checked.selection.links) {
+        expect(link.transactionId).toBe('prior');
+        for (const source of link.sources) {
+          const key = JSON.stringify(source);
+          expect(used.has(key)).toBe(false);
+          used.add(key);
+        }
+      }
       const index = draw(count);
       const target = targets[index]!;
       const request = { ...all, version: checked.version };
@@ -2303,12 +2470,13 @@ describe('T09 審核續辦', () => {
           decide(session, {
             ...target,
             kind: 'CORRECTION',
-            values: { amountMinor: draw(2) ? '1500000' : '-1500000' },
+            values: { amountMinor: ['1500000', '-1500000', '0'][draw(3)]! },
           }),
         () => decide(session, { ...target, kind: 'SKIP', skipped: true }),
         () => decide(session, { ...target, kind: 'SKIP', skipped: false }),
         () => typeAt(session, target, 'EXPENSE'),
         () => session.unlinkTransfer(scope, request, target),
+        () => linkPrior(session, target),
       ];
       try {
         await actions[draw(actions.length)]!();

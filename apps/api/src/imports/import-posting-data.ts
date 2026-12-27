@@ -18,7 +18,12 @@ import {
 import { reviewRowKey } from './import-review-session-decisions';
 import { reviewDigest } from './import-review-session-digest';
 import type { BatchScope } from './import-staging.types';
-import { transferConditions, transferProbe } from './import-transfer-probes';
+import {
+  lastPostingDate,
+  transferConditions,
+  transferProbe,
+  type TransferProbeDraft,
+} from './import-transfer-probes';
 
 export const missingBatch = () => new AppException(404, 'NOT_FOUND', '找不到匯入批次');
 type Client = Prisma.TransactionClient;
@@ -199,8 +204,13 @@ function endOfDay(day: Date): Date {
   return new Date(day.getTime() + 86_400_000);
 }
 
+function throughDay(day: Date) {
+  const end = endOfDay(day);
+  return end > lastPostingDate ? { lte: lastPostingDate } : { lt: end };
+}
+
 function dayRange(day: Date): Prisma.TransactionWhereInput {
-  return { date: { gte: day, lt: endOfDay(day) } };
+  return { date: { gte: day, ...throughDay(day) } };
 }
 
 async function transferCandidates(
@@ -302,20 +312,7 @@ export async function postingReferences(
   tx: Client,
   scope: BatchScope,
   currency: string,
-  drafts: readonly Pick<
-    ReviewedDraft,
-    | 'date'
-    | 'purchaseDate'
-    | 'postingDate'
-    | 'kind'
-    | 'accountId'
-    | 'transferAccountId'
-    | 'transferDates'
-    | 'pairedTransfer'
-    | 'currency'
-    | 'amountMinor'
-    | 'minorUnitDigits'
-  >[],
+  drafts: readonly (TransferProbeDraft & Pick<ReviewedDraft, 'kind'>)[],
   confirmationId?: string,
 ) {
   const dates = new Set(drafts.flatMap(reconciliationDates));
@@ -357,7 +354,7 @@ export async function postingReferences(
   // 商家比對沿用核對的正規化規則。退款可往前找到該帳戶的任何原消費。
   const refundRanges = [...refundDates].map(([accountId, value]) => {
     const day = parsePostingDay(value);
-    return { accountId, ...(day && { date: { lt: endOfDay(day) } }) };
+    return { accountId, ...(day && { date: throughDay(day) }) };
   });
   for (const batch of filterBatches(refundRanges)) {
     for (const row of await candidates(tx, scope, {

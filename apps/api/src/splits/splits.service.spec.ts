@@ -55,7 +55,8 @@ describe('SplitsService.create', () => {
       },
       split: {
         create: jest.fn().mockResolvedValue({ id: 'split' }),
-        findFirst: jest.fn().mockResolvedValue(splitRow),
+        findFirst: jest.fn().mockResolvedValue({ ...splitRow, transactions: [] }),
+        update: jest.fn().mockResolvedValue({}),
       },
       splitParticipant: { createMany: jest.fn().mockResolvedValue({}) },
       debtEntry: {
@@ -134,6 +135,37 @@ describe('SplitsService.create', () => {
     expect(store.$queryRaw.mock.invocationCallOrder[1]).toBeLessThan(
       store.split.create.mock.invocationCallOrder[0]!,
     );
+  });
+
+  it.each([false, true])('B6：分帳在等鎖時換帳本，持續變更為 %s', async (keepsMoving) => {
+    const row = {
+      id: 'split',
+      ...input,
+      ledgerId: 'new-ledger',
+      title: null,
+      transactions: [],
+      entries: [],
+    };
+    const { store, service } = setup();
+    store.split.findFirst.mockResolvedValue(row);
+    const transaction = jest.fn(async (work: (tx: Prisma.TransactionClient) => Promise<void>) => {
+      const locked = transaction.mock.calls.length === 1 || keepsMoving ? 'ledger' : 'new-ledger';
+      store.$queryRaw.mockResolvedValueOnce([{ id: locked }]);
+      return work(store as unknown as Prisma.TransactionClient);
+    });
+    Object.assign(store, { $transaction: transaction });
+    if (keepsMoving) {
+      await expect(service.remove('owner', 'split')).rejects.toMatchObject({
+        status: 409,
+        errorCode: 'TRANSACTION_NOT_CONVERTIBLE',
+      });
+      expect(transaction).toHaveBeenCalledTimes(3);
+      expect(store.split.update).not.toHaveBeenCalled();
+    } else {
+      await service.remove('owner', 'split');
+      expect(transaction).toHaveBeenCalledTimes(2);
+      expect(store.split.update).toHaveBeenCalledTimes(1);
+    }
   });
 
   it('reads the replay view once after checking ownership and current ledger access', async () => {

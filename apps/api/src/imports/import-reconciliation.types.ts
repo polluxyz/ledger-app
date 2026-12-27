@@ -247,8 +247,6 @@ export interface ReviewedDraft
   extends Omit<ReconciliationDraft, 'matchingTransfer'>, ReconciliationDetail {
   accountProposalId?: string;
   categoryProposalId?: string;
-  pairedTransfer?: true;
-  transferDates?: Pick<DraftValues, 'date' | 'purchaseDate' | 'postingDate'>;
 }
 
 /** 每次重算暫存辨識值、已保存修正與此次修正。 */

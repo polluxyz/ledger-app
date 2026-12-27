@@ -71,7 +71,7 @@ describe('DebtProposalsService ledger write access', () => {
         update: jest.fn(),
         updateMany: jest.fn(),
       },
-      $queryRaw: jest.fn().mockResolvedValue([]),
+      $queryRaw: jest.fn().mockResolvedValue([{ id: LEDGER }]),
       $transaction: jest.fn((callback: (tx: unknown) => unknown): unknown => callback(prisma)),
     };
     const transactions = {
@@ -86,6 +86,27 @@ describe('DebtProposalsService ledger write access', () => {
   }
 
   describe.each(['AMEND', 'DELETE'] as const)('%s', (type) => {
+    it('B6：接受提議時目標換帳本，重新取得新帳本的鎖', async () => {
+      const { target, prisma, service } = build(type);
+      prisma.debtEntry.findFirst.mockResolvedValueOnce(target).mockResolvedValue({
+        ...target,
+        transaction: { ledgerId: 'new-ledger' },
+      });
+      prisma.$queryRaw
+        .mockResolvedValueOnce([{ id: LEDGER }])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ id: 'new-ledger' }]);
+      await expect(service.accept(USER, 'proposal', undefined)).resolves.toMatchObject({
+        status: 'ACCEPTED',
+      });
+      expect(prisma.$transaction).toHaveBeenCalledTimes(2);
+      expect(prisma.debtProposal.updateMany).toHaveBeenCalledTimes(1);
+      expect(prisma.ledgerMember.findUnique).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { ledgerId_userId: { ledgerId: 'new-ledger', userId: USER } },
+        }),
+      );
+    });
     it.each([
       [null, 404, 'NOT_FOUND'],
       [{ role: 'VIEWER', ledger: { archivedAt: null } }, 403, 'FORBIDDEN'],

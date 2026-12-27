@@ -205,16 +205,23 @@ export function reviewDraftValues(
   if (options.details?.[draft.id]?.kind && data.kind !== 'TRANSFER') delete data.transferAccountId;
   if (!data.kind && draft.issueCodes.includes('RECOGNIZED_REFUND_REVIEW')) data.kind = 'REFUND';
   if (!data.kind && draft.issueCodes.includes('RECOGNIZED_FEE')) data.kind = 'FEE';
-  // 直接更正日期時，轉帳候選只保留未被取代的另一種日期。
-  if (data.correction?.date !== undefined && data.dateBasis === undefined) {
-    const original = effectiveValues(draft.recognized ?? draft);
-    data.transferDates = {
-      date: data.date,
-      ...(original.dateBasis !== 'PURCHASE' && { purchaseDate: data.purchaseDate }),
-      ...(original.dateBasis !== 'POSTING' && { postingDate: data.postingDate }),
-    };
-  }
   return data;
+}
+
+type DatedDraft = Pick<
+  ReviewedDraft,
+  'date' | 'purchaseDate' | 'postingDate' | 'dateBasis' | 'correction' | 'recognized'
+>;
+
+/** 直接更正日期時，轉帳候選只保留未被取代的另一種日期。 */
+export function transferDateValues(data: DatedDraft): DraftValues {
+  if (data.correction?.date === undefined || data.dateBasis !== undefined) return data;
+  const original = effectiveValues(data.recognized ?? data);
+  return {
+    date: data.date,
+    ...(original.dateBasis !== 'PURCHASE' && { purchaseDate: data.purchaseDate }),
+    ...(original.dateBasis !== 'POSTING' && { postingDate: data.postingDate }),
+  };
 }
 
 export function checkDraft(
@@ -236,7 +243,6 @@ export function checkDraft(
     data.transferAccountId = pairedWith ?? data.transferAccountId;
     delete data.categoryId;
   }
-  if (pairedWith) data.pairedTransfer = true;
   const sources = draft.sourceOrdinals.flatMap((ordinal) => rows.get(ordinal) ?? []);
   const receipt = options.receipts?.[doc.documentId];
   // 收據的來源文字是品項或金額標籤。店名只取人工值。
@@ -450,6 +456,12 @@ export function checkFeeLink(draft: CheckedDraft, byId: ReadonlyMap<string, Chec
     fee.amount !== -amount
   )
     draft.issues.set('SEPARATE_FEE_SOURCE_REQUIRED', 'NEEDS_DATA');
+}
+
+export function independentFeeDraftIds(drafts: Iterable<Pick<ReviewedDraft, 'fee'>>): Set<string> {
+  const ids = new Set<string>();
+  for (const { fee } of drafts) if (fee?.draftId && !fee.included) ids.add(fee.draftId);
+  return ids;
 }
 
 /** 來源曾正式入帳。撤銷後占用仍在，所以一樣不得再選取或配對。 */

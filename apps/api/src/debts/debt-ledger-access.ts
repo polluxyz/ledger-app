@@ -21,15 +21,45 @@ import { Prisma } from '../generated/prisma/client';
 const ROLE_RANK: Record<LedgerRole, number> = { VIEWER: 1, EDITOR: 2, OWNER: 3 };
 
 type LedgerAccessClient = Pick<Prisma.TransactionClient, 'ledgerMember'>;
+class LedgerLockChanged extends Error {}
+
+/** 後續的鎖已取得時，只能回滾重來，不能在交易中補鎖帳本。 */
+export function assertLedgerLocksCurrent(
+  locked: ReadonlySet<string>,
+  current: Iterable<string>,
+  relatedLockCurrent = true,
+): void {
+  if (!relatedLockCurrent) throw new LedgerLockChanged();
+  for (const id of current) if (!locked.has(id)) throw new LedgerLockChanged();
+}
+
+export async function retryLedgerLocks<T>(
+  prisma: { $transaction<R>(work: (tx: Prisma.TransactionClient) => Promise<R>): Promise<R> },
+  work: (tx: Prisma.TransactionClient) => Promise<T>,
+  conflict: () => AppException,
+): Promise<T> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await prisma.$transaction(work);
+    } catch (error) {
+      if (!(error instanceof LedgerLockChanged)) throw error;
+    }
+  }
+  throw conflict();
+}
 
 /** 和匯入的帳本排他鎖互斥。先鎖帳本，再鎖交易或其他交易引用。 */
 export async function lockLedgerTransactionWrites(
   client: Pick<Prisma.TransactionClient, '$queryRaw'>,
   ledgerIds: readonly string[],
-): Promise<void> {
+): Promise<Set<string>> {
   const ids = [...new Set(ledgerIds)];
-  if (ids.length)
-    await client.$queryRaw`SELECT id FROM "Ledger" WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR KEY SHARE`;
+  const locked = ids.length
+    ? await client.$queryRaw<
+        { id: string }[]
+      >`SELECT id FROM "Ledger" WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR KEY SHARE`
+    : [];
+  return new Set(locked.map(({ id }) => id));
 }
 
 export async function assertLedgerWritable(

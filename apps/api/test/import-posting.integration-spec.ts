@@ -326,6 +326,34 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
     },
   );
 
+  it('B5：候選恢復後重新預覽可送出，舊編號仍遭拒', async () => {
+    const from = await fixture.createAccount('付款');
+    const to = await fixture.createAccount('收款');
+    const debit = await transferLeg({ accountId: from.id, amount: -100, otherAccountId: to.id });
+    const preview = await fixture.pick([debit]);
+    let duplicateId: string | undefined;
+    fixture.at('beforeGroupLock', async () => {
+      duplicateId = (await formalTransfer(from.id, to.id, 100)).id;
+    });
+    expect((await fixture.confirm(preview)).groups).toMatchObject([
+      { status: 'FAILED', code: 'IMPORT_MATCH_CONFLICT' },
+    ]);
+    await expect(fixture.confirm(preview)).rejects.toMatchObject({
+      errorCode: 'IMPORT_SNAPSHOT_CHANGED',
+    });
+    await transactionService().remove(fixture.ledgerId, duplicateId!);
+    const fresh = await fixture.posting.preview(fixture.uploaderId, fixture.scope, preview.review);
+    expect(fresh.previewId).not.toBe(preview.previewId);
+    await expect(fixture.confirm(preview)).rejects.toMatchObject({
+      errorCode: 'IMPORT_SNAPSHOT_CHANGED',
+    });
+    expect((await fixture.confirm(fresh)).groups).toMatchObject([{ status: 'POSTED' }]);
+    expect(await fixture.counts()).toMatchObject({ transactions: 2, groups: 1 });
+    expect(
+      (await fixture.transactions()).filter(({ deletedAt }) => deletedAt === null),
+    ).toHaveLength(1);
+  });
+
   it('IMP-20：鎖內首次查無候選，第二次查詢仍可發現轉入端', async () => {
     const from = await fixture.createAccount('付款');
     const to = await fixture.createAccount('信用卡', true);

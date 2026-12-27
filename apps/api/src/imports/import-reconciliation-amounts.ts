@@ -77,6 +77,21 @@ export function exactTransactionAmount(amount: bigint, currency: string): boolea
   return cents % scale === 0n && validTransactionAmount(cents / scale);
 }
 
+export function ledgerAmountCents(
+  value: Partial<MoneyAmount>,
+  currency: string,
+): number | undefined {
+  const digits = currencyDigits(currency);
+  const minor = money(value);
+  if (
+    value.currency === currency &&
+    digits !== undefined &&
+    minor !== undefined &&
+    exactTransactionAmount(minor, currency)
+  )
+    return Number((minor * 100n) / 10n ** BigInt(digits));
+}
+
 export function money(value: Partial<MoneyAmount>): bigint | undefined {
   const digits = currencyDigits(value.currency);
   if (

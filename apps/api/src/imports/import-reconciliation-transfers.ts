@@ -9,7 +9,13 @@ import {
   transferDays,
   transferWindow,
 } from './import-reconciliation-candidates';
-import { posted, selectedMatchId, undone } from './import-reconciliation-drafts';
+import {
+  independentFeeDraftIds,
+  posted,
+  selectedMatchId,
+  transferDateValues,
+  undone,
+} from './import-reconciliation-drafts';
 import type {
   CheckedDraft,
   DuplicateCandidate,
@@ -118,8 +124,8 @@ function duplicateReasons(
       (credit && (!transferAccountId || transferAccountId === single.from))) &&
     (explicit && !sourceLeg
       ? transferDayGap(
-          transferDays(single.draft.data.transferDates ?? single.draft.data),
-          transferDays(other.data.transferDates ?? other.data),
+          transferDays(transferDateValues(single.draft.data)),
+          transferDays(transferDateValues(other.data)),
         ) <= transferWindow
       : sameSourceLeg(single.draft, other));
   const reasons: DuplicateCandidate['reasons'] = [];
@@ -310,21 +316,48 @@ export function checkPairedTransferDuplicates(
   }
 }
 
+export interface CheckedTransferPair {
+  from: CheckedDraft;
+  to: CheckedDraft;
+  existingId?: string;
+}
+
+export function legacyPairedLinks(
+  pair: CheckedTransferPair,
+  history: readonly ReconciliationReference[],
+): string[] {
+  const { from, to } = pair;
+  return history
+    .filter(
+      (entry) =>
+        !entry.transferEvidence &&
+        entry.origin === 'EXISTING' &&
+        entry.accountId === from.data.accountId &&
+        entry.transferAccountId === to.data.accountId &&
+        entry.currency === from.data.currency &&
+        money(entry) === from.amount &&
+        (entry.date === from.data.date || entry.date === to.data.date),
+    )
+    .map(({ id }) => id);
+}
+
 /** 正式來源使用有方向的轉帳比對。略過及連結都要重驗原來選的對象。 */
 export function checkFormalTransfers(
   drafts: readonly CheckedDraft[],
   history: readonly ReconciliationReference[],
   options: ReconciliationOptions,
   currency: string | undefined,
-): Map<string, string> {
+  pairs: ReadonlyMap<string, CheckedTransferPair>,
+) {
   const links = new Map<string, string>();
+  const pairLinks = new Set<CheckedTransferPair>();
   if (
-    !currency ||
-    (!history.some(({ transferEvidence }) => transferEvidence) &&
-      !options.transferLinks &&
-      !options.duplicateTransferSkips)
+    !history.some(({ transferEvidence }) => transferEvidence) &&
+    !options.transferLinks &&
+    !options.duplicateTransferSkips &&
+    ![...pairs.values()].some(({ existingId }) => existingId)
   )
-    return links;
+    return { links, pairLinks };
   const lookup = indexTransferFacts(
     history.flatMap((reference) => {
       const { transferEvidence: evidence, transactionType: type } = reference;
@@ -342,24 +375,17 @@ export function checkFormalTransfers(
       ];
     }),
   );
-  const linkCounts = new Map<string, number>();
-  for (const id of [
-    ...Object.values(options.transferLinks ?? {}),
-    ...(options.transfers ?? []).flatMap(({ existingId }) => existingId ?? []),
-  ])
-    linkCounts.set(id, (linkCounts.get(id) ?? 0) + 1);
-  const selectedPairs = new Map<string, string>();
-  for (const { fromDraftId, toDraftId, existingId } of options.transfers ?? []) {
-    if (!existingId) continue;
-    selectedPairs.set(fromDraftId, existingId);
-    selectedPairs.set(toDraftId, existingId);
-  }
+  const fees = independentFeeDraftIds(drafts.map(({ data }) => data));
+  const pairCandidates = new Map<string, ReconciliationReference>();
+  const singleCandidates = new Map<CheckedDraft, string>();
+  const possibleDuplicates = new Set<CheckedDraft>();
   for (const draft of drafts) {
     if (posted(draft) || draft.isReceipt || draft.issues.has('ACCOUNT_REQUIRED')) continue;
     const { id } = draft.data;
     const link = options.transferLinks?.[id];
     const skip = options.duplicateTransferSkips?.[id];
-    const probe = transferProbe(draft.data, currency);
+    const pair = pairs.get(id);
+    const probe = currency && transferProbe(draft.data, currency, pair !== undefined);
     const candidates = probe
       ? lookup(probe).sort(
           (a, b) =>
@@ -387,22 +413,13 @@ export function checkFormalTransfers(
         draft.issues.set('TRANSFER_DUPLICATE_CHANGED', 'NEEDS_MATCH');
       }
     }
-    const found = formalTransfers.find(
-      ({ reference, evidence }) => reference.id === link && !evidence.batchDisposition,
-    );
-    const linked = found && linkCounts.get(found.reference.id) === 1;
-    if (link) {
-      if (!linked) draft.issues.set('TRANSFER_MATCH_REQUIRED', 'NEEDS_MATCH');
-      else {
-        links.set(id, found.reference.id);
-        // 連結只保存來源。原來的分類和對方待配對不再阻擋這個動作。
-        draft.issues.delete('CATEGORY_REQUIRED');
-        draft.issues.delete('CATEGORY_DIRECTION_MISMATCH');
-        draft.issues.delete('IMPORT_MATCH_REQUIRED');
-        draft.issues.delete('IMPORT_MATCH_CONFLICT');
-        draft.issues.delete('TABLE_TRANSFER_REVIEW');
-        draft.issues.delete('TABLE_MATCH_REQUIRED');
-      }
+    if (draft.decision !== 'SKIP' && !fees.has(id)) {
+      const target = pair?.existingId ?? link;
+      const found = formalTransfers.find(
+        ({ reference, evidence }) => reference.id === target && !evidence.batchDisposition,
+      );
+      if (found && pair) pairCandidates.set(id, found.reference);
+      else if (found) singleCandidates.set(draft, found.reference.id);
     }
     for (const { reference, evidence, type } of candidates) {
       draft.duplicates.push({
@@ -426,8 +443,48 @@ export function checkFormalTransfers(
         },
       });
     }
-    if (candidates.length && !linked && !selectedPairs.has(id) && !draft.decision)
-      draft.issues.set('POSSIBLE_DUPLICATE', 'DUPLICATE');
+    if (candidates.length && !pair?.existingId && !draft.decision) possibleDuplicates.add(draft);
   }
-  return links;
+  const matchingPairs = new Set<CheckedTransferPair>();
+  const linkCounts = new Map<string, number>();
+  const count = (id: string) => linkCounts.set(id, (linkCounts.get(id) ?? 0) + 1);
+  for (const pair of new Set(pairs.values())) {
+    const { from, to, existingId } = pair;
+    if (!existingId || from.decision === 'SKIP' || to.decision === 'SKIP') continue;
+    const reference = pairCandidates.get(from.data.id);
+    if (
+      (reference?.accountId === from.data.accountId &&
+        reference?.transferAccountId === to.data.accountId &&
+        pairCandidates.get(to.data.id)?.id === existingId) ||
+      legacyPairedLinks(pair, history).includes(existingId)
+    ) {
+      matchingPairs.add(pair);
+      count(existingId);
+    }
+  }
+  for (const id of singleCandidates.values()) count(id);
+  for (const pair of matchingPairs) if (linkCounts.get(pair.existingId!) === 1) pairLinks.add(pair);
+  for (const draft of drafts) {
+    if (possibleDuplicates.has(draft) && !singleCandidates.has(draft))
+      draft.issues.set('POSSIBLE_DUPLICATE', 'DUPLICATE');
+    if (posted(draft) || draft.decision === 'SKIP' || !options.transferLinks?.[draft.data.id])
+      continue;
+    const found = singleCandidates.get(draft);
+    if (!found || linkCounts.get(found) !== 1) {
+      draft.issues.set('TRANSFER_MATCH_REQUIRED', 'NEEDS_MATCH');
+      continue;
+    }
+    links.set(draft.data.id, found);
+    // 連結只保存來源。原來的分類和對方待配對不再阻擋這個動作。
+    for (const issue of [
+      'CATEGORY_REQUIRED',
+      'CATEGORY_DIRECTION_MISMATCH',
+      'IMPORT_MATCH_REQUIRED',
+      'IMPORT_MATCH_CONFLICT',
+      'TABLE_TRANSFER_REVIEW',
+      'TABLE_MATCH_REQUIRED',
+    ] as const)
+      draft.issues.delete(issue);
+  }
+  return { links, pairLinks };
 }

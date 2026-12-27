@@ -267,6 +267,7 @@ export type Operation =
   | { operation: 'verifyPosting'; scope: BatchScope; token: string; basis: PostingBasis }
   | { operation: 'readPostingProgress'; scope: BatchScope }
   | { operation: 'readPostingFailures'; scope: BatchScope; previewId: string }
+  | { operation: 'readFailedPostingPreviewIds'; scope: BatchScope; code: string }
   | {
       operation: 'recordPostingFailure';
       scope: BatchScope;

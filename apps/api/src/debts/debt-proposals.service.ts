@@ -27,7 +27,12 @@ import {
   voidRepaymentWithSettlement,
   writeDifference,
 } from './debt-recording';
-import { assertLedgerWritable, lockLedgerTransactionWrites } from './debt-ledger-access';
+import {
+  assertLedgerLocksCurrent,
+  assertLedgerWritable,
+  lockLedgerTransactionWrites,
+  retryLedgerLocks,
+} from './debt-ledger-access';
 
 const DEFAULT_PAGE = 1;
 const DEFAULT_LIMIT = 20;
@@ -138,9 +143,8 @@ export class DebtProposalsService {
     )
       throw badRequest('title is only valid for split proposals.');
 
-    return this.prisma.$transaction(async (tx) => {
+    const acceptProposal = async (tx: Prisma.TransactionClient) => {
       const respondedAt = new Date();
-      await this.claim(tx, row.id, 'ACCEPTED', respondedAt);
 
       // 解除連動會作廢所有待確認的提議，所以這裡一定找得到連動；找不到代表兩邊狀態不一致，
       // 當成「已經不是待確認」處理，不寫任何東西。
@@ -151,22 +155,33 @@ export class DebtProposalsService {
       const counterpartyId = ownSideCounterparty(link, userId);
       const target =
         row.type === 'CREATE' ? undefined : await this.loadTarget(tx, row, counterpartyId);
-      await lockLedgerTransactionWrites(tx, [
+      const locked = await lockLedgerTransactionWrites(tx, [
         ...(record ? [record.ledgerId] : []),
         ...(target?.transaction ? [target.transaction.ledgerId] : []),
       ]);
       await lockCounterparty(tx, counterpartyId);
+      const currentLink = await findLinkBetween(tx, row.fromUserId, row.toUserId);
+      if (currentLink === null) throw notPending();
+      const currentTarget =
+        row.type === 'CREATE' ? null : await this.loadTarget(tx, row, counterpartyId);
+      assertLedgerLocksCurrent(
+        locked,
+        currentTarget?.transaction ? [currentTarget.transaction.ledgerId] : [],
+        counterpartyId === ownSideCounterparty(currentLink, userId),
+      );
+      await this.claim(tx, row.id, 'ACCEPTED', respondedAt);
 
       if (row.type === 'CREATE') {
         await this.acceptCreate(tx, row, userId, counterpartyId, record, categoryId, title);
       } else if (row.type === 'AMEND') {
-        await this.acceptAmend(tx, row, counterpartyId);
+        await this.acceptAmend(tx, row, currentTarget);
       } else {
-        await this.acceptDelete(tx, row, counterpartyId, respondedAt);
+        await this.acceptDelete(tx, row, currentTarget, respondedAt);
       }
 
       return this.present(tx, { ...row, status: 'ACCEPTED', respondedAt }, userId);
-    });
+    };
+    return retryLedgerLocks(this.prisma, acceptProposal, notPending);
   }
 
   /** 拒絕不動自己的帳本，不檢查帳本寫入權；對方那筆保留，系統不重送（決策 66、183）。 */
@@ -340,9 +355,8 @@ export class DebtProposalsService {
   private async acceptAmend(
     tx: Prisma.TransactionClient,
     row: ProposalRow,
-    counterpartyId: string,
+    target: Awaited<ReturnType<DebtProposalsService['loadTarget']>>,
   ): Promise<void> {
-    const target = await this.loadTarget(tx, row, counterpartyId);
     if (target === null) {
       return;
     }
@@ -372,10 +386,9 @@ export class DebtProposalsService {
   private async acceptDelete(
     tx: Prisma.TransactionClient,
     row: ProposalRow,
-    counterpartyId: string,
+    target: Awaited<ReturnType<DebtProposalsService['loadTarget']>>,
     deletedAt: Date,
   ): Promise<void> {
-    const target = await this.loadTarget(tx, row, counterpartyId);
     if (target === null) {
       return;
     }

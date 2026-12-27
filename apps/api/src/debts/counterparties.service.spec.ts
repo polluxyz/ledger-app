@@ -60,13 +60,14 @@ describe('CounterpartiesService.merge', () => {
       splitParticipant: { findMany: jest.fn().mockResolvedValue([]) },
       split: { updateMany: jest.fn() },
       ledgerPersonPointer: { updateMany: jest.fn() },
-      $queryRaw: jest.fn(),
+      $queryRaw: jest.fn().mockResolvedValue([]),
     };
     const prisma = { ...tx, $transaction: jest.fn((cb: (client: typeof tx) => unknown) => cb(tx)) };
     const ledgerDebts = { partsByCounterparty: jest.fn().mockResolvedValue(new Map()) };
     return {
       rows,
       tx,
+      prisma,
       service: new CounterpartiesService(
         prisma as unknown as PrismaService,
         createIdempotencyStub(prisma as unknown as PrismaService),
@@ -81,6 +82,26 @@ describe('CounterpartiesService.merge', () => {
     rows.get(sourceId)!.ownerId = 'other';
     await expect(service.merge(ownerId, targetId, sourceId)).rejects.toMatchObject({ status: 404 });
     expect(tx.debtEntry.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('B6：合併對象等待時新增受影響的帳本，回滾後重試', async () => {
+    const { prisma, tx, service } = setup();
+    tx.$queryRaw
+      .mockResolvedValueOnce([{ ledgerId: 'first-ledger' }])
+      .mockResolvedValueOnce([{ id: 'first-ledger' }])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ ledgerId: 'new-ledger' }])
+      .mockResolvedValueOnce([{ ledgerId: 'new-ledger' }])
+      .mockResolvedValueOnce([{ id: 'new-ledger' }])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ ledgerId: 'new-ledger' }]);
+    await expect(service.merge(ownerId, targetId, sourceId)).resolves.toMatchObject({
+      id: targetId,
+    });
+    expect(prisma.$transaction).toHaveBeenCalledTimes(2);
+    expect(tx.debtEntry.updateMany).toHaveBeenCalledTimes(1);
   });
 
   it('rejects the same object, an unlinked target, or a linked source', async () => {

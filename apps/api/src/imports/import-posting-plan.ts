@@ -2,10 +2,10 @@
 import { AppException } from '../common/exceptions/app.exception';
 import type { Prisma } from '../generated/prisma/client';
 import type { ImportMatchingCatalog } from './import-matching.service';
-import { currencyDigits, exactTransactionAmount, money } from './import-reconciliation-amounts';
+import { ledgerAmountCents, money } from './import-reconciliation-amounts';
 import { reconciliationDates } from './import-reconciliation-candidates';
 import { reviewSnapshotConflict } from './import-reconciliation.service';
-import type { EntryPreview, MoneyAmount, RowPointer } from './import-reconciliation.types';
+import type { EntryPreview, RowPointer } from './import-reconciliation.types';
 import type { ImportReviewSession } from './import-review-session';
 import { reviewRowKey } from './import-review-session-decisions';
 import { sourceUnit } from './import-review-session-digest';
@@ -79,18 +79,6 @@ export function postingDate(value: string): Date {
   return date;
 }
 
-function cents(value: Partial<MoneyAmount>, currency: string): number | undefined {
-  const minor = money(value);
-  const digits = currencyDigits(currency);
-  if (
-    value.currency === currency &&
-    digits !== undefined &&
-    minor !== undefined &&
-    exactTransactionAmount(minor, currency)
-  )
-    return Number((minor * 100n) / 10n ** BigInt(digits));
-}
-
 function movementTarget(movement: EntryPreview['movements'][number]): Target {
   return 'accountId' in movement
     ? { id: movement.accountId, proposal: false }
@@ -98,7 +86,7 @@ function movementTarget(movement: EntryPreview['movements'][number]): Target {
 }
 
 function postingEntry(entry: EntryPreview, currency: string): PostingEntry {
-  const amount = cents(entry.settlement ?? entry, currency);
+  const amount = ledgerAmountCents(entry.settlement ?? entry, currency);
   const [from, to] = entry.movements;
   const magnitude = money(entry);
   const direction = entry.kind === 'INCOME' ? 1n : -1n;
@@ -193,14 +181,18 @@ export function postingGroups(selection: Selection): PostingGroup[] {
           postingDate(date);
           draftDates.add(date);
         }
-        const probe = transferProbe(draft, selection.ledgerCurrency);
+        const probe = transferProbe(
+          draft,
+          selection.ledgerCurrency,
+          selection.pairedTransferIds.has(draft.id),
+        );
         if (probe) probes.set(draft.id, probe);
       }
       const draft = drafts.length === 1 ? drafts[0] : undefined;
       // 收據品項或跨頁續列使用同一草稿。只在結算額可歸到單列時存值。
       const acceptedAmount =
         draft?.sourceOrdinals.length === 1 && draft.sourceOrdinals[0] === ordinal
-          ? cents(draft.settlement ?? draft, selection.ledgerCurrency)
+          ? ledgerAmountCents(draft.settlement ?? draft, selection.ledgerCurrency)
           : undefined;
       return {
         documentId,

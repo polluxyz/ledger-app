@@ -223,10 +223,11 @@ export class ImportPostingService {
       (sum, group) => sum + (pendingIds.has(group.id) ? 0 : group.draftIds.length),
       0,
     );
+    const { next } = await this.postingApprovalIds(scope);
     await this.assertOwner(actorId, scope);
     return {
       review: { ...review },
-      previewId: approvalId(review, pending),
+      previewId: next(approvalId(review, pending)),
       groupIds: [...pendingIds],
       summary: {
         counts: {
@@ -283,9 +284,8 @@ export class ImportPostingService {
       async (token) => {
         const current = await this.readOutcome(scope, command, params);
         if (this.replayOnly(current, command)) return this.syncOutcome(scope, command, current);
-        const failures = await this.staging.readPostingFailures(scope, command.previewId);
-        if (failures.some(({ code }) => code === changedTransferCandidates))
-          throw reviewSnapshotConflict();
+        const { failed, next } = await this.postingApprovalIds(scope);
+        if (failed.has(command.previewId)) throw reviewSnapshotConflict();
         await this.options.interrupt?.('afterLock');
         await assertLedgerWritable(this.prisma, scope.uploaderId, scope.ledgerId);
         const { selection, groups } = await this.prepare(
@@ -308,7 +308,7 @@ export class ImportPostingService {
         );
         if (
           selected.length !== command.groupIds.length ||
-          approvalId(command.review, selected) !== command.previewId
+          next(approvalId(command.review, selected)) !== command.previewId
         )
           throw reviewSnapshotConflict();
         for (const { group, evidence } of selected) {
@@ -364,6 +364,22 @@ export class ImportPostingService {
     if (actorId !== scope.uploaderId) throw missingBatch();
     await assertLedgerWritable(this.prisma, actorId, scope.ledgerId);
     if (!(await ownerOfFormalBatch(this.prisma, scope))) await this.staging.batch(scope);
+  }
+
+  private async postingApprovalIds(scope: BatchScope) {
+    const failed = new Set(
+      await this.staging.readFailedPostingPreviewIds(scope, changedTransferCandidates),
+    );
+    const next = (basis: string): string => {
+      let id = basis;
+      // 已拒絕的編號永遠不能因候選回復而復用。只延伸本批現有失敗紀錄。
+      for (let i = 0; i <= failed.size; i++) {
+        if (!failed.has(id)) return id;
+        id = reviewDigest([id, changedTransferCandidates]);
+      }
+      throw reviewSnapshotConflict();
+    };
+    return { failed, next };
   }
 
   private async prepare(scope: BatchScope, review: ReviewVersion, resumingConfirmationId?: string) {

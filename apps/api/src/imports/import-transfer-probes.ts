@@ -1,12 +1,16 @@
 /** 正式轉帳查詢與鎖內重查共用同一份金額、方向及日期條件。 */
 import type { Prisma, TransactionType } from '../generated/prisma/client';
-import { absolute, currencyDigits, money } from './import-reconciliation-amounts';
+import { ledgerAmountCents, money } from './import-reconciliation-amounts';
 import { transferDays, transferWindow } from './import-reconciliation-candidates';
+import { transferDateValues } from './import-reconciliation-drafts';
 import { taiwanDay } from './import-recognition-day';
-import type { DraftValues } from './import-staging.types';
+import type { ReviewedDraft } from './import-reconciliation.types';
 
 const dayMs = 86_400_000;
 const taiwanOffset = 28_800_000;
+const firstDate = Date.parse('0001-01-01T00:00:00.000Z');
+export const lastPostingDate = new Date('9999-12-31T23:59:59.999Z');
+const endDate = lastPostingDate.getTime() + 1;
 
 export interface TransferProbe {
   accountId: string;
@@ -14,7 +18,6 @@ export interface TransferProbe {
   flow: 'IN' | 'OUT';
   amount: number;
   days: number[];
-  paired?: true;
 }
 
 export interface TransferFact {
@@ -25,30 +28,40 @@ export interface TransferFact {
   date: Date;
 }
 
+export type TransferProbeDraft = Pick<
+  ReviewedDraft,
+  | 'date'
+  | 'purchaseDate'
+  | 'postingDate'
+  | 'dateBasis'
+  | 'correction'
+  | 'recognized'
+  | 'currency'
+  | 'amountMinor'
+  | 'minorUnitDigits'
+  | 'settlement'
+  | 'accountId'
+  | 'transferAccountId'
+>;
+
 export function transferProbe(
-  draft: DraftValues & {
-    accountId?: string;
-    transferAccountId?: string;
-    pairedTransfer?: true;
-    transferDates?: DraftValues;
-  },
+  draft: TransferProbeDraft,
   currency: string,
+  sourceOnly = false,
 ): TransferProbe | undefined {
-  const digits = currencyDigits(currency);
-  const amount = money(draft);
+  const source = money(draft);
+  const cents = ledgerAmountCents(draft.settlement ?? draft, currency);
   const { accountId, transferAccountId } = draft;
-  if (draft.currency !== currency || digits === undefined || !amount || !accountId) return;
-  const scale = 10n ** BigInt(digits);
-  const cents = absolute(amount) * 100n;
-  const days = transferDays(draft.transferDates ?? draft);
-  if (!days.length || cents % scale !== 0n || cents / scale > 2_147_483_647n) return;
+  if (!source || !cents || !accountId || source < 0n !== cents < 0) return;
+  if (draft.currency === currency && draft.settlement && source !== money(draft.settlement)) return;
+  const days = transferDays(transferDateValues(draft));
+  if (!days.length) return;
   return {
     accountId,
-    otherAccountId: transferAccountId,
-    flow: amount < 0n ? 'OUT' : 'IN',
-    amount: Number(cents / scale),
+    otherAccountId: sourceOnly ? undefined : transferAccountId,
+    flow: cents < 0 ? 'OUT' : 'IN',
+    amount: Math.abs(cents),
     days: days.sort((a, b) => a - b),
-    ...(draft.pairedTransfer && { paired: true }),
   };
 }
 
@@ -56,16 +69,16 @@ type Leg = Pick<TransferFact, 'type' | 'amount'> & { from?: string; to?: string 
 const legKey = ({ type, amount, from, to }: Leg) => JSON.stringify([type, amount, from, to]);
 
 /** 同額、同方向的現有轉帳。指定對方時加查那個帳戶的同向收支。 */
-function transferLegs({ accountId, otherAccountId, flow, amount, paired }: TransferProbe): Leg[] {
+function transferLegs({ accountId, otherAccountId, flow, amount }: TransferProbe): Leg[] {
   const outgoing = flow === 'OUT';
   return [
     {
       type: 'TRANSFER',
       amount,
-      from: outgoing ? accountId : otherAccountId,
-      to: outgoing ? otherAccountId : accountId,
+      from: outgoing ? accountId : undefined,
+      to: outgoing ? undefined : accountId,
     },
-    ...(otherAccountId && !paired
+    ...(otherAccountId
       ? [
           {
             type: outgoing ? ('INCOME' as const) : ('EXPENSE' as const),
@@ -82,11 +95,7 @@ function factLegs(fact: TransferFact): string[] {
   if (!from) return [];
   if (type !== 'TRANSFER') return to ? [] : [legKey({ type, amount, from })];
   if (!to || to === from) return [];
-  return [
-    legKey({ type, amount, from, to }),
-    legKey({ type, amount, from }),
-    legKey({ type, amount, to }),
-  ];
+  return [legKey({ type, amount, from }), legKey({ type, amount, to })];
 }
 
 /** 將相鄰的日期範圍合併，且只取同幣別條件已換算的資料庫金額。 */
@@ -100,15 +109,16 @@ export function transferConditions(probes: readonly TransferProbe[]) {
       for (const day of probe.days) item.days.add(day);
     }
   }
-  const ranges = new Map<string, { gte: Date; lt: Date }[]>();
+  const ranges = new Map<string, { first: number; end: number }[]>();
   const where = [...byLeg].map(([key, { leg, days }]): Prisma.TransactionWhereInput => {
-    const dates: { gte: Date; lt: Date }[] = [];
+    const dates: { first: number; end: number }[] = [];
     for (const day of [...days].sort((a, b) => a - b)) {
-      const first = new Date((day - transferWindow) * dayMs - taiwanOffset);
-      const end = new Date((day + transferWindow + 1) * dayMs - taiwanOffset);
+      const first = Math.max(firstDate, (day - transferWindow) * dayMs - taiwanOffset);
+      const end = Math.min(endDate, (day + transferWindow + 1) * dayMs - taiwanOffset);
+      if (first >= end) continue;
       const prior = dates.at(-1);
-      if (prior && first <= prior.lt) prior.lt = end;
-      else dates.push({ gte: first, lt: end });
+      if (prior && first <= prior.end) prior.end = end;
+      else dates.push({ first, end });
     }
     ranges.set(key, dates);
     return {
@@ -116,12 +126,20 @@ export function transferConditions(probes: readonly TransferProbe[]) {
       amount: leg.amount,
       accountId: leg.from ?? { not: null },
       toAccountId: leg.type === 'TRANSFER' ? (leg.to ?? { not: null }) : null,
-      OR: dates.map((date) => ({ date })),
+      OR: dates.map(({ first, end }) => ({
+        date: {
+          gte: new Date(first),
+          ...(end === endDate ? { lte: lastPostingDate } : { lt: new Date(end) }),
+        },
+      })),
     };
   });
   const matches = (fact: TransferFact) =>
     factLegs(fact).some((key) =>
-      ranges.get(key)?.some(({ gte, lt }) => fact.date >= gte && fact.date < lt),
+      ranges.get(key)?.some(({ first, end }) => {
+        const timestamp = fact.date.getTime();
+        return timestamp >= first && timestamp < end;
+      }),
     );
   return { where, matches };
 }

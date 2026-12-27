@@ -12,7 +12,11 @@ import {
 } from './import-matching.service';
 import { currencyDigits, integer } from './import-reconciliation-amounts';
 import { duplicateDetails, visibleReferences } from './import-reconciliation-candidates';
-import { hasNegativeRecognizedRefund, reviewDraftValues } from './import-reconciliation-drafts';
+import {
+  hasNegativeRecognizedRefund,
+  independentFeeDraftIds,
+  reviewDraftValues,
+} from './import-reconciliation-drafts';
 import type { formalSourceClaims } from './import-posting-data';
 import { postedSourceConflict, reviewSnapshotConflict } from './import-reconciliation.service';
 import type {
@@ -167,6 +171,7 @@ function assertLinkTarget(
     row.exclusion ||
     row.status === 'SKIPPED' ||
     context.selection.postedDraftIds.has(draftId) ||
+    reviewFeeDraftIds(context).has(draftId) ||
     !row.existingTransferCandidates.includes(existingId) ||
     !row.duplicates.some(
       ({ id, details }) =>
@@ -175,12 +180,14 @@ function assertLinkTarget(
     context.options.singleTransferDraftIds?.includes(draftId) ||
     context.options.details?.[draftId]?.transferAccountId ||
     context.options.transfers?.some(
-      ({ fromDraftId, toDraftId, existingId: selected }) =>
-        fromDraftId === draftId || toDraftId === draftId || selected === existingId,
-    ) ||
-    Object.values(context.options.transferLinks ?? {}).includes(existingId)
+      ({ fromDraftId, toDraftId }) => fromDraftId === draftId || toDraftId === draftId,
+    )
   )
     throw invalidReviewDecision();
+}
+
+function reviewFeeDraftIds(context: ReviewContext): Set<string> {
+  return independentFeeDraftIds(context.reconciliation.rows.flatMap(({ drafts }) => drafts));
 }
 
 /** 只清除這筆單列轉帳的核對決定及其未另有轉帳決定的對端。 */
@@ -466,6 +473,12 @@ export class ImportReviewSession {
       ledgerCurrency,
       documents,
       rows: context.reconciliation.rows,
+      pairedTransferIds: new Set(
+        context.options.transfers?.flatMap(({ fromDraftId, toDraftId }) => [
+          fromDraftId,
+          toDraftId,
+        ]),
+      ),
       summary: selection.summarize(restored),
       groups: restored.map((group) => ({ ...group, summary: selection.summarize([group]) })),
     };
@@ -580,10 +593,7 @@ export class ImportReviewSession {
         row?.exclusion ||
         context.selection.postedDraftIds.has(draftId) ||
         row?.status === 'SKIPPED' ||
-        (type === 'TRANSFER' &&
-          context.reconciliation.rows.some(({ drafts }) =>
-            drafts.some(({ fee }) => fee?.draftId === draftId && !fee.included),
-          )) ||
+        (type === 'TRANSFER' && reviewFeeDraftIds(context).has(draftId)) ||
         (flow !== 'IN' && flow !== 'OUT') ||
         (type === 'TRANSFER'
           ? categoryId !== undefined ||
@@ -858,6 +868,7 @@ export class ImportReviewSession {
           fee?.draftId &&
           (context.options.details?.[fee.draftId]?.kind === 'TRANSFER' ||
             context.options.singleTransferDraftIds?.includes(fee.draftId) ||
+            context.options.transferLinks?.[fee.draftId] ||
             context.options.transfers?.some(
               ({ fromDraftId, toDraftId }) =>
                 fee.draftId === fromDraftId || fee.draftId === toDraftId,
@@ -974,6 +985,18 @@ export class ImportReviewSession {
       skipped.add(typeChange.draftId);
     }
     for (const [key, { decision }] of records) {
+      if (
+        decision.kind === 'DETAIL' &&
+        skipped.has(decision.draftId) &&
+        decision.detail.linkedTransferId &&
+        decision.draftId !== typeChange?.draftId
+      ) {
+        clearAttestations.add(decision.draftId);
+        const detail = { ...decision.detail, linkedTransferId: undefined };
+        if (Object.values(detail).some((value) => value !== undefined))
+          records.set(key, { ...records.get(key)!, decision: { ...decision, detail } });
+        else records.delete(key);
+      }
       if (
         decision.kind === 'TRANSFER' &&
         (skipped.has(decision.draftId) || skipped.has(decision.toDraftId))
@@ -1099,13 +1122,7 @@ export class ImportReviewSession {
         !context.decisions.some(({ decision }) => decision.kind === 'TRANSFER'))
     )
       return;
-    const active = [...records.values()].filter(
-      ({ decision, requiresReview, basisDigest }) =>
-        decision.kind !== 'REVIEWED' &&
-        decision.kind !== 'DUPLICATE' &&
-        !requiresReview &&
-        context.basis.get(decision)?.digest === basisDigest,
-    );
+    const active = ordinaryDecisions(context.basis, records.values());
     const pairs = active.filter(({ decision }) => decision.kind === 'TRANSFER');
     const affected = pairs.filter(
       ({ decision }) =>
@@ -1165,17 +1182,10 @@ export class ImportReviewSession {
           context.options.transferLinks?.[draftId] ||
           context.options.transferLinks?.[toDraftId] ||
           (decision.existingId !== undefined &&
-            Object.values(context.options.transferLinks ?? {}).includes(decision.existingId)) ||
-          (decision.existingId !== undefined &&
-            !next.rows.some(
+            next.rows.some(
               (row) =>
                 row.draftIds.some((id) => id === draftId || id === toDraftId) &&
-                row.existingTransferCandidates.includes(decision.existingId!) &&
-                !row.duplicates.some(
-                  ({ id, details }) =>
-                    id === decision.existingId &&
-                    details.transferMatch?.batchDisposition !== undefined,
-                ),
+                row.issues.includes('TRANSFER_MATCH_REQUIRED'),
             )))
       )
         throw invalidReviewDecision();
