@@ -9,7 +9,7 @@ import {
   type SavedMatchingDecision,
 } from './import-matching.service';
 import { currencyDigits, integer } from './import-reconciliation-amounts';
-import { hasTransferIndicators } from './import-reconciliation-drafts';
+import { hasNegativeRecognizedRefund, hasTransferIndicators } from './import-reconciliation-drafts';
 import type { formalSourceClaims } from './import-posting-data';
 import { postedSourceConflict, reviewSnapshotConflict } from './import-reconciliation.service';
 import type {
@@ -76,6 +76,11 @@ type TypeChange = Pick<SetTypeAction, 'type' | 'flow' | 'categoryId'> & {
   documentId: string;
   draftId: string;
 };
+
+function flowCorrection(value: string | undefined, flow: TypeChange['flow']): string | undefined {
+  const amount = integer(value);
+  if (amount && amount < 0n !== (flow === 'OUT')) return String(-amount);
+}
 
 function matchingKey({ documentId, draftId, role }: MatchingDecisionKey): string {
   return JSON.stringify([documentId, draftId, role]);
@@ -330,11 +335,12 @@ export class ImportReviewSession {
       );
       const draft = row?.drafts.find(({ id }) => id === draftId);
       const document = context.documents.find((doc) => doc.documentId === documentId);
+      const sourceDraft = document?.drafts.find(({ id }) => id === draftId);
       const base = { documentId, draftId };
-      const amount = integer(draft?.amountMinor);
       if (
         !draft ||
         !document ||
+        !sourceDraft ||
         hasReceiptComponents(document) ||
         context.options.receipts?.[documentId] ||
         row?.exclusion ||
@@ -342,23 +348,36 @@ export class ImportReviewSession {
         hasTransferIndicators(draft) ||
         !Object.hasOwn(categoryTypeByKind, type) ||
         (categoryTypeByKind[type] === 'EXPENSE' ? 'OUT' : 'IN') !== flow ||
-        (type === 'REFUND' &&
-          amount !== undefined &&
-          amount < 0n &&
-          draft.issueCodes.includes('RECOGNIZED_REFUND_REVIEW'))
+        (flow === 'IN' && hasNegativeRecognizedRefund(sourceDraft, document.rows))
       )
         throw invalidReviewDecision();
       const prior = context.options.details?.[draftId];
+      const settlement = prior?.settlement;
+      const settlementCorrection = flowCorrection(settlement?.amountMinor, flow);
       const updates: DecisionUpdate[] = [
-        { decision: { ...base, kind: 'DETAIL', detail: { ...prior, kind: type } } },
+        {
+          decision: {
+            ...base,
+            kind: 'DETAIL',
+            detail: {
+              ...prior,
+              kind: type,
+              ...(settlement &&
+                settlementCorrection !== undefined && {
+                  settlement: { ...settlement, amountMinor: settlementCorrection },
+                }),
+            },
+          },
+        },
       ];
-      // 空白的金額仍留白。只在使用者明確指定相反流向時更正金額的符號。
-      if (amount && amount < 0n !== (flow === 'OUT'))
+      // 兩個幣別各依指定流向調整，同一次保存。空白金額留待補填。
+      const amountCorrection = flowCorrection(draft.amountMinor, flow);
+      if (amountCorrection !== undefined)
         updates.push({
           decision: {
             ...base,
             kind: 'CORRECTION',
-            values: { ...draft.correction, amountMinor: String(-amount) },
+            values: { ...draft.correction, amountMinor: amountCorrection },
           },
         });
       await this.saveDecisions(scope, context, updates, undefined, change);

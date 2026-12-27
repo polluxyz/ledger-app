@@ -55,15 +55,15 @@ function testDatabase(): string {
 /** 模擬正式暫存模組的匯出契約，注入真正的暫存服務。 */
 @Module({})
 class FixtureStagingModule {
-  static register(root: string, clock: () => number): DynamicModule {
+  static register(root: string, clock: () => number, withReviewRoutes: boolean): DynamicModule {
     const generation = randomUUID();
     initializeGenerationMarker({ root, generation });
+    const staging = { root, clock, generation };
+    if (withReviewRoutes)
+      return ImportIntakeModule.register({ imports: [PrismaModule, AuthModule], staging });
     return {
       module: FixtureStagingModule,
-      providers: [
-        { provide: IMPORT_STAGING_OPTIONS, useValue: { root, clock, generation } },
-        ImportStagingService,
-      ],
+      providers: [{ provide: IMPORT_STAGING_OPTIONS, useValue: staging }, ImportStagingService],
       exports: [ImportStagingService],
     };
   }
@@ -81,9 +81,9 @@ export class ImportAccountingFixture {
   posting!: ImportPostingService;
   now = Date.UTC(2026, 11, 18);
 
-  async start(): Promise<void> {
+  async start(withReviewRoutes = false): Promise<void> {
     this.root = await mkdtemp(join(tmpdir(), 'ledger-import-accounting-'));
-    await this.boot();
+    await this.boot(undefined, undefined, false, withReviewRoutes);
   }
 
   async restartProduction(
@@ -103,6 +103,7 @@ export class ImportAccountingFixture {
     settings?: Record<string, unknown>,
     overrides?: Pick<NonNullable<StagingOptions['policy']>, 'mount' | 'permit'>,
     realConfig = false,
+    withReviewRoutes = false,
   ): Promise<void> {
     const databaseUrl = testDatabase();
     const env = validateEnv({
@@ -150,9 +151,12 @@ export class ImportAccountingFixture {
             }),
           ],
         }),
-        ImportAccountingModule.register(FixtureStagingModule.register(this.root!, clock), {
-          clock,
-        }),
+        ImportAccountingModule.register(
+          FixtureStagingModule.register(this.root!, clock, withReviewRoutes),
+          {
+            clock,
+          },
+        ),
       ];
     }
     const builder = Test.createTestingModule({ imports })
@@ -218,17 +222,11 @@ export class ImportAccountingFixture {
     count: number,
     ledgerId: string = this.ledgerId,
   ): Promise<{ scope: BatchScope; review: ReviewVersion }> {
-    const owner = { ledgerId, uploaderId };
-    const { id: batchId } = (await this.staging.mutate(
-      { action: 'create', scope: owner },
-      randomUUID(),
-    )) as { id: string };
-    const scope = { ...owner, batchId };
     const { id: accountId } = await this.prisma.account.create({
-      data: { userId: uploaderId, name: `虛構現金 ${batchId}`, type: 'CASH' },
+      data: { userId: uploaderId, name: `虛構現金 ${randomUUID()}`, type: 'CASH' },
     });
     const { id: categoryId } = await this.prisma.category.create({
-      data: { ledgerId, name: `虛構支出 ${batchId}`, type: 'EXPENSE' },
+      data: { ledgerId, name: `虛構支出 ${randomUUID()}`, type: 'EXPENSE' },
     });
     const amounts = Array.from({ length: count }, (_, index) => -(index + 1) * 100);
     const rows = [...amounts, amounts.reduce((sum, amount) => sum + amount, 0)];
@@ -272,18 +270,7 @@ export class ImportAccountingFixture {
         ],
       })),
     };
-    const { version } = (await this.staging.batch(scope)) as { version: number };
-    const file = await this.staging.receive(scope, Readable.from(['name,amount\nsynthetic,50\n']));
-    const { documentId } = (await this.staging.upload(
-      scope,
-      version,
-      'CSV',
-      file,
-      randomUUID(),
-    )) as {
-      documentId: string;
-    };
-    await this.staging.publishPage(await this.staging.claim({ ...scope, documentId }), page);
+    const { scope, documentId } = await this.publishStatement({ ledgerId, uploaderId }, page);
     const session = this.posting.reviewSession();
     const first = await session.preview(scope, { filter: 'ALL' });
     await session.setDecision(scope, {
@@ -300,6 +287,26 @@ export class ImportAccountingFixture {
     await session.select(scope, { filter: 'READY', version: ready.version, mode: 'ALL_FILTERED' });
     const selected = await session.preview(scope, { filter: 'READY' });
     return { scope, review: { filter: 'READY', version: selected.version } };
+  }
+
+  /** 將虛構辨識結果放進暫存，後續審核與入帳可走正式路由。 */
+  async publishStatement(owner: Pick<BatchScope, 'ledgerId' | 'uploaderId'>, page: ImportPage) {
+    const { id: batchId } = (await this.staging.mutate(
+      { action: 'create', scope: owner },
+      randomUUID(),
+    )) as { id: string };
+    const scope = { ...owner, batchId };
+    const { version } = (await this.staging.batch(scope)) as { version: number };
+    const file = await this.staging.receive(scope, Readable.from(['name,amount\nsynthetic,50\n']));
+    const { documentId } = (await this.staging.upload(
+      scope,
+      version,
+      'CSV',
+      file,
+      randomUUID(),
+    )) as { documentId: string };
+    await this.staging.publishPage(await this.staging.claim({ ...scope, documentId }), page);
+    return { scope, documentId };
   }
 
   async close(): Promise<void> {

@@ -94,13 +94,14 @@ function reportedIssues(
       code === 'RECOGNIZED_CONTINUATION' ||
       (confirmedKind &&
         confirmedKind !== 'TRANSFER' &&
+        data.kind !== 'TRANSFER' &&
         [
           'RECOGNIZED_REFUND_REVIEW',
           'RECOGNIZED_FEE_DIRECTION',
           'TABLE_DIRECTION_UNKNOWN',
-          'TABLE_DIRECTION_CONFLICT',
         ].includes(code)) ||
       (code === 'RECOGNIZED_FEE_DIRECTION' &&
+        data.kind !== 'TRANSFER' &&
         corrected.amountMinor !== undefined &&
         amount !== undefined &&
         amount < 0n)
@@ -157,7 +158,24 @@ export function hasTransferIndicators(draft: ReviewedDraft): boolean {
         'RECOGNIZED_TRANSFER_MATCH',
         'TABLE_TRANSFER_REVIEW',
         'TABLE_TRANSFER_ACCOUNT_INVALID',
+        'TABLE_DIRECTION_CONFLICT',
       ].includes(code),
+    )
+  );
+}
+
+/** 退款方向以辨識的原值核對，人工更正不能消除原有的負號。 */
+export function hasNegativeRecognizedRefund(
+  draft: ReconciliationDraft,
+  sourceRows: readonly SourceRow[],
+): boolean {
+  if (!draft.issueCodes.includes('RECOGNIZED_REFUND_REVIEW')) return false;
+  const amount = integer((draft.recognized ?? draft).amountMinor);
+  return (
+    (amount ?? 0n) < 0n ||
+    sourceRows.some(
+      ({ ordinal, amountMinor }) =>
+        draft.sourceOrdinals.includes(ordinal) && (integer(amountMinor) ?? 0n) < 0n,
     )
   );
 }
@@ -356,13 +374,10 @@ export function checkDraft(
   }
   if (data.kind === 'FEE' && (amount === undefined || amount >= 0n))
     issues.set('FEE_AMOUNT_UNRESOLVED', 'NEEDS_DATA');
-  const recognizedAmount = money(draft.recognized ?? draft);
   if (
-    data.kind === 'REFUND' &&
-    ((amount !== undefined && amount < 0n) ||
-      (recognizedAmount !== undefined &&
-        recognizedAmount < 0n &&
-        draft.issueCodes.includes('RECOGNIZED_REFUND_REVIEW')))
+    (data.kind === 'REFUND' && amount !== undefined && amount < 0n) ||
+    ((data.kind === 'REFUND' || data.kind === 'INCOME') &&
+      hasNegativeRecognizedRefund(draft, options.rowCorrections?.length ? doc.rows : sources))
   )
     issues.set('REFUND_AMOUNT_NEGATIVE', 'NEEDS_DATA');
   if (
