@@ -1,6 +1,6 @@
 # T18 匯入核對補件任務
 
-> 狀態：草案，待開發者核可。[規格](../docs/specs/phase-4d-review-corrections.md)、[計畫](phase-4d-review-corrections-plan.md)。
+> 狀態：2026-12-28 開發者核可。[規格](../docs/specs/phase-4d-review-corrections.md)、[計畫](phase-4d-review-corrections-plan.md)。
 > 每項都要先有會失敗的測試，並通過獨立審查與 CI 才合併。
 
 - [ ] **T18a 種類、退款與手續費**

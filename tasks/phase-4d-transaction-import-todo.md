@@ -110,7 +110,7 @@ T02 進度見[計畫 §8](phase-4d-transaction-import-plan.md#8-執行紀錄)。
   - [x] T16a 檢查工具與還原手冊
   - [ ] T16b 至 T16e 主機操作（未核可）
 
-## 核對畫面補件（規格 2026-12-27 核可，計畫待核可）
+## 核對畫面補件（規格 2026-12-27、計畫 2026-12-28 核可）
 
 - [ ] T18 轉帳、退款與收據補件，見[計畫](phase-4d-review-corrections-plan.md)與[任務清單](phase-4d-review-corrections-todo.md)。驗收為 IMP-15 至 IMP-28。
 
