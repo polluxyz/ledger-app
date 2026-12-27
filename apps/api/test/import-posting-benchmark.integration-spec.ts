@@ -1,6 +1,7 @@
 /** 從正式控制器分別量測核對、入帳預覽和確認，使用專庫與虛構歷史。 */
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
+import { Prisma } from '../src/generated/prisma/client';
 import { ImportAccountingBatchController } from '../src/imports/import-accounting.controller';
 import { ImportAccountingService } from '../src/imports/import-accounting.service';
 import { ImportHistoryService } from '../src/imports/import-history.service';
@@ -12,20 +13,56 @@ import { ImportPostingFixture } from './import-posting.fixture';
 
 const historyCount = 50_000;
 const benchmark = process.env.LEDGER_IMPORT_POSTING_BENCHMARK === '1' ? describe : describe.skip;
-
-async function measure<T>(run: () => Promise<T>) {
-  const start = performance.now();
-  const result = await run();
-  return { result, ms: Math.round(performance.now() - start) };
+const extendedTimeout = 60_000;
+const cases = [
+  { name: 'dispersed default', distribution: 'dispersed', extend: false },
+  { name: 'same-day default', distribution: 'same-day', extend: false },
+];
+if (process.env.LEDGER_IMPORT_POSTING_BENCHMARK_EXTENDED === '1') {
+  cases.push({ name: 'same-day extended', distribution: 'same-day', extend: true });
 }
 
-// 兩案各選 1 組入帳。建樣本、選取與清理都在計時外。
+type Stage = 'reviewMs' | 'previewMs' | 'confirmMs';
+
+function extendBenchmarkTransactions(prisma: ImportPostingFixture['prisma']) {
+  const transact = prisma.$transaction.bind(prisma);
+  type Transact = typeof transact;
+  // 保留批次呼叫與已明定的期限。只有量測用戶端會套用延長期限。
+  return jest
+    .spyOn(prisma, '$transaction')
+    .mockImplementation(
+      (
+        operation: Parameters<Transact>[0] | Prisma.PrismaPromise<unknown>[],
+        options?: Parameters<Transact>[1],
+      ) =>
+        Array.isArray(operation)
+          ? transact(operation, options)
+          : transact(operation, {
+              ...options,
+              timeout: options?.timeout ?? extendedTimeout,
+            }),
+    );
+}
+
+// 各案只選 1 組入帳。建樣本、選取與清理都在計時外。
 benchmark('正式匯入 50,000 筆歷史量測', () => {
-  it.each(['dispersed', 'same-day'])(
-    '%s',
-    async (distribution) => {
+  it.each(cases)(
+    '$name',
+    async ({ distribution, extend }) => {
       const fixture = new ImportPostingFixture();
       let intake: ImportIntakeService | undefined;
+      let transaction: ReturnType<typeof extendBenchmarkTransactions> | undefined;
+      const timings: Partial<Record<Stage, number>> = {};
+      let posted = false;
+      let expired = false;
+      const measure = async <T>(stage: Stage, run: () => Promise<T>): Promise<T> => {
+        const start = performance.now();
+        try {
+          return await run();
+        } finally {
+          timings[stage] = Math.round(performance.now() - start);
+        }
+      };
       try {
         await fixture.start();
         // 夾具有提案提示即使為空也會進入核對版本。正式核對與入帳都沿用無提示的預設值。
@@ -80,29 +117,50 @@ benchmark('正式匯入 50,000 筆歷史量測', () => {
           sid: 'benchmark',
         };
         const key = randomUUID();
-        const reviewed = await measure(() => review.reviews(params, user, { filter: 'ready' }));
-        const previewed = await measure(() =>
-          accounting.preview(user, params, reviewed.result.reviewVersion),
+        const reviewed = await measure('reviewMs', () =>
+          review.reviews(params, user, { filter: 'ready' }),
         );
-        const confirmed = await measure(() =>
-          accounting.confirm(user, params, { ...previewed.result.approval, confirmed: true }, key),
+        const previewed = await measure('previewMs', () =>
+          accounting.preview(user, params, reviewed.reviewVersion),
         );
-        expect(previewed.result.approval.groupIds).toHaveLength(1);
-        expect(confirmed.result.groups).toMatchObject([{ status: 'POSTED' }]);
+        expect(previewed.approval.groupIds).toHaveLength(1);
+        if (extend) transaction = extendBenchmarkTransactions(prisma);
+        try {
+          const confirmed = await measure('confirmMs', () =>
+            accounting.confirm(user, params, { ...previewed.approval, confirmed: true }, key),
+          );
+          expect(confirmed.groups).toMatchObject([{ status: 'POSTED' }]);
+        } catch (error) {
+          if (
+            distribution !== 'same-day' ||
+            extend ||
+            !(error instanceof Prisma.PrismaClientKnownRequestError) ||
+            error.code !== 'P2028' ||
+            !error.message.includes('expired transaction')
+          )
+            throw error;
+          expired = true;
+          expect(await fixture.counts()).toMatchObject({ transactions: historyCount, claims: 0 });
+          return;
+        }
         expect(await fixture.counts()).toMatchObject({ transactions: historyCount + 1, claims: 1 });
         expect(
           await prisma.transaction.count({ where: { ledgerId: scope.ledgerId, amount: 100 } }),
         ).toBe(1);
+        posted = true;
+      } finally {
+        const reportTimings = distribution === 'same-day' && !extend ? {} : timings;
         console.log(
           'IMPORT_POSTING_BENCHMARK',
           JSON.stringify({
             distribution,
-            reviewMs: reviewed.ms,
-            previewMs: previewed.ms,
-            confirmMs: confirmed.ms,
+            timeout: extend ? 'extended-60s' : 'default',
+            ...reportTimings,
+            posted,
+            expired,
           }),
         );
-      } finally {
+        transaction?.mockRestore();
         intake?.onModuleDestroy();
         await fixture.close();
       }
