@@ -894,6 +894,52 @@ describe('T08 離線逐列核對', () => {
     ]);
   });
 
+  it.each([
+    ['TWD', 'debit', '-1500000', true],
+    ['TWD', 'credit', '1500000', true],
+    ['TWD', 'credit', '1500001', false],
+    ['USD', 'debit', '-1500000', false],
+    ['USD', 'credit', '1500000', false],
+  ] as const)(
+    '%s 的 %s 只填結算 %s，兩端可確認為 %s',
+    async (currency, leg, amountMinor, valid) => {
+      const service = new ImportReconciliationService(() => ({ ...access, ledgerCurrency: 'TWD' }));
+      const doc = document('pair', {
+        rows: [row(1, '-1500000', { currency }), row(2, '1500000', { currency })],
+        drafts: [
+          draft('debit', 1, '-1500000', { currency }),
+          draft('credit', 2, '1500000', { currency }),
+        ],
+      });
+      const review = await service.review(
+        scope,
+        { scope, documents: [doc] },
+        {
+          details: {
+            debit: { kind: 'TRANSFER', accountId: 'bank' },
+            credit: { kind: 'TRANSFER', accountId: 'card' },
+            [leg]: {
+              kind: 'TRANSFER',
+              accountId: leg === 'debit' ? 'bank' : 'card',
+              settlement: { currency: 'TWD', amountMinor },
+            },
+          },
+          controls: { pair: [{ kind: 'NET', currency, expectedMinor: '0' }] },
+          transfers: [{ fromDraftId: 'debit', toDraftId: 'credit' }],
+        },
+      );
+      expect(review.entries).toHaveLength(valid ? 1 : 0);
+      expect(
+        review.rows.map(({ issues }) => issues.includes('TRANSFER_SETTLEMENT_MISMATCH')),
+      ).toEqual([!valid, !valid]);
+      if (valid)
+        expect(review.entries[0]?.movements).toEqual([
+          { accountId: 'bank', amountMinor: '-1500000' },
+          { accountId: 'card', amountMinor: '1500000' },
+        ]);
+    },
+  );
+
   it('轉帳只有單邊已入帳時仍需核對，雙邊已入帳時不提示', async () => {
     const documents = [
       document('bank-doc', { rows: [row(1, '-1500000')], drafts: [draft('debit', 1, '-1500000')] }),

@@ -543,6 +543,46 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
     });
   });
 
+  it('先提交一組後連續兩次候選衝突，重新預覽只入帳剩餘來源', async () => {
+    const from = await fixture.createAccount('付款');
+    const to = await fixture.createAccount('收款');
+    const rows = await transferLeg({ accountId: from.id, amount: -100, otherAccountId: to.id });
+    const other = await transferLeg({ accountId: from.id, amount: -200, otherAccountId: to.id });
+    const first = await fixture.pick([rows, other]);
+    const failedEntry = first.summary.entries[1]!;
+    let candidate: string | undefined;
+    const insert = async () => {
+      candidate = (await formalTransfer(from.id, to.id, Number(failedEntry.amountMinor))).id;
+    };
+    fixture.at('afterCommit', insert);
+    expect((await fixture.confirm(first)).groups.map(({ status }) => status)).toEqual([
+      'POSTED',
+      'FAILED',
+    ]);
+    await expect(fixture.confirm(first)).rejects.toMatchObject({
+      errorCode: 'IMPORT_SNAPSHOT_CHANGED',
+    });
+    await transactionService().remove(fixture.ledgerId, candidate!);
+    const remaining = failedEntry.sources;
+    const second = await fixture.pick(remaining);
+    fixture.at('beforeGroupLock', insert);
+    expect((await fixture.confirm(second)).groups.map(({ status }) => status)).toEqual(['FAILED']);
+    await transactionService().remove(fixture.ledgerId, candidate!);
+    await expect(fixture.confirm(second)).rejects.toMatchObject({
+      errorCode: 'IMPORT_SNAPSHOT_CHANGED',
+    });
+    const third = await fixture.posting.preview(fixture.uploaderId, fixture.scope, second.review);
+    expect(new Set([first.previewId, second.previewId, third.previewId]).size).toBe(3);
+    expect((await fixture.confirm(third)).groups.map(({ status }) => status)).toEqual(['POSTED']);
+    expect(await fixture.counts()).toMatchObject({ groups: 2, claims: 2 });
+    expect(
+      (await fixture.transactions())
+        .filter(({ deletedAt }) => !deletedAt)
+        .map(({ amount }) => amount)
+        .sort((a, b) => a - b),
+    ).toEqual([100, 200]);
+  });
+
   it('IMP-27：同帳戶同額轉帳中斷後使用同鍵續辦，排除本次確認的交易', async () => {
     const from = await fixture.createAccount('付款');
     const to = await fixture.createAccount('信用卡', true);

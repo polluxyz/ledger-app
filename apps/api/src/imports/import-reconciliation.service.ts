@@ -14,6 +14,7 @@ import {
   checkReceipt,
   checkStatement,
   correctedSource,
+  ledgerAmountCents,
   money,
   validTransactionAmount,
 } from './import-reconciliation-amounts';
@@ -218,13 +219,16 @@ function checkTransferPairs(
   paired: ReturnType<typeof plannedTransfers>['paired'],
   history: ReconciliationReference[],
   pairLinks: ReadonlySet<CheckedTransferPair>,
+  ledgerCurrency: string | undefined,
 ): void {
   for (const pair of new Set(paired.values())) {
     const { from, to, existingId } = pair;
     if (from.data.settlement || to.data.settlement) {
-      const debit = from.data.settlement && money(from.data.settlement);
-      const credit = to.data.settlement && money(to.data.settlement);
-      if (debit === undefined || credit === undefined || debit !== -credit) {
+      const debit =
+        ledgerCurrency && ledgerAmountCents(from.data.settlement ?? from.data, ledgerCurrency);
+      const credit =
+        ledgerCurrency && ledgerAmountCents(to.data.settlement ?? to.data, ledgerCurrency);
+      if (!debit || !credit || debit >= 0 || credit <= 0 || debit !== -credit) {
         from.issues.set('TRANSFER_SETTLEMENT_MISMATCH', 'NEEDS_DATA');
         to.issues.set('TRANSFER_SETTLEMENT_MISMATCH', 'NEEDS_DATA');
       }
@@ -560,7 +564,7 @@ function reconcile(
     )
       draft.issues.set('TRANSFER_MATCH_REQUIRED', 'NEEDS_MATCH');
   }
-  checkTransferPairs(pairs, history, pairLinks);
+  checkTransferPairs(pairs, history, pairLinks, access.ledgerCurrency);
   const selected = options.selectedDraftIds && new Set(options.selectedDraftIds);
   const reviewed = new Set(options.reviewedDraftIds);
   const eligible = (draft: CheckedDraft): boolean =>

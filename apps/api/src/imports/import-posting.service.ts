@@ -372,7 +372,7 @@ export class ImportPostingService {
     );
     const next = (basis: string): string => {
       let id = basis;
-      // 已拒絕的編號永遠不能因候選回復而復用。只延伸本批現有失敗紀錄。
+      // 只有逐組入帳途中發生候選衝突才會留下紀錄。這些編號不能在候選回復後復用。
       for (let i = 0; i <= failed.size; i++) {
         if (!failed.has(id)) return id;
         id = reviewDigest([id, changedTransferCandidates]);
