@@ -347,7 +347,8 @@ export class ImportReviewSession {
     const editRow =
       candidate &&
       confirmedKind &&
-      confirmedKind !== 'TRANSFER' &&
+      (confirmedKind !== 'TRANSFER' ||
+        context.options.details?.[candidate.drafts[0]!.id]?.transferAccountId) &&
       canSetReviewRowType(candidate, receipts.has(candidate.documentId))
         ? candidate
         : undefined;
@@ -565,7 +566,10 @@ export class ImportReviewSession {
     const changesTransfer = entries.some(({ decision }) =>
       ['TRANSFER', 'SINGLE_TRANSFER', 'CORRECTION', 'DETAIL'].includes(decision.kind),
     );
-    if ((changesReceipt || changesTransfer) && this.inputs.serializeWithPosting)
+    const changesReview = entries.some(({ decision }) =>
+      ['SKIP', 'DUPLICATE', 'REVIEWED'].includes(decision.kind),
+    );
+    if ((changesReceipt || changesTransfer || changesReview) && this.inputs.serializeWithPosting)
       await this.inputs.serializeWithPosting(target, save);
     else await save();
   }
@@ -876,6 +880,13 @@ export class ImportReviewSession {
     for (const { decision: input, remove, clearTransferAccount } of entries) {
       const decision = parseReviewDecision(input);
       const key = decisionKey(decision);
+      if (
+        (decision.kind === 'SKIP' ||
+          decision.kind === 'DUPLICATE' ||
+          decision.kind === 'REVIEWED') &&
+        context.basis.affected(decision).some((id) => context.selection.postedDraftIds.has(id))
+      )
+        throw postedSourceConflict();
       if (decision.kind === 'DETAIL') {
         const fee = decision.detail.fee;
         if (

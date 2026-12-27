@@ -228,6 +228,67 @@ describe('隔離匯入審核', () => {
     expect(stored.settlement).toBe('-25.00');
   });
 
+  it('示範沿用正式入口的 edit 限制，且兩個配對端都能連結既有轉帳', async () => {
+    const service = createFixtureReviewService('虛構使用者甲');
+    const signal = new AbortController().signal;
+    const example = fixtureData.exampleBatch('1');
+    const debit = example.rows[0]!;
+    const credit = example.rows[1]!;
+    Object.assign(debit, {
+      account: '銀行存款',
+      amount: '155.00',
+      money: fixtureData.money(-15500),
+      sourceMoney: fixtureData.money(-15500),
+      duplicateReference: '虛構既有轉帳',
+    });
+    Object.assign(credit, {
+      account: '信用卡',
+      date: debit.date,
+      amount: '155.00',
+      money: fixtureData.money(15500),
+      sourceMoney: fixtureData.money(15500),
+      direction: '收入',
+    });
+    vi.spyOn(fixtureData, 'exampleBatch').mockReturnValueOnce(example);
+    const batch = await service.seedExample!(signal);
+    const scope = { filter: 'all', documentId: '', page: 1 } as const;
+    const request = { batchId: batch.id, scope, signal };
+    const initial = await service.review(request);
+    for (const direction of ['轉帳', '收入'] as const) {
+      await expect(
+        service.apply(
+          { ...request, version: initial.version },
+          { kind: 'edit', id: debit.id, fields: { ...debit, direction } },
+        ),
+      ).rejects.toThrow();
+    }
+    const typed = await service.apply(
+      { ...request, version: initial.version },
+      { kind: 'setType', id: debit.id, type: 'TRANSFER', flow: 'OUT' },
+    );
+    const paired = await service.apply(
+      { ...request, version: typed.version },
+      { kind: 'pairTransfer', id: debit.id, otherDraftId: credit.id },
+    );
+    const existing = paired.rows
+      .find(({ id }) => id === credit.id)
+      ?.transferCandidates?.find(({ canLink }) => canLink);
+    expect(existing?.id).toBe('demo-existing-transfer');
+    const linked = await service.apply(
+      { ...request, version: paired.version },
+      { kind: 'pairTransfer', id: credit.id, otherDraftId: debit.id, existingId: existing!.id },
+    );
+    expect(linked.rows.slice(0, 2).map(({ transfer }) => transfer)).toMatchObject([
+      { kind: 'LINK', from: '銀行存款', to: '信用卡', otherDraftId: credit.id },
+      { kind: 'LINK', from: '銀行存款', to: '信用卡', otherDraftId: debit.id },
+    ]);
+    const selected = await service.apply(
+      { ...request, version: linked.version },
+      { kind: 'selectGroup', id: credit.id, selected: true },
+    );
+    expect(selected.selection).toMatchObject({ selected: 2, expected: 0, links: 1 });
+  });
+
   it('改種類時提示流向，分類只列同方向且送出識別碼', async () => {
     const service = createFixtureReviewService('虛構使用者甲');
     const apply = vi.spyOn(service, 'apply');

@@ -131,8 +131,8 @@ export class ImportPostingFixture {
     await this.newBatch();
   }
 
-  async newBatch() {
-    const owner = { ledgerId: this.ledgerId, uploaderId: this.uploaderId };
+  async newBatch(ledgerId = this.ledgerId) {
+    const owner = { ledgerId, uploaderId: this.uploaderId };
     const { id } = (await this.stage().mutate(
       { action: 'create', scope: owner },
       randomUUID(),
@@ -156,6 +156,7 @@ export class ImportPostingFixture {
     if (policy && !(await staging.allows(this.uploaderId))) throw new Error('測試匯入未開放');
     this.posting = new ImportPostingService(this.prisma, staging, {
       clock: () => this.now,
+      // 未提供測試提案時，和正式核對入口使用相同的來源快照。
       hints: () =>
         this.proposalDocument
           ? [
@@ -166,7 +167,7 @@ export class ImportPostingFixture {
                 categoryName: '匯入旅費',
               },
             ]
-          : [],
+          : undefined,
       interrupt: async (point) => {
         if (this.hook?.point !== point) return;
         const { run } = this.hook;

@@ -46,6 +46,17 @@ function demoPrior(row: FixtureRow) {
     ? other
     : undefined;
 }
+
+function pairedPrior(row: FixtureRow, other: FixtureRow): FixtureRow | undefined {
+  if (row.pairedWith !== other.id || other.pairedWith !== row.id) return;
+  if (
+    row.money?.currency !== other.money?.currency ||
+    Number(row.money?.minor) !== -Number(other.money?.minor)
+  )
+    return;
+  if (demoPrior(row)?.name === other.account) return row;
+  if (demoPrior(other)?.name === row.account) return other;
+}
 const CATEGORY_OPTIONS: ReviewCategory[] = EXAMPLE_CATEGORIES.map((name, index) => ({
   id: `demo-category-${index + 1}`,
   name,
@@ -149,10 +160,10 @@ function demoTransfer(row: FixtureRow, other?: FixtureRow) {
     other?.account ?? ACCOUNT_OPTIONS.find(({ id }) => id === row.transferAccountId)?.name;
   if (!opposite) return;
   return {
-    kind: other
-      ? ('PAIR' as const)
-      : row.linkedTransferId
-        ? ('LINK' as const)
+    kind: row.linkedTransferId
+      ? ('LINK' as const)
+      : other
+        ? ('PAIR' as const)
         : ('ACCOUNT' as const),
     from: Number(row.money?.minor) < 0 ? row.account : opposite,
     to: Number(row.money?.minor) < 0 ? opposite : row.account,
@@ -208,20 +219,26 @@ function buildReview(batch: FixtureBatch, scope: ReviewScope): ReviewView {
             ];
       })
       .sort((a, b) => a.dayGap - b.dayGap || a.id.localeCompare(b.id));
-    const prior = demoPrior(row);
+    const priorRow = partner ? pairedPrior(row, partner) : demoPrior(row) ? row : undefined;
+    const prior = priorRow && demoPrior(priorRow);
     const transferCandidates = [
       ...candidates,
-      ...(prior
+      ...(priorRow && prior
         ? [
             {
               kind: 'EXISTING' as const,
               id: DEMO_PRIOR_ID,
-              title: row.duplicateReference ?? '',
-              date: row.date,
-              account: `${row.account} → ${prior.name}`,
-              money: row.money,
+              title: priorRow.duplicateReference ?? '',
+              date: priorRow.date,
+              account:
+                Number(priorRow.money?.minor) < 0
+                  ? `${priorRow.account} → ${prior.name}`
+                  : `${prior.name} → ${priorRow.account}`,
+              money: priorRow.money,
               dayGap: 0,
-              canLink: !row.pairedWith && !row.transferAccountId && !row.linkedTransferId,
+              canLink:
+                !row.transferAccountId &&
+                !batch.rows.some(({ linkedTransferId }) => linkedTransferId === DEMO_PRIOR_ID),
               canSkipDuplicate: false,
             },
           ]
@@ -292,10 +309,10 @@ function buildReview(batch: FixtureBatch, scope: ReviewScope): ReviewView {
   const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const page = Math.max(1, Math.min(scope.page, pages));
   const booked = drafts.filter((row) => row.status === 'booked').length;
-  const planned = selected.filter(
-    ({ id, transfer }) =>
-      transfer?.kind !== 'LINK' && (!transfer?.otherDraftId || id < transfer.otherDraftId),
+  const selectedGroups = selected.filter(
+    ({ id, transfer }) => !transfer?.otherDraftId || id < transfer.otherDraftId,
   );
+  const planned = selectedGroups.filter(({ transfer }) => transfer?.kind !== 'LINK');
   return {
     batch: describeBatch(batch),
     version: String(batch.revision),
@@ -328,7 +345,7 @@ function buildReview(batch: FixtureBatch, scope: ReviewScope): ReviewView {
       selected: selected.length,
       remaining: drafts.length - booked - selected.length,
       expected: notices.length === 0 ? planned.length : 0,
-      links: selected.filter(({ transfer }) => transfer?.kind === 'LINK').length,
+      links: selectedGroups.filter(({ transfer }) => transfer?.kind === 'LINK').length,
       notices,
       canSummarize: selected.length > 0 && notices.length === 0,
       totals: fixtureTotals(planned),
@@ -389,8 +406,22 @@ function editRow(batch: FixtureBatch, action: ReviewAction, scope: ReviewScope):
   if (!row || row.booked) throw new Error('找不到可處理的草稿。');
   if (action.kind === 'pairTransfer') {
     const other = stagedRows(batch).find(({ id }) => id === action.otherDraftId);
-    if (!other || action.existingId || fixturePairGap(row, other) === undefined)
-      throw new Error('請選擇可配對的轉帳。');
+    if (action.existingId) {
+      if (
+        action.existingId !== DEMO_PRIOR_ID ||
+        !other ||
+        other.booked ||
+        row.skipped ||
+        other.skipped ||
+        !pairedPrior(row, other) ||
+        batch.rows.some(({ linkedTransferId }) => linkedTransferId === action.existingId)
+      )
+        throw new Error('找不到可連結的轉帳。');
+      row.linkedTransferId = other.linkedTransferId = action.existingId;
+      batch.selected.clear();
+      return;
+    }
+    if (!other || fixturePairGap(row, other) === undefined) throw new Error('請選擇可配對的轉帳。');
     for (const [source, target] of [
       [row, other],
       [other, row],
@@ -470,6 +501,7 @@ function editRow(batch: FixtureBatch, action: ReviewAction, scope: ReviewScope):
   if (row.receipt && (action.kind === 'edit' || action.kind === 'setType'))
     throw new Error('請使用收據核對方式更正。');
   if (action.kind === 'edit') {
+    if (action.fields.direction !== row.direction) throw new Error('請先確認交易種類與流向。');
     const parsed = parseFixtureAmount(action.fields.amount);
     const direction =
       row.type === 'TRANSFER'

@@ -230,6 +230,155 @@ describe('T09 審核續辦', () => {
     );
   }
 
+  it('一般支出的接續列跨頁時拒絕明選整組', async () => {
+    const input = statement(12);
+    input.drafts![11]!.rowOrdinals = [12, 13];
+    input.rows[12] = row(13, { amountMinor: undefined, disposition: 'continuation' });
+    input.rows.push(row(14, { amountMinor: '-1200', disposition: 'subtotal' }));
+    changeSource([input]);
+    const session = open();
+    await control(session, 14);
+    const view = reviewView(session);
+    const before = await view.view(scope, screenScope);
+    expect(before.rows.at(-1)).toMatchObject({ id: 'card:12', selection: 'bulk' });
+    expect(before.rows.at(-1)?.groupMembers?.map(({ id }) => id)).toEqual(['card:12', 'card:13']);
+    expect(before.rows.at(-1)?.canSelectGroup).toBe(false);
+    await expect(
+      view.apply(scope, screenScope, before.version, {
+        kind: 'selectGroup',
+        id: 'card:12',
+        selected: true,
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('待配對的列選帳戶後可在原篩選補存金額、日期與名稱', async () => {
+    pairSource();
+    const session = open();
+    await pairControls(session);
+    const view = reviewView(session);
+    const query = { ...screenScope, filter: 'match' } as const;
+    const before = await view.view(scope, query);
+    const item = before.rows.find(({ id }) => id === 'card:1')!;
+    const typed = await view.apply(scope, query, before.version, {
+      kind: 'setType',
+      id: item.id,
+      type: 'TRANSFER',
+      flow: 'OUT',
+      transferAccountId: 'bank',
+    });
+    expect(typed.rows.some(({ id }) => id === item.id)).toBe(false);
+    await view.apply(scope, query, typed.version, {
+      kind: 'edit',
+      id: item.id,
+      fields: {
+        ...item,
+        title: '修正的轉帳',
+        date: '2025-12-02',
+        amount: '14999',
+        category: '',
+        direction: '轉帳',
+      },
+    });
+    expect(
+      (await reviewView(open()).view(scope, screenScope)).rows.find(({ id }) => id === item.id),
+    ).toMatchObject({
+      title: '修正的轉帳',
+      date: '2025-12-02',
+      money: { minor: '-1499900' },
+      type: 'TRANSFER',
+      transferAccountId: 'bank',
+    });
+  });
+
+  it('外幣轉帳的不同筆只新增查重決定，保留省略精度的舊台幣結算', async () => {
+    const debit = row(1, { currency: 'USD', amountMinor: '-001000' });
+    const copy = row(2, { currency: 'USD', amountMinor: '-1000', reference: debit.reference });
+    changeSource([
+      {
+        page: 1,
+        rows: [debit, copy],
+        drafts: [draft(debit, { issueCodes: ['TABLE_TRANSFER_REVIEW'] }), draft(copy)],
+      },
+    ]);
+    const session = open();
+    const base = { documentId: 'card', draftId: 'draft-1' };
+    await decide(session, {
+      ...base,
+      kind: 'DETAIL',
+      detail: { settlement: { currency: 'TWD', amountMinor: '-32000' } },
+    });
+    const view = reviewView(session);
+    const initial = await view.view(scope, screenScope);
+    const typed = await view.apply(scope, screenScope, initial.version, {
+      kind: 'setType',
+      id: 'card:1',
+      type: 'TRANSFER',
+      flow: 'OUT',
+      transferAccountId: 'bank',
+    });
+    const item = typed.rows[0]!;
+    expect(item).toMatchObject({ status: 'duplicate', settlement: '320.00' });
+    const unchanged = state.decisions;
+    await view.apply(scope, screenScope, typed.version, {
+      kind: 'edit',
+      id: item.id,
+      fields: { ...item, direction: '轉帳', keepDuplicate: true },
+    });
+    const reopened = await open().preview(scope, all);
+    expect(state.decisions.filter(({ decision }) => decision.kind !== 'DUPLICATE')).toEqual(
+      unchanged,
+    );
+    expect(reopened.decisionConflicts).toEqual([]);
+    expect(reopened.rows[0]?.issues).not.toContain('POSSIBLE_DUPLICATE');
+  });
+
+  it.each([
+    ['略過', false],
+    ['取消略過', true],
+    ['不同筆', false],
+    ['逐筆複核', true],
+  ] as const)('%s 在取得入帳鎖後重查正式來源', async (operation, undone) => {
+    pairSource();
+    const setup = open();
+    await pairControls(setup);
+    await setup.pairTransfer(
+      scope,
+      { ...all, version: (await setup.preview(scope, all)).version },
+      pairEnds[0],
+    );
+    if (operation === '取消略過')
+      await decide(setup, {
+        kind: 'SKIP',
+        documentId: 'card',
+        draftId: 'draft-1',
+        skipped: true,
+      });
+    const session = open(async (_scope, run) => {
+      claims = [{ sourceUnitId: sourceUnit(pointer(1)), confirmationId: 'formal', undone }];
+      await run();
+    });
+    const view = reviewView(session);
+    const before = await view.view(scope, screenScope);
+    const item = before.rows[0]!;
+    if (operation === '取消略過') expect(item.status).toBe('skipped');
+    const action =
+      operation === '不同筆'
+        ? ({
+            kind: 'edit',
+            id: item.id,
+            fields: { ...item, direction: '轉帳', keepDuplicate: true },
+          } as const)
+        : operation === '逐筆複核'
+          ? ({ kind: 'reviewIndividually', id: item.id } as const)
+          : ({ kind: 'skip', id: item.id, skipped: operation === '略過' } as const);
+    const unchanged = structuredClone(state);
+    await expect(view.apply(scope, screenScope, before.version, action)).rejects.toMatchObject({
+      status: 409,
+    });
+    expect(state).toEqual(unchanged);
+  });
+
   it('核心原因有中文，待配對只顯示缺少的欄位', async () => {
     const source = row(1);
     changeSource([{ page: 1, rows: [source], drafts: [draft(source, { candidateGroups: [] })] }]);
@@ -2810,6 +2959,7 @@ describe('T09 審核續辦', () => {
       id: before.rows[0]!.id,
       skipped: true,
     });
+    expect(lock).toHaveBeenCalledTimes(1);
     await expect(
       session.setReceiptDetails(
         scope,
@@ -2821,7 +2971,7 @@ describe('T09 審核續辦', () => {
         },
       ),
     ).rejects.toMatchObject({ status: 400 });
-    expect(lock).toHaveBeenCalledTimes(1);
+    expect(lock).toHaveBeenCalledTimes(2);
     expect((await view.view(scope, screenScope)).version).toBe(skipped.version);
   });
 

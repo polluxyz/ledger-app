@@ -156,7 +156,7 @@ function editDecisions(
     throw invalidDesktop('請先確認交易種類與流向');
   const decisions: ReviewDecision[] = [];
   const dateChanged = draft.date !== (fields.date || undefined);
-  if (draft.amountMinor !== amountMinor || dateChanged) {
+  if (previousAmount !== integer(amountMinor) || dateChanged) {
     // 日期順序待查時，只保留使用者先前的日期更正。
     const dateValues =
       !dateChanged && draft.issueCodes.includes('TABLE_DATE_ORDER_REVIEW')
@@ -180,9 +180,18 @@ function editDecisions(
   }
   const title = fields.title.trim();
   const titleChanged =
-    title !== reviewRowTitle(row, !!review.transferRows.get(rowId(row))?.transfer?.otherDraftId);
-  if (fields.settlement || titleChanged) {
-    const settlementCurrency = review.ledgerCurrency;
+    title !==
+    reviewRowTitle(row, !!review.transferRows.get(rowId(row))?.transfer?.otherDraftId).trim();
+  const settlementCurrency = review.ledgerCurrency;
+  const settlementAmount = fields.settlement
+    ? decimalAmount(settlementCurrency, fields.settlement, negative)
+    : undefined;
+  // 舊結算可能沒有小數位欄位。比較幣別與金額，避免「不同筆」重寫結算。
+  const settlementChanged =
+    settlementAmount !== undefined &&
+    (draft.settlement?.currency !== settlementCurrency ||
+      integer(draft.settlement.amountMinor) !== integer(settlementAmount));
+  if (settlementChanged || titleChanged) {
     decisions.push({
       ...base,
       kind: 'DETAIL',
@@ -192,10 +201,10 @@ function editDecisions(
         installment: draft.installment,
         original: draft.original,
         fee: draft.fee,
-        settlement: fields.settlement
+        settlement: settlementChanged
           ? {
               currency: settlementCurrency,
-              amountMinor: decimalAmount(settlementCurrency, fields.settlement, negative),
+              amountMinor: settlementAmount,
               minorUnitDigits: currencyDigits(settlementCurrency),
             }
           : draft.settlement,
@@ -458,7 +467,17 @@ export class ImportReviewViewService {
   }
 
   private visibleGroup(review: DesktopReview, row: SessionReviewRow) {
-    return row.selectable.explicit ? (review.groupMembers.get(rowId(row)) ?? []) : [];
+    const key = rowId(row);
+    const members = review.groupMembers.get(key);
+    if (!row.selectable.explicit || !members) return [];
+    if (review.transferRows.get(key)?.transfer?.otherDraftId) return members;
+    return members.every((member) =>
+      review.rows.some(
+        (visible) => rowId(visible) === rowId(member) && visible.selectable.explicit,
+      ),
+    )
+      ? members
+      : [];
   }
 
   async current(scope: BatchScope, query: Scope, version: string, editRowId?: string) {

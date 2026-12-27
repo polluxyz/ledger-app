@@ -176,15 +176,24 @@ for (const width of [1440, 1024]) {
       let details = await inspectTransfer('同頁扣款');
       const candidateGroup = () => details.getByRole('region', { name: '轉帳候選' });
       await expect(candidateGroup()).toContainText('同頁繳款');
+      await expect(details.getByRole('button', { name: '略過這筆', exact: true })).toBeVisible();
       await shot('pair-candidate');
       await candidateGroup().getByRole('button', { name: '配對' }).press('Enter');
       await expect(details.getByRole('heading', { name: '逐列核對' })).toBeFocused();
       await expect(details.getByRole('region', { name: '已核對的轉帳' })).toContainText(
         '虛構錢包 → 虛構信用卡',
       );
+      const debit = page.getByRole('checkbox', { name: '選取 同頁扣款 所屬整組' });
+      const credit = page.getByRole('checkbox', { name: '選取 同頁繳款 所屬整組' });
+      await expect(debit).toBeEnabled();
+      await expect(credit).toBeEnabled();
+      await expect(page.getByRole('row').filter({ has: debit })).toContainText('整組一起入帳');
       await shot('paired');
-      await details.getByRole('button', { name: '選取整組一起入帳' }).press('Enter');
+      await debit.press('Space');
+      await expect(credit).toBeChecked();
       await expect(page.getByRole('region', { name: '本次選取' })).toContainText('預計入帳 1 筆');
+      await credit.press('Space');
+      await expect(debit).not.toBeChecked();
       details = await inspectTransfer('同頁繳款');
       await details.getByRole('button', { name: '解除', exact: true }).press('Enter');
       await expect(details.getByRole('region', { name: '已核對的轉帳' })).toHaveCount(0);
@@ -195,6 +204,7 @@ for (const width of [1440, 1024]) {
       details = await inspectTransfer('跨文件扣款');
       await candidateGroup().getByRole('button', { name: '配對' }).press('Enter');
       await expect(details.getByRole('list', { name: '整組成員' })).toContainText('跨文件繳款');
+      await expect(page.getByRole('checkbox', { name: '選取 跨文件扣款 所屬整組' })).toBeDisabled();
       await expect(details.getByRole('button', { name: '選取整組一起入帳' })).toHaveCount(0);
       await shot('cross-document');
       await details.getByRole('button', { name: '顯示全部文件' }).press('Enter');
@@ -204,6 +214,10 @@ for (const width of [1440, 1024]) {
       await editTransfer('單列轉入', 'IN', '虛構錢包');
       details = await inspectTransfer('可連結繳款');
       const link = candidateGroup().getByRole('button', { name: '連結', exact: true });
+      await expect(
+        candidateGroup().getByRole('button', { name: '略過', exact: true }),
+      ).toBeVisible();
+      await expect(details.getByRole('button', { name: '略過這筆', exact: true })).toHaveCount(0);
       await shot('link-candidate');
       await link.press('Enter');
       const confirm = page.getByRole('dialog', { name: '確認連結' });
@@ -226,9 +240,11 @@ for (const width of [1440, 1024]) {
       await expect(candidateGroup().getByRole('button', { name: '連結', exact: true })).toHaveCount(
         0,
       );
+      await expect(details.getByRole('button', { name: '略過這筆', exact: true })).toHaveCount(0);
       await shot('batch-duplicate');
       await candidateGroup().getByRole('button', { name: '略過', exact: true }).press('Enter');
       await expect(details.getByText('已略過', { exact: true })).toBeVisible();
+      await expect(details.getByRole('button', { name: '復原略過' })).toBeVisible();
 
       details = await inspectTransfer('單列轉出');
       await details.getByRole('button', { name: '修正草稿' }).press('Enter');
@@ -240,6 +256,27 @@ for (const width of [1440, 1024]) {
       await expect(details.getByRole('region', { name: '已核對的轉帳' })).toHaveCount(0);
       await expect(details.getByText('旅遊花費', { exact: true })).toBeVisible();
       await shot('expense');
+
+      await filter(page, '待配對');
+      details = await inspectTransfer('同頁扣款');
+      await details.getByRole('button', { name: '修正草稿' }).press('Enter');
+      await dialog
+        .getByRole('combobox', { name: '另一個帳戶' })
+        .selectOption({ label: '虛構信用卡' });
+      await dialog.getByLabel('摘要').fill('已更正同頁扣款');
+      await dialog.getByLabel('日期').fill('2026-12-14');
+      await dialog.getByLabel('金額 TWD').fill('101');
+      await dialog.getByRole('button', { name: '儲存修正' }).press('Enter');
+      await expect(dialog).toBeHidden();
+      await filter(page, '全部');
+      details = await inspectTransfer('已更正同頁扣款');
+      await expect(page.getByRole('row', { name: /核對 已更正同頁扣款/ })).toContainText(
+        '2026-12-14',
+      );
+      await expect(details).toContainText('101.00');
+      await expect(details.getByRole('region', { name: '已核對的轉帳' })).toContainText(
+        '虛構錢包 → 虛構信用卡',
+      );
       expect(blocked).toEqual([]);
     } finally {
       await harness.close();

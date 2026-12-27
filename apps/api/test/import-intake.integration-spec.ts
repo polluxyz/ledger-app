@@ -1206,6 +1206,9 @@ describe('正式匯入暫存及審核', () => {
       { $ref: '#/components/schemas/ReviewActionDto' },
       { $ref: '#/components/schemas/ReceiptActionDto' },
       { $ref: '#/components/schemas/CorrectRowActionDto' },
+      { $ref: '#/components/schemas/PairTransferActionDto' },
+      { $ref: '#/components/schemas/LinkTransferActionDto' },
+      { $ref: '#/components/schemas/UnlinkTransferActionDto' },
       {
         allOf: [
           { $ref: '#/components/schemas/ReceiptDetailsActionDto' },
@@ -1235,9 +1238,10 @@ describe('正式匯入暫存及審核', () => {
     expect(setTypeSchema).toMatchObject({
       properties: {
         kind: { enum: ['setType'] },
-        type: { enum: ['EXPENSE', 'INCOME', 'REFUND', 'FEE'] },
+        type: { enum: ['EXPENSE', 'INCOME', 'REFUND', 'FEE', 'TRANSFER'] },
         flow: { enum: ['IN', 'OUT'] },
         categoryId: { format: 'uuid' },
+        transferAccountId: { format: 'uuid' },
       },
     });
     expect(docs.components?.schemas?.ReceiptItemDto).toMatchObject({

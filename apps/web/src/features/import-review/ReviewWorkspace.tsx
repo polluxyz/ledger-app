@@ -180,6 +180,7 @@ function DraftList({
 }: WorkspaceProps) {
   const { scope, counts, documents } = view;
   const bulkRows = view.rows.filter((row) => row.selection === 'bulk');
+  const visibleIds = new Set(view.rows.map(({ id }) => id));
   const checked = bulkRows.length > 0 && bulkRows.every((row) => row.selected);
   const compact = Boolean(panel && !expanded);
   return (
@@ -277,12 +278,18 @@ function DraftList({
             >
               <td hidden={compact}>
                 {!(row.receipt && row.status === 'duplicate') &&
-                  !(row.transfer && row.groupMembers?.length) && (
+                  (row.transfer?.otherDraftId || !(row.transfer && row.groupMembers?.length)) && (
                     <input
                       type="checkbox"
-                      aria-label={`選取 ${row.title || row.positions[0]}${row.canSelectGroup ? ' 所屬整組' : ''}`}
+                      aria-label={`選取 ${row.title || row.positions[0]}${row.canSelectGroup || row.transfer?.otherDraftId ? ' 所屬整組' : ''}`}
                       checked={row.selected}
-                      disabled={busy || row.selection === 'none'}
+                      disabled={
+                        busy ||
+                        row.selection === 'none' ||
+                        (!!row.transfer?.otherDraftId &&
+                          (!row.canSelectGroup ||
+                            !row.groupMembers?.every(({ id }) => visibleIds.has(id))))
+                      }
                       onChange={(event) =>
                         onAction({
                           kind: row.canSelectGroup ? 'selectGroup' : 'select',
@@ -336,7 +343,10 @@ function DraftList({
                 {!compact && row.reasons.length > 0 && (
                   <small>{row.reasons.length} 項核對事項</small>
                 )}
-                {!compact && row.selection === 'explicit' && <small>只可逐筆選取</small>}
+                {!compact && row.transfer?.otherDraftId && <small>整組一起入帳</small>}
+                {!compact && !row.transfer?.otherDraftId && row.selection === 'explicit' && (
+                  <small>只可逐筆選取</small>
+                )}
               </td>
             </tr>
           ))}
@@ -502,6 +512,7 @@ function DraftInspection({
   };
   const mutable = row.canEdit && row.status !== 'skipped';
   const candidates = row.transferCandidates ?? [];
+  const canSkipInCandidates = mutable && candidates.some(({ kind }) => kind !== 'PAIR');
   const crossDocument = [...(row.groupMembers ?? []), ...candidates].some(
     ({ documentId }) => documentId && documentId !== row.documentId,
   );
@@ -786,7 +797,7 @@ function DraftInspection({
               逐筆複核
             </button>
           )}
-          {row.canSkip && (
+          {row.canSkip && !canSkipInCandidates && (
             <button
               type="button"
               disabled={busy}
