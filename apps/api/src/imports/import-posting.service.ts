@@ -523,7 +523,7 @@ export class ImportPostingService {
     evidence: Evidence,
     opening: number,
   ): Promise<boolean> {
-    const commit = async (tx: Tx) => {
+    return this.prisma.$transaction(async (tx) => {
       const ledger = await lockPostingAccess(tx, scope);
       if (ledger.currency !== ledgerCurrency) throw reviewSnapshotConflict();
       const existingBatch = await ownerOfFormalBatch(tx, scope);
@@ -580,9 +580,7 @@ export class ImportPostingService {
           return confirmation.id;
         });
       return true;
-    };
-    // 集中同日的歷史交易需要在同一組鎖內完整重查。
-    return this.prisma.$transaction(commit, { timeout: 15_000 });
+    });
   }
 
   private async writeGroup(
