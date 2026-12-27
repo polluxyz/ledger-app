@@ -1,9 +1,11 @@
 /** 驗證隔離桌機的頁次、版本與各種人工操作。 */
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, getSchemaPath } from '@nestjs/swagger';
 import { IsObject } from 'class-validator';
 import { z } from 'zod';
 
 import { desktopFilters } from './import-review-view.types';
+import { editableTransactionKinds, transactionFlows } from './import-reconciliation.types';
+import { SetTypeActionDto } from './import-intake.dto';
 
 const id = z.uuid();
 const revision = z.string().min(1).max(128);
@@ -36,6 +38,13 @@ const action = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.enum(['selectScope', 'clearScope']) }),
   z.strictObject({ kind: z.literal('skip'), id: name, skipped: z.boolean() }),
   z.strictObject({ kind: z.literal('reviewIndividually'), id: name }),
+  z.strictObject({
+    kind: z.literal('setType'),
+    id: z.string().regex(/^[0-9a-f-]{36}:[1-9]\d*$/i),
+    type: z.enum(editableTransactionKinds),
+    flow: z.enum(transactionFlows),
+    categoryId: id.optional(),
+  }),
   z.strictObject({
     kind: z.literal('edit'),
     id: name,
@@ -104,7 +113,28 @@ export type DesktopFields = z.infer<typeof fields>;
 
 /** 外層使用專案的驗證管線，內層依操作種類拒絕未知欄位。 */
 export class DesktopReviewBody {
-  @ApiProperty({ type: 'object', additionalProperties: true })
+  @ApiProperty({
+    type: 'object',
+    additionalProperties: true,
+    properties: {
+      operation: {
+        type: 'object',
+        additionalProperties: true,
+        properties: {
+          action: {
+            oneOf: [
+              { $ref: getSchemaPath(SetTypeActionDto) },
+              {
+                type: 'object',
+                not: { properties: { kind: { enum: ['setType'] } } },
+                additionalProperties: true,
+              },
+            ],
+          },
+        },
+      },
+    },
+  })
   @IsObject()
   command!: object;
 }

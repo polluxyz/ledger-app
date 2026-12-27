@@ -1,13 +1,15 @@
 /** T09 審核入口。每次從暫存還原決定，重算核對並核對預覽版本。 */
 import { AppException } from '../common/exceptions/app.exception';
 import { scopedCatalog } from './import-matching-candidates';
+import { matchingSources } from './import-matching-source';
 import {
   restoreMatching,
   type ApplyMatching,
   type MatchingPreview,
   type SavedMatchingDecision,
 } from './import-matching.service';
-import { currencyDigits } from './import-reconciliation-amounts';
+import { currencyDigits, integer } from './import-reconciliation-amounts';
+import { hasTransferIndicators } from './import-reconciliation-drafts';
 import type { formalSourceClaims } from './import-posting-data';
 import { postedSourceConflict, reviewSnapshotConflict } from './import-reconciliation.service';
 import type {
@@ -15,6 +17,7 @@ import type {
   ReviewedDraft,
   ReviewStatus,
 } from './import-reconciliation.types';
+import { categoryTypeByKind } from './import-reconciliation.types';
 import { reconcileImportReview, type ReviewInputs } from './import-review-integration';
 import { hasReceiptComponents, reviewReceipts } from './import-review-receipt';
 import {
@@ -39,6 +42,7 @@ import type {
   SavedReviewDecision,
 } from './import-review-session.types';
 import type { BatchScope } from './import-staging.types';
+import type { SetTypeAction } from './import-review-view.types';
 
 const filters: readonly ReviewStatus[] = [
   'READY',
@@ -68,6 +72,10 @@ type MatchingDecisionKey = Pick<SavedMatchingDecision, 'documentId' | 'draftId' 
 type MatchingUpdate = ReviewVersion &
   Pick<ApplyMatching, 'selections'> & { discard?: readonly MatchingDecisionKey[] };
 type DecisionUpdate = { decision: ReviewDecision; remove?: boolean };
+type TypeChange = Pick<SetTypeAction, 'type' | 'flow' | 'categoryId'> & {
+  documentId: string;
+  draftId: string;
+};
 
 function matchingKey({ documentId, draftId, role }: MatchingDecisionKey): string {
   return JSON.stringify([documentId, draftId, role]);
@@ -110,6 +118,20 @@ function relatedDecisions(basis: ReviewDecisionBasis, ordinary: readonly SavedRe
     }
   }
   return related;
+}
+
+function categoryTypesFor(records: readonly SavedReviewDecision[]) {
+  return new Map(
+    records.flatMap(({ decision }) => {
+      if (
+        decision.kind !== 'DETAIL' ||
+        !decision.detail.kind ||
+        decision.detail.kind === 'TRANSFER'
+      )
+        return [];
+      return [[decision.draftId, categoryTypeByKind[decision.detail.kind]] as const];
+    }),
+  );
 }
 
 /** 由呼叫端注入當下驗權、清單、參照及同批暫存讀寫。 */
@@ -179,6 +201,11 @@ export class ImportReviewSession {
       version,
       ...versions(state),
       matching: visibleMatching,
+      confirmedKinds: new Map(
+        Object.entries(context.options.details ?? {}).flatMap(([id, { kind }]) =>
+          kind ? [[id, kind] as const] : [],
+        ),
+      ),
       filter,
       total: rows.length,
       allCount: documentRows.length,
@@ -286,19 +313,67 @@ export class ImportReviewSession {
     const changesReceipt = entries.some(
       ({ decision }) => decision?.kind === 'RECEIPT' || decision?.kind === 'ROW_CORRECTION',
     );
-    const save = () => this.saveDecisions(target, request, entries, matches);
+    const save = async () =>
+      this.saveDecisions(target, await this.fresh(target, request), entries, matches);
     if (changesReceipt && this.inputs.serializeWithPosting)
       await this.inputs.serializeWithPosting(target, save);
     else await save();
   }
 
+  /** 種類、明確指定的流向及舊決定的清理由同一次暫存寫入完成。 */
+  async setType(scope: BatchScope, request: ReviewVersion, change: TypeChange): Promise<void> {
+    const save = async () => {
+      const context = await this.fresh(scope, request);
+      const { documentId, draftId, type, flow } = change;
+      const row = context.reconciliation.rows.find(
+        (row) => row.documentId === documentId && row.draftIds.includes(draftId),
+      );
+      const draft = row?.drafts.find(({ id }) => id === draftId);
+      const document = context.documents.find((doc) => doc.documentId === documentId);
+      const base = { documentId, draftId };
+      const amount = integer(draft?.amountMinor);
+      if (
+        !draft ||
+        !document ||
+        hasReceiptComponents(document) ||
+        context.options.receipts?.[documentId] ||
+        row?.exclusion ||
+        context.selection.postedDraftIds.has(draftId) ||
+        hasTransferIndicators(draft) ||
+        !Object.hasOwn(categoryTypeByKind, type) ||
+        (categoryTypeByKind[type] === 'EXPENSE' ? 'OUT' : 'IN') !== flow ||
+        (type === 'REFUND' &&
+          amount !== undefined &&
+          amount < 0n &&
+          draft.issueCodes.includes('RECOGNIZED_REFUND_REVIEW'))
+      )
+        throw invalidReviewDecision();
+      const prior = context.options.details?.[draftId];
+      const updates: DecisionUpdate[] = [
+        { decision: { ...base, kind: 'DETAIL', detail: { ...prior, kind: type } } },
+      ];
+      // 空白的金額仍留白。只在使用者明確指定相反流向時更正金額的符號。
+      if (amount && amount < 0n !== (flow === 'OUT'))
+        updates.push({
+          decision: {
+            ...base,
+            kind: 'CORRECTION',
+            values: { ...draft.correction, amountMinor: String(-amount) },
+          },
+        });
+      await this.saveDecisions(scope, context, updates, undefined, change);
+    };
+    if (this.inputs.serializeWithPosting) await this.inputs.serializeWithPosting(scope, save);
+    else await save();
+  }
+
   private async saveDecisions(
     scope: BatchScope,
-    command: ReviewVersion,
+    context: Awaited<ReturnType<ImportReviewSession['read']>>,
     entries: readonly DecisionUpdate[],
     selections?: ApplyMatching['selections'],
+    typeChange?: TypeChange,
   ): Promise<void> {
-    const context = await this.fresh(scope, command);
     const receiptDocs = new Set<string>();
     for (const { decision } of entries) {
       if (decision?.kind === 'RECEIPT') receiptDocs.add(decision.documentId);
@@ -342,6 +417,7 @@ export class ImportReviewSession {
         const attestation = context.basis.attestation(
           decision,
           context.related.get(decision.draftId) ?? [],
+          context.matchedDrafts.get(decision.draftId),
         );
         if (attestation === undefined) throw invalidReviewDecision();
         digest =
@@ -356,6 +432,33 @@ export class ImportReviewSession {
         expiresAt: Math.min(basis.expiresAt, previous?.expiresAt ?? Infinity),
       });
     }
+    if (typeChange) {
+      const affected = new Set([typeChange.draftId]);
+      for (const [key, { decision }] of records) {
+        if (
+          decision.kind === 'TRANSFER' &&
+          (decision.draftId === typeChange.draftId || decision.toDraftId === typeChange.draftId)
+        ) {
+          affected.add(decision.draftId);
+          affected.add(decision.toDraftId);
+          records.delete(key);
+        }
+        if (decision.kind === 'SINGLE_TRANSFER' && decision.draftId === typeChange.draftId)
+          records.delete(key);
+      }
+      for (const [key, { decision }] of records)
+        if (
+          (decision.kind === 'REVIEWED' || (decision.kind === 'DUPLICATE' && decision.keep)) &&
+          affected.has(decision.draftId)
+        )
+          records.delete(key);
+      await this.save(context, {
+        decisions: [...records.values()],
+        matching: this.matchTypeChange(context, typeChange),
+        selections: [],
+      });
+      return;
+    }
     const matching = selections?.length ? context.matching.apply(selections) : undefined;
     if (matching && (!matching.matching || matching.result.status !== 'APPLIED'))
       throw invalidReviewDecision();
@@ -364,6 +467,49 @@ export class ImportReviewSession {
       selections: [],
       ...(matching?.matching ? { matching: matching.matching } : {}),
     });
+  }
+
+  private matchTypeChange(
+    context: Awaited<ReturnType<ImportReviewSession['read']>>,
+    change: TypeChange,
+  ) {
+    const { draftId, type, categoryId } = change;
+    const { catalog, snapshot, sources, matchingRecords, now } = context;
+    const categoryType = categoryTypeByKind[type];
+    const previous = context.matching.review.drafts.find((draft) => draft.draftId === draftId);
+    const selected = previous?.matches.find(({ role }) => role === 'CATEGORY')?.selection;
+    if (
+      categoryId !== undefined &&
+      !catalog.categories.some(({ id, type }) => id === categoryId && type === categoryType)
+    )
+      throw invalidReviewDecision();
+    const previousGroup = context.matching.preview.groups.find(
+      ({ role, drafts }) =>
+        role === 'CATEGORY' && drafts.some((draft) => draft.draftId === draftId),
+    );
+    const retained = matchingRecords.filter(
+      (record) => record.draftId !== draftId || record.role !== 'TRANSFER_ACCOUNT',
+    );
+    if (categoryId === undefined && previousGroup?.evidence.type === categoryType && selected)
+      return retained;
+    const categoryTypes = new Map(context.categoryTypes);
+    categoryTypes.set(draftId, categoryType);
+    const updated = restoreMatching(snapshot, catalog, retained, now, sources, categoryTypes);
+    const group = updated.preview.groups.find(
+      ({ role, drafts }) =>
+        role === 'CATEGORY' && drafts.some((draft) => draft.draftId === draftId),
+    );
+    if (!group) throw invalidReviewDecision();
+    const { matching } = updated.apply([
+      {
+        groupId: group.id,
+        draftIds: [draftId],
+        // 明確清空舊分類，避免再套用暫存中的來源分類。
+        choice: categoryId === undefined ? { kind: 'DEFER' } : { kind: 'EXISTING', id: categoryId },
+      },
+    ]);
+    if (!matching) throw invalidReviewDecision();
+    return matching;
   }
 
   async select(scope: BatchScope, request: ReviewSelection): Promise<void> {
@@ -438,11 +584,12 @@ export class ImportReviewSession {
     if (currencyDigits(ledgerCurrency) === undefined) throw reviewSnapshotConflict();
     const catalog = scopedCatalog(scope, rawCatalog);
     const matchingRecords = state.matching.filter(({ expiresAt }) => expiresAt > now);
-    const matching = restoreMatching(snapshot, catalog, matchingRecords, now);
     const decisions = state.decisions
       .filter(({ expiresAt }) => expiresAt > now)
       .sort((a, b) => decisionKey(a.decision).localeCompare(decisionKey(b.decision)));
-    const basis = new ReviewDecisionBasis(snapshot, matching.review, matching.expiries, now);
+    const sources = matchingSources(snapshot, now);
+    const expiries = new Map(sources.map(({ draft, expiresAt }) => [draft.id, expiresAt]));
+    const basis = new ReviewDecisionBasis(snapshot, expiries, now);
     const conflicts: SavedReviewDecision[] = [];
     const conflictingDraftIds = new Set<string>();
     const activeDocuments = new Map(
@@ -450,17 +597,6 @@ export class ImportReviewSession {
         .filter(({ sourceExpiresAt }) => sourceExpiresAt === undefined || sourceExpiresAt > now)
         .map((doc) => [doc.documentId, doc]),
     );
-    const activeMatches = new Set(
-      matching.preview.groups.flatMap(({ role, drafts }) =>
-        drafts.map(({ documentId, draftId }) => matchingKey({ documentId, draftId, role })),
-      ),
-    );
-    const matchingConflicts = matchingRecords.filter(
-      (record) => activeDocuments.has(record.documentId) && !activeMatches.has(matchingKey(record)),
-    );
-    for (const { documentId } of matchingConflicts) {
-      for (const { id } of activeDocuments.get(documentId)!.drafts) conflictingDraftIds.add(id);
-    }
     const ordinary: SavedReviewDecision[] = [];
     const attestations: SavedReviewDecision[] = [];
     function conflict(record: SavedReviewDecision): void {
@@ -476,6 +612,31 @@ export class ImportReviewSession {
       else conflict(record);
     }
 
+    const categoryTypes = categoryTypesFor(ordinary);
+    const matching = restoreMatching(
+      snapshot,
+      catalog,
+      matchingRecords,
+      now,
+      sources,
+      categoryTypes,
+    );
+    const matchedDrafts = new Map(matching.review.drafts.map((draft) => [draft.draftId, draft]));
+    const activeMatches = new Set(
+      matching.preview.groups.flatMap(({ role, drafts }) =>
+        drafts.map(({ documentId, draftId }) => matchingKey({ documentId, draftId, role })),
+      ),
+    );
+    const matchingConflicts = matchingRecords.filter(
+      (record) =>
+        activeDocuments.has(record.documentId) &&
+        !activeMatches.has(matchingKey(record)) &&
+        !(record.role === 'TRANSFER_ACCOUNT' && categoryTypes.has(record.draftId)),
+    );
+    for (const { documentId } of matchingConflicts) {
+      for (const { id } of activeDocuments.get(documentId)!.drafts) conflictingDraftIds.add(id);
+    }
+
     const related = relatedDecisions(basis, ordinary);
     const claimedUnits = (wasUndone: boolean) =>
       new Set(
@@ -487,7 +648,7 @@ export class ImportReviewSession {
     const undoneSourceUnits = claimedUnits(true);
     const optionsFor = (records: readonly SavedReviewDecision[]) => ({
       ...applyReviewDecisions(records.map(({ decision }) => decision)),
-      selectedDraftIds: [...matching.expiries.keys()],
+      selectedDraftIds: [...expiries.keys()],
       postedSourceUnits,
       undoneSourceUnits,
     });
@@ -526,7 +687,11 @@ export class ImportReviewSession {
     for (const record of attestations) {
       const { decision } = record;
       if (decision.kind !== 'REVIEWED' && decision.kind !== 'DUPLICATE') continue;
-      const attestation = basis.attestation(decision, related.get(decision.draftId) ?? []);
+      const attestation = basis.attestation(
+        decision,
+        related.get(decision.draftId) ?? [],
+        matchedDrafts.get(decision.draftId),
+      );
       const digests =
         attestation && duplicateCheck && decision.kind === 'DUPLICATE' && decision.keep
           ? [duplicateCheck, beforeUndo].flatMap((check) =>
@@ -565,13 +730,13 @@ export class ImportReviewSession {
       reconciliation,
       matching.review,
       options,
-      matching.expiries,
+      expiries,
       filter,
       documentId,
     );
     const restored = selection.restore(state.selections, state.decisionVersion, basisDigest, now);
     const validUntil = Math.min(
-      ...matching.expiries.values(),
+      ...expiries.values(),
       ...decisions.map(({ expiresAt }) => expiresAt),
       ...matchingRecords.map(({ expiresAt }) => expiresAt),
       ...(snapshot.sourceExpiries ?? []).filter((expiry) => expiry > now),
@@ -598,6 +763,12 @@ export class ImportReviewSession {
       basis,
       basisDigest,
       matching,
+      matchedDrafts,
+      snapshot,
+      sources,
+      catalog,
+      now,
+      categoryTypes,
       matchingRecords,
       matchingConflicts,
       decisions,

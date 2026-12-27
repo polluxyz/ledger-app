@@ -38,7 +38,9 @@ import {
   type DraftFields,
   type ReceiptAction,
   type ReviewViewScope,
+  type SetTypeAction,
 } from './import-review-view.types';
+import { editableTransactionKinds, transactionFlows } from './import-reconciliation.types';
 
 const viewVersion = /^[a-f0-9]{64}$/;
 const rowId = /^[0-9a-f-]{36}:[1-9]\d*$/i;
@@ -180,6 +182,26 @@ export class EditActionDto extends RowTargetDto {
   fields!: EditFieldsDto;
 }
 
+/** 這一批只開放 4 種非轉帳種類。 */
+export class SetTypeActionDto extends RowTargetDto implements SetTypeAction {
+  @ApiProperty({ enum: ['setType'] })
+  @IsIn(['setType'])
+  kind!: 'setType';
+
+  @ApiProperty({ enum: editableTransactionKinds })
+  @IsIn(editableTransactionKinds)
+  type!: SetTypeAction['type'];
+
+  @ApiProperty({ enum: transactionFlows })
+  @IsIn(transactionFlows)
+  flow!: SetTypeAction['flow'];
+
+  @ApiPropertyOptional({ format: 'uuid' })
+  @optional()
+  @IsUUID()
+  categoryId?: string;
+}
+
 export class SkipActionDto extends RowTargetDto {
   @ApiProperty({ enum: ['skip'] })
   @IsIn(['skip'])
@@ -276,6 +298,7 @@ export class CorrectRowActionDto implements CorrectRowAction {
 
 const decisionActions = [
   EditActionDto,
+  SetTypeActionDto,
   SkipActionDto,
   ReviewActionDto,
   ReceiptActionDto,
@@ -293,6 +316,7 @@ export class DecisionDto extends ReviewMutationDto {
       property: 'kind',
       subTypes: [
         { name: 'edit', value: EditActionDto },
+        { name: 'setType', value: SetTypeActionDto },
         { name: 'skip', value: SkipActionDto },
         { name: 'reviewIndividually', value: ReviewActionDto },
         { name: 'receipt', value: ReceiptActionDto },
@@ -300,7 +324,13 @@ export class DecisionDto extends ReviewMutationDto {
       ],
     },
   })
-  action!: EditActionDto | SkipActionDto | ReviewActionDto | ReceiptActionDto | CorrectRowActionDto;
+  action!:
+    | EditActionDto
+    | SetTypeActionDto
+    | SkipActionDto
+    | ReviewActionDto
+    | ReceiptActionDto
+    | CorrectRowActionDto;
 }
 
 export class RowSelectionDto extends RowTargetDto {

@@ -386,7 +386,7 @@ describe('T08 離線逐列核對', () => {
   it.each([
     ['3000', '-7000', 'PARTIAL'],
     ['10000', '0', 'FULL'],
-  ] as const)('原消費唯一時仍保留 %s 分退款待處理', async (refund, net, extent) => {
+  ] as const)('原消費保留，%s 分退款寫成收入', async (refund, net, extent) => {
     const statement = document('refund-doc', {
       rows: [row(1, '-10000'), row(2, refund)],
       drafts: [draft('purchase', 1, '-10000'), draft('refund', 2, refund)],
@@ -406,14 +406,16 @@ describe('T08 離線逐列核對', () => {
       calculatedMinor: net,
     });
     expect(result.rows[1]).toMatchObject({
-      status: 'NEEDS_DATA',
+      status: 'READY',
       refundCandidates: [{ id: 'purchase', extent }],
     });
-    expect(result.rows[1]?.issues).toContain('REFUND_RULE_REQUIRED');
     expect(result.entries.map(({ kind, amountMinor }) => [kind, amountMinor])).toEqual([
       ['EXPENSE', '10000'],
+      ['INCOME', refund],
     ]);
-    expect(result.totals).toEqual([{ currency: 'TWD', incomeMinor: '0', expenseMinor: '10000' }]);
+    expect(result.totals).toEqual([
+      { currency: 'TWD', incomeMinor: refund, expenseMinor: '10000' },
+    ]);
   });
 
   it('保留內含費與獨立費的來源，等人工解除矛盾後重算', async () => {
@@ -967,7 +969,11 @@ describe('T08 離線逐列核對', () => {
     const service = openService([reference('purchase', { accountId: 'card', date: '2026-11-30' })]);
     const snapshot = { scope, documents: [statement] };
     const review = await service.review(scope, snapshot, options);
-    expect(review.entries.map(({ amountMinor }) => amountMinor)).toEqual(['50400', '40900']);
+    expect(review.entries.map(({ amountMinor }) => amountMinor)).toEqual([
+      '50400',
+      '7000',
+      '40900',
+    ]);
     expect(review.rows[0]).toMatchObject({
       draftIds: ['installment'],
       exclusion: undefined,
@@ -979,7 +985,9 @@ describe('T08 離線逐列核對', () => {
       original: { currency: 'USD' },
       fee: { included: true },
     });
-    expect(review.totals).toEqual([{ currency: 'TWD', incomeMinor: '0', expenseMinor: '91300' }]);
+    expect(review.totals).toEqual([
+      { currency: 'TWD', incomeMinor: '7000', expenseMinor: '91300' },
+    ]);
     const changed = await service.review(scope, snapshot, {
       ...options,
       corrections: { installment: { dateBasis: 'POSTING' } },
@@ -1068,7 +1076,11 @@ describe('T08 離線逐列核對', () => {
       refundsMinor: '12500',
       paymentsMinor: '0',
     });
-    expect(checked.entries.map(({ amountMinor }) => amountMinor)).toEqual(['40900', '900']);
+    expect(checked.entries.map(({ amountMinor }) => amountMinor)).toEqual([
+      '12500',
+      '40900',
+      '900',
+    ]);
   });
 
   it('以 JPY 最小單位核對超過安全數字範圍的銀行餘額', async () => {

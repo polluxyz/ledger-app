@@ -232,8 +232,9 @@ describe('正式文件辨識格式', () => {
     }
   }
 
-  function desktop(currency: string) {
+  function desktop(currency: string, accountType: 'CASH' | 'CREDIT_CARD' = 'CASH') {
     const accountId = randomUUID();
+    const accountName = accountType === 'CASH' ? '現金' : '信用卡';
     const expenseId = randomUUID();
     const incomeId = randomUUID();
     const session = createStagedReviewSession(staging, {
@@ -244,8 +245,8 @@ describe('正式文件辨識格式', () => {
           {
             id: accountId,
             ownerId: owner.uploaderId,
-            name: '現金',
-            type: 'CASH',
+            name: accountName,
+            type: accountType,
             institutionId: null,
             isTemporary: false,
           },
@@ -257,8 +258,192 @@ describe('正式文件辨識格式', () => {
       }),
       clock: () => now,
     });
-    return { session, view: new ImportReviewViewService(staging, session, () => false) };
+    return {
+      accountId,
+      accountName,
+      session,
+      view: new ImportReviewViewService(staging, session, () => false),
+    };
   }
+
+  it.each(['原消費存在', '找不到原消費', '負數退款'] as const)('IMP-22 %s', async (scenario) => {
+    const negative = scenario === '負數退款';
+    const hasPurchase = scenario === '原消費存在';
+    reply = () => ({
+      pages: [
+        {
+          page: 1,
+          rows: [
+            ...(hasPurchase ? [{ ...flow(1, '1000'), description: '虛構商店' }] : []),
+            {
+              ...flow(2, negative ? '-300' : '300', 'IN'),
+              kind: 'REFUND',
+              description: '虛構商店',
+            },
+          ],
+        },
+      ],
+    });
+    const scope = await importFile(1);
+    const { accountId, accountName, view, session } = desktop('TWD', 'CREDIT_CARD');
+    const query = { filter: 'all', documentId: scope.documentId, page: 1 } as const;
+    let screen = await view.view(scope, query);
+    const refund = screen.rows.at(-1)!;
+    const income = screen.categoryOptions.find(({ type }) => type === 'INCOME')!;
+    const setRefund = () =>
+      view.apply(scope, query, screen.version, {
+        kind: 'setType',
+        id: refund.id,
+        type: 'REFUND',
+        flow: 'IN',
+        categoryId: income.id,
+      });
+    if (negative) {
+      await expect(setRefund()).rejects.toMatchObject({ status: 400 });
+      expect(refund).toMatchObject({
+        type: 'REFUND',
+        flow: 'OUT',
+        money: { minor: '-30000' },
+        canSetType: true,
+      });
+      expect(refund.reasons).toContain('退款金額不可為負數');
+      const blocked = await session.preview(scope, { filter: 'ALL' });
+      expect(blocked.rows[0]?.selectable.explicit).toBe(false);
+      expect(blocked.selection.entries).toHaveLength(0);
+      return;
+    }
+    expect(refund.reasons).toContain('退款待核對，請確認種類');
+    screen = await setRefund();
+    for (const item of screen.rows) {
+      screen = await view.apply(scope, query, screen.version, {
+        kind: 'edit',
+        id: item.id,
+        fields: {
+          title: item.title,
+          date: item.date,
+          amount: item.amount,
+          direction: item.flow === 'IN' ? '收入' : '支出',
+          account: accountName,
+          category: item.id === refund.id ? '收入' : '飲食',
+          keepDuplicate: false,
+          ...(item.id === refund.id
+            ? { statementTotal: hasPurchase ? '-700' : '300', statementReason: '已核對帳單' }
+            : {}),
+        },
+      });
+    }
+    expect(screen.rows.at(-1)?.refundReferences).toEqual(
+      hasPurchase ? [expect.objectContaining({ extent: 'PARTIAL' })] : [],
+    );
+    screen = await view.apply(scope, query, screen.version, { kind: 'selectScope' });
+    const preview = await session.postingSelection(scope, screen.reviewVersion);
+    expect(preview.summary.counts.plannedEntries).toBe(hasPurchase ? 2 : 1);
+    expect(preview.summary.entries).toHaveLength(hasPurchase ? 2 : 1);
+    expect(preview.summary.entries).toContainEqual(
+      expect.objectContaining({
+        kind: 'INCOME',
+        amountMinor: '30000',
+        movements: [{ accountId, amountMinor: '30000' }],
+      }),
+    );
+    if (hasPurchase)
+      expect(preview.summary.entries).toContainEqual(
+        expect.objectContaining({
+          kind: 'EXPENSE',
+          amountMinor: '100000',
+          movements: [{ accountId, amountMinor: '-100000' }],
+        }),
+      );
+    if (!hasPurchase) {
+      await view.apply(scope, query, screen.version, {
+        kind: 'setType',
+        id: refund.id,
+        type: 'INCOME',
+        flow: 'IN',
+      });
+      const reopened = await session.preview(scope, { filter: 'ALL' });
+      expect([...reopened.confirmedKinds.values()]).toEqual(['INCOME']);
+    }
+  });
+
+  it('IMP-23 正式操作預覽 2 筆支出，核對核心將消費與手續費分開', async () => {
+    reply = () => ({
+      pages: [
+        {
+          page: 1,
+          rows: [
+            { ...flow(1, '1000'), description: '虛構刷卡消費' },
+            { ...flow(2, '15'), kind: 'FEE', description: '虛構手續費' },
+          ],
+        },
+      ],
+    });
+    const scope = await importFile(1);
+    expect(
+      (await items<StoredDraft & { status: string }>(scope, 'drafts')).find(({ sourceOrdinals }) =>
+        sourceOrdinals.includes(2),
+      ),
+    ).toMatchObject({ issueCodes: ['RECOGNIZED_FEE'], status: 'READY' });
+    const { accountName, view, session } = desktop('TWD', 'CREDIT_CARD');
+    const query = { filter: 'all', documentId: scope.documentId, page: 1 } as const;
+    let screen = await view.view(scope, query);
+    expect(screen.rows[1]).toMatchObject({ type: 'FEE', flow: 'OUT', canSetType: true });
+    expect(screen.rows[1]?.reasons).not.toContain('RECOGNIZED_FEE');
+    for (const item of screen.rows) {
+      screen = await view.apply(scope, query, screen.version, {
+        kind: 'edit',
+        id: item.id,
+        fields: {
+          title: item.title,
+          date: item.date,
+          amount: item.amount,
+          direction: '支出',
+          account: accountName,
+          category: '飲食',
+          keepDuplicate: false,
+          ...(item.type === 'FEE'
+            ? { statementTotal: '-1015', statementReason: '已核對帳單' }
+            : {}),
+        },
+      });
+    }
+    screen = await view.apply(scope, query, screen.version, { kind: 'selectScope' });
+    expect(screen.selection).toMatchObject({
+      expected: 2,
+      totals: [{ expense: { minor: '101500' } }],
+    });
+    const preview = await session.postingSelection(scope, screen.reviewVersion);
+    expect(
+      preview.summary.entries.map(({ kind, amountMinor }) => [kind, amountMinor]).sort(),
+    ).toEqual([
+      ['EXPENSE', '100000'],
+      ['EXPENSE', '1500'],
+    ]);
+    const snapshot = await readStagedSnapshot(
+      { collection: staging.reviewCollection.bind(staging) },
+      scope,
+    );
+    const card = await reconciliation.review(scope, snapshot, {
+      controls: {
+        [scope.documentId]: [
+          { kind: 'CARD', currency: 'TWD', openingMinor: '0', closingMinor: '101500' },
+        ],
+      },
+    });
+    expect(card.documents[0]?.checks[0]).toMatchObject({
+      status: 'MATCHED',
+      components: { purchasesMinor: '100000', feesMinor: '1500' },
+    });
+    await view.apply(scope, query, screen.version, {
+      kind: 'setType',
+      id: screen.rows[1]!.id,
+      type: 'EXPENSE',
+      flow: 'OUT',
+    });
+    const reopened = await session.preview(scope, { filter: 'ALL' });
+    expect(reopened.rows[1]?.drafts[0]?.kind).toBe('EXPENSE');
+    expect([...reopened.confirmedKinds.values()]).toEqual(['EXPENSE']);
+  });
 
   it('保留銀行的存提、相同交易、兩端餘額及重複表頭', async () => {
     reply = () => ({
@@ -356,9 +541,9 @@ describe('正式文件辨識格式', () => {
       amountMinor: '-12025',
     });
     expect(rows[1]).toMatchObject({ reference: '分期 2/6', positions: [{ page: 1, row: 1 }] });
-    expect(rows[2]).toMatchObject({ description: '部分退款', amountMinor: '3200' });
+    expect(rows[2]).toMatchObject({ description: '部分退款', amountMinor: '-3200' });
     expect(draftFor(3)).toMatchObject({
-      amountMinor: '3200',
+      amountMinor: '-3200',
       issueCodes: ['RECOGNIZED_REFUND_REVIEW'],
     });
     expect(draftFor(4)).toMatchObject({ currency: 'TWD', amountMinor: '-4500' });
@@ -574,14 +759,14 @@ describe('正式文件辨識格式', () => {
     const options = {
       details,
       controls: {
-        [documentId]: [{ kind: 'NET' as const, currency: 'TWD', expectedMinor: '4500' }],
+        [documentId]: [{ kind: 'NET' as const, currency: 'TWD', expectedMinor: '-5500' }],
       },
     };
     const batch = await service.review(scope, snapshot, options);
     expect(batch.rows.slice(0, 4).map(({ issues }) => issues)).toEqual([
       ['RECOGNIZED_PAYMENT_MATCH'],
       ['RECOGNIZED_TRANSFER_MATCH'],
-      ['RECOGNIZED_REFUND_REVIEW'],
+      ['RECOGNIZED_REFUND_REVIEW', 'REFUND_AMOUNT_NEGATIVE'],
       ['RECOGNIZED_FEE_DIRECTION'],
     ]);
     expect(batch.entries.map(({ draftIds }) => draftIds)).toEqual([[expense]]);
@@ -626,7 +811,7 @@ describe('正式文件辨識格式', () => {
     };
     const unmatched = await service.review(scope, snapshot, classified);
     expect(unmatched.rows[0]!.issues).toEqual(['TRANSFER_MATCH_REQUIRED']);
-    expect(unmatched.rows[2]!.issues).toEqual(['REFUND_ORIGINAL_NEEDS_REVIEW']);
+    expect(unmatched.rows[2]!.issues).toEqual(['REFUND_AMOUNT_NEGATIVE']);
     const paired = await service.review(scope, snapshot, {
       ...classified,
       transfers: [{ fromDraftId: transfer, toDraftId: payment }],
@@ -646,7 +831,7 @@ describe('正式文件辨識格式', () => {
     const corrected = await service.review(scope, snapshot, {
       ...options,
       corrections: { [fee]: { amountMinor: '-300' } },
-      controls: { [documentId]: [{ kind: 'NET', currency: 'TWD', expectedMinor: '3900' }] },
+      controls: { [documentId]: [{ kind: 'NET', currency: 'TWD', expectedMinor: '-6100' }] },
     });
     expect(corrected.rows[3]!.issues).toEqual([]);
     expect(corrected.entries.map(({ draftIds }) => draftIds)).toContainEqual([fee]);
@@ -833,6 +1018,15 @@ describe('正式文件辨識格式', () => {
     const reason = '收據標示為退款或流入，請略過後手動記帳';
     expect(row.reasons).toContain(reason);
     expect(row.receipt).toMatchObject({ canEdit: false, plannedEntries: 0, issues: [reason] });
+    expect(row).toMatchObject({ type: 'EXPENSE', canSetType: false });
+    await expect(
+      view.apply(scope, query, screen.version, {
+        kind: 'setType',
+        id: row.id,
+        type: 'REFUND',
+        flow: 'IN',
+      }),
+    ).rejects.toMatchObject({ status: 400 });
     expect(row.canSkip).toBe(true);
     expect(row.canReviewIndividually).toBe(false);
     const skipped = await view.apply(scope, query, screen.version, {
@@ -906,6 +1100,8 @@ describe('正式文件辨識格式', () => {
     [5, 'PAYMENT', 'IN', '8000'],
     [2, 'TRANSFER', 'OUT', '-8000'],
     [5, 'TRANSFER', 'OUT', '-8000'],
+    [2, 'FEE', 'OUT', '-8000'],
+    [5, 'FEE', 'OUT', '-8000'],
   ] as const)('跨 %i 頁的 %s 保留兩處位置', async (lastPage, kind, direction, amountMinor) => {
     reply = ({ pages }) => ({
       pages: pages.map(({ page }) => ({
@@ -954,11 +1150,62 @@ describe('正式文件辨識格式', () => {
         issueCodes:
           kind === 'TRANSACTION'
             ? []
-            : [kind === 'REFUND' ? 'RECOGNIZED_REFUND_REVIEW' : `RECOGNIZED_${kind}_MATCH`],
+            : [
+                kind === 'REFUND'
+                  ? 'RECOGNIZED_REFUND_REVIEW'
+                  : kind === 'FEE'
+                    ? 'RECOGNIZED_FEE'
+                    : `RECOGNIZED_${kind}_MATCH`,
+              ],
       }),
     ]);
     expect(calls).toEqual(lastPage === 2 ? [[1, 2]] : [[1, 2, 3, 4], [5]]);
   });
+
+  it.each(['FEE', 'TRANSACTION'] as const)(
+    '跨版本辨識的手續費首段與 %s 尾段分開核對',
+    async (tailKind) => {
+      reply = ({ pages }) => ({
+        pages: pages.map(({ page }) => ({
+          page,
+          rows:
+            page === 4
+              ? [
+                  {
+                    ...flow(1, '15'),
+                    kind: 'FEE',
+                    part: 'HEAD',
+                    reference: 'AB17',
+                    amount: undefined,
+                    direction: tailKind === 'FEE' ? undefined : 'OUT',
+                  },
+                ]
+              : page === 5
+                ? [
+                    {
+                      ...flow(1, '15'),
+                      kind: tailKind,
+                      part: 'TAIL',
+                      reference: 'AB17',
+                      purchaseDate: undefined,
+                    },
+                  ]
+                : [blankPage],
+        })),
+      });
+      adjustPages = (pages) => {
+        const legacyHead = pages?.find(({ page }) => page === 4)?.drafts?.[0];
+        if (legacyHead)
+          legacyHead.issueCodes = tailKind === 'FEE' ? ['RECOGNIZED_FEE_DIRECTION'] : [];
+      };
+      const scope = await importFile(5);
+      const drafts = await items<StoredDraft>(scope, 'drafts');
+      expect(drafts).toHaveLength(2);
+      expect(
+        drafts.every(({ issueCodes }) => issueCodes.includes('CONTINUATION_REVIEW_REQUIRED')),
+      ).toBe(true);
+    },
+  );
 
   it('不從續行補第一段的日期，也不猜沒有來源編號的接續', async () => {
     reply = () => ({
@@ -984,6 +1231,7 @@ describe('正式文件辨識格式', () => {
     [2, 1, 'TRANSACTION', 'IN', 'TRANSACTION', 'OUT'],
     [5, 4, 'TRANSACTION', 'IN', 'TRANSACTION', 'OUT'],
     [5, 4, 'PAYMENT', 'OUT', 'TRANSFER', 'OUT'],
+    [5, 4, 'FEE', 'OUT', 'TRANSACTION', 'OUT'],
     [5, 2, 'TRANSACTION', 'OUT', 'TRANSACTION', 'OUT'],
   ] as const)(
     '第 %i 頁的尾段不合併第 %i 頁的矛盾或不相鄰首段',

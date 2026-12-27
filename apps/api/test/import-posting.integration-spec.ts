@@ -1026,7 +1026,7 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
     },
   );
 
-  it('IMP-08、09：帳單差 1 元、缺結算額、退款及金額超限皆暫留待核對', async () => {
+  it('IMP-08、09：帳單差 1 元、缺結算額、負數退款及金額超限皆暫留待核對', async () => {
     const account = await fixture.createAccount('虛構帳戶');
     const category = await fixture.createCategory('虛構分類');
     const matches = [fixture.match(account.id), fixture.categoryMatch(category.id)];
@@ -1048,10 +1048,10 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
       page: 1,
       rows: [
         { ...postingSource(1, -500), currency: 'USD' },
-        postingSource(2, 500),
+        postingSource(2, -500),
         postingSource(3, -2_000_000_001),
       ],
-      drafts: [makeDraft(1, '-500', 'USD'), makeDraft(2, '500'), makeDraft(3, '-2000000001')],
+      drafts: [makeDraft(1, '-500', 'USD'), makeDraft(2, '-500'), makeDraft(3, '-2000000001')],
     });
     const session = fixture.posting.reviewSession();
     const before = await session.preview(fixture.scope, { filter: 'ALL' });
@@ -1065,6 +1065,10 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
       detail: { kind: 'REFUND' },
     });
     const blocked = await session.preview(fixture.scope, { filter: 'ALL' });
+    expect(
+      blocked.rows.find(({ documentId, ordinal }) => documentId === exceptions && ordinal === 2)
+        ?.issues,
+    ).toContain('REFUND_AMOUNT_NEGATIVE');
     expect(
       blocked.documents.find(({ documentId }) => documentId === statement)?.checks[0],
     ).toMatchObject({
@@ -1712,7 +1716,8 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
     expect(reviewRowView(after, result[0]!).duplicateReference).toContain('金額不同，可能漏記代付');
     expect(result[3]!.duplicates.map(({ id }) => id)).toEqual([olderId]);
     expect(result[4]?.refundCandidates).toEqual([{ id: originalId, extent: 'FULL' }]);
-    expect(result[4]?.issues).toContain('REFUND_RULE_REQUIRED');
+    expect(result[4]?.drafts[0]?.kind).toBe('REFUND');
+    expect(result[4]?.issues).not.toContain('REFUND_RULE_REQUIRED');
   });
 
   it('西元 0000 年的草稿可預覽，且同批有效日期仍提示重複', async () => {

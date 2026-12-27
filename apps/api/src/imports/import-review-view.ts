@@ -1,6 +1,7 @@
 /** 將後端核對結果整理成桌機顯示資料。金額與選取以核對結果為準。 */
 import { AppException } from '../common/exceptions/app.exception';
 import { requiresIndividualReview } from './import-individual-review';
+import { hasTransferIndicators } from './import-reconciliation-drafts';
 import type { ReviewViewScope } from './import-review-view.types';
 import {
   currencyDigits,
@@ -70,7 +71,8 @@ const reasonText: Readonly<Record<string, string>> = {
   CONTINUATION_REVIEW_REQUIRED: '跨頁交易待核對，請逐筆複核',
   RECOGNIZED_PAYMENT_MATCH: '繳款待核對，請標為轉帳並配對兩端',
   RECOGNIZED_TRANSFER_MATCH: '轉帳待核對，請標為轉帳並配對兩端',
-  RECOGNIZED_REFUND_REVIEW: '退款待核對，請標為退款並核對原交易',
+  RECOGNIZED_REFUND_REVIEW: '退款待核對，請確認種類',
+  REFUND_AMOUNT_NEGATIVE: '退款金額不可為負數',
   RECOGNIZED_FEE_DIRECTION: '手續費方向待核對，請更正為流出金額',
   [receiptDirectionIssue]: receiptDirectionReason,
   TABLE_DATE_ORDER_REVIEW: '日期的日月順序不明，請更正日期，或確認無誤後逐筆複核',
@@ -189,6 +191,21 @@ function receiptView(review: DesktopReview, documentId: string, receipt: Receipt
   };
 }
 
+export function rowType(draft: SessionReviewRow['drafts'][number] | undefined) {
+  if (!draft) return null;
+  if (hasTransferIndicators(draft)) return 'TRANSFER';
+  if (draft.kind) return draft.kind;
+  if (draft.issueCodes.includes('RECOGNIZED_FEE_DIRECTION')) return 'FEE';
+  if (
+    draft.issueCodes.some((code) =>
+      ['TABLE_DIRECTION_UNKNOWN', 'TABLE_DIRECTION_CONFLICT'].includes(code),
+    )
+  )
+    return null;
+  const amount = integer(draft.amountMinor);
+  return !amount ? null : amount < 0n ? 'EXPENSE' : 'INCOME';
+}
+
 export function reviewRowView(review: DesktopReview, row: SessionReviewRow) {
   const draft = row.drafts[0];
   const source = displayMoney(row.source);
@@ -198,6 +215,17 @@ export function reviewRowView(review: DesktopReview, row: SessionReviewRow) {
   const category = review.matching.categoryOptions.find(({ id }) => id === draft?.categoryId);
   const receipt = review.receipts.get(row.documentId);
   const receiptAnchor = receipt?.anchor === row.ordinal ? receipt : undefined;
+  const type = receipt ? 'EXPENSE' : rowType(draft);
+  const signed = integer(draft ? draft.amountMinor : row.source.amountMinor);
+  const flow = signed
+    ? signed < 0n
+      ? ('OUT' as const)
+      : ('IN' as const)
+    : type === 'EXPENSE' || type === 'FEE'
+      ? ('OUT' as const)
+      : type === 'INCOME' || type === 'REFUND'
+        ? ('IN' as const)
+        : null;
   const editable =
     !receipt &&
     row.drafts.length === 1 &&
@@ -220,7 +248,11 @@ export function reviewRowView(review: DesktopReview, row: SessionReviewRow) {
     amount: decimalText(money),
     money,
     sourceMoney: source,
-    direction: draft?.kind === 'TRANSFER' ? '轉帳' : money?.minor.startsWith('-') ? '支出' : '收入',
+    direction: draft?.kind === 'TRANSFER' ? '轉帳' : flow === 'OUT' ? '支出' : '收入',
+    type,
+    flow,
+    canSetType: editable && type !== 'TRANSFER',
+    refundReferences: row.refundCandidates,
     account: account?.name ?? '',
     category: category?.name ?? '',
     positions: sourcePositions(row.source),

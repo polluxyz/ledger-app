@@ -301,7 +301,8 @@ function validDetail(value: unknown, draftId: string): boolean {
     !fields(value, ['merchant', 'kind', 'installment', 'original', 'settlement', 'fee']) ||
     (value.merchant !== undefined &&
       (typeof value.merchant !== 'string' || value.merchant.length > 300)) ||
-    (value.kind !== undefined && !oneOf(value.kind, ['TRANSFER', 'REFUND', 'FEE']))
+    (value.kind !== undefined &&
+      !oneOf(value.kind, ['TRANSFER', 'REFUND', 'FEE', 'EXPENSE', 'INCOME']))
   )
     return false;
   for (const money of [value.original, value.settlement]) {

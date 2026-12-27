@@ -2,6 +2,7 @@
 import type { StagedReviewDocument } from './import-document-review';
 import type { ApplyMatching } from './import-matching.service';
 import { currencyDigits, exactTransactionAmount } from './import-reconciliation-amounts';
+import { categoryTypeByKind } from './import-reconciliation.types';
 import { postedSourceConflict } from './import-reconciliation.service';
 import type { ReviewDecision, SessionReviewRow } from './import-review-session.types';
 import type { ImportReviewSession } from './import-review-session';
@@ -24,6 +25,7 @@ import {
   PAGE_SIZE,
   reviewPage,
   rowId,
+  rowType,
   sourceTitle,
   staleDesktop,
   summaryView,
@@ -133,6 +135,15 @@ function editDecisions(
   const amountMinor = fields.amount
     ? decimalAmount(currency, fields.amount, negative)
     : draft.amountMinor;
+  const type = rowType(draft);
+  if (type && type !== 'TRANSFER' && (amountMinor !== undefined || fields.settlement)) {
+    const expected = categoryTypeByKind[type] === 'EXPENSE' ? '支出' : '收入';
+    if (
+      fields.direction !== expected ||
+      (amountMinor !== undefined && amountMinor !== '0' && amountMinor.startsWith('-') !== negative)
+    )
+      throw invalidDesktop('交易種類與金額流向不符');
+  }
   const decisions: ReviewDecision[] = [];
   const dateChanged = draft.date !== (fields.date || undefined);
   if (draft.amountMinor !== amountMinor || dateChanged) {
@@ -166,7 +177,7 @@ function editDecisions(
       kind: 'DETAIL',
       detail: {
         merchant: titleChanged ? title : draft.merchant,
-        kind: draft.kind,
+        kind: review.confirmedKinds.get(draft.id),
         installment: draft.installment,
         original: draft.original,
         fee: draft.fee,
@@ -413,6 +424,11 @@ export class ImportReviewViewService {
       canMatch: current.matching.groups.length > 0,
       accounts: current.matching.accountOptions.map(({ name }) => name),
       categories: current.matching.categoryOptions.map(({ name }) => name),
+      categoryOptions: current.matching.categoryOptions.map(({ id, name, type }) => ({
+        id,
+        name,
+        type,
+      })),
       selection: { ...summary, notices: [], canSummarize: summary.expected + summary.links > 0 },
     };
   }
@@ -480,6 +496,7 @@ export class ImportReviewViewService {
         });
         break;
       case 'edit':
+      case 'setType':
       case 'skip':
       case 'reviewIndividually': {
         const row = current.rows.find((item) => rowId(item) === action.id);
@@ -500,6 +517,17 @@ export class ImportReviewViewService {
         )
           throw invalidDesktop('請選擇目前頁面可修正的草稿');
         const base = { documentId: row.documentId, draftId: row.drafts[0]!.id };
+        if (action.kind === 'setType') {
+          if (!reviewRowView(current, row).canSetType)
+            throw invalidDesktop('有轉帳跡象的草稿目前無法更改種類');
+          await this.review.setType(scope, request, {
+            ...base,
+            type: action.type,
+            flow: action.flow,
+            categoryId: action.categoryId,
+          });
+          break;
+        }
         const matching = action.kind === 'edit' ? editMatching(current, row, action.fields) : [];
         const decisions: ReviewDecision[] =
           action.kind === 'edit'

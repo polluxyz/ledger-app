@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { AppException } from '../common/exceptions/app.exception';
 import type { MatchingReview, ImportMatchingSnapshot } from './import-matching.service';
 import { currencyDigits, money } from './import-reconciliation-amounts';
+import { editableTransactionKinds } from './import-reconciliation.types';
 import type {
   ReconciliationOptions,
   ReconciliationReview,
@@ -49,7 +50,7 @@ const decisionSchema = z.union([
     kind: z.literal('DETAIL'),
     detail: z.object({
       merchant: z.string().max(300).optional(),
-      kind: z.enum(['TRANSFER', 'REFUND', 'FEE']).optional(),
+      kind: z.enum(['TRANSFER', ...editableTransactionKinds]).optional(),
       installment: z
         .object({ current: ordinal, total: ordinal, currentAmountMinor: amount })
         .optional(),
@@ -147,11 +148,9 @@ interface DecisionBasis {
 export class ReviewDecisionBasis {
   private readonly documents: Map<string, DocumentBasis>;
   private readonly drafts: Map<string, ReviewDraft>;
-  private readonly matched: Map<string, MatchingReview['drafts'][number]>;
 
   constructor(
     snapshot: ImportReviewSnapshot,
-    matching: MatchingReview,
     private readonly expiries: ReadonlyMap<string, number>,
     now: number,
   ) {
@@ -180,7 +179,6 @@ export class ReviewDecisionBasis {
     this.drafts = new Map(
       snapshot.drafts.filter(({ id }) => expiries.has(id)).map((item) => [item.id, item]),
     );
-    this.matched = new Map(matching.drafts.map((item) => [item.draftId, item]));
   }
 
   affected(decision: ReviewDecision): readonly string[] {
@@ -279,14 +277,11 @@ export class ReviewDecisionBasis {
   attestation(
     decision: ReviewDecision & { draftId: string },
     related: readonly SavedReviewDecision[],
+    matched: MatchingReview['drafts'][number] | undefined,
   ): string | undefined {
     const basis = this.get(decision);
     if (!basis) return;
-    return reviewDigest([
-      basis.digest,
-      this.matched.get(decision.draftId),
-      related.map(({ decision }) => decision),
-    ]);
+    return reviewDigest([basis.digest, matched, related.map(({ decision }) => decision)]);
   }
 
   private draftData(draft: ReviewDraft): unknown {
