@@ -799,6 +799,8 @@ for (const width of [1440, 1024]) {
       const receipt = page.getByRole('region', { name: '收據核對' });
       const details = page.getByRole('region', { name: '逐列核對' });
       await expect(details.getByText('請補上日期')).toBeVisible();
+      await expect(details.getByText('請核對收據與記法')).toBeVisible();
+      await expect(details.getByText('缺少可核對的帳單總額，請逐筆複核')).toHaveCount(0);
       await expect(receipt.getByRole('button', { name: '逐項' })).toHaveCount(0);
       await expect(receipt.getByRole('button', { name: '分類' })).toHaveCount(0);
       const total = receipt.getByRole('button', { name: '總額' });
@@ -808,10 +810,17 @@ for (const width of [1440, 1024]) {
       await shot('receipt-total-only');
       const date = receipt.getByLabel('日期', { exact: true });
       const merchant = receipt.getByLabel('店名', { exact: true });
+      const save = receipt.getByRole('button', { name: '儲存', exact: true });
+      await details.getByRole('button', { name: '略過這筆' }).click();
+      await expect(date).toBeDisabled();
+      await expect(merchant).toBeDisabled();
+      await expect(save).toBeDisabled();
+      await details.getByRole('button', { name: '復原略過' }).click();
+      await expect(date).toBeEnabled();
       await date.fill('2026-12-18');
       await merchant.fill('晴日雜貨');
       await shot('receipt-details-editing');
-      await receipt.getByRole('button', { name: '儲存', exact: true }).click();
+      await save.click();
       await expect(details.getByRole('heading', { name: '晴日雜貨' })).toBeVisible();
       await expect(receipt).toContainText('1 筆');
       await expect(date).toHaveValue('2026-12-18');

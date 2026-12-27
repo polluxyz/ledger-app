@@ -14,6 +14,7 @@ import { basename, join } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { parentPort, workerData } from 'node:worker_threads';
+import type { ReviewReason } from './import-review-reasons.js';
 import type {
   BatchScope,
   DocumentScope,
@@ -1710,7 +1711,7 @@ function draftPayload(
   const date = adoptedDate(values);
   const expectedScale = scaleFor(values.currency);
   const minorUnitDigits = values.minorUnitDigits ?? expectedScale;
-  const issueCodes = new Set(draft.reportedIssues);
+  const issueCodes = new Set<ReviewReason>();
   if (
     !date ||
     !values.currency ||
@@ -1737,7 +1738,12 @@ function draftPayload(
   if (draft.recognitionChanged) issueCodes.add('RECOGNITION_CHANGED');
   if (draft.unresolvedMatchRoles?.length) issueCodes.add('MATCH_SELECTION_CHANGED');
   if (draft.continuationReview) issueCodes.add(continuationIssue);
-  return { ...draft, values: { ...values, date, minorUnitDigits }, issueCodes: [...issueCodes] };
+  return {
+    ...draft,
+    values: { ...values, date, minorUnitDigits },
+    // 舊暫存保留原始代碼。新產生的代碼必須有桌機文案。
+    issueCodes: [...new Set([...draft.reportedIssues, ...issueCodes])],
+  };
 }
 
 function draftSources(job: DocumentScope, rowOrdinals: number[], now: number) {

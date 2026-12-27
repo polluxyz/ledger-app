@@ -75,10 +75,10 @@ export interface DraftMatch {
   selection?: { candidateIndex: number; reason: string };
 }
 
-export interface DraftInput extends DraftValues {
+export interface DraftInput<Issue extends string = string> extends DraftValues {
   rowOrdinals: number[];
   draftId?: string;
-  issueCodes: string[];
+  issueCodes: Issue[];
   matches?: { role: 'CATEGORY' | 'ACCOUNT' | 'TRANSFER_ACCOUNT'; proposalIndex: number }[];
   candidateGroups?: DraftMatch[];
 }
@@ -88,10 +88,10 @@ export interface ProposalInput {
   name: string;
 }
 
-export interface ImportPage {
+export interface ImportPage<Issue extends string = string> {
   page: number;
   rows: SourceRow[];
-  drafts?: DraftInput[];
+  drafts?: DraftInput<Issue>[];
   proposals?: ProposalInput[];
 }
 

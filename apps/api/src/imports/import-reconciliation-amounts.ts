@@ -269,7 +269,15 @@ export function checkReceipt(
       !receipt.items.length &&
       !receipt.adjustments?.length &&
       (receipt.mode === undefined || receipt.mode === 'TOTAL')
-    )
+    ) {
+      // 小計是對同一次付款的核對值，不可將多列小計相加或忽略其中一列。
+      for (const row of otherRows) {
+        if (row.disposition !== 'subtotal') continue;
+        const amount = receiptAmount(row);
+        if (row.currency !== currency || amount === undefined) return unavailable;
+        if (amount !== amountPaid)
+          return { check: compare(currency, amountPaid, amount), parts: [] };
+      }
       return {
         check: compare(currency, amountPaid, amountPaid),
         parts: [
@@ -280,6 +288,7 @@ export function checkReceipt(
           },
         ],
       };
+    }
   }
   if (!receipt.items.length) return unavailable;
 

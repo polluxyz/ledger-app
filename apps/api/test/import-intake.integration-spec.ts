@@ -1197,19 +1197,36 @@ describe('正式匯入暫存及審核', () => {
     expect(
       docs.paths['/api/ledgers/{ledgerId}/import-batches/{id}/selections']?.post?.security,
     ).toEqual([{ jwt: [] }]);
-    expect(docs.components?.schemas?.DecisionDto).toMatchObject({
-      properties: {
-        action: {
-          oneOf: [
-            { $ref: '#/components/schemas/EditActionDto' },
-            { $ref: '#/components/schemas/SetTypeActionDto' },
-            { $ref: '#/components/schemas/SkipActionDto' },
-            { $ref: '#/components/schemas/ReviewActionDto' },
-            { $ref: '#/components/schemas/ReceiptActionDto' },
-            { $ref: '#/components/schemas/CorrectRowActionDto' },
-          ],
-        },
+    const decision = docs.components?.schemas?.DecisionDto;
+    const action = decision && 'properties' in decision ? decision.properties?.action : undefined;
+    expect(action && 'oneOf' in action ? action.oneOf : undefined).toEqual([
+      { $ref: '#/components/schemas/EditActionDto' },
+      { $ref: '#/components/schemas/SetTypeActionDto' },
+      { $ref: '#/components/schemas/SkipActionDto' },
+      { $ref: '#/components/schemas/ReviewActionDto' },
+      { $ref: '#/components/schemas/ReceiptActionDto' },
+      { $ref: '#/components/schemas/CorrectRowActionDto' },
+      {
+        allOf: [
+          { $ref: '#/components/schemas/ReceiptDetailsActionDto' },
+          {
+            type: 'object',
+            properties: { kind: {}, id: {}, date: {}, merchant: {} },
+            additionalProperties: false,
+            anyOf: [{ required: ['date'] }, { required: ['merchant'] }],
+          },
+        ],
       },
+    ]);
+    expect(docs.components?.schemas?.ReceiptDetailsActionDto).toEqual({
+      type: 'object',
+      properties: {
+        kind: { type: 'string', enum: ['receiptDetails'] },
+        id: { type: 'string', format: 'uuid' },
+        date: { type: 'string', format: 'date', pattern: '^(?!0000-)\\d{4}-\\d{2}-\\d{2}$' },
+        merchant: { type: 'string', maxLength: 300 },
+      },
+      required: ['kind', 'id'],
     });
     const setTypeSchema = docs.components?.schemas?.SetTypeActionDto;
     expect(

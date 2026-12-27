@@ -5,6 +5,7 @@ import type {
   RecognizerOperation,
 } from '../claude-cli/recognizer-operation';
 import { currencyDigits, receiptDirectionIssue } from './import-reconciliation-amounts';
+import type { ReviewReason } from './import-review-reasons';
 import type {
   DraftInput,
   DraftValues,
@@ -80,7 +81,7 @@ type SourceMoney = Pick<SourceRow, 'currency' | 'amountMinor' | 'minorUnitDigits
 type ConvertedRow = {
   source: SourceRow;
   evidence: SourceRow[];
-  draft?: DraftInput;
+  draft?: DraftInput<ReviewReason>;
   kind: RecognitionRow['kind'];
   direction: RecognitionRow['direction'];
 };
@@ -149,7 +150,7 @@ function position(
 
 function sourceMoney(value: z.infer<typeof amount> | undefined): {
   money: SourceMoney;
-  issue?: string;
+  issue?: ReviewReason;
 } {
   if (!value) return { money: {} };
   const [whole, fraction = ''] = value.value.split('.');
@@ -200,7 +201,7 @@ function dates(row: RecognitionRow): DraftValues {
   return { purchaseDate, postingDate, dateBasis: 'PURCHASE', date: purchaseDate };
 }
 
-function recognitionIssue(row: RecognitionRow): string | undefined {
+function recognitionIssue(row: RecognitionRow): ReviewReason | undefined {
   switch (row.kind) {
     case 'PAYMENT':
       return 'RECOGNIZED_PAYMENT_MATCH';
@@ -265,23 +266,20 @@ function convertRow(row: RecognitionRow, located: SourcePosition, ordinal: numbe
     : row.kind === 'RECEIPT_PAID' && amountMinor && amountMinor !== '0'
       ? '-' + amountMinor
       : amountMinor;
-  const draft: DraftInput = {
+  // 舊版的流出手續費沒有標記。跨辨識版本的續行交由人工核對。
+  const reasons: (ReviewReason | undefined)[] = [
+    issue,
+    original.issue,
+    recognitionIssue(row),
+    canContinue ? 'RECOGNIZED_CONTINUATION' : undefined,
+  ];
+  const draft: DraftInput<ReviewReason> = {
     ...dates(row),
     currency: code,
     minorUnitDigits,
     amountMinor: draftAmount,
     rowOrdinals: [ordinal],
-    issueCodes: [
-      ...new Set(
-        // 舊版的流出手續費沒有標記。跨辨識版本的續行交由人工核對。
-        [
-          issue,
-          original.issue,
-          recognitionIssue(row),
-          canContinue ? 'RECOGNIZED_CONTINUATION' : undefined,
-        ].filter((code) => code !== undefined),
-      ),
-    ],
+    issueCodes: [...new Set(reasons.filter((code) => code !== undefined))],
   };
   return { ...converted, draft };
 }

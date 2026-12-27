@@ -463,7 +463,7 @@ function reconcile(
           unrepresented,
           options.controls?.[doc.documentId] ?? [],
           sourceRows,
-        );
+        ).filter(({ status }) => !isReceipt || status !== 'TOTAL_UNAVAILABLE');
     if (receipt && receiptDraft) {
       if (drafts.length !== 1 || drafts.some(posted))
         for (const draft of drafts) draft.issues.set('RECEIPT_GROUP_REVIEW_REQUIRED', 'NEEDS_DATA');
