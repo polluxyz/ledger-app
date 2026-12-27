@@ -67,12 +67,14 @@ type PreviewDialog = {
   closeAfterSave?: AbortSignal;
 };
 
+type DraftEditSnapshot = Pick<ReviewView, 'batch' | 'scope' | 'version' | 'reviewVersion'>;
+
 export type ReviewDialog =
   | { kind: 'upload'; document?: ReviewDocument; files?: File[]; panel?: boolean }
   | PreviewDialog
   | { kind: 'columns'; doc: ReviewDocument; data: ColumnPreview; panel?: boolean }
   | { kind: 'matching'; data: MatchingPreview }
-  | { kind: 'edit'; row: ReviewDraft; afterType?: boolean }
+  | { kind: 'edit'; row: ReviewDraft; afterType?: DraftEditSnapshot }
   | { kind: 'correctReceipt'; draftId: string; item: ReceiptSource }
   | { kind: 'summary'; data: ConfirmationPreview; key: string }
   | { kind: 'posted'; data: ConfirmationPreview; key: string; result: PostingResult }
@@ -1154,7 +1156,7 @@ export function useSessionState({
     );
   }
 
-  function request(signal: AbortSignal, snapshot = view) {
+  function request(signal: AbortSignal, snapshot: DraftEditSnapshot | null = view) {
     if (!snapshot) throw new Error('請先選擇批次。');
     return {
       batchId: snapshot.batch.id,
@@ -1163,6 +1165,41 @@ export function useSessionState({
       scope: snapshot.scope,
       signal,
     };
+  }
+
+  async function finishDraftEditFailure(
+    reason: unknown,
+    signal: AbortSignal,
+    saved: DraftEditSnapshot,
+    id: string,
+  ) {
+    if (signal.aborted || loseAccess(reason)) return;
+    if (reason instanceof ApiError && reason.statusCode === 409) {
+      try {
+        const latest = await service.review(request(signal, saved));
+        if (signal.aborted) return;
+        acceptSnapshot(latest);
+        const row = latest.rows.find((item) => item.id === id);
+        if (row) {
+          // 重試使用重讀版本。表單會把未儲存欄位疊在這次讀到的草稿上。
+          setDialog((current) =>
+            current?.kind === 'edit' && current.row.id === id
+              ? { ...current, row, afterType: latest }
+              : current,
+          );
+          const message = accounting ? toUserMessage(reason) : errorMessage(reason);
+          setError(`種類與分類已儲存。${message}`);
+          return;
+        }
+      } catch (readError) {
+        if (signal.aborted || loseAccess(readError)) return;
+      }
+      setDialog(null);
+      setError('種類與分類已儲存，其他修改未儲存。');
+      return;
+    }
+    const message = accounting ? toUserMessage(reason) : errorMessage(reason);
+    setError(`種類與分類已儲存。${message}`);
   }
 
   function apply(
@@ -1177,25 +1214,28 @@ export function useSessionState({
     )
       return;
     const changesReceipt = action.kind === 'receipt' || action.kind === 'correctRow';
-    function accepted() {
+    function clearAppliedFields(applied: ReviewAction) {
       for (const key of pendingFields.current.keys()) {
         const [batchId, docId, , form, id] = JSON.parse(key) as string[];
         if (batchId !== view?.batch.id) continue;
         if (
-          ((action.kind === 'edit' || action.kind === 'setType') &&
-            (form === 'draft-type' || (action.kind === 'edit' && form === 'draft')) &&
-            id === action.id) ||
-          (action.kind === 'match' && (form === 'matching' || form === 'matching-selection')) ||
-          (action.kind === 'correctRow' &&
+          ((applied.kind === 'edit' || applied.kind === 'setType') &&
+            (form === 'draft-type' || (applied.kind === 'edit' && form === 'draft')) &&
+            id === applied.id) ||
+          (applied.kind === 'match' && (form === 'matching' || form === 'matching-selection')) ||
+          (applied.kind === 'correctRow' &&
             form === 'correction' &&
-            id === JSON.stringify([action.id, action.itemId])) ||
-          (action.kind === 'receipt' && form === 'assignments' && id === action.id) ||
-          (action.kind === 'applyColumns' &&
-            docId === action.documentId &&
+            id === JSON.stringify([applied.id, applied.itemId])) ||
+          (applied.kind === 'receipt' && form === 'assignments' && id === applied.id) ||
+          (applied.kind === 'applyColumns' &&
+            docId === applied.documentId &&
             (form === 'columns' || form === 'worksheet'))
         )
           pendingFields.current.delete(key);
       }
+    }
+    function accepted() {
+      clearAppliedFields(action);
       if (action.kind === 'consent' || action.kind === 'decline') {
         forgetDocument(action.documentId);
         if (action.kind === 'consent') {
@@ -1219,6 +1259,7 @@ export function useSessionState({
           const changes = pruneFields(action.fields, draftDefaults(original));
           const typed = await service.apply(request(signal), beforeEdit);
           signal.throwIfAborted();
+          clearAppliedFields(beforeEdit);
           const sameCategoryType =
             original.type && original.type !== 'TRANSFER'
               ? REVIEW_CATEGORY_TYPES[original.type] === REVIEW_CATEGORY_TYPES[beforeEdit.type]
@@ -1243,7 +1284,7 @@ export function useSessionState({
             } satisfies ReviewDraft);
           setDialog((current) =>
             current?.kind === 'edit' && current.row.id === action.id
-              ? { ...current, row, afterType: true }
+              ? { ...current, row, afterType: typed }
               : current,
           );
           acceptSnapshot(typed);
@@ -1255,23 +1296,21 @@ export function useSessionState({
               fields: { ...draftDefaults(row), ...changes },
             });
           } catch (reason) {
-            if (signal.aborted || loseAccess(reason)) return null;
-            const message = accounting ? toUserMessage(reason) : errorMessage(reason);
-            if (isReviewReadConflict(reason)) {
-              try {
-                const latest = await service.review(request(signal, typed));
-                if (!signal.aborted) acceptSnapshot(latest);
-              } catch (readError) {
-                if (signal.aborted || loseAccess(readError)) return null;
-              }
-            }
-            setError(`種類與分類已儲存。${message}`);
+            await finishDraftEditFailure(reason, signal, typed, action.id);
             return null;
           }
         }
+        const afterType =
+          action.kind === 'edit' && dialog?.kind === 'edit' && dialog.row.id === action.id
+            ? dialog.afterType
+            : undefined;
         try {
-          return await service.apply(request(signal), action, accepted);
+          return await service.apply(request(signal, afterType ?? view), action, accepted);
         } catch (reason) {
+          if (afterType && action.kind === 'edit') {
+            await finishDraftEditFailure(reason, signal, afterType, action.id);
+            return null;
+          }
           // 寫入或重讀失敗時，舊版本可能已失效。欄位錯誤可留在表單修正。
           const invalidInput = reason instanceof ApiError && [400, 422].includes(reason.statusCode);
           if (changesReceipt && !signal.aborted && !invalidInput) {

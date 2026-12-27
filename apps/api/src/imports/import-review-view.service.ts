@@ -539,7 +539,12 @@ export class ImportReviewViewService {
           });
           break;
         }
-        // 離開篩選時沿用剛存下的配對。編輯表單只能從舊畫面帶入原欄位。
+        if (action.kind === 'edit' && !visible) {
+          const { account, category } = reviewRowView(current, row);
+          if (action.fields.account !== account || action.fields.category !== category)
+            throw invalidDesktop('請開啟目前的草稿再修改帳戶或分類');
+        }
+        // 離開篩選時沿用剛存下的配對。
         const matching =
           action.kind === 'edit' && visible ? editMatching(current, row, action.fields) : [];
         const decisions: ReviewDecision[] =

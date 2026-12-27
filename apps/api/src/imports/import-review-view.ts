@@ -10,7 +10,12 @@ import {
   receiptDirectionIssue,
   receiptDirectionReason,
 } from './import-reconciliation-amounts';
-import type { DuplicateCandidate, MoneyAmount, RowPointer } from './import-reconciliation.types';
+import type {
+  DuplicateCandidate,
+  MoneyAmount,
+  ReviewRow,
+  RowPointer,
+} from './import-reconciliation.types';
 import type { SourceRow } from './import-staging.types';
 import type { ImportReviewSession } from './import-review-session';
 import type { SessionReviewRow, SessionSelectionSummary } from './import-review-session.types';
@@ -212,6 +217,24 @@ export function rowType(draft: SessionReviewRow['drafts'][number] | undefined) {
   return !amount ? null : amount < 0n ? 'EXPENSE' : 'INCOME';
 }
 
+function canEditReviewRow(row: ReviewRow, receipt: boolean) {
+  return (
+    !receipt &&
+    row.drafts.length === 1 &&
+    !row.exclusion &&
+    row.status !== 'POSTED' &&
+    row.status !== 'UNDONE'
+  );
+}
+
+export function canSetReviewRowType(row: ReviewRow, receipt: boolean) {
+  return (
+    canEditReviewRow(row, receipt) &&
+    row.status !== 'SKIPPED' &&
+    rowType(row.drafts[0]) !== 'TRANSFER'
+  );
+}
+
 export function reviewRowView(review: DesktopReview, row: SessionReviewRow) {
   const draft = row.drafts[0];
   const source = displayMoney(row.source);
@@ -232,13 +255,8 @@ export function reviewRowView(review: DesktopReview, row: SessionReviewRow) {
       : type === 'INCOME' || type === 'REFUND'
         ? ('IN' as const)
         : null;
-  const editable =
-    !receipt &&
-    row.drafts.length === 1 &&
-    !row.exclusion &&
-    row.status !== 'POSTED' &&
-    row.status !== 'UNDONE';
-  const canSetType = editable && type !== 'TRANSFER';
+  const editable = canEditReviewRow(row, !!receipt);
+  const canSetType = canSetReviewRowType(row, !!receipt);
   // 失效的複核會擋住入帳，即使總額相符也須能重做。其他決定的衝突不受影響。
   const staleReview = review.decisionConflicts.some(
     (decision) =>

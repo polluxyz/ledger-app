@@ -225,6 +225,100 @@ describe('T09 審核續辦', () => {
     );
   }
 
+  it.each(['略過', '轉帳', '已入帳', '已撤銷', '收據'] as const)(
+    '隱藏的%s列不可繼續編輯',
+    async (status) => {
+      if (status === '收據') receiptSource();
+      const session = open();
+      await decide(session, {
+        kind: 'DETAIL',
+        documentId: 'card',
+        draftId: 'draft-1',
+        detail: { kind: status === '轉帳' ? 'TRANSFER' : 'EXPENSE' },
+      });
+      if (status === '略過')
+        await decide(session, {
+          kind: 'SKIP',
+          documentId: 'card',
+          draftId: 'draft-1',
+          skipped: true,
+        });
+      if (status === '已入帳' || status === '已撤銷')
+        claims = [
+          {
+            sourceUnitId: sourceUnit(pointer(1)),
+            confirmationId: 'formal',
+            undone: status === '已撤銷',
+          },
+        ];
+
+      const view = reviewView(session);
+      const query = { ...screenScope, filter: status === '已入帳' ? 'skipped' : 'booked' } as const;
+      const filtered = await view.view(scope, query);
+      expect(filtered.rows.some(({ id }) => id === 'card:1')).toBe(false);
+      const before = structuredClone(state);
+      await expect(
+        view.apply(scope, query, filtered.version, {
+          kind: 'edit',
+          id: 'card:1',
+          fields: {
+            title: '不得儲存',
+            date: '2025-12-01',
+            amount: '1.50',
+            direction: status === '轉帳' ? '轉帳' : '支出',
+            account: '現金',
+            category: '支出',
+            keepDuplicate: false,
+          },
+        }),
+      ).rejects.toMatchObject({ status: 400 });
+      expect(state).toEqual(before);
+      expect(
+        (await view.current(scope, query, filtered.version, 'card:1')).editRow,
+      ).toBeUndefined();
+      expect(
+        (await view.view(scope, screenScope)).rows.find(({ id }) => id === 'card:1')?.canSetType,
+      ).toBe(false);
+    },
+  );
+
+  it.each([{ account: '銀行' }, { category: '其他分類' }])(
+    '隱藏列拒絕修改配對文字 %j',
+    async (changes) => {
+      const session = open();
+      await decide(session, {
+        kind: 'DETAIL',
+        documentId: 'card',
+        draftId: 'draft-1',
+        detail: { kind: 'EXPENSE' },
+      });
+      const view = reviewView(session);
+      const original = (await view.view(scope, screenScope)).rows[0]!;
+      const query = { ...screenScope, filter: 'booked' } as const;
+      const filtered = await view.view(scope, query);
+      const before = structuredClone(state);
+      const action = {
+        kind: 'edit',
+        id: original.id,
+        fields: {
+          ...original,
+          amount: '1.50',
+          direction: '支出',
+        },
+      } as const;
+      await expect(
+        view.apply(scope, query, filtered.version, {
+          ...action,
+          fields: { ...action.fields, ...changes },
+        }),
+      ).rejects.toMatchObject({ status: 400 });
+      expect(state).toEqual(before);
+      await expect(view.apply(scope, query, filtered.version, action)).resolves.toMatchObject({
+        scope: query,
+      });
+    },
+  );
+
   it('正式與隔離入口接受相同的種類請求欄位', () => {
     const uuid = '11111111-1111-4111-a111-111111111111';
     const action = {

@@ -422,6 +422,12 @@ export function ReviewSession({
         <DraftEditDialog
           {...dialogProps}
           row={editing}
+          typeVersion={dialog?.kind === 'edit' ? dialog.afterType?.version : undefined}
+          typeLocked={
+            dialog?.kind === 'edit' &&
+            !!dialog.afterType &&
+            !view.rows.some(({ id }) => id === editing.id)
+          }
           accounts={view.accounts}
           categories={view.categories}
           onSave={(edit, setType) => {

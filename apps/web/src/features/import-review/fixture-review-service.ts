@@ -281,6 +281,12 @@ function editRow(batch: FixtureBatch, action: ReviewAction, scope: ReviewScope):
     )
       throw new Error('請選擇適用的種類與分類。');
     const direction = action.flow === 'IN' ? '收入' : '支出';
+    // 舊示範列以絕對值存來源金額。首次確認種類時依原流向補上符號。
+    if (row.sourceMoney && !row.type)
+      row.sourceMoney = {
+        ...row.sourceMoney,
+        minor: Math.abs(Number(row.sourceMoney.minor)) * (row.direction === '支出' ? -1 : 1),
+      };
     row.category = category?.name ?? (row.direction === direction ? row.category : '');
     row.type = action.type;
     row.direction = direction;

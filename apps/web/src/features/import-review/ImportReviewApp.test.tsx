@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../../lib/api-client';
 import { ImportReviewApp } from './ImportReviewApp';
+import * as fixtureData from './fixture-review-data';
 import { createFixtureReviewService } from './fixture-review-service';
 import type { ColumnPreview, ImportReviewService } from './review-service';
 
@@ -63,7 +64,7 @@ describe('隔離匯入審核', () => {
     ]);
   });
 
-  it.each(['成功', '失敗', '409', '403', '409 後 401'] as const)(
+  it.each(['成功', '失敗', '409 看得到', '409 看不到', '403', '409 後 401'] as const)(
     '種類儲存後列離開篩選，第二段%s',
     async (outcome) => {
       const service = createFixtureReviewService('虛構使用者甲');
@@ -71,19 +72,48 @@ describe('隔離匯入審核', () => {
       const read = service.review.bind(service);
       const review = vi.spyOn(service, 'review');
       let typedVersion: string | undefined;
+      let edits = 0;
       const apply = vi.spyOn(service, 'apply').mockImplementation(async (request, action) => {
         if (action.kind === 'setType') {
           const snapshot = await save(request, action);
           typedVersion = snapshot.version;
-          if (outcome === '409 後 401')
-            review.mockRejectedValueOnce(new ApiError(401, 'UNAUTHORIZED', '登入失效'));
           return { ...snapshot, rows: snapshot.rows.filter(({ id }) => id !== action.id) };
         }
         if (action.kind === 'edit') {
-          if (outcome === '409' || outcome === '409 後 401')
+          edits++;
+          if (edits === 1 && outcome.startsWith('409')) {
+            // 模擬另一頁先存了日期與摘要，再重讀原本的篩選。
+            const fromOtherTab = await save(request, {
+              ...action,
+              fields: {
+                ...action.fields,
+                amount: '2480.00',
+                date: '2026-11-09',
+                title: '另一頁摘要',
+              },
+            });
+            if (outcome === '409 看得到') {
+              await save(
+                { ...request, version: fromOtherTab.version },
+                {
+                  kind: 'setType',
+                  id: action.id,
+                  type: 'INCOME',
+                  flow: 'IN',
+                },
+              );
+            }
+            if (outcome === '409 後 401')
+              review.mockRejectedValueOnce(new ApiError(401, 'UNAUTHORIZED', '登入失效'));
+            if (outcome === '409 看不到')
+              review.mockImplementationOnce(async (latestRequest) => {
+                const latest = await read(latestRequest);
+                return { ...latest, rows: latest.rows.filter(({ id }) => id !== action.id) };
+              });
             throw new ApiError(409, 'IMPORT_VERSION_CONFLICT', '版本已變更');
+          }
           if (outcome === '403') throw new ApiError(403, 'FORBIDDEN', '無法存取');
-          if (outcome === '失敗') throw new Error('金額暫時無法儲存');
+          if (outcome === '失敗' && edits === 1) throw new Error('金額暫時無法儲存');
           const snapshot = await save(request, action);
           return { ...snapshot, rows: snapshot.rows.filter(({ id }) => id !== action.id) };
         }
@@ -121,17 +151,82 @@ describe('隔離匯入審核', () => {
         });
         expect(next.rows.find(({ title }) => title === '山丘旅店')?.money?.minor).toBe(30000);
         expect(review.mock.calls).toHaveLength(readsAtSubmit);
-      } else if (outcome === '失敗' || outcome === '409') {
+      } else if (outcome === '失敗' || outcome === '409 看得到') {
         expect(await form.findByRole('alert')).toHaveTextContent('種類與分類已儲存');
-        expect(form.getByLabelText('種類')).toHaveValue('REFUND');
+        expect(form.getByLabelText('種類')).toHaveValue(outcome === '失敗' ? 'REFUND' : 'INCOME');
         expect(amount).toHaveValue('300');
-        expect(review.mock.calls).toHaveLength(readsAtSubmit + (outcome === '409' ? 1 : 0));
+        expect(review.mock.calls).toHaveLength(readsAtSubmit + (outcome === '409 看得到' ? 1 : 0));
+        if (outcome === '失敗') {
+          expect(form.getByLabelText('種類')).toBeDisabled();
+          expect(form.getByLabelText('分類')).toBeDisabled();
+        } else {
+          expect(form.getByLabelText('摘要')).toHaveValue('另一頁摘要');
+          expect(form.getByLabelText('日期')).toHaveValue('2026-11-09');
+        }
+        await user.click(form.getByRole('button', { name: '儲存修正' }));
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: '修正草稿' })).toBeNull());
+        expect(apply.mock.calls.map(([, action]) => action.kind)).toEqual([
+          'setType',
+          'edit',
+          'edit',
+        ]);
+        const retry = apply.mock.calls[2]!;
+        expect(retry[1]).toMatchObject({
+          fields: {
+            amount: '300',
+            ...(outcome === '409 看得到' ? { date: '2026-11-09', title: '另一頁摘要' } : {}),
+          },
+        });
+        if (outcome === '失敗') expect(retry[0].version).toBe(typedVersion);
+        else expect(retry[0].version).not.toBe(typedVersion);
+      } else if (outcome === '409 看不到') {
+        expect(await screen.findByRole('alert')).toHaveTextContent(
+          '種類與分類已儲存，其他修改未儲存。',
+        );
+        expect(screen.queryByRole('dialog', { name: '修正草稿' })).toBeNull();
+        const retry = screen.queryByRole('button', { name: '儲存修正' });
+        if (retry) await user.click(retry);
+        expect(apply.mock.calls).toHaveLength(2);
       } else {
         expect(await screen.findByText('目前無法操作這本帳本的匯入。')).toBeInTheDocument();
         expect(screen.queryByRole('dialog', { name: '修正草稿' })).toBeNull();
       }
     },
   );
+
+  it('示範的可確認支出只換分類，草稿額與來源額仍同方向', async () => {
+    const service = createFixtureReviewService('虛構使用者甲');
+    const signal = new AbortController().signal;
+    const example = fixtureData.exampleBatch('1');
+    const stored = example.rows[0]!;
+    stored.account = '銀行存款';
+    stored.category = '其他支出';
+    stored.settlement = '25.00';
+    vi.spyOn(fixtureData, 'exampleBatch').mockReturnValueOnce(example);
+    const batch = await service.seedExample!(signal);
+    const scope = { filter: 'ready', documentId: '', page: 1 } as const;
+    const request = { batchId: batch.id, scope, signal };
+    const initial = await service.review(request);
+    const original = initial.rows[0]!;
+    expect(original.id).toBe(stored.id);
+    const next = await service.apply(
+      { ...request, version: initial.version },
+      {
+        kind: 'setType',
+        id: original.id,
+        type: 'EXPENSE',
+        flow: 'OUT',
+        categoryId: 'demo-category-1',
+      },
+    );
+    expect(next.rows.find(({ id }) => id === original.id)).toMatchObject({
+      category: '交通',
+      status: 'ready',
+      money: { minor: -Number(original.money?.minor) },
+      sourceMoney: { minor: -Number(original.sourceMoney?.minor) },
+    });
+    expect(stored.settlement).toBe('-25.00');
+  });
 
   it('改種類時提示流向，分類只列同方向且送出識別碼', async () => {
     const service = createFixtureReviewService('虛構使用者甲');

@@ -17,11 +17,19 @@ export function useReviewFormFields<T extends object>(
   id: string,
   document: Pick<ReviewDocument, 'id' | 'contentVersion'> | undefined,
   initial: () => T,
+  revision?: string,
 ) {
   const session = useImportReviewSession();
   const batch = session?.view?.batch.id;
   const cache = session?.accounting && batch ? session.pendingFields : undefined;
-  const key = JSON.stringify([batch, document?.id, document?.contentVersion, form, id]);
+  const key = JSON.stringify([
+    batch,
+    document?.id,
+    document?.contentVersion,
+    form,
+    id,
+    ...(revision === undefined ? [] : [revision]),
+  ]);
   const [local, setLocal] = useState<{ key: string; value: Partial<T> }>();
   const saved = cache?.get(key);
   const defaults = initial();
