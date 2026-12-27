@@ -358,6 +358,79 @@ describe('隔離匯入審核', () => {
     expect(debit.transferAccountId).toBeUndefined();
   });
 
+  it.each(['OUT', 'IN'] as const)('畫面會先儲存金額，才可將草稿改成轉帳 %s', async (flow) => {
+    const service = createFixtureReviewService('虛構使用者甲');
+    const apply = vi.spyOn(service, 'apply');
+    const example = fixtureData.exampleBatch('1');
+    const debit = example.rows[0]!;
+    Object.assign(debit, {
+      account: '銀行存款',
+      type: 'EXPENSE',
+      amount: '',
+      money: null,
+      sourceMoney: null,
+    });
+    vi.spyOn(fixtureData, 'exampleBatch').mockReturnValueOnce(example);
+    render(<ImportReviewApp identity="虛構使用者甲" createService={() => service} />);
+    await openExample();
+    const openEdit = async (title: string) => {
+      await user.click(await screen.findByRole('button', { name: `核對 ${title}` }));
+      await user.click(screen.getByRole('button', { name: '修正草稿' }));
+      return within(screen.getByRole('dialog', { name: '修正草稿' }));
+    };
+    let form = await openEdit('山丘旅店');
+    const kind = form.getByLabelText('種類');
+    await user.selectOptions(kind, 'TRANSFER');
+    const save = form.getByRole('button', { name: '儲存修正' });
+    const amount = form.getByLabelText(/^金額/);
+    expect(save).toBeDisabled();
+    expect(form.getByText('請先儲存金額，再改成轉帳')).toBeVisible();
+    await user.type(amount, '1.00');
+    expect(save).toBeDisabled();
+    expect(apply).not.toHaveBeenCalled();
+    await user.selectOptions(kind, 'EXPENSE');
+    await user.click(save);
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '修正草稿' })).toBeNull());
+    expect(debit.money?.minor).toBe(-100);
+
+    form = await openEdit('山丘旅店');
+    await user.selectOptions(form.getByLabelText('種類'), 'TRANSFER');
+    await user.selectOptions(form.getByLabelText('流向'), flow);
+    await user.selectOptions(form.getByLabelText('另一個帳戶'), 'demo-account-1');
+    await user.click(form.getByRole('button', { name: '儲存修正' }));
+    const ends = flow === 'OUT' ? '銀行存款 → 信用卡' : '信用卡 → 銀行存款';
+    expect(await screen.findByText(ends)).toBeVisible();
+    expect(debit.money?.minor).toBe(flow === 'OUT' ? -100 : 100);
+
+    form = await openEdit('山丘旅店');
+    await user.clear(form.getByLabelText(/^金額/));
+    await user.type(form.getByLabelText(/^金額/), '2.00');
+    await user.clear(form.getByLabelText('摘要'));
+    await user.type(form.getByLabelText('摘要'), '人工轉帳摘要');
+    await user.click(form.getByRole('button', { name: '儲存修正' }));
+    await waitFor(() => expect(debit.title).toBe('人工轉帳摘要'));
+    expect(debit.money?.minor).toBe(flow === 'OUT' ? -200 : 200);
+    expect(debit.transferAccountId).toBe('demo-account-1');
+  });
+
+  it('示範服務拒絕空白金額的轉帳請求，並保留原版本', async () => {
+    const service = createFixtureReviewService('虛構使用者甲');
+    const signal = new AbortController().signal;
+    const batch = await service.seedExample!(signal);
+    const scope = { filter: 'missing', documentId: '', page: 1 } as const;
+    const request = { batchId: batch.id, scope, signal };
+    const before = await service.review(request);
+    const draft = before.rows.find(({ title }) => title === '紙舟雜貨')!;
+    expect(draft.amount).toBe('');
+    await expect(
+      service.apply(
+        { ...request, version: before.version },
+        { kind: 'setType', id: draft.id, type: 'TRANSFER', flow: 'OUT' },
+      ),
+    ).rejects.toThrow();
+    expect(await service.review(request)).toEqual(before);
+  });
+
   it('第二個請求失敗後保留金額，重試只送未儲存的修正', async () => {
     const service = createFixtureReviewService('虛構使用者甲');
     const save = service.apply.bind(service);

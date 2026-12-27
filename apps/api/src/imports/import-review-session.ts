@@ -613,7 +613,8 @@ export class ImportReviewSession {
         (type === 'TRANSFER' && reviewFeeDraftIds(context).has(draftId)) ||
         (flow !== 'IN' && flow !== 'OUT') ||
         (type === 'TRANSFER'
-          ? categoryId !== undefined ||
+          ? !draft.amountMinor ||
+            categoryId !== undefined ||
             (transferAccountId !== undefined &&
               (!accountId ||
                 accountId === transferAccountId ||
@@ -647,7 +648,7 @@ export class ImportReviewSession {
           },
         },
       ];
-      // 兩個幣別各依指定流向調整，同一次保存。空白金額留待補填。
+      // 兩個幣別各依指定流向調整，同一次保存。非轉帳仍可稍後補填金額。
       const amountCorrection = flowCorrection(draft.amountMinor, flow);
       if (amountCorrection !== undefined)
         updates.push({

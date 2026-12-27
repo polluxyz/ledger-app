@@ -1,5 +1,5 @@
 /** 配對、修正與確認前摘要的桌機表單。 */
-import type { ReactNode } from 'react';
+import { useId, type ReactNode } from 'react';
 import { Dialog } from '../../components/Dialog';
 import { PostingDetails } from './AccountingViews';
 import { useImportReviewSession } from './import-review-context';
@@ -246,6 +246,8 @@ export function DraftEditDialog({
   const canSetType = row.canSetType;
   const type = typeFields.type;
   const choosingTransfer = type === 'TRANSFER';
+  const amountErrorId = useId();
+  const needsSavedAmount = choosingTransfer && !row.amount;
   const categoryType = type && REVIEW_CATEGORY_TYPES[type];
   const availableCategories = categoryOptions.filter((item) => item.type === categoryType);
   const originalCategoryType = typeDefaults.type && REVIEW_CATEGORY_TYPES[typeDefaults.type];
@@ -290,7 +292,7 @@ export function DraftEditDialog({
         autoComplete="off"
         onSubmit={(event) => {
           event.preventDefault();
-          if (edit || setType) onSave(edit, setType);
+          if (!needsSavedAmount && (edit || setType)) onSave(edit, setType);
         }}
       >
         <fieldset disabled={state.busy} className={styles.formGrid}>
@@ -311,14 +313,22 @@ export function DraftEditDialog({
               onChange={(event) => setFields({ title: event.target.value })}
             />
           </label>
-          <label>
-            金額 {currency}
-            <input
-              inputMode="decimal"
-              value={fields.amount}
-              onChange={(event) => setFields({ amount: event.target.value })}
-            />
-          </label>
+          <div>
+            <label>
+              金額 {currency}
+              <input
+                inputMode="decimal"
+                aria-describedby={needsSavedAmount ? amountErrorId : undefined}
+                value={fields.amount}
+                onChange={(event) => setFields({ amount: event.target.value })}
+              />
+            </label>
+            {needsSavedAmount && (
+              <div id={amountErrorId} className={styles.error}>
+                請先儲存金額，再改成轉帳
+              </div>
+            )}
+          </div>
           {canSetType ? (
             <>
               <label>
@@ -500,7 +510,7 @@ export function DraftEditDialog({
           <button
             type="submit"
             className={styles.primary}
-            disabled={state.busy || (!edit && !setType)}
+            disabled={state.busy || needsSavedAmount || (!edit && !setType)}
           >
             儲存修正
           </button>

@@ -1154,6 +1154,76 @@ describe('T09 審核續辦', () => {
     expect(filled.rows[0]).toMatchObject({ type: 'INCOME', flow: 'IN', amount: '300.00' });
   });
 
+  it.each(['OUT', 'IN'] as const)('轉帳 %s 必須先存金額，後續修正保留流向與帳戶', async (flow) => {
+    const source = row(1, { currency: 'USD' });
+    changeSource([
+      { page: 1, rows: [source], drafts: [draft(source, { amountMinor: undefined })] },
+    ]);
+    const session = open();
+    const view = reviewView(session);
+    const initial = await view.view(scope, screenScope);
+    const id = initial.rows[0]!.id;
+    const expense = await view.apply(scope, screenScope, initial.version, {
+      kind: 'setType',
+      id,
+      type: 'EXPENSE',
+      flow: 'OUT',
+      categoryId: 'expense',
+    });
+    expect(expense.rows[0]).toMatchObject({ type: 'EXPENSE', amount: '' });
+    const before = structuredClone(state);
+    const transfer = {
+      kind: 'setType',
+      id,
+      type: 'TRANSFER',
+      flow,
+      transferAccountId: 'bank',
+    } as const;
+    await expect(view.apply(scope, screenScope, expense.version, transfer)).rejects.toMatchObject({
+      status: 400,
+      errorCode: 'IMPORT_REVIEW_DECISION_INVALID',
+    });
+    expect(state).toEqual(before);
+
+    const filled = await view.apply(scope, screenScope, expense.version, {
+      kind: 'edit',
+      id,
+      fields: {
+        ...expense.rows[0]!,
+        direction: '支出',
+        amount: '1.00',
+        settlement: '3.00',
+      },
+    });
+    const marked = await view.apply(scope, screenScope, filled.version, transfer);
+    const sign = flow === 'OUT' ? '-' : '';
+    const ends = flow === 'OUT' ? { from: '現金', to: '銀行' } : { from: '銀行', to: '現金' };
+    expect(marked.rows[0]).toMatchObject({
+      type: 'TRANSFER',
+      flow,
+      money: { minor: `${sign}100` },
+      transferAccountId: 'bank',
+      transfer: ends,
+    });
+
+    await view.apply(scope, screenScope, marked.version, {
+      kind: 'edit',
+      id,
+      fields: { ...marked.rows[0]!, direction: '轉帳', amount: '2.00', title: '人工轉帳摘要' },
+    });
+    const reopened = await reviewView(open()).view(scope, screenScope);
+    expect(reopened.rows[0]).toMatchObject({
+      title: '人工轉帳摘要',
+      type: 'TRANSFER',
+      flow,
+      money: { minor: `${sign}200` },
+      transferAccountId: 'bank',
+      transfer: ends,
+    });
+    const raw = await open().preview(scope, all);
+    expect(raw.rows[0]?.drafts[0]?.settlement?.amountMinor).toBe(`${sign}300`);
+  });
+
   it('集中配對只提供未入帳草稿，已入帳列在目前頁面之外也不會出現在候選', async () => {
     changeSource([statement(2)]);
     claims = [{ sourceUnitId: sourceUnit(pointer(2)), confirmationId: 'formal', undone: false }];

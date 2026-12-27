@@ -538,7 +538,8 @@ function editRow(batch: FixtureBatch, action: ReviewAction, scope: ReviewScope):
     if (
       row.skipped ||
       (transfer
-        ? !!action.categoryId ||
+        ? !row.money ||
+          !!action.categoryId ||
           (action.transferAccountId !== undefined &&
             (!row.account || !opposite || opposite.name === row.account))
         : !!action.transferAccountId ||
