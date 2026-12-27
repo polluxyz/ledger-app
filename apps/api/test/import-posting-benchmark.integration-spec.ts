@@ -6,6 +6,7 @@ import { ImportAccountingService } from '../src/imports/import-accounting.servic
 import { ImportHistoryService } from '../src/imports/import-history.service';
 import { ImportIntakeController } from '../src/imports/import-intake.controller';
 import { ImportIntakeService } from '../src/imports/import-intake.service';
+import { ImportPostingService } from '../src/imports/import-posting.service';
 import { ImportUndoService } from '../src/imports/import-undo.service';
 import { ImportPostingFixture } from './import-posting.fixture';
 
@@ -27,6 +28,10 @@ benchmark('正式匯入 50,000 筆歷史量測', () => {
       let intake: ImportIntakeService | undefined;
       try {
         await fixture.start();
+        // 夾具有提案提示即使為空也會進入核對版本。正式核對與入帳都沿用無提示的預設值。
+        fixture.posting = new ImportPostingService(fixture.prisma, fixture.stage(), {
+          clock: () => fixture.now,
+        });
         await fixture.prepare(1);
         const { prisma, scope, posting } = fixture;
         const account = await prisma.account.findFirstOrThrow({
