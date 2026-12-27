@@ -163,7 +163,7 @@ export function findCandidates(
     if (data.kind !== 'TRANSFER') add(candidate);
   }
   for (const entry of history) {
-    if (entry.transferAccountId) continue;
+    if (entry.transferAccountId || entry.transferEvidence) continue;
     const candidate = {
       ...entry,
       accountKey: accountKey(entry.accountId),
@@ -225,14 +225,16 @@ export function findCandidates(
         }
       }
     }
-    draft.duplicates = [...matches].map(([other, match]) => ({
-      id: other.id,
-      documentId: other.documentId,
-      origin: origin(other, documentId),
-      ...match,
-    }));
-    if (draft.duplicates.length && !draft.decision)
-      draft.issues.set('POSSIBLE_DUPLICATE', 'DUPLICATE');
+    draft.duplicates = [
+      ...draft.duplicates,
+      ...[...matches].map(([other, match]) => ({
+        id: other.id,
+        documentId: other.documentId,
+        origin: origin(other, documentId),
+        ...match,
+      })),
+    ];
+    if (matches.size && !draft.decision) draft.issues.set('POSSIBLE_DUPLICATE', 'DUPLICATE');
 
     if (data.kind === 'REFUND' && amount !== undefined && amount > 0n && data.date) {
       const candidates = purchases.get(merchantKey(candidate)) ?? [];
@@ -304,8 +306,8 @@ export function canPair(from: CheckedDraft, to: CheckedDraft): boolean {
     (!from.data.transferAccountId || from.data.transferAccountId === to.data.accountId) &&
     (!to.data.transferAccountId || to.data.transferAccountId === from.data.accountId) &&
     transferDayGap(
-      transferDays(from.transferDates ?? from.data),
-      transferDays(to.transferDates ?? to.data),
+      transferDays(from.data.transferDates ?? from.data),
+      transferDays(to.data.transferDates ?? to.data),
     ) <= transferWindow
   );
 }
@@ -330,7 +332,7 @@ function findTransferCandidates(drafts: CheckedDraft[], resolved: ReadonlySet<st
       draft.issues.has('ACCOUNT_REQUIRED')
     )
       return [];
-    const values = draft.transferDates ?? data;
+    const values = data.transferDates ?? data;
     const dateKey = JSON.stringify([values.date, values.purchaseDate, values.postingDate]);
     let days = dateCache.get(dateKey);
     if (!days) {

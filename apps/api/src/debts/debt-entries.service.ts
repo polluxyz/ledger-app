@@ -38,7 +38,7 @@ import {
   DEBT_ENTRY_INCLUDE,
 } from './debt-entry-rules';
 import { linkInfoFor } from './counterparty-links';
-import { assertLedgerWritable } from './debt-ledger-access';
+import { assertLedgerWritable, lockLedgerTransactionWrites } from './debt-ledger-access';
 import type { RecordedDebtEntryKind } from './debt-entry-rules';
 import type { CreateDebtEntryDto } from './dto/create-debt-entry.dto';
 
@@ -74,6 +74,7 @@ export class DebtEntriesService {
     assertEntryShape(input);
     let response: CreateDebtEntryResponse | undefined;
     const write = async (tx: Prisma.TransactionClient): Promise<string> => {
+      if (input.record) await lockLedgerTransactionWrites(tx, [input.record.ledgerId]);
       const counterparty = await this.resolveCounterparty(tx, userId, input.counterparty);
       // 先鎖對象再讀餘額：還款方向、超額檢查與分支金額都依賴「寫入前的餘額」（決策 50）。
       await lockCounterparty(tx, counterparty.id);
@@ -214,6 +215,8 @@ export class DebtEntriesService {
   update(userId: string, entryId: string, input: UpdateDebtEntryRequest): Promise<DebtEntry> {
     return this.prisma.$transaction(async (tx) => {
       const existing = await loadOwnedEntry(tx, userId, entryId);
+      if (existing.transaction)
+        await lockLedgerTransactionWrites(tx, [existing.transaction.ledgerId]);
       if (existing.splitId != null)
         throw new AppException(
           HttpStatus.CONFLICT,
@@ -346,6 +349,7 @@ export class DebtEntriesService {
   ): Promise<void> {
     const existing = await loadOwnedEntry(tx, userId, entryId);
     if (existing.transaction !== null) {
+      await lockLedgerTransactionWrites(tx, [existing.transaction.ledgerId]);
       if (options?.purpose === 'ledger-leave') {
         // 退出只撤銷本人紀錄，檢視者也可以；這個選項不接受 HTTP 輸入。
         const member = await tx.ledgerMember.findUnique({

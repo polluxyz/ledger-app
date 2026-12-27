@@ -127,8 +127,11 @@ describe('SplitsService.create', () => {
   it('locks each counterparty once before writing the split', async () => {
     const { store, service } = setup();
     await service.create('owner', input, 'key');
-    expect(store.$queryRaw).toHaveBeenCalledTimes(1);
-    expect(store.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+    expect(store.$queryRaw).toHaveBeenCalledTimes(2);
+    const locks = store.$queryRaw.mock.calls as [[TemplateStringsArray], [TemplateStringsArray]];
+    expect(locks[0][0].join('')).toContain('FROM "Ledger"');
+    expect(locks[1][0].join('')).toContain('FROM "Counterparty"');
+    expect(store.$queryRaw.mock.invocationCallOrder[1]).toBeLessThan(
       store.split.create.mock.invocationCallOrder[0]!,
     );
   });

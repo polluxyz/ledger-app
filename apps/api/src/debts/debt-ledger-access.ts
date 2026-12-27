@@ -2,7 +2,7 @@ import { HttpStatus } from '@nestjs/common';
 import { ErrorCode } from '@ledger/shared';
 import type { LedgerRole } from '@ledger/shared';
 import { AppException } from '../common/exceptions/app.exception';
-import type { Prisma } from '../generated/prisma/client';
+import { Prisma } from '../generated/prisma/client';
 
 /**
  * 「這個人能不能把一筆借還交易記進這本帳本」。
@@ -21,6 +21,16 @@ import type { Prisma } from '../generated/prisma/client';
 const ROLE_RANK: Record<LedgerRole, number> = { VIEWER: 1, EDITOR: 2, OWNER: 3 };
 
 type LedgerAccessClient = Pick<Prisma.TransactionClient, 'ledgerMember'>;
+
+/** 和匯入的帳本排他鎖互斥。先鎖帳本，再鎖交易或其他交易引用。 */
+export async function lockLedgerTransactionWrites(
+  client: Pick<Prisma.TransactionClient, '$queryRaw'>,
+  ledgerIds: readonly string[],
+): Promise<void> {
+  const ids = [...new Set(ledgerIds)];
+  if (ids.length)
+    await client.$queryRaw`SELECT id FROM "Ledger" WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR KEY SHARE`;
+}
 
 export async function assertLedgerWritable(
   client: LedgerAccessClient,

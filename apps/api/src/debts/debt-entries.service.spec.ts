@@ -291,8 +291,11 @@ describe('DebtEntriesService', () => {
         '00000000-0000-0000-0000-000000000001',
       );
 
-      expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
-      expect(prisma.$queryRaw.mock.invocationCallOrder[0]!).toBeLessThan(
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
+      const locks = prisma.$queryRaw.mock.calls as [[TemplateStringsArray], [TemplateStringsArray]];
+      expect(locks[0][0].join('')).toContain('FROM "Ledger"');
+      expect(locks[1][0].join('')).toContain('FROM "Counterparty"');
+      expect(prisma.$queryRaw.mock.invocationCallOrder[1]!).toBeLessThan(
         prisma.debtEntry.aggregate.mock.invocationCallOrder[0]!,
       );
     });

@@ -20,6 +20,7 @@ import {
 import { canPair, findCandidates, visibleReferences } from './import-reconciliation-candidates';
 import { checkDraft, checkFeeLink, posted, undone } from './import-reconciliation-drafts';
 import {
+  checkFormalTransfers,
   checkPairedTransferDuplicates,
   checkSingleTransfers,
   type TransferMovements,
@@ -225,9 +226,10 @@ function checkTransferPairs(
         to.issues.set('TRANSFER_SETTLEMENT_MISMATCH', 'NEEDS_DATA');
       }
     }
-    const existing = history
+    const legacyExisting = history
       .filter(
         (entry) =>
+          !entry.transferEvidence &&
           entry.origin === 'EXISTING' &&
           entry.accountId === from.data.accountId &&
           entry.transferAccountId === to.data.accountId &&
@@ -236,9 +238,22 @@ function checkTransferPairs(
           (entry.date === from.data.date || entry.date === to.data.date),
       )
       .map(({ id }) => id);
+    const formal = [...new Set([...from.existingTransfers, ...to.existingTransfers])];
+    const linkedFormal = [...from.duplicates, ...to.duplicates].some(
+      ({ id, details }) =>
+        id === existingId &&
+        formal.includes(id) &&
+        details.transferMatch &&
+        !details.transferMatch.batchDisposition,
+    );
+    const existing = [...formal, ...legacyExisting];
     from.existingTransfers = [...new Set([...from.existingTransfers, ...existing])];
     to.existingTransfers = [...new Set([...to.existingTransfers, ...existing])];
-    if (existingId === undefined ? existing.length > 0 : !existing.includes(existingId)) {
+    if (
+      existingId === undefined
+        ? legacyExisting.length > 0
+        : !linkedFormal && !legacyExisting.includes(existingId)
+    ) {
       from.issues.set('TRANSFER_MATCH_REQUIRED', 'NEEDS_MATCH');
       to.issues.set('TRANSFER_MATCH_REQUIRED', 'NEEDS_MATCH');
     }
@@ -527,7 +542,12 @@ function reconcile(
     return { doc, drafts, byOrdinal, checks, receipt, postedOrdinals, undoneOrdinals };
   });
 
-  const resolvedTransfers = new Set([...pairs.keys(), ...(options.singleTransferDraftIds ?? [])]);
+  const formalLinks = checkFormalTransfers(allDrafts, history, options, access.ledgerCurrency);
+  const resolvedTransfers = new Set([
+    ...pairs.keys(),
+    ...formalLinks.keys(),
+    ...(options.singleTransferDraftIds ?? []),
+  ]);
   for (const draft of allDrafts)
     if (
       options.details?.[draft.data.id]?.kind === 'TRANSFER' &&
@@ -546,6 +566,7 @@ function reconcile(
     if (
       !pairs.has(id) &&
       !singles.has(id) &&
+      !formalLinks.has(id) &&
       ((draft.data.kind === 'TRANSFER' &&
         (!draft.transferCounterpartResolved || draft.decision === 'KEEP')) ||
         (draft.transfers.length && draft.decision !== 'KEEP'))
@@ -602,6 +623,11 @@ function reconcile(
               to,
             ),
           );
+      } else if (formalLinks.has(draft.data.id)) {
+        links.push({
+          transactionId: formalLinks.get(draft.data.id)!,
+          sources: draftPointers(draft),
+        });
       } else if (single) {
         entries.push(transferEntry(draft, single));
       } else entries.push(normalEntry(draft));

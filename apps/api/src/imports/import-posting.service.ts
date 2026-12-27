@@ -29,6 +29,7 @@ import {
   postingCatalog,
   postingReferences,
   recheckCandidates,
+  TransferCandidateConflict,
 } from './import-posting-data';
 import {
   matchConflict,
@@ -60,7 +61,8 @@ export interface PostingCommand extends PostingApproval {
   resume?: boolean;
 }
 
-export type PostingPoint = 'afterLock' | 'beforeCommit' | 'afterCommit' | 'afterProgress';
+export type PostingPoint =
+  'afterLock' | 'beforeGroupLock' | 'beforeCommit' | 'afterCommit' | 'afterProgress';
 export interface ImportPostingOptions extends Pick<StagedReviewSessionInputs, 'hints' | 'clock'> {
   interrupt?: (point: PostingPoint) => void | Promise<void>;
 }
@@ -74,12 +76,30 @@ type Outcome = { confirmationId?: string; groups: GroupResult[]; progressSynced?
 type Evidence = ReturnType<typeof groupEvidence>;
 type Tx = Prisma.TransactionClient;
 const digestPattern = /^[a-f0-9]{64}$/;
+const changedTransferCandidates = 'IMPORT_TRANSFER_CANDIDATES_CHANGED';
 
 function approvalId(
   review: ReviewVersion,
   groups: readonly { group: PostingGroup; evidence: Evidence }[],
 ) {
-  return reviewDigest([review, groups.map(({ group, evidence }) => [group, evidence.digest])]);
+  return reviewDigest([
+    review,
+    groups.map(({ group, evidence }) => {
+      const basis = {
+        id: group.id,
+        entries: group.entries,
+        links: group.links,
+        sources: group.sources,
+        proposals: group.proposals,
+        draftDates: group.draftDates,
+      };
+      return [
+        basis,
+        evidence.digest,
+        ...(evidence.transfers.length ? [evidence.transferDigest] : []),
+      ];
+    }),
+  ]);
 }
 
 function validateCommand(command: PostingCommand): void {
@@ -148,6 +168,7 @@ export class ImportPostingService {
     return createStagedReviewSession(this.staging, {
       clock: this.options.clock,
       hints: this.options.hints,
+      formalTransferCandidates: true,
       readSourceClaims: async (scope) => {
         const claims = await formalSourceClaims(this.prisma, scope);
         // 同鍵續辦重驗原核可範圍，可略過這次請求已完成的組。撤銷及其他請求仍會使版本失效。
@@ -262,6 +283,9 @@ export class ImportPostingService {
       async (token) => {
         const current = await this.readOutcome(scope, command, params);
         if (this.replayOnly(current, command)) return this.syncOutcome(scope, command, current);
+        const failures = await this.staging.readPostingFailures(scope, command.previewId);
+        if (failures.some(({ code }) => code === changedTransferCandidates))
+          throw reviewSnapshotConflict();
         await this.options.interrupt?.('afterLock');
         await assertLedgerWritable(this.prisma, scope.uploaderId, scope.ledgerId);
         const { selection, groups } = await this.prepare(
@@ -289,6 +313,7 @@ export class ImportPostingService {
           throw reviewSnapshotConflict();
         for (const { group, evidence } of selected) {
           try {
+            await this.options.interrupt?.('beforeGroupLock');
             const created = await this.commitGroup(
               scope,
               params,
@@ -315,9 +340,12 @@ export class ImportPostingService {
               scope,
               command.previewId,
               group.id,
-              error.errorCode,
+              error instanceof TransferCandidateConflict
+                ? changedTransferCandidates
+                : error.errorCode,
               selection.basis.validUntil,
             );
+            if (error instanceof TransferCandidateConflict) break;
           }
         }
         const result = await this.syncOutcome(
@@ -342,13 +370,21 @@ export class ImportPostingService {
     const currency = await this.ledgerCurrency(scope);
     const catalog = await postingCatalog(this.prisma, scope);
     let rows: Awaited<ReturnType<typeof postingReferences>>['rows'] = [];
+    let transferRows: Awaited<ReturnType<typeof postingReferences>>['transferRows'] = [];
     const session = this.createReview(
       {
         readCatalog: () => catalog,
         readLedgerCurrency: () => currency,
         references: async (requested, drafts) => {
-          const history = await postingReferences(this.prisma, requested, currency, drafts);
+          const history = await postingReferences(
+            this.prisma,
+            requested,
+            currency,
+            drafts,
+            resumingConfirmationId,
+          );
           rows = history.rows;
+          transferRows = history.transferRows;
           return history.references;
         },
       },
@@ -358,7 +394,7 @@ export class ImportPostingService {
       const selection = await session.postingSelection(scope, review);
       const groups = postingGroups(selection).map((group) => ({
         group,
-        evidence: groupEvidence(group, catalog, rows),
+        evidence: groupEvidence(group, catalog, rows, transferRows),
       }));
       return { selection, groups };
     } catch (error) {
@@ -435,7 +471,12 @@ export class ImportPostingService {
       if (groups.length) await this.staging.syncPostingProgress(scope, groups);
       if (groups.length === outcome.groups.length) return { ...outcome, progressSynced: true };
       const failures = await this.staging.readPostingFailures(scope, command.previewId);
-      const codes = new Map(failures.map(({ groupId, code }) => [groupId, code]));
+      const codes = new Map(
+        failures.map(({ groupId, code }) => [
+          groupId,
+          code === changedTransferCandidates ? 'IMPORT_MATCH_CONFLICT' : code,
+        ]),
+      );
       return {
         ...outcome,
         progressSynced: true,

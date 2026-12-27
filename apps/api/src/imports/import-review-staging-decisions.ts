@@ -16,7 +16,11 @@ export function stageReviewDecision(decision: ReviewDecision): Ordinary {
       case 'DETAIL':
         return { ...subject, decisionKind: kind, value: decision.detail };
       case 'SKIP':
-        return { ...subject, decisionKind: kind, value: decision.skipped };
+        return {
+          ...subject,
+          decisionKind: kind,
+          value: decision.existingId ? { transactionId: decision.existingId } : decision.skipped,
+        };
       case 'DUPLICATE':
         return { ...subject, decisionKind: kind, value: decision.keep ? 'KEEP' : 'SKIP' };
       case 'TRANSFER':
@@ -63,8 +67,15 @@ export function restoreReviewDecision(record: Ordinary): ReviewDecision | undefi
       return { ...base, kind, draftId: subjectId, detail: value };
     case 'SKIP':
       return record.subjectKind === 'DRAFT'
-        ? { ...base, kind: 'SKIP', draftId: record.subjectId, skipped: value }
-        : { ...base, kind: 'ROW_SKIP', ordinal: record.subjectId, skipped: value };
+        ? {
+            ...base,
+            kind: 'SKIP',
+            draftId: record.subjectId,
+            ...(typeof record.value === 'boolean'
+              ? { skipped: record.value }
+              : { skipped: true, existingId: record.value.transactionId }),
+          }
+        : { ...base, kind: 'ROW_SKIP', ordinal: record.subjectId, skipped: record.value };
     case 'DUPLICATE':
       return { ...base, kind, draftId: subjectId, keep: value === 'KEEP' };
     case 'TRANSFER':

@@ -16,7 +16,7 @@ import {
 } from '../idempotency/idempotency.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { TransactionsService } from '../transactions/transactions.service';
-import { assertLedgerWritable } from '../debts/debt-ledger-access';
+import { assertLedgerWritable, lockLedgerTransactionWrites } from '../debts/debt-ledger-access';
 import { deltaFor, lockCounterparty, notFound } from '../debts/debt-entry-rules';
 import {
   proposeAmend,
@@ -43,20 +43,28 @@ export class SplitsService {
   async create(userId: string, input: Input, key: string): Promise<SplitResponse> {
     const shares = this.shares(input, false);
     const write = async (tx: Prisma.TransactionClient): Promise<string> => {
-      await this.validateReferences(tx, userId, input);
-      await lockCounterparties(tx, referencedCounterparties(input));
-      if (input.fromTransactionId) {
-        const convertible = {
-          id: input.fromTransactionId,
-          creatorId: userId,
-          deletedAt: null,
-          splitId: null,
-          type: input.type,
-        };
-        const original = await tx.transaction.findFirst({
+      const convertible = input.fromTransactionId
+        ? {
+            id: input.fromTransactionId,
+            creatorId: userId,
+            deletedAt: null,
+            splitId: null,
+            type: input.type,
+          }
+        : undefined;
+      const original =
+        convertible &&
+        (await tx.transaction.findFirst({
           where: { ...convertible, debtEntry: { is: null } },
           select: { ledgerId: true },
-        });
+        }));
+      await lockLedgerTransactionWrites(tx, [
+        input.ledgerId,
+        ...(original ? [original.ledgerId] : []),
+      ]);
+      await this.validateReferences(tx, userId, input);
+      await lockCounterparties(tx, referencedCounterparties(input));
+      if (convertible) {
         if (!original) throw transactionNotConvertible();
         // 轉分帳會軟刪除原交易，等於對原交易所在的帳本做一次刪除，所以那本帳本也要可寫入。
         // 只看「是我記的」不夠：被移出共享帳本的人，不能藉這條路刪掉他以前記的交易。
@@ -169,9 +177,9 @@ export class SplitsService {
       input.participants.length === 1 &&
       input.participants[0]?.counterpartyId === null;
     const remainingId = await this.prisma.$transaction(async (tx) => {
-      // 先鎖住分帳本身：同一筆分帳的兩個修改同時到時，後到的要看到前一個寫完的結果，
+      // 鎖帳本後鎖分帳。同一筆分帳的兩個修改同時到時，後到的要看到前一個寫完的結果，
       // 否則兩邊都拿舊的往來組合比對，會重複建立或漏刪往來紀錄。
-      await lockSplit(tx, id);
+      await lockSplit(tx, id, input.ledgerId);
       const current = await this.loadOwned(tx, userId, id);
       await assertLedgerWritable(tx, userId, current.ledgerId);
       await this.validateReferences(tx, userId, input);
@@ -635,7 +643,10 @@ function referencedCounterparties(input: {
 }
 
 /** 鎖住一筆分帳（同一筆分帳的修改、刪除互相排隊）。不存在時什麼都不鎖，交給 loadOwned 回 404。 */
-async function lockSplit(tx: Prisma.TransactionClient, id: string): Promise<void> {
+async function lockSplit(tx: Prisma.TransactionClient, id: string, target?: string): Promise<void> {
+  await tx.$queryRaw`SELECT id FROM "Ledger"
+    WHERE id = ${target ?? null} OR id = (SELECT "ledgerId" FROM "Split" WHERE id = ${id})
+    ORDER BY id FOR KEY SHARE`;
   await tx.$queryRaw`SELECT id FROM "Split" WHERE id = ${id} FOR UPDATE`;
 }
 

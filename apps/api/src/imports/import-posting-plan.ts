@@ -11,6 +11,7 @@ import { reviewRowKey } from './import-review-session-decisions';
 import { sourceUnit } from './import-review-session-digest';
 import type { SessionSelectionSummary } from './import-review-session.types';
 import type { SourcePosition, SourceType } from './import-staging.types';
+import { transferProbe, type TransferProbe } from './import-transfer-probes';
 
 type Selection = Awaited<ReturnType<ImportReviewSession['postingSelection']>>;
 type Proposal = SessionSelectionSummary['proposals'][number];
@@ -53,6 +54,7 @@ export interface PostingGroup {
   sources: PostingSource[];
   proposals: Proposal[];
   draftDates: string[];
+  transferProbes?: TransferProbe[];
 }
 
 export const matchConflict = () =>
@@ -177,6 +179,7 @@ export function postingGroups(selection: Selection): PostingGroup[] {
       ...links.flatMap(({ sources }) => sources),
     ]);
     const draftDates = new Set<string>();
+    const probes = new Map<string, TransferProbe>();
     const sources = [...claimed].map((key): PostingSource => {
       const row = rows.get(key);
       if (!row || !selectedDocs.has(row.documentId) || sourceOwners.has(key))
@@ -190,6 +193,8 @@ export function postingGroups(selection: Selection): PostingGroup[] {
           postingDate(date);
           draftDates.add(date);
         }
+        const probe = transferProbe(draft, selection.ledgerCurrency);
+        if (probe) probes.set(draft.id, probe);
       }
       const draft = drafts.length === 1 ? drafts[0] : undefined;
       // 收據品項或跨頁續列使用同一草稿。只在結算額可歸到單列時存值。
@@ -221,6 +226,7 @@ export function postingGroups(selection: Selection): PostingGroup[] {
       sources,
       proposals: summary.proposals,
       draftDates: [...draftDates],
+      ...(probes.size && { transferProbes: [...probes.values()] }),
     };
   });
 }

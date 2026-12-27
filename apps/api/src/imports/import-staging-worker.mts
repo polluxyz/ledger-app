@@ -2280,8 +2280,11 @@ function continuationDrafts(
       get(
         `SELECT 1 FROM review_decisions WHERE ${scoped} AND expiresAt > ? AND (
         (documentId = ? AND subjectKind = 'DRAFT' AND subjectId = ? AND (
-          ? > 1 OR decisionKind IN ('TRANSFER', 'RECEIPT') OR (decisionKind = 'SKIP' AND value = 'true')
-          OR (decisionKind = 'DETAIL' AND json_extract(value, '$.fee.draftId') IS NOT NULL)
+          ? > 1 OR decisionKind IN ('TRANSFER', 'RECEIPT')
+          OR (decisionKind = 'SKIP' AND (value = 'true' OR json_extract(value, '$.transactionId') IS NOT NULL))
+          OR (decisionKind = 'DETAIL' AND (
+            json_extract(value, '$.fee.draftId') IS NOT NULL OR json_extract(value, '$.linkedTransferId') IS NOT NULL
+          ))
         )) OR (decisionKind = 'TRANSFER' AND json_extract(value, '$.toDraftId') = ?)
            OR (decisionKind = 'DETAIL' AND json_extract(value, '$.fee.draftId') = ?)
       )`,

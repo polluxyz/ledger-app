@@ -30,6 +30,7 @@ import {
   invalidReviewDecision,
   parseReviewDecision,
   ReviewDecisionBasis,
+  reviewRowKey,
   transferCandidateDetails,
 } from './import-review-session-decisions';
 import { reviewDigest } from './import-review-session-digest';
@@ -71,6 +72,7 @@ export interface ReviewSessionInputs extends Omit<ReviewInputs, 'references'> {
   ): readonly ReconciliationReference[] | Promise<readonly ReconciliationReference[]>;
   hasPostedReceiptSource?(scope: BatchScope, documentId: string): Promise<boolean>;
   serializeWithPosting?(scope: BatchScope, run: () => Promise<void>): Promise<void>;
+  formalTransferCandidates?: boolean;
 }
 
 type MatchingDecisionKey = Pick<SavedMatchingDecision, 'documentId' | 'draftId' | 'role'>;
@@ -138,6 +140,36 @@ function relatedDecisions(basis: ReviewDecisionBasis, ordinary: readonly SavedRe
 }
 
 type ReviewContext = Awaited<ReturnType<ImportReviewSession['read']>>;
+
+function assertLinkTarget(
+  context: ReviewContext,
+  documentId: string,
+  draftId: string,
+  existingId: string,
+) {
+  const row = context.reconciliation.rows.find(
+    (item) => item.documentId === documentId && item.draftIds.includes(draftId),
+  );
+  if (
+    !row ||
+    row.exclusion ||
+    row.status === 'SKIPPED' ||
+    context.selection.postedDraftIds.has(draftId) ||
+    !row.existingTransferCandidates.includes(existingId) ||
+    !row.duplicates.some(
+      ({ id, details }) =>
+        id === existingId && details.transferMatch && !details.transferMatch.batchDisposition,
+    ) ||
+    context.options.singleTransferDraftIds?.includes(draftId) ||
+    context.options.details?.[draftId]?.transferAccountId ||
+    context.options.transfers?.some(
+      ({ fromDraftId, toDraftId, existingId: selected }) =>
+        fromDraftId === draftId || toDraftId === draftId || selected === existingId,
+    ) ||
+    Object.values(context.options.transferLinks ?? {}).includes(existingId)
+  )
+    throw invalidReviewDecision();
+}
 
 /** 只清除這筆單列轉帳的核對決定及其未另有轉帳決定的對端。 */
 function singleTransferAttestations(context: ReviewContext, draftId: string): string[] {
@@ -278,6 +310,11 @@ export class ImportReviewSession {
     );
     for (const { resolvedCounterpartDraftIds } of reconciliation.rows)
       for (const id of resolvedCounterpartDraftIds ?? []) pairedDrafts.add(id);
+    const linkedSources = new Set(
+      reconciliation.links.flatMap(({ sources }) => sources.map(reviewRowKey)),
+    );
+    for (const row of reconciliation.rows)
+      if (linkedSources.has(reviewRowKey(row))) for (const id of row.draftIds) pairedDrafts.add(id);
     const visibleGroups = matching.preview.groups.flatMap((group) => {
       const drafts = group.drafts.filter(
         ({ draftId }) =>
@@ -493,6 +530,7 @@ export class ImportReviewSession {
             detail: {
               ...prior,
               kind: type,
+              linkedTransferId: undefined,
               ...(type === 'TRANSFER' && transferAccountId !== undefined
                 ? { transferAccountId }
                 : { transferAccountId: undefined }),
@@ -553,6 +591,30 @@ export class ImportReviewSession {
     else await save();
   }
 
+  /** 已有轉帳只保存來源關聯。確認入帳時會在正式庫重驗。 */
+  async linkTransfer(
+    scope: BatchScope,
+    request: ReviewVersion,
+    target: { documentId: string; draftId: string; existingId: string },
+  ): Promise<void> {
+    const save = async () => {
+      const context = await this.fresh(scope, request);
+      const { documentId, draftId, existingId } = target;
+      await this.saveDecisions(scope, context, [
+        {
+          decision: {
+            documentId,
+            draftId,
+            kind: 'DETAIL',
+            detail: { ...context.options.details?.[draftId], linkedTransferId: existingId },
+          },
+        },
+      ]);
+    };
+    if (this.inputs.serializeWithPosting) await this.inputs.serializeWithPosting(scope, save);
+    else await save();
+  }
+
   /** 從任一端撤回轉帳決定，連帶撤回整組的核對及選取。 */
   async unlinkTransfer(
     scope: BatchScope,
@@ -586,7 +648,9 @@ export class ImportReviewSession {
           draft.accountId !== undefined &&
           context.options.details?.[id]?.transferAccountId === draft.accountId,
       );
-      const direct = context.options.details?.[target.draftId]?.transferAccountId !== undefined;
+      const linked = context.options.transferLinks?.[target.draftId];
+      const direct =
+        !!linked || context.options.details?.[target.draftId]?.transferAccountId !== undefined;
       // 已保存的決定優先。只有本列沒有決定時，才從重複提示找對端。
       const reverse =
         !direct && !transfers.length && incoming.length === 1 && incoming[0]?.documentId
@@ -601,13 +665,13 @@ export class ImportReviewSession {
         throw invalidReviewDecision();
       await this.saveDecisions(scope, context, [
         ...transfers.map(({ decision }) => ({ decision, remove: true })),
-        ...(single && detail?.transferAccountId
+        ...(single && (linked || detail?.transferAccountId)
           ? [
               {
                 decision: {
                   kind: 'DETAIL' as const,
                   ...single,
-                  detail: { ...detail, transferAccountId: undefined },
+                  detail: { ...detail, transferAccountId: undefined, linkedTransferId: undefined },
                 },
                 clearTransferAccount: true as const,
               },
@@ -725,6 +789,19 @@ export class ImportReviewSession {
         const previous = records.get(key)?.decision;
         const previousAccount =
           previous?.kind === 'DETAIL' ? previous.detail.transferAccountId : undefined;
+        const previousLink =
+          previous?.kind === 'DETAIL' ? previous.detail.linkedTransferId : undefined;
+        if (
+          !remove &&
+          decision.detail.linkedTransferId &&
+          previousLink !== decision.detail.linkedTransferId
+        )
+          assertLinkTarget(
+            context,
+            decision.documentId,
+            decision.draftId,
+            decision.detail.linkedTransferId,
+          );
         if (
           decision.detail.transferAccountId !== undefined &&
           decision.detail.transferAccountId !== previousAccount &&
@@ -745,6 +822,26 @@ export class ImportReviewSession {
         )
           for (const id of singleTransferAttestations(context, decision.draftId))
             clearAttestations.add(id);
+        if (previousLink && !typeChange && !clearTransferAccount && !remove)
+          decision.detail.linkedTransferId ??= previousLink;
+        if (previousLink !== decision.detail.linkedTransferId || (previousLink && remove))
+          clearAttestations.add(decision.draftId);
+      }
+      if (decision.kind === 'SKIP' && decision.existingId && !remove) {
+        const row = context.reconciliation.rows.find(
+          (item) =>
+            item.documentId === decision.documentId && item.draftIds.includes(decision.draftId),
+        );
+        if (
+          context.selection.postedDraftIds.has(decision.draftId) ||
+          !row?.existingTransferCandidates.includes(decision.existingId) ||
+          !row.duplicates.some(
+            ({ id, details }) =>
+              id === decision.existingId && details.transferMatch?.batchDisposition === 'CREATED',
+          )
+        )
+          throw invalidReviewDecision();
+        clearAttestations.add(decision.draftId);
       }
       if (
         !remove &&
@@ -972,6 +1069,7 @@ export class ImportReviewSession {
         ...applyReviewDecisions(active.map(({ decision }) => decision)),
         postedSourceUnits: context.options.postedSourceUnits,
         undoneSourceUnits: context.options.undoneSourceUnits,
+        formalTransferCandidates: this.inputs.formalTransferCandidates,
       },
       ledgerCurrency,
     );
@@ -987,7 +1085,24 @@ export class ImportReviewSession {
       const key = decisionKey(decision);
       if (
         submitted.has(key) &&
-        (invalid.has(draftId) || skippedDrafts.has(draftId) || skippedDrafts.has(toDraftId))
+        (invalid.has(draftId) ||
+          skippedDrafts.has(draftId) ||
+          skippedDrafts.has(toDraftId) ||
+          context.options.transferLinks?.[draftId] ||
+          context.options.transferLinks?.[toDraftId] ||
+          (decision.existingId !== undefined &&
+            Object.values(context.options.transferLinks ?? {}).includes(decision.existingId)) ||
+          (decision.existingId !== undefined &&
+            !next.rows.some(
+              (row) =>
+                row.draftIds.some((id) => id === draftId || id === toDraftId) &&
+                row.existingTransferCandidates.includes(decision.existingId!) &&
+                !row.duplicates.some(
+                  ({ id, details }) =>
+                    id === decision.existingId &&
+                    details.transferMatch?.batchDisposition !== undefined,
+                ),
+            )))
       )
         throw invalidReviewDecision();
       if (!invalid.has(draftId)) continue;
@@ -1183,6 +1298,7 @@ export class ImportReviewSession {
       selectedDraftIds: [...expiries.keys()],
       postedSourceUnits,
       undoneSourceUnits,
+      formalTransferCandidates: this.inputs.formalTransferCandidates,
     });
     // 待重核的決定只影響保留、略過及複核，兩次核對共用相同的既有交易。
     let references: Promise<readonly ReconciliationReference[]> | undefined;

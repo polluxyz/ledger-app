@@ -269,12 +269,21 @@ export async function reconcileImportReview(
       };
     },
     references &&
-      ((requested) =>
-        references(
-          requested,
-          documents.flatMap(({ drafts }) =>
-            drafts.map((draft) => reviewDraftValues(draft, options)),
-          ),
-        )),
+      ((requested) => {
+        const reviewed = documents.flatMap(({ drafts }) =>
+          drafts.map((draft) => reviewDraftValues(draft, options)),
+        );
+        const byId = new Map(reviewed.map((draft) => [draft.id, draft]));
+        const paired = (options.transfers ?? []).flatMap(({ fromDraftId, toDraftId }) => {
+          const from = byId.get(fromDraftId);
+          const to = byId.get(toDraftId);
+          if (!from?.accountId || !to?.accountId) return [];
+          return [
+            { ...from, transferAccountId: to.accountId, pairedTransfer: true as const },
+            { ...to, transferAccountId: from.accountId, pairedTransfer: true as const },
+          ];
+        });
+        return references(requested, [...reviewed, ...paired]);
+      }),
   ).review(scope, { scope, version: snapshot.version, documents }, options);
 }

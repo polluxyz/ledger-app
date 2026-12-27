@@ -27,7 +27,7 @@ import {
   voidRepaymentWithSettlement,
   writeDifference,
 } from './debt-recording';
-import { assertLedgerWritable } from './debt-ledger-access';
+import { assertLedgerWritable, lockLedgerTransactionWrites } from './debt-ledger-access';
 
 const DEFAULT_PAGE = 1;
 const DEFAULT_LIMIT = 20;
@@ -149,6 +149,12 @@ export class DebtProposalsService {
         throw notPending();
       }
       const counterpartyId = ownSideCounterparty(link, userId);
+      const target =
+        row.type === 'CREATE' ? undefined : await this.loadTarget(tx, row, counterpartyId);
+      await lockLedgerTransactionWrites(tx, [
+        ...(record ? [record.ledgerId] : []),
+        ...(target?.transaction ? [target.transaction.ledgerId] : []),
+      ]);
       await lockCounterparty(tx, counterpartyId);
 
       if (row.type === 'CREATE') {

@@ -336,7 +336,10 @@ describe('TransactionsService', () => {
       expect(tx.transaction.create).toHaveBeenCalledTimes(1);
       expect(tx.transaction.create.mock.calls).toEqual(prisma.transaction.create.mock.calls);
       expect(tx.account.findUnique).toHaveBeenCalledTimes(2);
-      expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(tx.$queryRaw).toHaveBeenCalledTimes(2);
+      const locks = tx.$queryRaw.mock.calls as [[TemplateStringsArray], [TemplateStringsArray]];
+      expect(locks[0][0].join('')).toContain('FROM "Ledger"');
+      expect(locks[1][0].join('')).toContain('FROM "Account"');
       expect(prisma.transaction.create).toHaveBeenCalledTimes(1);
       expect(prisma.$transaction).not.toHaveBeenCalled();
     });
@@ -520,7 +523,7 @@ describe('TransactionsService', () => {
         data: { deletedAt: expect.any(Date) as Date },
       });
 
-      tx.$queryRaw.mockResolvedValueOnce([]);
+      tx.$queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
       await expect(
         service.removeInTransaction(client, 'other-ledger', creatorId, joined.id),
       ).rejects.toMatchObject({ status: 404 });

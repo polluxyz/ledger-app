@@ -1782,6 +1782,63 @@ describe('T09 審核續辦', () => {
     expect(state.selections).toEqual([]);
   });
 
+  it.each(['連結', '略過'] as const)('正式轉帳的%s只對有效候選生效', async (action) => {
+    pairSource();
+    const reference = {
+      id: 'prior',
+      origin: 'EXISTING',
+      ledgerId: 'ledger',
+      visibleTo: 'owner',
+      accountId: 'cash',
+      transferAccountId: 'bank',
+      transactionType: 'TRANSFER',
+      currency: 'TWD',
+      amountMinor: '-1500000',
+      transferEvidence: {
+        at: new Date('2025-12-06T16:00:00Z'),
+        cents: 1500000,
+        ...(action === '略過' && { batchDisposition: 'CREATED' as const }),
+      },
+    } as const;
+    references = () => [reference];
+    const session = open();
+    await pairControls(session);
+    const target = pairEnds[1];
+    const before = await session.preview(scope, all);
+    expect(before.rows[1]?.existingTransferCandidates).toEqual(['prior']);
+    if (action === '略過') {
+      await session.setDecision(scope, {
+        ...all,
+        version: before.version,
+        decision: { ...target, kind: 'SKIP', skipped: true, existingId: 'prior' },
+      });
+      expect((await open().preview(scope, all)).rows[1]?.status).toBe('SKIPPED');
+      references = () => [];
+      expect((await open().preview(scope, all)).rows[1]?.issues).toContain(
+        'TRANSFER_DUPLICATE_CHANGED',
+      );
+    } else {
+      await session.linkTransfer(
+        scope,
+        { ...all, version: before.version },
+        { ...target, existingId: 'prior' },
+      );
+      const next = await open().preview(scope, all);
+      expect(next.rows[1]?.selectable).toEqual({ explicit: true, allFiltered: false });
+      await session.select(scope, {
+        ...all,
+        version: next.version,
+        mode: 'EXPLICIT',
+        rows: [pointer(2, 'bank')],
+      });
+      const confirmed = await open().preview(scope, all);
+      expect(confirmed.selection.entries).toEqual([]);
+      expect(confirmed.selection.links).toEqual([
+        { transactionId: 'prior', sources: [pointer(2, 'bank')] },
+      ]);
+    }
+  });
+
   function addReviewRow(
     amountMinor: string,
     accountId: string,

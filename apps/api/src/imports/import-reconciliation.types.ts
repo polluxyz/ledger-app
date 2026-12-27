@@ -64,6 +64,12 @@ export interface ReconciliationReference extends DraftValues {
   manualExpense?: true;
   /** 還原總額與借還帳只供查重。已還原的收支份額仍可供退款核對。 */
   usage?: 'duplicates' | 'refunds';
+  /** 候選查詢保留原始時間及本批關聯，與一般收支的同日資料分開。 */
+  transferEvidence?: {
+    at: Date;
+    cents: number;
+    batchDisposition?: 'CREATED' | 'MATCHED';
+  };
 }
 
 export interface MoneyAmount {
@@ -124,6 +130,9 @@ export interface TransferSelection {
 }
 
 export interface ReconciliationOptions {
+  formalTransferCandidates?: boolean;
+  transferLinks?: Readonly<Record<string, string>>;
+  duplicateTransferSkips?: Readonly<Record<string, string>>;
   /** 正式庫已占用且未撤銷的來源識別碼。 */
   postedSourceUnits?: ReadonlySet<string>;
   /** 正式庫已占用且已撤銷的來源識別碼。同樣不得重新入帳。 */
@@ -162,7 +171,13 @@ export interface DuplicateCandidate {
     categoryId?: string;
     categoryName?: string;
     transactionType?: TransactionType;
-    transferMatch?: { accountId?: string; purchaseDate?: string; postingDate?: string };
+    transferMatch?: {
+      accountId?: string;
+      purchaseDate?: string;
+      postingDate?: string;
+      transferAccountId?: string;
+      batchDisposition?: 'CREATED' | 'MATCHED';
+    };
   };
 }
 
@@ -232,6 +247,8 @@ export interface ReviewedDraft
   extends Omit<ReconciliationDraft, 'matchingTransfer'>, ReconciliationDetail {
   accountProposalId?: string;
   categoryProposalId?: string;
+  pairedTransfer?: true;
+  transferDates?: Pick<DraftValues, 'date' | 'purchaseDate' | 'postingDate'>;
 }
 
 /** 每次重算暫存辨識值、已保存修正與此次修正。 */
@@ -243,7 +260,6 @@ export interface CheckedDraft {
   amount?: bigint;
   isReceipt?: boolean;
   transferCounterpartResolved?: boolean;
-  transferDates?: Pick<DraftValues, 'date' | 'purchaseDate' | 'postingDate'>;
   issues: Map<ReviewReason, ReviewStatus>;
   duplicates: DuplicateCandidate[];
   transfers: string[];

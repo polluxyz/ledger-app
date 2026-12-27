@@ -28,7 +28,7 @@ import {
 } from '../idempotency/idempotency.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { CategoriesService } from '../categories/categories.service';
-import { assertLedgerWritable } from '../debts/debt-ledger-access';
+import { assertLedgerWritable, lockLedgerTransactionWrites } from '../debts/debt-ledger-access';
 import { deriveSync } from '../debts/debt-proposal-rules';
 import { LedgerPeopleService } from '../ledger-people/ledger-people.service';
 import { isAccountPending, resolvePayerAccount } from '../ledger-people/payer-account-rules';
@@ -439,6 +439,7 @@ export class TransactionsService {
     creatorId: string,
     input: CreateTransactionInput,
   ): Promise<{ id: string; row?: TransactionRow }> {
+    await lockLedgerTransactionWrites(tx, [ledgerId]);
     const ledger = await this.getLedger(ledgerId, tx);
     this.assertSplitAllowed(input, ledger.kind, input.type);
     if (ledger.kind === 'SHARED' && this.isIncomeExpense(input.type)) {
@@ -1130,6 +1131,7 @@ export class TransactionsService {
     ledgerId: string,
     transactionId: string,
   ) {
+    await lockLedgerTransactionWrites(tx, [ledgerId]);
     const rows = await tx.$queryRaw<Array<{ id: string }>>`
       SELECT t."id" FROM "Transaction" t
       WHERE t."ledgerId" = ${ledgerId} AND t."deletedAt" IS NULL

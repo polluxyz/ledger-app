@@ -26,6 +26,7 @@ describe('SettlementsService', () => {
     transaction: { create: jest.Mock; update: jest.Mock };
     ledgerSettlement: { create: jest.Mock; update: jest.Mock };
     $queryRawUnsafe: jest.Mock;
+    $queryRaw: jest.Mock;
   };
   let prisma: {
     $transaction: jest.Mock;
@@ -88,6 +89,7 @@ describe('SettlementsService', () => {
         update: jest.fn().mockResolvedValue({ id: 'settlement-1' }),
       },
       $queryRawUnsafe: jest.fn().mockResolvedValue([lockedSettlement]),
+      $queryRaw: jest.fn().mockResolvedValue([]),
     };
     prisma = {
       $transaction: jest.fn((callback: (client: unknown) => Promise<unknown>) => callback(tx)),

@@ -50,6 +50,7 @@ export const reasonText = {
   CONTINUATION_REQUIRED: '請補齊跨頁交易的來源',
   TRANSFER_SETTLEMENT_MISMATCH: '轉帳兩端的結算額不符',
   TRANSFER_MATCH_REQUIRED: '請配對轉帳兩端',
+  TRANSFER_DUPLICATE_CHANGED: '原先略過的轉帳已變更，請重新核對',
   TRANSFER_PARTNER_NEEDS_REVIEW: '請核對轉帳的另一端',
   TRANSFER_SAME_ACCOUNT: '轉帳兩端不可用同一個帳戶',
   SINGLE_TRANSFER_SOURCE_REQUIRED: '請核對單列轉帳來源',

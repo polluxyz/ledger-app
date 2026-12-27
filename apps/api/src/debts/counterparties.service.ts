@@ -407,6 +407,11 @@ export class CounterpartiesService {
     const updated = await this.prisma.$transaction(async (tx) => {
       await loadOwnedCounterparty(tx, userId, targetId);
       await loadOwnedCounterparty(tx, userId, sourceId);
+      // 合併會改動分帳交易的金額及刪除狀態，先和這些帳本的匯入排隊。
+      await tx.$queryRaw`SELECT l.id FROM "Ledger" l WHERE l.id IN (
+        SELECT t."ledgerId" FROM "Transaction" t JOIN "DebtEntry" d ON d."transactionId" = t.id
+        WHERE d."counterpartyId" IN (${sourceId}, ${targetId}) AND d."splitId" IS NOT NULL
+      ) ORDER BY l.id FOR KEY SHARE`;
       for (const id of [targetId, sourceId].sort()) await lockCounterparty(tx, id);
       const target = await loadOwnedCounterparty(tx, userId, targetId);
       const source = await loadOwnedCounterparty(tx, userId, sourceId);

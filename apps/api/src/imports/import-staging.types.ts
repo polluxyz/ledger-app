@@ -139,7 +139,8 @@ export type ReviewDecision = { documentId: string } & (
       decisionKind: 'ROW_CORRECTION';
       value: Partial<MoneyAmount> & { reason: string };
     })
-  | ((ReviewDraftSubject | ReviewRowSubject) & { decisionKind: 'SKIP'; value: boolean })
+  | (ReviewDraftSubject & { decisionKind: 'SKIP'; value: boolean | { transactionId: string } })
+  | (ReviewRowSubject & { decisionKind: 'SKIP'; value: boolean })
   | (ReviewDraftSubject & { decisionKind: 'DUPLICATE'; value: 'KEEP' | 'SKIP' })
   | (ReviewDraftSubject & {
       decisionKind: 'TRANSFER';
@@ -150,6 +151,7 @@ export type ReviewDecision = { documentId: string } & (
       decisionKind: 'DETAIL';
       value: Omit<ReconciliationDetail, 'accountId' | 'categoryId'> & {
         settlement?: MoneyAmount;
+        linkedTransferId?: string;
       };
     })
   | (ReviewDraftSubject & { decisionKind: 'RECEIPT'; value: Omit<ReceiptControl, 'draftId'> })

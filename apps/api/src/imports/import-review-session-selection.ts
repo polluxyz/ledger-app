@@ -93,7 +93,8 @@ function groups(
           (id) =>
             singleTransfers.has(id) ||
             pairedTransfers.has(id) ||
-            !!options.details?.[id]?.transferAccountId,
+            !!options.details?.[id]?.transferAccountId ||
+            !!options.transferLinks?.[id],
         ) || rows.some(({ issues }) => issues.some(requiresIndividualReview)),
       eligible: draftIds.every((id) => eligible.has(id)),
       expiresAt: Math.min(...draftIds.map((id) => expiries.get(id) ?? 0)),

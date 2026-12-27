@@ -53,6 +53,7 @@ const decisionSchema = z.union([
         merchant: z.string().max(300).optional(),
         kind: z.enum(['TRANSFER', ...editableTransactionKinds]).optional(),
         transferAccountId: id.optional(),
+        linkedTransferId: id.optional(),
         installment: z
           .object({ current: ordinal, total: ordinal, currentAmountMinor: amount })
           .optional(),
@@ -61,10 +62,14 @@ const decisionSchema = z.union([
         fee: amountSchema.extend({ included: z.boolean(), draftId: id.optional() }).optional(),
       })
       .refine(
-        ({ kind, transferAccountId }) => transferAccountId === undefined || kind === 'TRANSFER',
+        ({ kind, transferAccountId, linkedTransferId }) =>
+          transferAccountId === undefined ||
+          (kind === 'TRANSFER' && linkedTransferId === undefined),
       ),
   }),
-  z.object({ ...draft, kind: z.literal('SKIP'), skipped: z.boolean() }),
+  z
+    .object({ ...draft, kind: z.literal('SKIP'), skipped: z.boolean(), existingId: id.optional() })
+    .refine(({ skipped, existingId }) => skipped || existingId === undefined),
   z.object({ ...draft, kind: z.literal('DUPLICATE'), keep: z.boolean() }),
   z.object({ ...draft, kind: z.literal('TRANSFER'), toDraftId: id, existingId: id.optional() }),
   z.object({ ...draft, kind: z.literal('SINGLE_TRANSFER') }),
@@ -350,6 +355,8 @@ export function applyReviewDecisions(active: readonly ReviewDecision[]): Reconci
   const receipts = new Map<string, NonNullable<ReconciliationOptions['receipts']>[string]>();
   const controls = new Map<string, NonNullable<ReconciliationOptions['controls']>[string]>();
   const decisions = new Map<string, 'KEEP' | 'SKIP'>();
+  const transferLinks = new Map<string, string>();
+  const duplicateTransferSkips = new Map<string, string>();
   const transfers: NonNullable<ReconciliationOptions['transfers']>[number][] = [];
   const rowCorrections: NonNullable<ReconciliationOptions['rowCorrections']>[number][] = [];
   const skippedRows: RowPointer[] = [];
@@ -362,10 +369,15 @@ export function applyReviewDecisions(active: readonly ReviewDecision[]): Reconci
         corrections.set(decision.draftId, decision.values);
         break;
       case 'DETAIL':
-        details.set(decision.draftId, decision.detail);
+        {
+          const { linkedTransferId, ...detail } = decision.detail;
+          details.set(decision.draftId, detail);
+          if (linkedTransferId) transferLinks.set(decision.draftId, linkedTransferId);
+        }
         break;
       case 'SKIP':
-        if (decision.skipped) decisions.set(decision.draftId, 'SKIP');
+        if (decision.existingId) duplicateTransferSkips.set(decision.draftId, decision.existingId);
+        else if (decision.skipped) decisions.set(decision.draftId, 'SKIP');
         break;
       case 'DUPLICATE':
         if (!decision.keep) decisions.set(decision.draftId, 'SKIP');
@@ -410,5 +422,9 @@ export function applyReviewDecisions(active: readonly ReviewDecision[]): Reconci
     skippedRows,
     reviewedDraftIds,
     singleTransferDraftIds,
+    ...(transferLinks.size && { transferLinks: Object.fromEntries(transferLinks) }),
+    ...(duplicateTransferSkips.size && {
+      duplicateTransferSkips: Object.fromEntries(duplicateTransferSkips),
+    }),
   };
 }

@@ -3,10 +3,10 @@ import { INSTITUTION_IDS } from '@ledger/shared';
 import { AppException } from '../common/exceptions/app.exception';
 import { assertLedgerWritable } from '../debts/debt-ledger-access';
 import { Prisma } from '../generated/prisma/client';
-import { money } from './import-reconciliation-amounts';
+import { currencyDigits, money } from './import-reconciliation-amounts';
 import { reconciliationDates } from './import-reconciliation-candidates';
 import { reviewSnapshotConflict } from './import-reconciliation.service';
-import type { ReviewedDraft } from './import-reconciliation.types';
+import type { ReconciliationReference, ReviewedDraft } from './import-reconciliation.types';
 import { postingCandidateFields, postingDuplicateReferences } from './import-posting-duplicates';
 import {
   catalogTargets,
@@ -18,6 +18,7 @@ import {
 import { reviewRowKey } from './import-review-session-decisions';
 import { reviewDigest } from './import-review-session-digest';
 import type { BatchScope } from './import-staging.types';
+import { transferConditions, transferProbe } from './import-transfer-probes';
 
 export const missingBatch = () => new AppException(404, 'NOT_FOUND', '找不到匯入批次');
 type Client = Prisma.TransactionClient;
@@ -202,6 +203,101 @@ function dayRange(day: Date): Prisma.TransactionWhereInput {
   return { date: { gte: day, lt: endOfDay(day) } };
 }
 
+async function transferCandidates(
+  tx: Client,
+  scope: BatchScope,
+  relevant: Prisma.TransactionWhereInput[],
+  confirmationId?: string,
+) {
+  const readPage = (filters: Prisma.TransactionWhereInput[], after?: string) =>
+    tx.transaction.findMany({
+      where: {
+        ledgerId: scope.ledgerId,
+        deletedAt: null,
+        AND: [
+          { OR: filters },
+          {
+            OR: [
+              { toAccountId: null },
+              { toAccount: { userId: scope.uploaderId, isTemporary: false } },
+            ],
+          },
+        ],
+        ...(after && { id: { gt: after } }),
+        account: { userId: scope.uploaderId, isTemporary: false },
+        ...(confirmationId && {
+          importGroupLinks: {
+            none: { ...batchWhere(scope), disposition: 'CREATED', group: { confirmationId } },
+          },
+        }),
+      },
+      select: {
+        id: true,
+        accountId: true,
+        toAccountId: true,
+        type: true,
+        amount: true,
+        date: true,
+        title: true,
+        updatedAt: true,
+        importGroupLinks: {
+          where: batchWhere(scope),
+          select: { disposition: true },
+          distinct: ['disposition'],
+          orderBy: { disposition: 'asc' },
+        },
+      },
+      orderBy: { id: 'asc' },
+      take: candidatePageSize,
+    });
+  const rows = new Map<string, Awaited<ReturnType<typeof readPage>>[number]>();
+  for (const batch of filterBatches(relevant)) {
+    let after: string | undefined;
+    for (;;) {
+      const page = await readPage(batch, after);
+      for (const row of page) rows.set(row.id, row);
+      if (page.length < candidatePageSize) break;
+      after = page.at(-1)!.id;
+    }
+  }
+  return [...rows.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+type TransferCandidates = Awaited<ReturnType<typeof transferCandidates>>;
+
+function formalTransferReferences(
+  rows: TransferCandidates,
+  scope: BatchScope,
+  currency: string,
+): ReconciliationReference[] {
+  const digits = currencyDigits(currency);
+  if (digits === undefined) return [];
+  const factor = 10n ** BigInt(digits);
+  return rows.flatMap((row) => {
+    const scaled = BigInt(row.amount) * factor;
+    if (!row.accountId || scaled % 100n !== 0n) return [];
+    const disposition = row.importGroupLinks.some(({ disposition }) => disposition === 'CREATED')
+      ? 'CREATED'
+      : row.importGroupLinks[0]?.disposition;
+    return [
+      {
+        id: row.id,
+        origin: 'EXISTING',
+        ledgerId: scope.ledgerId,
+        visibleTo: scope.uploaderId,
+        accountId: row.accountId,
+        transferAccountId: row.toAccountId ?? undefined,
+        date: row.date.toISOString(),
+        merchant: row.title ?? undefined,
+        currency,
+        transactionType: row.type,
+        amountMinor: ((scaled / 100n) * (row.type === 'INCOME' ? 1n : -1n)).toString(),
+        transferEvidence: { at: row.date, cents: row.amount, batchDisposition: disposition },
+      },
+    ];
+  });
+}
+
 export async function postingReferences(
   tx: Client,
   scope: BatchScope,
@@ -213,10 +309,14 @@ export async function postingReferences(
     | 'postingDate'
     | 'kind'
     | 'accountId'
+    | 'transferAccountId'
+    | 'transferDates'
+    | 'pairedTransfer'
     | 'currency'
     | 'amountMinor'
     | 'minorUnitDigits'
   >[],
+  confirmationId?: string,
 ) {
   const dates = new Set(drafts.flatMap(reconciliationDates));
   const ranges = [...dates].flatMap((value) => {
@@ -226,7 +326,7 @@ export async function postingReferences(
   const byId = new Map<string, PostingCandidates[number]>();
   const mergeGroups = new Map<string, Prisma.TransactionWhereInput>();
   for (const batch of filterBatches(ranges)) {
-    for (const row of await candidates(tx, scope, { OR: batch })) {
+    for (const row of await candidates(tx, scope, { OR: batch, toAccountId: null })) {
       byId.set(row.id, row);
       if (!row.splitId && row.mergeId && row.mergedFromId)
         mergeGroups.set(JSON.stringify([row.mergeId, row.mergedFromId]), {
@@ -273,26 +373,41 @@ export async function postingReferences(
   const rows = [...byId.values()].sort((left, right) =>
     left.id === right.id ? 0 : left.id < right.id ? -1 : 1,
   );
-  return { rows, references: postingDuplicateReferences(rows, scope, currency) };
+  const transfer = transferConditions(
+    drafts.flatMap((draft) => transferProbe(draft, currency) ?? []),
+  );
+  const transferRows = await transferCandidates(tx, scope, transfer.where, confirmationId);
+  return {
+    rows,
+    transferRows,
+    references: [
+      ...postingDuplicateReferences(rows, scope, currency),
+      ...formalTransferReferences(transferRows, scope, currency),
+    ],
+  };
 }
 
 function groupCandidateCondition(group: PostingGroup, targets: ReturnType<typeof catalogTargets>) {
   const accountIds = new Set(targets.accounts.map(({ id }) => id));
-  const linkIds = new Set(group.links.map(({ id }) => id));
+  const linkIds = new Set(group.transferProbes?.length ? [] : group.links.map(({ id }) => id));
   const days = new Set(group.draftDates);
   const where: Prisma.TransactionWhereInput = {
     OR: [
       { id: { in: [...linkIds] } },
       {
+        toAccountId: null,
         accountId: { in: [...accountIds] },
         OR: [...days].map((day) => dayRange(postingDate(day))),
       },
     ],
   };
   // 預覽已讀取整批歷史。從同一組條件篩出各組證據，鎖內才向資料庫重讀。
-  const matches = ({ id, accountId, date }: PostingCandidates[number]) =>
+  const matches = ({ id, accountId, toAccountId, date }: PostingCandidates[number]) =>
     linkIds.has(id) ||
-    (accountId !== null && accountIds.has(accountId) && days.has(date.toISOString().slice(0, 10)));
+    (toAccountId === null &&
+      accountId !== null &&
+      accountIds.has(accountId) &&
+      days.has(date.toISOString().slice(0, 10)));
   return { where, matches, linkIds };
 }
 
@@ -300,14 +415,31 @@ export function groupEvidence(
   group: PostingGroup,
   catalog: PostingCatalog,
   rows: PostingCandidates,
+  transferRows: TransferCandidates = [],
 ) {
   const targets = catalogTargets(group, catalog);
   const condition = groupCandidateCondition(group, targets);
   const related = rows.filter(condition.matches);
-  return { targets, related, condition, digest: reviewDigest([targets, related]) };
+  const transferCondition = transferConditions(group.transferProbes ?? []);
+  const transfers = transferRows.filter(transferCondition.matches);
+  return {
+    targets,
+    related,
+    condition,
+    transferCondition,
+    transfers,
+    transferDigest: reviewDigest(transfers),
+    digest: reviewDigest([targets, related]),
+  };
 }
 
-// 目前仍排除整批建立的交易，T18d 才改為只排除本次確認。
+/** 候選變動會停下後續各組，對呼叫端維持原有衝突代碼。 */
+export class TransferCandidateConflict extends AppException {
+  constructor() {
+    super(409, 'IMPORT_MATCH_CONFLICT', '轉帳候選已變更，請重新預覽');
+  }
+}
+
 export async function recheckCandidates(
   tx: Client,
   scope: BatchScope & { confirmationId: string },
@@ -315,8 +447,11 @@ export async function recheckCandidates(
   expected: ReturnType<typeof groupEvidence>,
 ): Promise<void> {
   const { linkIds, where } = expected.condition;
-  const linkAccounts = expected.related.flatMap(({ id, accountId, toAccountId }) =>
-    linkIds.has(id) ? [accountId, toAccountId].filter((accountId) => accountId !== null) : [],
+  const linkAccounts = [...expected.related, ...expected.transfers].flatMap(
+    ({ id, accountId, toAccountId }) =>
+      linkIds.has(id) || group.links.some((link) => link.id === id)
+        ? [accountId, toAccountId].filter((accountId) => accountId !== null)
+        : [],
   );
   const accountIds = [
     ...new Set([...expected.targets.accounts.map(({ id }) => id), ...linkAccounts]),
@@ -334,11 +469,36 @@ export async function recheckCandidates(
     where: candidateWhere(scope, where),
     select: { id: true },
   });
-  const ids = before.map(({ id }) => id);
+  const transfersBefore = await transferCandidates(
+    tx,
+    scope,
+    expected.transferCondition.where,
+    scope.confirmationId,
+  );
+  const ids = [...new Set([...before, ...transfersBefore].map(({ id }) => id))];
   if (ids.length)
     await tx.$queryRaw`SELECT id FROM "Transaction" WHERE "ledgerId" = ${scope.ledgerId}
       AND id = ANY(${ids}::text[]) ORDER BY id FOR UPDATE`;
   // 即使鎖定前沒有候選，查詢期間也可能出現符合條件的交易。
+  const transfers = await transferCandidates(
+    tx,
+    scope,
+    expected.transferCondition.where,
+    scope.confirmationId,
+  );
+  if (reviewDigest(transfers) !== expected.transferDigest) throw new TransferCandidateConflict();
+  for (const link of group.links) {
+    const candidate = transfers.find(({ id }) => id === link.id);
+    if (
+      !candidate ||
+      candidate.type !== 'TRANSFER' ||
+      !candidate.accountId ||
+      !candidate.toAccountId ||
+      candidate.accountId === candidate.toAccountId ||
+      candidate.importGroupLinks.length
+    )
+      throw new TransferCandidateConflict();
+  }
   const related = await candidates(tx, scope, where);
   const targets = catalogTargets(group, catalog);
   if (reviewDigest([targets, related]) !== expected.digest) throw matchConflict();
