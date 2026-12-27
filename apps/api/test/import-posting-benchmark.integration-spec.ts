@@ -160,9 +160,14 @@ benchmark('正式匯入 50,000 筆歷史量測', () => {
             expired,
           }),
         );
-        transaction?.mockRestore();
         intake?.onModuleDestroy();
-        await fixture.close();
+        // 清理大量樣本不列入量測。預設期限也只保留到確認結束。
+        const cleanupTransaction = transaction ?? extendBenchmarkTransactions(fixture.prisma);
+        try {
+          await fixture.close();
+        } finally {
+          cleanupTransaction.mockRestore();
+        }
       }
     },
     180_000,
