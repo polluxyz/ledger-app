@@ -137,6 +137,30 @@ function relatedDecisions(basis: ReviewDecisionBasis, ordinary: readonly SavedRe
   return related;
 }
 
+type ReviewContext = Awaited<ReturnType<ImportReviewSession['read']>>;
+
+/** 只清除這筆單列轉帳的核對決定及其未另有轉帳決定的對端。 */
+function singleTransferAttestations(context: ReviewContext, draftId: string): string[] {
+  const row = context.reconciliation.rows.find((item) => item.draftIds.includes(draftId));
+  const draft = row?.drafts.find(({ id }) => id === draftId);
+  const amount = integer(draft?.amountMinor);
+  const other = context.options.details?.[draftId]?.transferAccountId;
+  if (amount === undefined || !other) return [draftId];
+  const counterpart = (row?.duplicates ?? []).flatMap(({ id, details }) =>
+    details.transferMatch?.accountId === other &&
+    integer(details.amountMinor) === -amount &&
+    !context.selection.postedDraftIds.has(id) &&
+    !context.options.details?.[id]?.transferAccountId &&
+    !context.options.singleTransferDraftIds?.includes(id) &&
+    !context.options.transfers?.some(
+      ({ fromDraftId, toDraftId }) => id === fromDraftId || id === toDraftId,
+    )
+      ? [id]
+      : [],
+  );
+  return [draftId, ...counterpart];
+}
+
 function categoryTypesFor(
   records: readonly SavedReviewDecision[],
 ): Map<string, CategoryType | null> {
@@ -441,6 +465,10 @@ export class ImportReviewSession {
         row?.exclusion ||
         context.selection.postedDraftIds.has(draftId) ||
         row?.status === 'SKIPPED' ||
+        (type === 'TRANSFER' &&
+          context.reconciliation.rows.some(({ drafts }) =>
+            drafts.some(({ fee }) => fee?.draftId === draftId && !fee.included),
+          )) ||
         (flow !== 'IN' && flow !== 'OUT') ||
         (type === 'TRANSFER'
           ? categoryId !== undefined ||
@@ -571,15 +599,8 @@ export class ImportReviewSession {
         (single && context.selection.postedDraftIds.has(single.draftId))
       )
         throw invalidReviewDecision();
-      const otherAttestations = context.decisions.filter(
-        ({ decision }) =>
-          reverse &&
-          (decision.kind === 'REVIEWED' || (decision.kind === 'DUPLICATE' && decision.keep)) &&
-          decision.draftId === target.draftId,
-      );
       await this.saveDecisions(scope, context, [
         ...transfers.map(({ decision }) => ({ decision, remove: true })),
-        ...otherAttestations.map(({ decision }) => ({ decision, remove: true })),
         ...(single && detail?.transferAccountId
           ? [
               {
@@ -683,10 +704,24 @@ export class ImportReviewSession {
       context.decisions.map((record) => [decisionKey(record.decision), record]),
     );
     const clearAttestations = new Set<string>();
+    const skipped = new Set<string>();
     for (const { decision: input, remove, clearTransferAccount } of entries) {
       const decision = parseReviewDecision(input);
       const key = decisionKey(decision);
       if (decision.kind === 'DETAIL') {
+        const fee = decision.detail.fee;
+        if (
+          !remove &&
+          !fee?.included &&
+          fee?.draftId &&
+          (context.options.details?.[fee.draftId]?.kind === 'TRANSFER' ||
+            context.options.singleTransferDraftIds?.includes(fee.draftId) ||
+            context.options.transfers?.some(
+              ({ fromDraftId, toDraftId }) =>
+                fee.draftId === fromDraftId || fee.draftId === toDraftId,
+            ))
+        )
+          throw invalidReviewDecision();
         const previous = records.get(key)?.decision;
         const previousAccount =
           previous?.kind === 'DETAIL' ? previous.detail.transferAccountId : undefined;
@@ -704,9 +739,19 @@ export class ImportReviewSession {
           !remove
         )
           decision.detail.transferAccountId = previousAccount;
-        if (previousAccount && (remove || previousAccount !== decision.detail.transferAccountId))
-          clearAttestations.add(decision.draftId);
+        if (
+          previousAccount &&
+          (remove || previousAccount !== decision.detail.transferAccountId || typeChange)
+        )
+          for (const id of singleTransferAttestations(context, decision.draftId))
+            clearAttestations.add(id);
       }
+      if (
+        !remove &&
+        (((decision.kind === 'SKIP' || decision.kind === 'ROW_SKIP') && decision.skipped) ||
+          (decision.kind === 'DUPLICATE' && !decision.keep))
+      )
+        for (const id of context.basis.affected(decision)) skipped.add(id);
       if (decision.kind === 'TRANSFER' || decision.kind === 'SINGLE_TRANSFER') {
         for (const id of context.basis.affected(decision)) {
           if (context.selection.postedDraftIds.has(id)) throw invalidReviewDecision();
@@ -747,26 +792,57 @@ export class ImportReviewSession {
         expiresAt: Math.min(basis.expiresAt, previous?.expiresAt ?? Infinity),
       });
     }
+    if (!typeChange) {
+      for (const { decision, remove } of entries) {
+        if (remove || (decision.kind !== 'CORRECTION' && decision.kind !== 'ROW_CORRECTION'))
+          continue;
+        const corrected = integer(decision.values.amountMinor);
+        if (!corrected) continue;
+        for (const draftId of context.basis.affected(decision)) {
+          const key = decisionKey({
+            documentId: decision.documentId,
+            draftId,
+            kind: 'DETAIL',
+            detail: {},
+          });
+          const saved = records.get(key);
+          if (saved?.decision.kind !== 'DETAIL' || !saved.decision.detail.transferAccountId)
+            continue;
+          const previous = integer(
+            context.reconciliation.rows
+              .find(({ draftIds }) => draftIds.includes(draftId))
+              ?.drafts.find(({ id }) => id === draftId)?.amountMinor,
+          );
+          if (!previous || previous < 0n === corrected < 0n) continue;
+          if (context.selection.postedDraftIds.has(draftId)) throw invalidReviewDecision();
+          records.set(key, {
+            ...saved,
+            decision: {
+              ...saved.decision,
+              detail: { ...saved.decision.detail, transferAccountId: undefined },
+            },
+          });
+          for (const id of singleTransferAttestations(context, draftId)) clearAttestations.add(id);
+        }
+      }
+    }
     if (typeChange) {
       clearAttestations.add(typeChange.draftId);
-      for (const [key, { decision }] of records) {
-        if (
-          decision.kind === 'TRANSFER' &&
-          (decision.draftId === typeChange.draftId || decision.toDraftId === typeChange.draftId)
-        ) {
-          if (
-            [decision.draftId, decision.toDraftId].some((id) =>
-              context.selection.postedDraftIds.has(id),
-            )
-          )
-            throw invalidReviewDecision();
-          clearAttestations.add(decision.draftId);
-          clearAttestations.add(decision.toDraftId);
-          records.delete(key);
+      skipped.add(typeChange.draftId);
+    }
+    for (const [key, { decision }] of records) {
+      if (
+        decision.kind === 'TRANSFER' &&
+        (skipped.has(decision.draftId) || skipped.has(decision.toDraftId))
+      ) {
+        for (const id of [decision.draftId, decision.toDraftId]) {
+          if (context.selection.postedDraftIds.has(id)) throw invalidReviewDecision();
+          clearAttestations.add(id);
         }
-        if (decision.kind === 'SINGLE_TRANSFER' && decision.draftId === typeChange.draftId)
-          records.delete(key);
+        records.delete(key);
       }
+      if (decision.kind === 'SINGLE_TRANSFER' && decision.draftId === typeChange?.draftId)
+        records.delete(key);
     }
     const matching = selections?.length ? context.matching.apply(selections) : undefined;
     if (matching && (!matching.matching || matching.result.status !== 'APPLIED'))
@@ -1129,16 +1205,28 @@ export class ImportReviewSession {
       );
 
     const accepted = [...ordinary];
+    // 略過的摘要不含候選。先套用仍有效的略過，再驗證同樣依據上的「不同筆」。
+    for (const record of attestations) {
+      const { decision } = record;
+      if (decision.kind !== 'DUPLICATE' || decision.keep) continue;
+      const attestation = basis.attestation(
+        decision,
+        related.get(decision.draftId) ?? [],
+        matchedDrafts.get(decision.draftId),
+      );
+      if (attestation === record.basisDigest) accepted.push(record);
+      else conflict(record);
+    }
     // 保留兩筆的決定須涵蓋目前的候選。先在整批找出重複候選。
     const duplicateCheck = attestations.some(
       ({ decision }) => decision.kind === 'DUPLICATE' && decision.keep,
     )
-      ? await reconcile(optionsFor(ordinary))
+      ? await reconcile(optionsFor(accepted))
       : undefined;
     // 撤銷前存下的「保留兩筆」仍含已撤銷的對象。對象只因撤銷而減少時，舊決定照樣有效。
     const beforeUndo =
       duplicateCheck && undoneSourceUnits.size
-        ? await reconcile({ ...optionsFor(ordinary), undoneSourceUnits: new Set<string>() })
+        ? await reconcile({ ...optionsFor(accepted), undoneSourceUnits: new Set<string>() })
         : undefined;
     const duplicateDetailsByReview = new Map(
       [duplicateCheck, beforeUndo].flatMap((review) =>
@@ -1147,7 +1235,8 @@ export class ImportReviewSession {
     );
     for (const record of attestations) {
       const { decision } = record;
-      if (decision.kind !== 'REVIEWED' && decision.kind !== 'DUPLICATE') continue;
+      if (decision.kind !== 'REVIEWED' && (decision.kind !== 'DUPLICATE' || !decision.keep))
+        continue;
       const attestation = basis.attestation(
         decision,
         related.get(decision.draftId) ?? [],

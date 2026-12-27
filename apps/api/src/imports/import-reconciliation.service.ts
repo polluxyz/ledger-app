@@ -19,7 +19,11 @@ import {
 } from './import-reconciliation-amounts';
 import { canPair, findCandidates, visibleReferences } from './import-reconciliation-candidates';
 import { checkDraft, checkFeeLink, posted, undone } from './import-reconciliation-drafts';
-import { checkSingleTransfers, type TransferMovements } from './import-reconciliation-transfers';
+import {
+  checkPairedTransferDuplicates,
+  checkSingleTransfers,
+  type TransferMovements,
+} from './import-reconciliation-transfers';
 import type { ReviewReason } from './import-review-reasons';
 import { hasReceiptComponents } from './import-review-receipt';
 import { sourceUnit } from './import-review-session-digest';
@@ -166,6 +170,11 @@ function draftPointers(draft: CheckedDraft): RowPointer[] {
 function plannedTransfers(byId: ReadonlyMap<string, CheckedDraft>, options: ReconciliationOptions) {
   const counts = new Map<string, number>();
   const singles = new Set(options.singleTransferDraftIds);
+  const fees = new Set(
+    [...byId.values()].flatMap(({ data }) =>
+      !data.fee?.included && data.fee?.draftId ? [data.fee.draftId] : [],
+    ),
+  );
   const existingCounts = new Map<string, number>();
   for (const { fromDraftId, toDraftId, existingId } of options.transfers ?? []) {
     for (const id of [fromDraftId, toDraftId]) counts.set(id, (counts.get(id) ?? 0) + 1);
@@ -185,6 +194,8 @@ function plannedTransfers(byId: ReadonlyMap<string, CheckedDraft>, options: Reco
       (existingId !== undefined && existingCounts.get(existingId) !== 1) ||
       singles.has(fromDraftId) ||
       singles.has(toDraftId) ||
+      fees.has(fromDraftId) ||
+      fees.has(toDraftId) ||
       (options.details?.[fromDraftId]?.transferAccountId !== undefined &&
         from.data.kind === 'TRANSFER') ||
       (options.details?.[toDraftId]?.transferAccountId !== undefined &&
@@ -525,6 +536,12 @@ function reconcile(
       resolvedTransfers.add(draft.data.id);
   const overlapCandidates = findCandidates(allDrafts, history, resolvedTransfers);
   const singles = checkSingleTransfers(byId, history, options);
+  checkPairedTransferDuplicates(
+    allDrafts,
+    new Map(
+      [...pairs].map(([id, { from, to }]) => [id, from.data.id === id ? to.data.id : from.data.id]),
+    ),
+  );
   for (const [id, draft] of byId) {
     if (
       !pairs.has(id) &&

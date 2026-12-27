@@ -439,6 +439,7 @@ export function checkFeeLink(draft: CheckedDraft, byId: ReadonlyMap<string, Chec
     return;
   }
   const amount = money(data.fee);
+  if (fee?.data.kind === 'TRANSFER') fee.issues.set('SEPARATE_FEE_SOURCE_REQUIRED', 'NEEDS_DATA');
   if (
     !fee ||
     amount === undefined ||

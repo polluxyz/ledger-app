@@ -81,13 +81,21 @@ function duplicateReasons(
   other: CheckedDraft,
   explicit: boolean,
 ): DuplicateCandidate['reasons'] {
-  if (other === single.draft || other.data.currency !== single.currency || !participates(other))
+  if (
+    other === single.draft ||
+    other.data.currency !== single.currency ||
+    !participates(other) ||
+    (explicit && other.isReceipt)
+  )
     return [];
   const { accountId, transferAccountId, kind } = other.data;
   const debit = other.amount === single.debit && accountId === single.from;
   const credit = other.amount === -single.debit && accountId === single.to;
+  const sourceLeg = accountId === single.draft.data.accountId;
+  const sameDay = sharesDate(single.draft.data, other.data);
   const sameReference =
     single.reference !== '' &&
+    (!explicit || sameDay) &&
     other.sources.some(({ reference }) => reference.trim() === single.reference) &&
     (debit ||
       (!accountId &&
@@ -98,12 +106,12 @@ function duplicateReasons(
     (kind === 'TRANSFER' || explicit) &&
     ((debit && (!transferAccountId || transferAccountId === single.to)) ||
       (credit && (!transferAccountId || transferAccountId === single.from))) &&
-    (explicit
+    (explicit && !sourceLeg
       ? transferDayGap(
           transferDays(single.draft.transferDates ?? single.draft.data),
           transferDays(other.transferDates ?? other.data),
         ) <= transferWindow
-      : sharesDate(single.draft.data, other.data));
+      : sameDay);
   const reasons: DuplicateCandidate['reasons'] = [];
   if (sameReference) reasons.push('SOURCE_REFERENCE');
   if (sameLeg) reasons.push('SAME_TRANSACTION');
@@ -262,4 +270,31 @@ export function checkSingleTransfers(
     }
   }
   return confirmed;
+}
+
+/** 雙列配對的兩端都保留自己的同日重複檢查。 */
+export function checkPairedTransferDuplicates(
+  drafts: readonly CheckedDraft[],
+  partners: ReadonlyMap<string, string>,
+): void {
+  if (!partners.size) return;
+  const byLeg = new Map<string, CheckedDraft[]>();
+  const key = (draft: CheckedDraft) =>
+    JSON.stringify([draft.data.currency, draft.data.accountId, draft.amount?.toString()]);
+  for (const draft of drafts) {
+    if (posted(draft) || draft.decision === 'SKIP' || draft.isReceipt) continue;
+    const group = byLeg.get(key(draft)) ?? [];
+    group.push(draft);
+    byLeg.set(key(draft), group);
+  }
+  for (const draft of drafts) {
+    const partner = partners.get(draft.data.id);
+    if (!partner || posted(draft) || draft.decision === 'SKIP') continue;
+    for (const other of byLeg.get(key(draft)) ?? []) {
+      if (other === draft || other.data.id === partner || !sharesDate(draft.data, other.data))
+        continue;
+      addDuplicate(draft, other, ['SAME_TRANSACTION'], true);
+      addDuplicate(other, draft, ['SAME_TRANSACTION'], true);
+    }
+  }
 }
