@@ -1942,6 +1942,124 @@ describe('T09 審核續辦', () => {
     },
   );
 
+  it.each(['零', '來源列零', '移除更正', '金額大小'] as const)(
+    'A1/A2：%s 更正後清除已過時的轉帳核對決定',
+    async (change) => {
+      pairSource();
+      const session = open();
+      const target = pairEnds[0];
+      const reversed = {
+        ...target,
+        kind: 'CORRECTION' as const,
+        values: { amountMinor: '1500000' },
+      };
+      const counterpart = change === '移除更正' ? addReviewRow('-1500000', 'bank') : pairEnds[1];
+      if (change === '移除更正') {
+        await decide(session, reversed);
+        await session.setType(
+          scope,
+          { ...all, version: (await session.preview(scope, all)).version },
+          {
+            ...target,
+            type: 'TRANSFER',
+            flow: 'IN',
+            transferAccountId: 'bank',
+          },
+        );
+      } else await typeAt(session, target, 'TRANSFER', 'bank');
+      for (const end of [target, counterpart]) {
+        await decide(session, { ...end, kind: 'REVIEWED' });
+        await decide(session, { ...end, kind: 'DUPLICATE', keep: true });
+      }
+      if (change === '移除更正') await decide(session, reversed, true);
+      else if (change === '來源列零')
+        await decide(session, {
+          kind: 'ROW_CORRECTION',
+          documentId: target.documentId,
+          ordinal: 1,
+          values: { amountMinor: '0' },
+          reason: '更正金額',
+        });
+      else
+        await decide(session, {
+          ...target,
+          kind: 'CORRECTION',
+          values: { amountMinor: change === '零' ? '0' : '-1400000' },
+        });
+      const after = await open().preview(scope, all);
+      expect(after.rows[0]?.drafts[0]?.transferAccountId).toBe(
+        change === '金額大小' ? 'bank' : undefined,
+      );
+      expect(after.decisionConflicts).toEqual([]);
+      if (change === '零') {
+        await decide(session, reversed);
+        expect(
+          (await open().preview(scope, all)).rows[0]?.drafts[0]?.transferAccountId,
+        ).toBeUndefined();
+      }
+    },
+  );
+
+  it.each(['配對', '選帳戶'] as const)('A4：%s 的來源端在同文件比對商家', async (mode) => {
+    pairSource();
+    const bank = snapshot.documents[1]!;
+    const bankDraft = draft(bank.rows[0]!, { date: '2025-12-04' });
+    bankDraft.candidateGroups![0]!.candidates[0] = {
+      target: { kind: 'ACCOUNT', id: 'bank', ownerId: 'owner' },
+      reason: 'verified',
+    };
+    bankDraft.candidateGroups!.pop();
+    const rows = [1, 3, 4].map((ordinal, index) =>
+      row(ordinal, {
+        amountMinor: '-1500000',
+        description: ['商家 A', '商家 B', '商家 Ａ'][index],
+      }),
+    );
+    snapshot = reviewPages(scope, 1, [
+      {
+        documentId: 'card',
+        pageCount: 1,
+        expiresAt,
+        pages: [
+          {
+            page: 1,
+            rows,
+            drafts: rows.map((source, index) =>
+              draft(source, {
+                issueCodes: index === 0 ? ['RECOGNIZED_PAYMENT_MATCH'] : [],
+              }),
+            ),
+          },
+        ],
+      },
+      {
+        documentId: 'bank',
+        pageCount: 1,
+        expiresAt,
+        pages: [
+          {
+            page: 1,
+            rows: [...bank.rows],
+            drafts: [bankDraft],
+          },
+        ],
+      },
+    ]);
+    const session = open();
+    if (mode === '配對')
+      await session.pairTransfer(
+        scope,
+        { ...all, version: (await session.preview(scope, all)).version },
+        pairEnds[0],
+      );
+    else await typeAt(session, pairEnds[0], 'TRANSFER', 'bank');
+    const reviewed = (await open().preview(scope, all)).rows.find(({ draftIds }) =>
+      draftIds.includes('draft-1'),
+    )!;
+    expect(reviewed.duplicates.map(({ id }) => id)).toContain('draft-4');
+    expect(reviewed.duplicates.map(({ id }) => id)).not.toContain('draft-3');
+  });
+
   it('審查 3：獨立費用列與轉帳互斥，轉帳可附另一列費用', async () => {
     pairSource();
     const fee = addReviewRow('-1500000', 'cash');
@@ -2017,6 +2135,11 @@ describe('T09 審核續辦', () => {
             ? { kind, documentId: target.documentId, ordinal: 2, skipped: true }
             : { ...target, kind, skipped: true };
       await decide(session, skip);
+      expect(
+        (await open().preview(scope, all)).rows.find(({ draftIds }) =>
+          draftIds.includes(target.draftId),
+        )?.status,
+      ).toBe('SKIPPED');
       expect(
         state.decisions.some(
           ({ decision }) =>

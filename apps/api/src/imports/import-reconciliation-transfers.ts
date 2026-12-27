@@ -4,6 +4,7 @@ import { absolute, money } from './import-reconciliation-amounts';
 import {
   duplicateDetails,
   reconciliationDates,
+  sameMerchant,
   transferDayGap,
   transferDays,
   transferWindow,
@@ -73,6 +74,13 @@ function sharesDate(left: DraftValues, right: DraftValues): boolean {
   return reconciliationDates(left).some((date) => dates.includes(date));
 }
 
+function sameSourceLeg(left: CheckedDraft, right: CheckedDraft): boolean {
+  return (
+    sharesDate(left.data, right.data) &&
+    (left.documentId !== right.documentId || sameMerchant(left.merchant, right.merchant))
+  );
+}
+
 function participates(draft: CheckedDraft): boolean {
   return !undone(draft) && (draft.decision !== 'SKIP' || posted(draft));
 }
@@ -113,7 +121,7 @@ function duplicateReasons(
           transferDays(single.draft.data.transferDates ?? single.draft.data),
           transferDays(other.data.transferDates ?? other.data),
         ) <= transferWindow
-      : sameDay);
+      : sameSourceLeg(single.draft, other));
   const reasons: DuplicateCandidate['reasons'] = [];
   if (sameReference) reasons.push('SOURCE_REFERENCE');
   if (sameLeg) reasons.push('SAME_TRANSACTION');
@@ -295,8 +303,7 @@ export function checkPairedTransferDuplicates(
     const partner = partners.get(draft.data.id);
     if (!partner || posted(draft) || draft.decision === 'SKIP') continue;
     for (const other of byLeg.get(key(draft)) ?? []) {
-      if (other === draft || other.data.id === partner || !sharesDate(draft.data, other.data))
-        continue;
+      if (other === draft || other.data.id === partner || !sameSourceLeg(draft, other)) continue;
       addDuplicate(draft, other, ['SAME_TRANSACTION'], true);
       addDuplicate(other, draft, ['SAME_TRANSACTION'], true);
     }

@@ -34,6 +34,11 @@ function normalize(value?: string): string {
   return value?.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase() ?? '';
 }
 
+export function sameMerchant(left?: string, right?: string): boolean {
+  const name = normalize(left);
+  return name !== '' && name === normalize(right);
+}
+
 function put<T>(index: Map<string, T[]>, key: string, item: T): void {
   const list = index.get(key);
   if (list) list.push(item);
@@ -196,17 +201,20 @@ export function findCandidates(
     for (const date of reconciliationDates(candidate)) {
       for (const other of byAmountDate.get(amountDateKey(candidate, date)) ?? []) {
         if (other === candidate) continue;
-        const sameMerchant = !!merchant && merchant === normalize(other.merchant);
+        const merchantMatches = sameMerchant(candidate.merchant, other.merchant);
         if (data.kind === 'TRANSFER') {
           // 保留轉帳原有的收支查重條件，避免改變轉帳審核與連結。
           if (
             other.usage !== undefined ||
             date !== candidate.date ||
             date !== other.date ||
-            !(sameMerchant || other.pastImport)
+            !(merchantMatches || other.pastImport)
           )
             continue;
-        } else if (other.usage === 'refunds' || (other.documentId === documentId && !sameMerchant))
+        } else if (
+          other.usage === 'refunds' ||
+          (other.documentId === documentId && !merchantMatches)
+        )
           continue;
         const reasons = matches.get(other)?.reasons ?? [];
         if (!reasons.includes('SAME_TRANSACTION'))

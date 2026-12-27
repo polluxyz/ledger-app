@@ -12,7 +12,7 @@ import {
 } from './import-matching.service';
 import { currencyDigits, integer } from './import-reconciliation-amounts';
 import { duplicateDetails, visibleReferences } from './import-reconciliation-candidates';
-import { hasNegativeRecognizedRefund } from './import-reconciliation-drafts';
+import { hasNegativeRecognizedRefund, reviewDraftValues } from './import-reconciliation-drafts';
 import type { formalSourceClaims } from './import-posting-data';
 import { postedSourceConflict, reviewSnapshotConflict } from './import-reconciliation.service';
 import type {
@@ -141,6 +141,18 @@ function relatedDecisions(basis: ReviewDecisionBasis, ordinary: readonly SavedRe
 
 type ReviewContext = Awaited<ReturnType<ImportReviewSession['read']>>;
 
+function ordinaryDecisions(basis: ReviewDecisionBasis, records: Iterable<SavedReviewDecision>) {
+  return [...records]
+    .filter(
+      ({ decision, requiresReview, basisDigest }) =>
+        decision.kind !== 'REVIEWED' &&
+        decision.kind !== 'DUPLICATE' &&
+        !requiresReview &&
+        basis.get(decision)?.digest === basisDigest,
+    )
+    .sort((a, b) => decisionKey(a.decision).localeCompare(decisionKey(b.decision)));
+}
+
 function assertLinkTarget(
   context: ReviewContext,
   documentId: string,
@@ -191,6 +203,72 @@ function singleTransferAttestations(context: ReviewContext, draftId: string): st
       : [],
   );
   return [draftId, ...counterpart];
+}
+
+function clearSingleTransferAttestations(
+  context: ReviewContext,
+  draftId: string,
+  clear: Set<string>,
+): void {
+  for (const id of singleTransferAttestations(context, draftId)) clear.add(id);
+}
+
+function flow(amount?: bigint): 'OUT' | 'IN' | undefined {
+  return amount ? (amount < 0n ? 'OUT' : 'IN') : undefined;
+}
+
+/** 比對儲存前後的有效值，涵蓋下次讀取時回復的原始金額。 */
+function clearChangedSingleTransfers(
+  context: ReviewContext,
+  records: Map<string, SavedReviewDecision>,
+  entries: readonly DecisionUpdate[],
+  clear: Set<string>,
+): void {
+  const corrections = entries.flatMap(({ decision }) =>
+    decision.kind === 'CORRECTION' || decision.kind === 'ROW_CORRECTION' ? [decision] : [],
+  );
+  if (!corrections.length) return;
+  const next = applyReviewDecisions(
+    ordinaryDecisions(context.basis, records.values()).map(({ decision }) => decision),
+  );
+  for (const change of corrections) {
+    const doc = context.documents.find(({ documentId }) => documentId === change.documentId);
+    for (const id of context.basis.affected(change)) {
+      const key = decisionKey({
+        documentId: change.documentId,
+        draftId: id,
+        kind: 'DETAIL',
+        detail: {},
+      });
+      const saved = records.get(key);
+      const draft = doc?.drafts.find((candidate) => candidate.id === id);
+      if (!draft || saved?.decision.kind !== 'DETAIL' || !saved.decision.detail.transferAccountId)
+        continue;
+      const amount = (options: typeof next) => {
+        const correctedRow =
+          change.kind === 'ROW_CORRECTION'
+            ? options.rowCorrections?.find(
+                ({ documentId, ordinal }) =>
+                  documentId === change.documentId && ordinal === change.ordinal,
+              )
+            : undefined;
+        return integer(correctedRow?.amountMinor ?? reviewDraftValues(draft, options).amountMinor);
+      };
+      const previous = amount(context.options);
+      const updated = amount(next);
+      if (previous === updated) continue;
+      if (context.selection.postedDraftIds.has(id)) throw invalidReviewDecision();
+      clearSingleTransferAttestations(context, id, clear);
+      if (flow(previous) !== flow(updated))
+        records.set(key, {
+          ...saved,
+          decision: {
+            ...saved.decision,
+            detail: { ...saved.decision.detail, transferAccountId: undefined },
+          },
+        });
+    }
+  }
 }
 
 function categoryTypesFor(
@@ -820,8 +898,7 @@ export class ImportReviewSession {
           previousAccount &&
           (remove || previousAccount !== decision.detail.transferAccountId || typeChange)
         )
-          for (const id of singleTransferAttestations(context, decision.draftId))
-            clearAttestations.add(id);
+          clearSingleTransferAttestations(context, decision.draftId, clearAttestations);
         if (previousLink && !typeChange && !clearTransferAccount && !remove)
           decision.detail.linkedTransferId ??= previousLink;
         if (previousLink !== decision.detail.linkedTransferId || (previousLink && remove))
@@ -890,38 +967,7 @@ export class ImportReviewSession {
       });
     }
     if (!typeChange) {
-      for (const { decision, remove } of entries) {
-        if (remove || (decision.kind !== 'CORRECTION' && decision.kind !== 'ROW_CORRECTION'))
-          continue;
-        const corrected = integer(decision.values.amountMinor);
-        if (!corrected) continue;
-        for (const draftId of context.basis.affected(decision)) {
-          const key = decisionKey({
-            documentId: decision.documentId,
-            draftId,
-            kind: 'DETAIL',
-            detail: {},
-          });
-          const saved = records.get(key);
-          if (saved?.decision.kind !== 'DETAIL' || !saved.decision.detail.transferAccountId)
-            continue;
-          const previous = integer(
-            context.reconciliation.rows
-              .find(({ draftIds }) => draftIds.includes(draftId))
-              ?.drafts.find(({ id }) => id === draftId)?.amountMinor,
-          );
-          if (!previous || previous < 0n === corrected < 0n) continue;
-          if (context.selection.postedDraftIds.has(draftId)) throw invalidReviewDecision();
-          records.set(key, {
-            ...saved,
-            decision: {
-              ...saved.decision,
-              detail: { ...saved.decision.detail, transferAccountId: undefined },
-            },
-          });
-          for (const id of singleTransferAttestations(context, draftId)) clearAttestations.add(id);
-        }
-      }
+      clearChangedSingleTransfers(context, records, entries, clearAttestations);
     }
     if (typeChange) {
       clearAttestations.add(typeChange.draftId);
@@ -989,6 +1035,34 @@ export class ImportReviewSession {
         clearAttestations.has(decision.draftId)
       )
         records.delete(key);
+    const newSkips = entries.flatMap(({ decision, remove }) =>
+      !remove && decision.kind === 'DUPLICATE' && !decision.keep ? [decision] : [],
+    );
+    if (newSkips.length) {
+      const ordinary = ordinaryDecisions(context.basis, records.values());
+      const related = relatedDecisions(context.basis, ordinary);
+      const { snapshot, catalog, now, sources, matchingRecords } = context;
+      const matching = restoreMatching(
+        snapshot,
+        catalog,
+        nextMatching ?? matchingRecords,
+        now,
+        sources,
+        categoryTypesFor(ordinary),
+      );
+      const matched = new Map(matching.review.drafts.map((draft) => [draft.draftId, draft]));
+      for (const decision of newSkips) {
+        const key = decisionKey(decision);
+        const record = records.get(key);
+        const digest = context.basis.attestation(
+          decision,
+          related.get(decision.draftId) ?? [],
+          matched.get(decision.draftId),
+        );
+        if (!record || !digest) throw invalidReviewDecision();
+        records.set(key, { ...record, basisDigest: digest });
+      }
+    }
     await this.save(context, {
       decisions: [...records.values()],
       selections: [],
