@@ -112,7 +112,11 @@ function buildReview(batch: FixtureBatch, scope: ReviewScope): ReviewView {
       canSetType: !row.receipt && !row.booked && !row.skipped && type !== 'TRANSFER',
       ...(row.receipt && {
         draftId: row.id,
-        receipt: { ...row.receipt, plannedEntries: status === 'ready' ? 1 : 0 },
+        receipt: {
+          ...row.receipt,
+          canEdit: row.receipt.canEdit && !row.booked && !row.skipped,
+          plannedEntries: status === 'ready' ? 1 : 0,
+        },
       }),
       status,
       reasons,
@@ -256,7 +260,7 @@ function editRow(batch: FixtureBatch, action: ReviewAction, scope: ReviewScope):
   }
   if (action.kind === 'receiptDetails' || action.kind === 'receipt') {
     const receipt = row.receipt;
-    if (!receipt?.canEdit) throw new Error('請選擇可修改的收據。');
+    if (!receipt?.canEdit || row.skipped) throw new Error('請選擇可修改的收據。');
     if (action.kind === 'receiptDetails') {
       if (action.date === undefined && action.merchant === undefined)
         throw new Error('請填寫日期或店名。');

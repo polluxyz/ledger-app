@@ -4229,9 +4229,36 @@ describe('正式桌機匯入', () => {
     expect(requestCount('/decisions')).toBe(0);
   });
 
+  it('修正其他品項時把已刪除的分類當成未分類', async () => {
+    const user = userEvent.setup();
+    const stale = {
+      ...receipt,
+      items: receipt.items.map((item) =>
+        item.id === 'eggs' ? { ...item, categoryId: 'deleted' } : item,
+      ),
+    };
+    serveReceipt(receiptView(stale, 'deleted-category'));
+    mount();
+    await openBatch(user);
+    const panel = await openReceipt(user);
+    expect(within(panel).getByLabelText('雞蛋分類')).toHaveValue('');
+    await user.selectOptions(within(panel).getByLabelText('牛奶分類'), 'daily');
+    expect(lastBody('/decisions')).toMatchObject({
+      action: {
+        items: [
+          { id: 'milk', categoryId: 'daily' },
+          { id: 'eggs', categoryId: null },
+          { id: 'paper', categoryId: 'daily' },
+          { id: 'soap', categoryId: 'daily' },
+        ],
+      },
+    });
+  });
+
   it.each([
     ['已入帳', 'booked', true],
     ['已撤銷', 'undone', true],
+    ['已略過', 'skipped', true],
     ['不能編輯', 'issue', false],
     ['缺草稿識別碼', 'issue', true],
   ] as const)('%s時仍可追查收據，但無法改記', async (state, status, canEdit) => {

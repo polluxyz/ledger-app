@@ -261,6 +261,8 @@ describe('T09 審核續辦', () => {
     let screen = await view.view(scope, screenScope);
     const receipt = screen.rows[0]!;
     expect(receipt.reasons).toContain('請補上日期');
+    expect(receipt.reasons).toContain('請核對收據與記法');
+    expect(receipt.reasons).not.toContain('缺少可核對的帳單總額，請逐筆複核');
     const action = {
       kind: 'receipt' as const,
       id: receipt.draftId!,
@@ -312,6 +314,8 @@ describe('T09 審核續辦', () => {
       [{ date: '2026-12-18', merchant: '虛構商店' }, true],
       [{}, false],
       [{ date: '2026-02-30' }, false],
+      [{ date: '0000-01-01' }, false],
+      [{ date: '0001-01-01' }, true],
       [{ date: '2026-12-18T00:00:00Z' }, false],
       [{ merchant: null }, false],
       [{ merchant: '虛構商店', amount: '499' }, false],
@@ -1395,9 +1399,16 @@ describe('T09 審核續辦', () => {
   });
 
   function receiptSource() {
-    const paid = row(1, { disposition: 'subtotal', amountMinor: '50000' });
-    const components = ['11000', '8000', '12000', '20000', '-2000', '1000'].map(
-      (amountMinor, index) => row(index + 2, { disposition: 'receipt-component', amountMinor }),
+    const paid = row(1, { disposition: 'subtotal', reference: 'Paid', amountMinor: '50000' });
+    const components = [
+      ['牛奶', '11000'],
+      ['雞蛋', '8000'],
+      ['衛生紙', '12000'],
+      ['洗衣精', '20000'],
+      ['Discount on 牛奶', '-2000'],
+      ['Tax on 牛奶', '1000'],
+    ].map(([reference, amountMinor], index) =>
+      row(index + 2, { disposition: 'receipt-component', reference, amountMinor }),
     );
     catalog = {
       ...catalog,
@@ -1433,13 +1444,165 @@ describe('T09 審核續辦', () => {
     } as const satisfies ReviewDecision;
   }
 
+  it.each([
+    ['45000', false],
+    ['50000', false],
+    [undefined, false],
+    ['45000', true],
+  ] as const)('無品項收據核對實付與小計 %s（另有相符的小計列 %s）', async (subtotal, multiple) => {
+    const paid = row(1, { disposition: 'receipt-paid', amountMinor: '50000' });
+    const rows = [
+      paid,
+      ...(multiple
+        ? [row(2, { disposition: 'subtotal', reference: '小計', amountMinor: '50000' })]
+        : []),
+      ...(subtotal === undefined
+        ? []
+        : [
+            row(multiple ? 3 : 2, {
+              disposition: 'subtotal',
+              reference: '未稅小計',
+              amountMinor: subtotal,
+            }),
+          ]),
+    ];
+    changeSource([{ page: 1, rows, drafts: [draft(paid, { amountMinor: '-50000' })] }]);
+    const view = reviewView(open());
+    const before = await view.view(scope, screenScope);
+    const anchor = before.rows[0]!;
+    const after = await view.apply(scope, screenScope, before.version, {
+      kind: 'receipt',
+      id: anchor.draftId!,
+      paid: anchor.id,
+      mode: 'TOTAL',
+      items: [],
+      adjustments: [],
+    });
+    const result = after.rows[0]!;
+    if (subtotal === '45000') {
+      expect(result.reasons).toContain('合計與來源總額不符');
+      expect(result.receipt).toMatchObject({ difference: { minor: '-5000' }, plannedEntries: 0 });
+      expect(after.bulkCount).toBe(0);
+    } else {
+      expect(result.receipt).toMatchObject({ difference: { minor: '0' }, plannedEntries: 1 });
+    }
+  });
+
+  it('補填在鎖內讀到略過決定後拒絕保存', async () => {
+    const { receipt } = receiptSource();
+    const lock = jest.fn(async (_scope: BatchScope, run: () => Promise<void>) => run());
+    const session = open(lock);
+    const view = reviewView(session);
+    const before = await view.view(scope, screenScope);
+    const skipped = await view.apply(scope, screenScope, before.version, {
+      kind: 'skip',
+      id: before.rows[0]!.id,
+      skipped: true,
+    });
+    await expect(
+      session.setReceiptDetails(
+        scope,
+        { ...all, version: skipped.version },
+        {
+          documentId: 'card',
+          draftId: receipt.draftId,
+          merchant: '虛構商店',
+        },
+      ),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(lock).toHaveBeenCalledTimes(1);
+    expect((await view.view(scope, screenScope)).version).toBe(skipped.version);
+  });
+
+  it.each(['receiptDetails', 'receipt', 'correctRow'] as const)(
+    '已略過時拒絕 %s，復原後可保存',
+    async (kind) => {
+      receiptSource();
+      const view = reviewView(open());
+      const before = await view.view(scope, screenScope);
+      const anchor = before.rows[0]!;
+      const receipt = anchor.receipt!;
+      const id = anchor.draftId!;
+      const actions = {
+        receiptDetails: { kind: 'receiptDetails', id, merchant: '虛構商店' },
+        receipt: {
+          kind: 'receipt',
+          id,
+          paid: receipt.paid!.id,
+          mode: 'TOTAL',
+          items: receipt.items.map(({ id }) => ({ id, categoryId: 'expense' })),
+          adjustments: receipt.adjustments.map(({ id, itemId, kind }) => ({ id, itemId, kind })),
+        },
+        correctRow: {
+          kind: 'correctRow',
+          id,
+          itemId: receipt.items[0]!.id,
+          amount: '110',
+          reason: '已核對',
+        },
+      } as const;
+      const skip = { kind: 'skip', id: anchor.id } as const;
+      const skipped = await view.apply(scope, screenScope, before.version, {
+        ...skip,
+        skipped: true,
+      });
+      await expect(
+        view.apply(scope, screenScope, skipped.version, actions[kind]),
+      ).rejects.toMatchObject({
+        status: 400,
+      });
+      expect(skipped.rows[0]).toMatchObject({
+        status: 'skipped',
+        receipt: { canEdit: false },
+        canSkip: true,
+      });
+      const restored = await view.apply(scope, screenScope, skipped.version, {
+        ...skip,
+        skipped: false,
+      });
+      expect(restored.rows[0]?.receipt?.canEdit).toBe(true);
+      await expect(
+        view.apply(scope, screenScope, restored.version, actions[kind]),
+      ).resolves.toBeDefined();
+    },
+  );
+
   it('收據各種記法均為 500 元，沿用同一確認組及來源占用', async () => {
-    const receipt = receiptSource();
+    const { receipt } = receiptSource();
     const session = open();
+    const view = reviewView(session);
+    const receiptAction = {
+      kind: 'receipt' as const,
+      id: receipt.draftId,
+      paid: 'card:1',
+      items: receipt.items.map(({ ordinal, categoryId }) => ({
+        id: `card:${ordinal}`,
+        categoryId,
+      })),
+      adjustments: receipt.adjustments.map(({ ordinal, itemOrdinal, kind }) => ({
+        id: `card:${ordinal}`,
+        itemId: `card:${itemOrdinal}`,
+        kind,
+      })),
+    };
+    const original = await view.view(scope, screenScope);
+    for (const missing of [
+      { items: receiptAction.items.slice(1) },
+      { items: [{ id: 'card:999', categoryId: 'expense' }, ...receiptAction.items.slice(1)] },
+      { adjustments: receiptAction.adjustments.slice(1) },
+      { adjustments: receiptAction.adjustments.map((part) => ({ ...part, itemId: 'card:3' })) },
+    ])
+      await expect(
+        view.apply(scope, screenScope, original.version, {
+          ...receiptAction,
+          ...missing,
+          mode: 'TOTAL',
+        }),
+      ).rejects.toMatchObject({ status: 400 });
     let previousVersion: string | undefined;
     let sourceIdentity: { groupId: string; unitIds: string[] } | undefined;
     for (const [mode, amounts, ordinals, categories] of [
-      [undefined, [50000], [[1, 2, 3, 4, 5, 6, 7]], ['expense']],
+      ['TOTAL', [50000], [[1, 2, 3, 4, 5, 6, 7]], ['expense']],
       [
         'ITEMS',
         [10000, 8000, 12000, 20000],
@@ -1457,7 +1620,8 @@ describe('T09 審核續辦', () => {
       ],
       ['TOTAL', [50000], [[1, 2, 3, 4, 5, 6, 7]], ['expense']],
     ] as const) {
-      await decide(session, { ...receipt, receipt: { ...receipt.receipt, mode } });
+      const { version } = await view.view(scope, screenScope);
+      await view.apply(scope, screenScope, version, { ...receiptAction, mode });
       if (previousVersion)
         await expect(
           session.postingSelection(scope, { ...ready, version: previousVersion }),

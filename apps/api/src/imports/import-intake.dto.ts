@@ -26,6 +26,7 @@ import {
   MaxLength,
   Min,
   MinLength,
+  ValidateBy,
   ValidateIf,
   ValidateNested,
 } from 'class-validator';
@@ -42,6 +43,7 @@ import {
   type ReviewViewScope,
   type SetTypeAction,
 } from './import-review-view.types';
+import { parsePostingDay } from './import-posting-plan';
 import { editableTransactionKinds, transactionFlows } from './import-reconciliation.types';
 
 const viewVersion = /^[a-f0-9]{64}$/;
@@ -283,13 +285,19 @@ export class ReceiptDetailsActionDto implements ReceiptDetailsAction {
   @IsUUID()
   id!: string;
 
-  @ApiPropertyOptional({ format: 'date' })
+  @ApiPropertyOptional({ format: 'date', pattern: receiptDatePattern.source })
   @ValidateIf(
     (action: ReceiptDetailsAction, value: unknown) =>
       action.merchant === undefined || value !== undefined,
   )
-  @Matches(receiptDatePattern)
-  @IsDateString({ strict: true })
+  @ValidateBy({
+    name: 'validReceiptDate',
+    validator: {
+      validate: (value: unknown) =>
+        typeof value === 'string' && parsePostingDay(value) !== undefined,
+      defaultMessage: () => '日期須為 0001 至 9999 年的有效日期',
+    },
+  })
   date?: string;
 
   @ApiPropertyOptional({ maxLength: 300 })

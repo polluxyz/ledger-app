@@ -2,6 +2,7 @@
 import { z } from 'zod';
 import { AppException } from '../common/exceptions/app.exception';
 import { trimImportDescription } from './import-description';
+import type { ReviewReason } from './import-review-reasons';
 import {
   ImportTableError,
   readImportTable,
@@ -135,7 +136,7 @@ function blank(value: ImportTableCell): boolean {
   return value == null || (typeof value === 'string' && value.trim().length === 0);
 }
 
-function readDate(value: ImportTableCell, issues: string[]): string | undefined {
+function readDate(value: ImportTableCell, issues: ReviewReason[]): string | undefined {
   const day =
     typeof value === 'string'
       ? value.trim()
@@ -150,7 +151,7 @@ function readDate(value: ImportTableCell, issues: string[]): string | undefined 
 function readDates(
   at: (column?: number) => ImportTableCell,
   dates: ImportTableMapping['dates'],
-  issues: string[],
+  issues: ReviewReason[],
 ): DraftValues {
   if ('single' in dates) return { date: readDate(at(dates.single), issues) };
   const purchase = at(dates.purchase);
@@ -174,7 +175,7 @@ function readAmount(
   signed: boolean,
   invert: boolean,
   xlsx: boolean,
-  issues: string[],
+  issues: ReviewReason[],
 ): string | undefined {
   if (blank(value)) {
     issues.push('TABLE_AMOUNT_MISSING');
@@ -227,7 +228,7 @@ function readMoney(
   mapping: ImportTableMapping,
   formulaColumns: ReadonlySet<number>,
   xlsx: boolean,
-  issues: string[],
+  issues: ReviewReason[],
 ): Pick<DraftValues, 'currency' | 'amountMinor' | 'minorUnitDigits'> {
   const { currency, amount, numberFormat } = mapping;
   const value = 'column' in currency ? at(currency.column) : currency.fixed;
@@ -279,8 +280,8 @@ const proposalRoles = [
   { role: 'TRANSFER_ACCOUNT', kind: 'ACCOUNT', field: 'transferAccount' },
 ] as const;
 
-function buildPage(table: ImportTable, mapping: ImportTableMapping): ImportPage {
-  const page: Required<ImportPage> = { page: 1, rows: [], drafts: [], proposals: [] };
+function buildPage(table: ImportTable, mapping: ImportTableMapping): ImportPage<ReviewReason> {
+  const page: Required<ImportPage<ReviewReason>> = { page: 1, rows: [], drafts: [], proposals: [] };
   const proposalIndices = new Map<string, number>();
   const usedColumns = mappedColumns(mapping);
   for (const [index, row] of table.rows.entries()) {
@@ -314,7 +315,7 @@ function buildPage(table: ImportTable, mapping: ImportTableMapping): ImportPage 
           : undefined,
       300,
     );
-    const issueCodes: string[] = [];
+    const issueCodes: ReviewReason[] = [];
     if (usedColumns.some((column) => formulaColumns.has(column)))
       issueCodes.push('TABLE_FORMULA_REVIEW_REQUIRED');
     if (typeof sourceReference === 'boolean') issueCodes.push('TABLE_REFERENCE_INVALID');
@@ -367,7 +368,8 @@ function addProposal(
 }
 
 type TableConversion =
-  { status: 'NEEDS_MAPPING'; preview: ImportTablePreview } | { status: 'MAPPED'; page: ImportPage };
+  | { status: 'NEEDS_MAPPING'; preview: ImportTablePreview }
+  | { status: 'MAPPED'; page: ImportPage<ReviewReason> };
 
 /** 完整驗證後才回傳單頁，讓 S2 一次保存整張表。 */
 export function convertImportTable(table: ImportTable, input?: unknown): TableConversion {

@@ -27,7 +27,7 @@ export function ReceiptReview({
   document,
   draftId,
   documentName,
-  booked,
+  locked,
   skipOnly = false,
   busy,
   onAction,
@@ -38,7 +38,7 @@ export function ReceiptReview({
   document?: ReviewDocument;
   draftId: string | undefined;
   documentName: string | undefined;
-  booked: boolean;
+  locked: boolean;
   skipOnly?: boolean;
   busy: boolean;
   onAction: (action: ReviewAction) => void;
@@ -46,7 +46,7 @@ export function ReceiptReview({
 }) {
   const { paid, items, adjustments, categories } = receipt;
   const defaults = receiptDetailsDefaults(receipt);
-  const editableId = receipt.canEdit && !booked && !skipOnly ? draftId : undefined;
+  const editableId = receipt.canEdit && !locked && !skipOnly ? draftId : undefined;
   const [details, setDetails] = useReviewFormFields(
     'receipt-details',
     draftId ?? version,
@@ -78,7 +78,12 @@ export function ReceiptReview({
       paid: paid.id,
       items: items.map(({ id, categoryId }) => ({
         id,
-        categoryId: category?.itemId === id ? category.categoryId : categoryId,
+        categoryId:
+          category?.itemId === id
+            ? category.categoryId
+            : categoryId && categoriesById.has(categoryId)
+              ? categoryId
+              : null,
       })),
       adjustments: assigned,
     });

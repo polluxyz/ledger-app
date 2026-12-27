@@ -276,7 +276,14 @@ export function reviewRowView(review: DesktopReview, row: SessionReviewRow) {
     account: account?.name ?? '',
     category: category?.name ?? '',
     positions: sourcePositions(row.source),
-    reasons: reviewReasons(row.issues, receiptAnchor ? undefined : row.exclusion),
+    reasons: reviewReasons(
+      receipt
+        ? row.issues.map((issue) =>
+            issue === 'TOTAL_UNAVAILABLE' ? 'RECEIPT_PAID_REQUIRED' : issue,
+          )
+        : row.issues,
+      receiptAnchor ? undefined : row.exclusion,
+    ),
     selection: row.selectable.allFiltered ? 'bulk' : row.selectable.explicit ? 'explicit' : 'none',
     selected: row.selected,
     canEdit: editable,

@@ -4,6 +4,7 @@ import { IsObject } from 'class-validator';
 import { z } from 'zod';
 
 import { desktopFilters, receiptAdjustmentKinds, receiptModes } from './import-review-view.types';
+import { parsePostingDay } from './import-posting-plan';
 import { editableTransactionKinds, transactionFlows } from './import-reconciliation.types';
 import {
   CorrectRowActionDto,
@@ -88,7 +89,10 @@ const action = z.discriminatedUnion('kind', [
     .strictObject({
       kind: z.literal('receiptDetails'),
       id,
-      date: z.iso.date().optional(),
+      date: z
+        .string()
+        .refine((date) => parsePostingDay(date) !== undefined)
+        .optional(),
       merchant: z.string().max(300).optional(),
     })
     .refine(({ date, merchant }) => date !== undefined || merchant !== undefined),

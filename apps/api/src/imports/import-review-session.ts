@@ -21,7 +21,7 @@ import type {
 } from './import-reconciliation.types';
 import { categoryTypeByKind } from './import-reconciliation.types';
 import { reconcileImportReview, type ReviewInputs } from './import-review-integration';
-import { hasReceiptComponents, reviewReceipts } from './import-review-receipt';
+import { hasReceiptComponents, isReceiptSkipped, reviewReceipts } from './import-review-receipt';
 import {
   applyReviewDecisions,
   decisionKey,
@@ -451,7 +451,7 @@ export class ImportReviewSession {
       const document = context.documents.find((doc) => doc.documentId === documentId);
       const draft = document?.drafts.find(({ id }) => id === draftId);
       if (!draft || !document || !hasReceiptComponents(document)) throw invalidReviewDecision();
-      await this.assertReceiptUnclaimed(scope, context, [documentId]);
+      await this.assertReceiptMutable(scope, context, [documentId]);
 
       const base = { documentId, draftId };
       const updates: DecisionUpdate[] = [];
@@ -480,7 +480,7 @@ export class ImportReviewSession {
     else await save();
   }
 
-  private async assertReceiptUnclaimed(
+  private async assertReceiptMutable(
     scope: BatchScope,
     context: Awaited<ReturnType<ImportReviewSession['read']>>,
     documentIds: Iterable<string>,
@@ -490,9 +490,12 @@ export class ImportReviewSession {
         status === 'POSTED' || status === 'UNDONE' ? [documentId] : [],
       ),
     );
-    for (const documentId of documentIds)
+    for (const documentId of documentIds) {
       if (posted.has(documentId) || (await this.inputs.hasPostedReceiptSource?.(scope, documentId)))
         throw postedSourceConflict();
+      const doc = context.documents.find((document) => document.documentId === documentId);
+      if (doc && isReceiptSkipped(doc, context.options)) throw invalidReviewDecision();
+    }
   }
 
   private async saveDecisions(
@@ -515,7 +518,7 @@ export class ImportReviewSession {
       )
         receiptDocs.add(decision.documentId);
     }
-    if (receiptDocs.size) await this.assertReceiptUnclaimed(scope, context, receiptDocs);
+    if (receiptDocs.size) await this.assertReceiptMutable(scope, context, receiptDocs);
     const records = new Map(
       context.decisions.map((record) => [decisionKey(record.decision), record]),
     );
