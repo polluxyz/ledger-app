@@ -44,6 +44,10 @@ export function draftDefaults(row: ReviewDraft): DraftFields {
   };
 }
 
+export function receiptDetailsDefaults({ date, merchant }: ReviewReceipt) {
+  return { date, merchant };
+}
+
 export function assignmentDefaults(adjustments: ReviewReceipt['adjustments']) {
   return Object.fromEntries(adjustments.map(({ id, itemId }) => [id, itemId ?? '']));
 }

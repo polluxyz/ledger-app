@@ -15,6 +15,7 @@ import { toUserMessage } from '../../lib/error-messages';
 import { collectCheckedPage, type CheckedPages } from './checked-pages';
 import {
   assignmentDefaults,
+  receiptDetailsDefaults,
   columnFormId,
   draftDefaults,
   draftTypeDefaults,
@@ -399,6 +400,8 @@ export function useSessionState({
               key,
               draftTypeDefaults(row, next.categoryOptions),
             );
+          if (form === 'receipt-details' && receipt)
+            reconcileSavedFields(pendingFields.current, key, receiptDetailsDefaults(receipt));
           if (form === 'assignments' && receipt)
             reconcileSavedFields(
               pendingFields.current,
@@ -1176,7 +1179,8 @@ export function useSessionState({
       submittedCopies.get(checkKey(action.documentId)) === action.revision
     )
       return;
-    const changesReceipt = action.kind === 'receipt' || action.kind === 'correctRow';
+    const changesReceipt =
+      action.kind === 'receipt' || action.kind === 'correctRow' || action.kind === 'receiptDetails';
     function accepted() {
       for (const key of pendingFields.current.keys()) {
         const [batchId, docId, , form, id] = JSON.parse(key) as string[];
@@ -1190,6 +1194,7 @@ export function useSessionState({
             form === 'correction' &&
             id === JSON.stringify([action.id, action.itemId])) ||
           (action.kind === 'receipt' && form === 'assignments' && id === action.id) ||
+          (action.kind === 'receiptDetails' && form === 'receipt-details' && id === action.id) ||
           (action.kind === 'applyColumns' &&
             docId === action.documentId &&
             (form === 'columns' || form === 'worksheet'))

@@ -19,6 +19,7 @@ import type {
   ReviewStatus,
 } from './import-reconciliation.types';
 import { categoryTypeByKind } from './import-reconciliation.types';
+import type { ReviewReason } from './import-review-reasons';
 
 function validDate(date?: string): date is string {
   if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
@@ -143,7 +144,8 @@ function reportedIssues(
       continue;
     const status: ReviewStatus =
       code.includes('MATCH') && code !== 'AMOUNT_PRECISION_MISMATCH' ? 'NEEDS_MATCH' : 'NEEDS_DATA';
-    issues.set(code, status);
+    // 舊暫存可帶入既有辨識代碼，桌機會為未知值提供通用中文。
+    issues.set(code as ReviewReason, status);
   }
 }
 

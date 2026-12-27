@@ -1,6 +1,7 @@
 /** 離線核對的輸入與預覽形狀。來源列與草稿欄位沿用暫存型別。 */
 import type { CategoryType } from '@ledger/shared';
 import type { TransactionType } from '../generated/prisma/client';
+import type { ReviewReason } from './import-review-reasons';
 import type {
   BatchScope,
   DraftInput,
@@ -236,7 +237,7 @@ export interface CheckedDraft {
   sources: SourceRow[];
   merchant?: string;
   amount?: bigint;
-  issues: Map<string, ReviewStatus>;
+  issues: Map<ReviewReason, ReviewStatus>;
   duplicates: DuplicateCandidate[];
   transfers: string[];
   existingTransfers: string[];

@@ -1,6 +1,7 @@
 /** 啟動單獨測試模組。只允許暫存目錄、回環隨機埠與虛構成員。 */
 import 'reflect-metadata';
 import { batchFixturePages } from './import-batch-fixtures';
+import { randomUUID } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -8,6 +9,7 @@ import { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { mock } from 'node:test';
+import { Readable } from 'node:stream';
 import { ValidationPipe, type ExecutionContext, type INestApplication } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
@@ -18,6 +20,7 @@ import { validateEnv } from '../src/config/env.validation';
 import { ImportStagingTestModule } from '../src/imports/import-staging-test.module';
 import { ImportStagingService } from '../src/imports/import-staging.service';
 import { initializeGenerationMarker } from '../src/imports/import-staging-disk';
+import type { ImportPage } from '../src/imports/import-staging.types';
 import {
   fixtureRecognizer,
   receiptPng,
@@ -44,7 +47,7 @@ async function serve(
   prefix: string,
   report: object,
   fixtures?: Record<string, string>,
-  initialized?: () => void,
+  initialized?: () => void | Promise<void>,
 ) {
   app.setGlobalPrefix(prefix);
   app.useGlobalPipes(
@@ -53,7 +56,12 @@ async function serve(
   app.useGlobalFilters(new AllExceptionsFilter());
   if (initialized) {
     await app.init();
-    initialized();
+    try {
+      await initialized();
+    } catch (error) {
+      await app.close();
+      throw error;
+    }
   }
   await app.listen(0, '127.0.0.1');
   process.stdout.write(JSON.stringify({ url: await app.getUrl(), fixtures }) + '\n');
@@ -63,6 +71,67 @@ async function serve(
       process.stdin.destroy();
     });
   });
+}
+
+/** 預先保存虛構收據來源，讓核對測試從已準備的草稿開始。 */
+async function seedReceipts(staging: ImportStagingService, image: Buffer) {
+  const owner = { ledgerId, uploaderId: ids.a };
+  const batch = (await staging.mutate({ action: 'create', scope: owner }, randomUUID())) as {
+    id: string;
+    version: number;
+  };
+  const scope = { ...owner, batchId: batch.id };
+  let { version } = batch;
+  for (const hasItems of [false, true]) {
+    const bytes = hasItems ? await receiptPng('#305b75') : image;
+    const file = await staging.receive(scope, Readable.from([bytes]));
+    const uploaded = (await staging.upload(scope, version, 'IMAGE', file, randomUUID())) as {
+      documentId: string;
+      version: number;
+    };
+    const document = { ...scope, documentId: uploaded.documentId };
+    const rows: ImportPage['rows'] = (
+      hasItems
+        ? [
+            ['牛奶', '10000'],
+            ['雞蛋', '8000'],
+            ['衛生紙', '12000'],
+            ['洗衣精', '20000'],
+          ]
+        : []
+    ).map(([reference, amountMinor], index) => ({
+      ordinal: index + 2,
+      reference: reference!,
+      positions: [{ page: 1, region: { x: 10, y: 35 + index * 25, width: 180, height: 20 } }],
+      disposition: 'receipt-item',
+      currency: 'TWD',
+      amountMinor,
+    }));
+    await staging.publishPage(await staging.claim(document), {
+      page: 1,
+      rows: [
+        {
+          ordinal: 1,
+          reference: '實付',
+          positions: [{ page: 1, region: { x: 10, y: 10, width: 180, height: 20 } }],
+          disposition: 'receipt-paid',
+          currency: 'TWD',
+          amountMinor: '50000',
+        },
+        ...rows,
+      ],
+      drafts: [
+        {
+          date: hasItems ? '2026-12-19' : undefined,
+          amountMinor: '-50000',
+          currency: 'TWD',
+          rowOrdinals: [1],
+          issueCodes: [],
+        },
+      ],
+    });
+    version = ((await staging.batch(scope)) as { version: number }).version;
+  }
 }
 
 async function startOrdinary(outbound: { outgoing: number }) {
@@ -274,8 +343,10 @@ async function start() {
         ]),
       ).toString('base64'),
     },
-    () => {
+    async () => {
       initializingUsage = false;
+      if (process.argv[3] === 'receipts')
+        await seedReceipts(result.get(ImportStagingService), receipt);
     },
   );
 }

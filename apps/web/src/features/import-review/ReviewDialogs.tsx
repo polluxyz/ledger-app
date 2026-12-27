@@ -44,13 +44,14 @@ export function MatchingDialog({
   categories: string[];
   onApply: OnApply;
 }) {
+  const categoryOptions = useImportReviewSession()?.view?.categoryOptions;
   const [{ account, category }, setFields] = useReviewFormFields(
     'matching',
     plan.revision,
     undefined,
     () => ({
       account: plan.account.name,
-      category: plan.category,
+      category: categoryOptions?.length ? (plan.categoryId ?? '') : plan.category,
     }),
   );
   const [choices, setChoices] = useReviewFormFields<Record<string, boolean>>(
@@ -87,13 +88,34 @@ export function MatchingDialog({
             onChange={(account) => setFields({ account })}
             disabled={state.busy}
           />
-          <Options
-            label="分類"
-            value={category}
-            values={categories}
-            onChange={(category) => setFields({ category })}
-            disabled={state.busy}
-          />
+          {categoryOptions?.length ? (
+            <label>
+              分類
+              <select
+                value={category}
+                disabled={state.busy}
+                onChange={(event) => setFields({ category: event.target.value })}
+              >
+                <option value="">請選擇</option>
+                {categoryOptions.map(({ id, name, type }) => (
+                  <option key={id} value={id}>
+                    {name}
+                    {categoryOptions.some((item) => item.name === name && item.id !== id)
+                      ? `（${type === 'EXPENSE' ? '支出' : '收入'}）`
+                      : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <Options
+              label="分類"
+              value={category}
+              values={categories}
+              onChange={(category) => setFields({ category })}
+              disabled={state.busy}
+            />
+          )}
         </div>
         <div className={styles.spread}>
           <p>
@@ -147,7 +169,7 @@ export function MatchingDialog({
                 revision: plan.revision,
                 ids: [...selected],
                 account,
-                category,
+                ...(categoryOptions?.length ? { categoryId: category } : { category }),
               })
             }
           >

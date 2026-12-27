@@ -4,10 +4,19 @@ import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { setTimeout } from 'node:timers/promises';
+import type { Server } from 'node:http';
+import { ValidationPipe, type ExecutionContext, type INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
+import { JwtAuthGuard } from '../src/auth/guards/jwt-auth.guard';
 import { CategoriesService } from '../src/categories/categories.service';
 import { AppException } from '../src/common/exceptions/app.exception';
 import { IdempotencyService } from '../src/idempotency/idempotency.service';
 import { IMPORT_RELEASE_CONFIRMATION, manageImportPermit } from '../src/imports/import-boot-permit';
+import { ImportIntakeController } from '../src/imports/import-intake.controller';
+import { ImportIntakeService } from '../src/imports/import-intake.service';
+import { ImportStagingService } from '../src/imports/import-staging.service';
+import { PrismaService } from '../src/prisma/prisma.service';
 import type { OwnerScope } from '../src/imports/import-staging.types';
 import * as postingData from '../src/imports/import-posting-data';
 import { postingCatalog, postingReferences } from '../src/imports/import-posting-data';
@@ -33,6 +42,7 @@ import { makePdf } from '../src/imports/import-test-pdf.fixture-spec';
 import { DAY } from '../src/imports/import-staging.types';
 import { LedgerPeopleService } from '../src/ledger-people/ledger-people.service';
 import { TransactionsService } from '../src/transactions/transactions.service';
+import { deferred } from './concurrency-utils';
 import { ImportPostingFixture, postingSource } from './import-posting.fixture';
 
 // 每案使用獨立暫存及虛構帳本，驗證確認後的正式資料。
@@ -50,6 +60,200 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
 
   afterEach(async () => {
     await fixture?.close();
+  });
+
+  const receiptPage = { filter: 'all', page: 1, documentId: '' } as const;
+
+  it('IMP-24、25、27：正式 API 補填無品項收據，重開後依支出分類記 500 元', async () => {
+    const account = await fixture.createAccount('現金');
+    const category = await fixture.createCategory('其他');
+    const income = await fixture.prisma.category.create({
+      data: { name: '其他', type: 'INCOME', ledgerId: fixture.ledgerId },
+    });
+    const documentId = await fixture.publish({
+      page: 1,
+      rows: [{ ...postingSource(1, 50000, 'receipt-paid'), reference: '實付' }],
+      drafts: [
+        {
+          currency: 'TWD',
+          amountMinor: '-50000',
+          rowOrdinals: [1],
+          issueCodes: [],
+        },
+      ],
+    });
+    const stage = fixture.stage();
+    const intake = new ImportIntakeService(stage, fixture.prisma, {
+      staging: { root: fixture.root!, generation: fixture.generation, clock: () => fixture.now },
+    });
+    // 只注入測試登入身分。路由驗證、成員檢查、暫存與資料庫仍使用正式程式。
+    const module = await Test.createTestingModule({
+      controllers: [ImportIntakeController],
+      providers: [
+        {
+          provide: ImportIntakeService,
+          useValue: {
+            apply: intake.apply.bind(intake),
+            review: intake.review.bind(intake),
+            matching: intake.matching.bind(intake),
+          },
+        },
+        { provide: ImportStagingService, useValue: { allows: stage.allows.bind(stage) } },
+        {
+          provide: PrismaService,
+          useValue: {
+            ledgerMember: fixture.prisma.ledgerMember,
+            ledger: fixture.prisma.ledger,
+          },
+        },
+      ],
+    })
+      .overrideGuard(JwtAuthGuard)
+      .useValue({
+        canActivate(context: ExecutionContext) {
+          context.switchToHttp().getRequest<{ user: { sub: string } }>().user = {
+            sub: fixture.uploaderId,
+          };
+          return true;
+        },
+      })
+      .compile();
+    const app = module.createNestApplication<INestApplication<Server>>();
+    app.setGlobalPrefix('api');
+    app.useGlobalPipes(
+      new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }),
+    );
+    await app.init();
+    const client = request(app.getHttpServer());
+    const path = `/api/ledgers/${fixture.ledgerId}/import-batches/${fixture.scope.batchId}`;
+    type ReceiptView = Awaited<ReturnType<ImportIntakeService['review']>>;
+    let view: ReceiptView;
+    const act = (endpoint: string, action: object, status = 200) =>
+      client
+        .post(`${path}/${endpoint}`)
+        .send({ scope: view.scope, version: view.version, action })
+        .expect(status);
+    const save = async (endpoint: string, action: object) => {
+      view = (await act(endpoint, action)).body as ReceiptView;
+    };
+    try {
+      view = (await client.get(`${path}/reviews`).expect(200)).body as ReceiptView;
+      const row = view.rows[0]!;
+      const id = row.draftId!;
+      const receipt = {
+        kind: 'receipt',
+        id,
+        paid: row.receipt!.paid!.id,
+        items: [],
+        adjustments: [],
+      };
+      for (const mode of ['ITEMS', 'CATEGORY']) await act('decisions', { ...receipt, mode }, 400);
+      await save('decisions', { ...receipt, mode: 'TOTAL' });
+      const { revision, suggestedIds } = (
+        await client.get(`${path}/matching`).query({ version: view.version }).expect(200)
+      ).body as Awaited<ReturnType<ImportIntakeService['matching']>>;
+      const match = { kind: 'match', revision, ids: suggestedIds, account: account.name };
+      await act('matching', { ...match, categoryId: income.id }, 400);
+      await save('matching', { ...match, categoryId: category.id });
+      await save('selections', { kind: 'selectScope' });
+      expect(view.selection.expected).toBe(0);
+      expect(await fixture.transactions()).toHaveLength(0);
+      const balances = await fixture.balances();
+      const details = { kind: 'receiptDetails', id };
+      for (const extra of [
+        {},
+        { date: '2026-02-30' },
+        { merchant: '虛構商店', amount: '499' },
+        { date: '2026-12-18', accountId: account.id },
+        { merchant: '虛構商店', categoryId: category.id },
+        { merchant: '虛構商店', direction: '收入' },
+      ])
+        await act('decisions', { ...details, ...extra }, 400);
+      expect(await fixture.transactions()).toHaveLength(0);
+      expect(await fixture.balances()).toEqual(balances);
+      await save('decisions', { ...details, date: '2026-12-18' });
+      expect(view.rows[0]).toMatchObject({ title: '', receipt: { merchant: '' } });
+      await save('decisions', { ...details, merchant: ' 虛構商店 ' });
+    } finally {
+      await app.close();
+      intake.onModuleDestroy();
+    }
+    await fixture.restart();
+    const views = new ImportReviewViewService(
+      fixture.stage(),
+      fixture.posting.reviewSession(),
+      () => false,
+    );
+    expect((await views.view(fixture.scope, receiptPage)).rows[0]).toMatchObject({
+      title: '虛構商店',
+      type: 'EXPENSE',
+      date: '2026-12-18',
+      category: '其他',
+      receipt: { date: '2026-12-18', merchant: '虛構商店', mode: 'TOTAL', plannedEntries: 1 },
+    });
+    const preview = await fixture.pick([{ documentId, ordinal: 1 }]);
+    expect(preview.summary.counts.plannedEntries).toBe(1);
+    await fixture.confirm(preview);
+    const transactions = await fixture.transactions();
+    expect(transactions).toHaveLength(1);
+    expect(transactions[0]).toMatchObject({
+      type: 'EXPENSE',
+      amount: 50000,
+      title: '虛構商店',
+      categoryId: category.id,
+    });
+    expect(await fixture.balances()).toEqual([-50000]);
+  });
+
+  // 在第一個操作持鎖時送第二個操作，確認兩種順序都重查狀態。
+  it.each(['入帳', '補填'] as const)('收據%s先持鎖，另一個操作使用最新版本', async (first) => {
+    const { preview, receipt } = await fixture.prepareReceipt('TOTAL');
+    const stage = fixture.stage();
+    const views = new ImportReviewViewService(stage, fixture.posting.reviewSession(), () => false);
+    const view = await views.view(fixture.scope, receiptPage);
+    const held = deferred();
+    const queued = deferred();
+    const release = deferred();
+    const serialize = stage.serializeWithPosting.bind(stage);
+    let calls = 0;
+    const spy = jest.spyOn(stage, 'serializeWithPosting').mockImplementation((scope, run) => {
+      const call = ++calls;
+      const result = serialize(scope, async () => {
+        if (call === 1) {
+          held.resolve();
+          await release.promise;
+        }
+        return run();
+      });
+      if (call === 2) queued.resolve();
+      return result;
+    });
+    const edit = () =>
+      views.apply(fixture.scope, receiptPage, view.version, {
+        kind: 'receiptDetails',
+        id: receipt.draftId,
+        merchant: '虛構新店名',
+      });
+    const post = () => fixture.confirm(preview);
+    try {
+      const firstOperation = first === '入帳' ? post() : edit();
+      await held.promise;
+      const secondOperation = first === '入帳' ? edit() : post();
+      const rejected = expect(secondOperation).rejects.toMatchObject({ status: 409 });
+      await queued.promise;
+      release.resolve();
+      await firstOperation;
+      await rejected;
+      expect(await fixture.transactions()).toHaveLength(first === '入帳' ? 1 : 0);
+      expect(await fixture.balances()).toEqual([first === '入帳' ? -50000 : 0]);
+      const latest = await views.view(fixture.scope, receiptPage);
+      expect(latest.rows.find(({ receipt }) => receipt)?.receipt).toMatchObject(
+        first === '入帳' ? { canEdit: false, merchant: '' } : { merchant: '虛構新店名' },
+      );
+    } finally {
+      release.resolve();
+      spy.mockRestore();
+    }
   });
 
   it('分次入帳刷新同頁、各篩選及版本，重送與並行都不重記', async () => {
@@ -454,9 +658,37 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
 
     it('收據拆帳撤銷後整張列為已撤銷且不可修改', async () => {
       const { preview, documentId, receipt } = await fixture.prepareReceipt('ITEMS');
-      const posted = await fixture.confirm(preview);
-      await undoConfirmation(posted.confirmationId!);
       const { session, views } = desktop();
+      const totals = () => views.view(fixture.scope, page);
+      const change = async () =>
+        views.apply(fixture.scope, page, (await totals()).version, {
+          kind: 'receiptDetails',
+          id: receipt.draftId,
+          merchant: '不可保存',
+        });
+      const before = await totals();
+      await expect(
+        views.apply(fixture.scope, page, before.version, {
+          kind: 'receipt',
+          id: receipt.draftId,
+          paid: `${documentId}:1`,
+          mode: 'TOTAL',
+          items: [],
+          adjustments: [],
+        }),
+      ).rejects.toMatchObject({ status: 400 });
+      expect(await fixture.transactions()).toHaveLength(0);
+      expect(await fixture.balances()).toEqual([0]);
+      const posted = await fixture.confirm(preview);
+      const postedTransactions = await fixture.transactions();
+      await expect(change()).rejects.toMatchObject({ status: 409 });
+      expect(await fixture.transactions()).toEqual(postedTransactions);
+      expect(await fixture.balances()).toEqual([-50000]);
+      await undoConfirmation(posted.confirmationId!);
+      const undoneTransactions = await fixture.transactions();
+      await expect(change()).rejects.toMatchObject({ status: 409 });
+      expect(await fixture.transactions()).toEqual(undoneTransactions);
+      expect(await fixture.balances()).toEqual([0]);
       const after = await session.preview(fixture.scope, { filter: 'ALL' });
       expect(after.rows.map(({ status }) => status)).toEqual(Array(6).fill('UNDONE'));
       expect(after.receipts.get(documentId)).toMatchObject({ canEdit: false, plannedEntries: 0 });

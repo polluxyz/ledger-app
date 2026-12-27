@@ -77,8 +77,8 @@ export function statementPdf(): Buffer {
   );
 }
 
-export function receiptPng() {
-  return sharp({ create: { width: 200, height: 160, channels: 3, background: '#008000' } })
+export function receiptPng(background = '#008000') {
+  return sharp({ create: { width: 200, height: 160, channels: 3, background } })
     .png()
     .toBuffer();
 }

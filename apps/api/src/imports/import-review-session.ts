@@ -1,4 +1,5 @@
 /** T09 審核入口。每次從暫存還原決定，重算核對並核對預覽版本。 */
+import { trimImportDescription } from './import-description';
 import { AppException } from '../common/exceptions/app.exception';
 import { scopedCatalog } from './import-matching-candidates';
 import { matchingSources } from './import-matching-source';
@@ -43,7 +44,7 @@ import type {
   SavedReviewDecision,
 } from './import-review-session.types';
 import type { BatchScope } from './import-staging.types';
-import type { SetTypeAction } from './import-review-view.types';
+import type { ReceiptDetailsAction, SetTypeAction } from './import-review-view.types';
 
 const filters: readonly ReviewStatus[] = [
   'READY',
@@ -74,6 +75,11 @@ type MatchingUpdate = ReviewVersion &
   Pick<ApplyMatching, 'selections'> & { discard?: readonly MatchingDecisionKey[] };
 type DecisionUpdate = { decision: ReviewDecision; remove?: boolean };
 type TypeChange = Pick<SetTypeAction, 'type' | 'flow' | 'categoryId'> & {
+  documentId: string;
+  draftId: string;
+};
+
+type ReceiptDetailsChange = Pick<ReceiptDetailsAction, 'date' | 'merchant'> & {
   documentId: string;
   draftId: string;
 };
@@ -427,6 +433,63 @@ export class ImportReviewSession {
     else await save();
   }
 
+  /** 補填與入帳使用同一批鎖。鎖內讀出最新決定，再各自合併日期與店名。 */
+  async setReceiptDetails(
+    scope: BatchScope,
+    request: ReviewVersion,
+    change: ReceiptDetailsChange,
+  ): Promise<void> {
+    const { documentId, draftId, date, merchant } = change;
+    if (date === undefined && merchant === undefined) throw invalidReviewDecision();
+    const save = async () => {
+      const context = await this.fresh(scope, request);
+      const document = context.documents.find((doc) => doc.documentId === documentId);
+      const draft = document?.drafts.find(({ id }) => id === draftId);
+      if (!draft || !document || !hasReceiptComponents(document)) throw invalidReviewDecision();
+      await this.assertReceiptUnclaimed(scope, context, [documentId]);
+
+      const base = { documentId, draftId };
+      const updates: DecisionUpdate[] = [];
+      if (date !== undefined)
+        updates.push({
+          decision: {
+            ...base,
+            kind: 'CORRECTION',
+            values: { ...context.options.corrections?.[draftId], date, dateBasis: undefined },
+          },
+        });
+      if (merchant !== undefined)
+        updates.push({
+          decision: {
+            ...base,
+            kind: 'DETAIL',
+            detail: {
+              ...context.options.details?.[draftId],
+              merchant: trimImportDescription(merchant, 100),
+            },
+          },
+        });
+      await this.saveDecisions(scope, context, updates);
+    };
+    if (this.inputs.serializeWithPosting) await this.inputs.serializeWithPosting(scope, save);
+    else await save();
+  }
+
+  private async assertReceiptUnclaimed(
+    scope: BatchScope,
+    context: Awaited<ReturnType<ImportReviewSession['read']>>,
+    documentIds: Iterable<string>,
+  ): Promise<void> {
+    const posted = new Set(
+      context.reconciliation.rows.flatMap(({ documentId, status }) =>
+        status === 'POSTED' || status === 'UNDONE' ? [documentId] : [],
+      ),
+    );
+    for (const documentId of documentIds)
+      if (posted.has(documentId) || (await this.inputs.hasPostedReceiptSource?.(scope, documentId)))
+        throw postedSourceConflict();
+  }
+
   private async saveDecisions(
     scope: BatchScope,
     context: Awaited<ReturnType<ImportReviewSession['read']>>,
@@ -447,19 +510,7 @@ export class ImportReviewSession {
       )
         receiptDocs.add(decision.documentId);
     }
-    if (receiptDocs.size) {
-      const posted = new Set(
-        context.reconciliation.rows.flatMap(({ documentId, status }) =>
-          status === 'POSTED' || status === 'UNDONE' ? [documentId] : [],
-        ),
-      );
-      for (const documentId of receiptDocs)
-        if (
-          posted.has(documentId) ||
-          (await this.inputs.hasPostedReceiptSource?.(scope, documentId))
-        )
-          throw postedSourceConflict();
-    }
+    if (receiptDocs.size) await this.assertReceiptUnclaimed(scope, context, receiptDocs);
     const records = new Map(
       context.decisions.map((record) => [decisionKey(record.decision), record]),
     );

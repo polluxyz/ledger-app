@@ -5,6 +5,7 @@ import type {
   ReviewAmount,
   ReviewBatch,
   ReviewDocument,
+  ReviewReceipt,
 } from './review-service';
 
 export const EXAMPLE_ACCOUNT = '霧峰銀行・遠行卡';
@@ -28,6 +29,7 @@ export interface FixtureDocument extends ReviewDocument {
 
 export interface FixtureRow extends DraftFields {
   type?: EditableReviewType;
+  receipt?: ReviewReceipt;
   id: string;
   documentId: string;
   page: number;
@@ -200,6 +202,30 @@ export function exampleBatch(id: string): FixtureBatch {
   };
 }
 
+/** 示範收據使用固定虛構金額，與上傳的圖片內容無關。 */
+function exampleReceipt(documentId: string): FixtureRow {
+  const id = `${documentId}-1`;
+  const paid = money(50000);
+  const source = fixtureRow(id, documentId, '', paid);
+  return {
+    ...source,
+    date: '',
+    receipt: {
+      date: '',
+      merchant: '',
+      mode: null,
+      paid: { id, title: '實付', positions: source.positions, money: paid },
+      items: [],
+      adjustments: [],
+      categories: [],
+      difference: null,
+      plannedEntries: 0,
+      canEdit: true,
+      issues: [],
+    },
+  };
+}
+
 export function uploadedBatch(id: string, files: File[]): FixtureBatch {
   const documents = files.map(({ name }, index) => {
     const documentId = `file-${index + 1}`;
@@ -211,6 +237,7 @@ export function uploadedBatch(id: string, files: File[]): FixtureBatch {
   });
   const rows = documents.flatMap((doc) => {
     if (doc.state === 'preview') {
+      if (doc.pageCount === 1 && doc.name.includes('收據')) return [exampleReceipt(doc.id)];
       return Array.from({ length: doc.pageCount }, (_, index): FixtureRow => ({
         ...fixtureRow(
           `${doc.id}-${index + 1}`,

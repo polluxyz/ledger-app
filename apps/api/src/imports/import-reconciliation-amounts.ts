@@ -1,5 +1,6 @@
 /** 逐幣核對帳單及收據。所有加減均使用整數。 */
 import { MAX_AMOUNT_CENTS } from '@ledger/shared';
+import { reasonText } from './import-review-reasons';
 import type { SourceRow } from './import-staging.types';
 import type {
   CheckedDraft,
@@ -17,7 +18,7 @@ const paidLabel = /^(?:paid|(?:amount|total) paid|實(?:付|收)(?:金額|總額
 const subtotalLabel = /^(?:subtotal|小計|未稅小計)$/i;
 
 export const receiptDirectionIssue = 'RECOGNIZED_RECEIPT_DIRECTION';
-export const receiptDirectionReason = '收據標示為退款或流入，請略過後手動記帳';
+export const receiptDirectionReason = reasonText[receiptDirectionIssue];
 
 /** 收據來源使用明確的實付標籤。一般總計可能是未稅、應付或跨單合計。 */
 export function isReceiptPaidSource(row: SourceRow): boolean {
@@ -188,12 +189,14 @@ export function checkStatement(
         ({ data, amount, issues, sources }) =>
           ((data.currency === currency || !data.currency) && amount === undefined) ||
           ((data.currency === currency || sources.some((source) => source.currency === currency)) &&
-            [
-              'SOURCE_AMOUNT_MISMATCH',
-              'INCLUDED_FEE_LINK_CONFLICT',
-              'SETTLEMENT_CURRENCY_MISMATCH',
-              'AMOUNT_PRECISION_MISMATCH',
-            ].some((issue) => issues.has(issue))),
+            (
+              [
+                'SOURCE_AMOUNT_MISMATCH',
+                'INCLUDED_FEE_LINK_CONFLICT',
+                'SETTLEMENT_CURRENCY_MISMATCH',
+                'AMOUNT_PRECISION_MISMATCH',
+              ] as const
+            ).some((issue) => issues.has(issue))),
       )
     )
       return { currency, status: 'UNRESOLVED_AMOUNT' };

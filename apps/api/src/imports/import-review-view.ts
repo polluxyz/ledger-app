@@ -1,19 +1,15 @@
 /** 將後端核對結果整理成桌機顯示資料。金額與選取以核對結果為準。 */
 import { AppException } from '../common/exceptions/app.exception';
+import { trimImportDescription } from './import-description';
 import { requiresIndividualReview } from './import-individual-review';
 import { hasTransferIndicators } from './import-reconciliation-drafts';
 import type { ReviewViewScope } from './import-review-view.types';
-import {
-  currencyDigits,
-  integer,
-  money as exactMoney,
-  receiptDirectionIssue,
-  receiptDirectionReason,
-} from './import-reconciliation-amounts';
+import { currencyDigits, integer, money as exactMoney } from './import-reconciliation-amounts';
 import type { DuplicateCandidate, MoneyAmount, RowPointer } from './import-reconciliation.types';
 import type { SourceRow } from './import-staging.types';
 import type { ImportReviewSession } from './import-review-session';
 import type { SessionReviewRow, SessionSelectionSummary } from './import-review-session.types';
+import { reviewReasons } from './import-review-reasons';
 import type { ReceiptReview } from './import-review-receipt';
 
 export const filters = {
@@ -65,30 +61,6 @@ export function rowId({ documentId, ordinal }: RowPointer): string {
 export function sourceTitle(source: SourceRow): string {
   return source.reference.trim() || `來源第 ${source.ordinal} 列`;
 }
-
-const reasonText: Readonly<Record<string, string>> = {
-  TOTAL_UNAVAILABLE: '缺少可核對的帳單總額，請逐筆複核',
-  CONTINUATION_REVIEW_REQUIRED: '跨頁交易待核對，請逐筆複核',
-  RECOGNIZED_PAYMENT_MATCH: '繳款待核對，請標為轉帳並配對兩端',
-  RECOGNIZED_TRANSFER_MATCH: '轉帳待核對，請標為轉帳並配對兩端',
-  RECOGNIZED_REFUND_REVIEW: '退款待核對，請確認種類',
-  REFUND_AMOUNT_NEGATIVE: '退款金額不可為負數',
-  RECOGNIZED_FEE_DIRECTION: '手續費方向待核對，請更正為流出金額',
-  [receiptDirectionIssue]: receiptDirectionReason,
-  TABLE_DATE_ORDER_REVIEW: '日期的日月順序不明，請更正日期，或確認無誤後逐筆複核',
-  LEDGER_SETTLEMENT_REQUIRED: '缺少可精確表示的帳本幣別結算額',
-  GROUP_SELECTION_INCOMPLETE: '請在可見範圍內核對並明選整組',
-  STATEMENT_DIFFERENCE: '帳單合計與草稿不符',
-  IMPORT_MATCH_REQUIRED: '帳戶或分類待配對',
-  IMPORT_DECISION_REVIEW_REQUIRED: '來源已變更，請重新複核',
-  AMOUNT_REQUIRED: '請補上金額',
-  DATE_REQUIRED: '請補上日期',
-  RECEIPT_MODE_REQUIRED: '請核對收據與記法',
-  RECEIPT_GROUP_REVIEW_REQUIRED: '請核對收據範圍',
-  RECEIPT_ITEM_AMOUNT_UNRESOLVED: '收據品項金額無法入帳',
-  DIFFERENCE: '合計與來源總額不符',
-  UNRESOLVED_AMOUNT: '來源金額待核對',
-};
 
 function displayMoney(value: Partial<MoneyAmount>) {
   const { currency, amountMinor } = value;
@@ -170,7 +142,12 @@ function sourcePositions({ positions }: SourceRow, showRegion = false): string[]
   });
 }
 
-function receiptView(review: DesktopReview, documentId: string, receipt: ReceiptReview) {
+function receiptView(
+  review: DesktopReview,
+  documentId: string,
+  receipt: ReceiptReview,
+  draft: SessionReviewRow['drafts'][number] | undefined,
+) {
   const idOf = (ordinal: number) => rowId({ documentId, ordinal });
   const source = (row: SourceRow) => ({
     id: idOf(row.ordinal),
@@ -180,6 +157,8 @@ function receiptView(review: DesktopReview, documentId: string, receipt: Receipt
   });
   return {
     mode: receipt.mode ?? null,
+    date: draft?.date ?? '',
+    merchant: trimImportDescription(draft?.merchant, 100),
     paid: receipt.paid ? source(receipt.paid) : null,
     items: receipt.items.map((row) => ({ ...source(row), categoryId: row.categoryId ?? null })),
     adjustments: receipt.adjustments.map((row) => ({
@@ -223,15 +202,17 @@ export function reviewRowView(review: DesktopReview, row: SessionReviewRow) {
   const receiptAnchor = receipt?.anchor === row.ordinal ? receipt : undefined;
   const type = receipt ? 'EXPENSE' : rowType(draft);
   const signed = integer(draft ? draft.amountMinor : row.source.amountMinor);
-  const flow = signed
-    ? signed < 0n
-      ? ('OUT' as const)
-      : ('IN' as const)
-    : type === 'EXPENSE' || type === 'FEE'
-      ? ('OUT' as const)
-      : type === 'INCOME' || type === 'REFUND'
-        ? ('IN' as const)
-        : null;
+  const flow = receipt
+    ? ('OUT' as const)
+    : signed
+      ? signed < 0n
+        ? ('OUT' as const)
+        : ('IN' as const)
+      : type === 'EXPENSE' || type === 'FEE'
+        ? ('OUT' as const)
+        : type === 'INCOME' || type === 'REFUND'
+          ? ('IN' as const)
+          : null;
   const editable =
     !receipt &&
     row.drafts.length === 1 &&
@@ -277,9 +258,7 @@ export function reviewRowView(review: DesktopReview, row: SessionReviewRow) {
     account: account?.name ?? '',
     category: category?.name ?? '',
     positions: sourcePositions(row.source),
-    reasons: [...new Set([...row.issues, ...(row.exclusion ? [row.exclusion] : [])])].map(
-      (reason) => reasonText[reason] ?? reason,
-    ),
+    reasons: reviewReasons(row.issues, receiptAnchor ? undefined : row.exclusion),
     selection: row.selectable.allFiltered ? 'bulk' : row.selectable.explicit ? 'explicit' : 'none',
     selected: row.selected,
     canEdit: editable,
@@ -296,7 +275,7 @@ export function reviewRowView(review: DesktopReview, row: SessionReviewRow) {
     statementTotal: '',
     statementReason: '',
     ...(receiptAnchor && {
-      receipt: receiptView(review, row.documentId, receiptAnchor),
+      receipt: receiptView(review, row.documentId, receiptAnchor, draft),
       ...(receiptAnchor.draftId && { draftId: receiptAnchor.draftId }),
     }),
   };

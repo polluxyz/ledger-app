@@ -9,6 +9,7 @@ import type {
   ReviewRow,
   RowPointer,
 } from './import-reconciliation.types';
+import type { ReviewReason } from './import-review-reasons';
 import { reviewRowKey } from './import-review-session-decisions';
 import { reviewDigest } from './import-review-session-digest';
 import type {
@@ -177,7 +178,7 @@ export function prepareSelection(
         groupSize: group?.rows.length,
         issues:
           group?.eligible && !visibleGroups.has(group)
-            ? [...row.issues, 'GROUP_SELECTION_INCOMPLETE']
+            ? [...row.issues, 'GROUP_SELECTION_INCOMPLETE' satisfies ReviewReason]
             : row.issues,
         selectable: { explicit, allFiltered: explicit && !group?.explicitOnly },
         selected: group !== undefined && selectedGroups.has(group),

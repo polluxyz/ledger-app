@@ -22,6 +22,8 @@ const receiptSource = {
   money: { ...money, nullable: true },
 } satisfies Record<string, Schema>;
 const receipt = record({
+  date: string,
+  merchant: string,
   mode: { type: 'string', enum: [...receiptModes, null], nullable: true },
   paid: { ...record(receiptSource), nullable: true },
   items: array(record({ ...receiptSource, categoryId: { ...uuid, nullable: true } })),
@@ -208,6 +210,7 @@ export const matchingResponse: Schema = record({
   revision: string,
   account: record({ name: string, kind: string, institution: string }),
   category: string,
+  categoryId: { ...uuid, nullable: true },
   candidates: array(record({ id: uuid, title: string, source: string, exception: optionalText })),
   suggestedIds: array(uuid),
   accountOptions: array(

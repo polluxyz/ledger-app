@@ -20,6 +20,7 @@ import {
 import { canPair, findCandidates, visibleReferences } from './import-reconciliation-candidates';
 import { checkDraft, checkFeeLink, posted, undone } from './import-reconciliation-drafts';
 import { checkSingleTransfers } from './import-reconciliation-transfers';
+import type { ReviewReason } from './import-review-reasons';
 import { hasReceiptComponents } from './import-review-receipt';
 import { sourceUnit } from './import-review-session-digest';
 import type { ImportStagingService } from './import-staging.service';
@@ -50,7 +51,7 @@ const priority: ReviewStatus[] = [
   'RECONCILIATION_ISSUE',
   'READY',
 ];
-const sourceIssues = new Map<string, string>([
+const sourceIssues = new Map<string, ReviewReason>([
   ['clipped', 'SOURCE_CLIPPED'],
   ['overlap', 'POSSIBLE_OVERLAP'],
   ['continuation', 'CONTINUATION_REQUIRED'],

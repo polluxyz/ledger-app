@@ -10,6 +10,7 @@ export function useReviewFormFields<T extends object>(
     | 'draft-type'
     | 'correction'
     | 'assignments'
+    | 'receipt-details'
     | 'columns'
     | 'worksheet'
     | 'matching'

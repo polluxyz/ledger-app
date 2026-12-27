@@ -10,12 +10,28 @@ import { LedgerAccessGuard } from '../ledgers/guards/ledger-access.guard';
 import { ImportBatchParams } from './import-staging.dto';
 import { DesktopReviewBody, desktopCommand } from './import-desktop-test.dto';
 import { ImportDesktopTestService } from './import-desktop-test.service';
-import { SetTypeActionDto } from './import-intake.dto';
+import {
+  CorrectRowActionDto,
+  MatchingActionDto,
+  ReceiptActionDto,
+  ReceiptDetailsActionDto,
+  ReceiptItemDto,
+  ReceiptAdjustmentDto,
+  SetTypeActionDto,
+} from './import-intake.dto';
 import { reviewResponse } from './import-intake.responses';
 
 /** 由測試模組明確開啟。 */
 @ApiTags('Desktop import review (offline test)')
-@ApiExtraModels(SetTypeActionDto)
+@ApiExtraModels(
+  SetTypeActionDto,
+  ReceiptDetailsActionDto,
+  ReceiptActionDto,
+  ReceiptItemDto,
+  ReceiptAdjustmentDto,
+  CorrectRowActionDto,
+  MatchingActionDto,
+)
 @UseGuards(JwtAuthGuard, LedgerAccessGuard)
 @RequireLedgerRole('EDITOR')
 @Controller('ledgers/:ledgerId/import-batches/:id/desktop-review')

@@ -33,6 +33,8 @@ import {
   desktopFilters,
   receiptAdjustmentKinds,
   receiptModes,
+  receiptDatePattern,
+  type ReceiptDetailsAction,
   type ColumnFields,
   type CorrectRowAction,
   type DraftFields,
@@ -254,9 +256,8 @@ export class ReceiptActionDto implements ReceiptAction {
   @Matches(rowId)
   paid!: string;
 
-  @ApiProperty({ type: [ReceiptItemDto], minItems: 1, maxItems: 2000 })
+  @ApiProperty({ type: [ReceiptItemDto], maxItems: 2000 })
   @IsArray()
-  @ArrayMinSize(1)
   @ArrayMaxSize(2000)
   @IsObject({ each: true })
   @ValidateNested({ each: true })
@@ -271,6 +272,44 @@ export class ReceiptActionDto implements ReceiptAction {
   @Type(() => ReceiptAdjustmentDto)
   adjustments!: ReceiptAdjustmentDto[];
 }
+
+/** 補填只接受日期與店名，至少須提供其中一項。 */
+export class ReceiptDetailsActionDto implements ReceiptDetailsAction {
+  @ApiProperty({ enum: ['receiptDetails'] })
+  @IsIn(['receiptDetails'])
+  kind!: 'receiptDetails';
+
+  @ApiProperty({ format: 'uuid' })
+  @IsUUID()
+  id!: string;
+
+  @ApiPropertyOptional({ format: 'date' })
+  @ValidateIf(
+    (action: ReceiptDetailsAction, value: unknown) =>
+      action.merchant === undefined || value !== undefined,
+  )
+  @Matches(receiptDatePattern)
+  @IsDateString({ strict: true })
+  date?: string;
+
+  @ApiPropertyOptional({ maxLength: 300 })
+  @optional()
+  @IsString()
+  @MaxLength(300)
+  merchant?: string;
+}
+
+export const receiptDetailsActionSchema = {
+  allOf: [
+    { $ref: getSchemaPath(ReceiptDetailsActionDto) },
+    {
+      type: 'object' as const,
+      properties: { kind: {}, id: {}, date: {}, merchant: {} },
+      additionalProperties: false,
+      anyOf: [{ required: ['date'] }, { required: ['merchant'] }],
+    },
+  ],
+};
 
 /** 單項更正須提供能回查的原因。 */
 export class CorrectRowActionDto implements CorrectRowAction {
@@ -306,7 +345,12 @@ const decisionActions = [
 ];
 
 export class DecisionDto extends ReviewMutationDto {
-  @ApiProperty({ oneOf: decisionActions.map((value) => ({ $ref: getSchemaPath(value) })) })
+  @ApiProperty({
+    oneOf: [
+      ...decisionActions.map((value) => ({ $ref: getSchemaPath(value) })),
+      receiptDetailsActionSchema,
+    ],
+  })
   @IsDefined()
   @IsObject()
   @ValidateNested()
@@ -320,6 +364,7 @@ export class DecisionDto extends ReviewMutationDto {
         { name: 'skip', value: SkipActionDto },
         { name: 'reviewIndividually', value: ReviewActionDto },
         { name: 'receipt', value: ReceiptActionDto },
+        { name: 'receiptDetails', value: ReceiptDetailsActionDto },
         { name: 'correctRow', value: CorrectRowActionDto },
       ],
     },
@@ -330,6 +375,7 @@ export class DecisionDto extends ReviewMutationDto {
     | SkipActionDto
     | ReviewActionDto
     | ReceiptActionDto
+    | ReceiptDetailsActionDto
     | CorrectRowActionDto;
 }
 
@@ -405,11 +451,20 @@ export class MatchingActionDto {
   @MaxLength(200)
   account!: string;
 
-  @ApiProperty({ maxLength: 200 })
+  @ApiPropertyOptional({ maxLength: 200 })
+  @ValidateIf(
+    (action: MatchingActionDto, value: unknown) =>
+      action.categoryId === undefined || value !== undefined,
+  )
   @IsString()
   @MinLength(1)
   @MaxLength(200)
-  category!: string;
+  category?: string;
+
+  @ApiPropertyOptional({ format: 'uuid' })
+  @optional()
+  @IsUUID()
+  categoryId?: string;
 }
 
 export class ExistingChoiceDto {

@@ -115,6 +115,8 @@ const posting = {
 
 const receiptMoney = (minor: string) => ({ currency: 'TWD', minor, decimalPlaces: 2 });
 const receipt: ReviewReceipt = {
+  date: '2026-12-18',
+  merchant: '',
   mode: 'TOTAL',
   paid: {
     id: 'paid',
@@ -4227,21 +4229,23 @@ describe('正式桌機匯入', () => {
     expect(requestCount('/decisions')).toBe(0);
   });
 
-  it.each(['已入帳', '缺草稿識別碼'] as const)('%s時仍可追查收據，但無法改記', async (state) => {
+  it.each([
+    ['已入帳', 'booked', true],
+    ['已撤銷', 'undone', true],
+    ['不能編輯', 'issue', false],
+    ['缺草稿識別碼', 'issue', true],
+  ] as const)('%s時仍可追查收據，但無法改記', async (state, status, canEdit) => {
     const user = userEvent.setup();
-    const isBooked = state === '已入帳';
-    const current = receiptView(
-      { ...receipt, canEdit: !isBooked },
-      'locked',
-      isBooked ? 'booked' : 'issue',
-    );
-    if (!isBooked) current.rows[0]!.draftId = undefined;
+    const current = receiptView({ ...receipt, canEdit }, 'locked', status);
+    if (state === '缺草稿識別碼') current.rows[0]!.draftId = undefined;
     serveReceipt(current);
     mount();
     await openBatch(user);
     const panel = await openReceipt(user);
     expect(within(panel).getByText('第 1 頁第 7 列')).toBeInTheDocument();
-    if (!isBooked) expect(within(panel).getByText(/待核對/)).toBeInTheDocument();
+    expect(within(panel).getByLabelText('日期')).toBeDisabled();
+    expect(within(panel).getByLabelText('店名')).toBeDisabled();
+    expect(within(panel).getByRole('button', { name: '儲存' })).toBeDisabled();
     await user.click(within(panel).getByRole('button', { name: '逐項' }));
     expect(within(panel).getByRole('button', { name: '逐項' })).toBeDisabled();
     expect(within(panel).queryByRole('button', { name: '更正 牛奶 金額' })).not.toBeInTheDocument();

@@ -773,6 +773,78 @@ test('直接確認辨識預填的退款種類', async ({ page, context }) => {
   expect(harness.reports).toEqual([{ recognized: 1, suggested: 0, writes: 0, outgoing: 0 }]);
 });
 
+for (const width of [1440, 1024]) {
+  test(`收據補填與記法 ${width}`, async ({ page, context }, testInfo) => {
+    const harness = await startImportReviewHarness('receipts');
+    const blocked = await restrictNetwork(context, harness);
+    const shot = (name: string, fullPage = false) =>
+      page.screenshot({
+        path: testInfo.outputPath(`${width}-${name}.png`),
+        animations: 'disabled',
+        fullPage,
+      });
+    try {
+      await page.setViewportSize({ width, height: 960 });
+      await page.goto(harness.url);
+      await page.getByRole('button', { name: /^續辦 匯入批次/ }).click();
+      await page.getByRole('button', { name: '集中配對' }).click();
+      const matching = page.getByRole('dialog', { name: '集中配對' });
+      await matching.getByRole('button', { name: '套用至 2 筆' }).click();
+      await expect(matching).toBeHidden();
+      await filter(page, '全部');
+      await page
+        .getByRole('button', { name: '核對 第 1 頁・影像標記區', exact: true })
+        .first()
+        .click();
+      const receipt = page.getByRole('region', { name: '收據核對' });
+      const details = page.getByRole('region', { name: '逐列核對' });
+      await expect(details.getByText('請補上日期')).toBeVisible();
+      await expect(receipt.getByRole('button', { name: '逐項' })).toHaveCount(0);
+      await expect(receipt.getByRole('button', { name: '分類' })).toHaveCount(0);
+      const total = receipt.getByRole('button', { name: '總額' });
+      await total.click();
+      await expect(total).toHaveAttribute('aria-pressed', 'true');
+      await expect(receipt).toContainText('0 筆');
+      await shot('receipt-total-only');
+      const date = receipt.getByLabel('日期', { exact: true });
+      const merchant = receipt.getByLabel('店名', { exact: true });
+      await date.fill('2026-12-18');
+      await merchant.fill('晴日雜貨');
+      await shot('receipt-details-editing');
+      await receipt.getByRole('button', { name: '儲存', exact: true }).click();
+      await expect(details.getByRole('heading', { name: '晴日雜貨' })).toBeVisible();
+      await expect(receipt).toContainText('1 筆');
+      await expect(date).toHaveValue('2026-12-18');
+      await expect(merchant).toHaveValue('晴日雜貨');
+      await expect(details.getByText('請補上日期')).toHaveCount(0);
+      const readyRow = page
+        .getByRole('region', { name: '交易草稿' })
+        .getByRole('checkbox', { name: '選取 晴日雜貨', exact: true });
+      await readyRow.click();
+      await expect(readyRow).toBeChecked();
+      await expect(page.getByRole('button', { name: '查看確認前摘要' })).toBeEnabled();
+      await shot('receipt-ready');
+      await page
+        .getByRole('row')
+        .filter({ hasText: '2026-12-19' })
+        .getByRole('button', { name: '核對 第 1 頁・影像標記區', exact: true })
+        .click();
+      await expect(receipt.getByRole('button', { name: '逐項' })).toBeVisible();
+      await expect(receipt.getByRole('button', { name: '分類' })).toBeVisible();
+      await expect(
+        receipt.getByRole('list', { name: '收據品項' }).getByRole('listitem'),
+      ).toHaveCount(4);
+      await receipt.getByRole('button', { name: '總額' }).click();
+      await expect(receipt).toContainText('1 筆');
+      await shot('receipt-with-items', true);
+      expect(blocked).toEqual([]);
+    } finally {
+      await harness.close();
+    }
+    expect(harness.reports).toEqual([{ recognized: 0, suggested: 0, writes: 0, outgoing: 0 }]);
+  });
+}
+
 test('未同意、漏頁、改遮蔽及換檔都不能交付副本', async ({ page, context, request }) => {
   const harness = await startImportReviewHarness();
   const blocked = await restrictNetwork(context, harness);

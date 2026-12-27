@@ -71,6 +71,7 @@ export function matchingView(review: DesktopReview) {
       institution: account?.institutionId ?? '',
     },
     category: category?.name ?? '',
+    categoryId: category?.id ?? null,
     candidates,
     suggestedIds: candidates.filter(({ exception }) => !exception).map(({ id }) => id),
   };
@@ -94,7 +95,10 @@ function choices(review: DesktopReview, action: Match): ApplyMatching['selection
   const { matching } = review;
   if (action.revision !== matching.version) throw staleDesktop();
   const account = uniqueNamedOption(matching.accountOptions, action.account);
-  const category = uniqueNamedOption(matching.categoryOptions, action.category);
+  const category =
+    action.categoryId !== undefined
+      ? matching.categoryOptions.find(({ id }) => id === action.categoryId)
+      : uniqueNamedOption(matching.categoryOptions, action.category ?? '');
   const ids = new Set(action.ids);
   const allowed = new Set(
     matchingView(review)
@@ -243,25 +247,30 @@ function editMatching(
   });
 }
 
-function receiptDecision(
-  review: DesktopReview,
-  action: ReceiptAction | CorrectRowAction,
-): ReviewDecision {
+function editableReceipt(review: DesktopReview, id: string) {
   const row = review.rows.find(({ documentId, ordinal }) => {
     const receipt = review.receipts.get(documentId);
-    return receipt?.draftId === action.id && receipt.anchor === ordinal;
+    return receipt?.draftId === id && receipt.anchor === ordinal;
   });
   if (!row) throw invalidDesktop('請選擇目前頁面的收據草稿');
   const { documentId } = row;
   const receipt = review.receipts.get(documentId)!;
   if (receipt.claimed) throw postedSourceConflict();
   if (!receipt.canEdit || !receipt.paid) throw invalidDesktop('請先核對收據來源');
+  return { documentId, receipt, paid: receipt.paid };
+}
+
+function receiptDecision(
+  review: DesktopReview,
+  action: ReceiptAction | CorrectRowAction,
+): ReviewDecision {
+  const { documentId, receipt, paid } = editableReceipt(review, action.id);
   const sourceId = (ordinal: number) => rowId({ documentId, ordinal });
   const items = new Map(receipt.items.map((item) => [sourceId(item.ordinal), item]));
   if (action.kind === 'correctRow') {
     const item = items.get(action.itemId);
     const currency = item?.currency;
-    if (!item || !currency || currency !== receipt.paid.currency)
+    if (!item || !currency || currency !== paid.currency)
       throw invalidDesktop('請選擇幣別可確認的同張收據品項');
     const amountMinor = decimalAmount(currency, action.amount, false);
     if (!exactTransactionAmount(BigInt(amountMinor), currency))
@@ -274,9 +283,11 @@ function receiptDecision(
       reason: action.reason,
     };
   }
+  if (receipt.items.length === 0 && action.mode !== 'TOTAL')
+    throw invalidDesktop('沒有品項的收據只能記總額');
   const adjustments = new Map(receipt.adjustments.map((row) => [sourceId(row.ordinal), row]));
   if (
-    action.paid !== sourceId(receipt.paid.ordinal) ||
+    action.paid !== sourceId(paid.ordinal) ||
     action.items.length !== items.size ||
     new Set(action.items.map(({ id }) => id)).size !== items.size ||
     action.adjustments.length !== adjustments.size ||
@@ -292,7 +303,7 @@ function receiptDecision(
     receipt: {
       draftId: action.id,
       mode: action.mode,
-      paidOrdinal: receipt.paid.ordinal,
+      paidOrdinal: paid.ordinal,
       items: action.items
         .map(({ id, categoryId }) => {
           const item = items.get(id);
@@ -498,6 +509,16 @@ export class ImportReviewViewService {
           selections: choices(current, action),
         });
         break;
+      case 'receiptDetails': {
+        const { documentId } = editableReceipt(current, action.id);
+        await this.review.setReceiptDetails(scope, request, {
+          documentId,
+          draftId: action.id,
+          date: action.date,
+          merchant: action.merchant,
+        });
+        break;
+      }
       case 'receipt':
       case 'correctRow':
         await this.review.setDecision(scope, {

@@ -3,11 +3,18 @@ import { ApiProperty, getSchemaPath } from '@nestjs/swagger';
 import { IsObject } from 'class-validator';
 import { z } from 'zod';
 
-import { desktopFilters } from './import-review-view.types';
+import { desktopFilters, receiptAdjustmentKinds, receiptModes } from './import-review-view.types';
 import { editableTransactionKinds, transactionFlows } from './import-reconciliation.types';
-import { SetTypeActionDto } from './import-intake.dto';
+import {
+  CorrectRowActionDto,
+  ReceiptActionDto,
+  receiptDetailsActionSchema,
+  SetTypeActionDto,
+  MatchingActionDto,
+} from './import-intake.dto';
 
 const id = z.uuid();
+const rowId = z.string().regex(/^[0-9a-f-]{36}:[1-9]\d*$/i);
 const revision = z.string().min(1).max(128);
 const name = z.string().max(200);
 const amount = z.string().max(32);
@@ -62,12 +69,46 @@ const action = z.discriminatedUnion('kind', [
     }),
   }),
   z.strictObject({
-    kind: z.literal('match'),
-    revision,
-    ids: z.array(id).min(1).max(2000),
-    account: name,
-    category: name,
+    kind: z.literal('receipt'),
+    id,
+    mode: z.enum(receiptModes),
+    paid: rowId,
+    items: z.array(z.strictObject({ id: rowId, categoryId: id.nullable() })).max(2000),
+    adjustments: z
+      .array(
+        z.strictObject({
+          id: rowId,
+          itemId: rowId.nullable(),
+          kind: z.enum(receiptAdjustmentKinds),
+        }),
+      )
+      .max(2000),
   }),
+  z
+    .strictObject({
+      kind: z.literal('receiptDetails'),
+      id,
+      date: z.iso.date().optional(),
+      merchant: z.string().max(300).optional(),
+    })
+    .refine(({ date, merchant }) => date !== undefined || merchant !== undefined),
+  z.strictObject({
+    kind: z.literal('correctRow'),
+    id,
+    itemId: rowId,
+    amount: z.string().regex(/^\d{1,15}(?:\.\d{1,6})?$/),
+    reason: z.string().regex(/\S/u).max(300),
+  }),
+  z
+    .strictObject({
+      kind: z.literal('match'),
+      revision,
+      ids: z.array(id).min(1).max(2000),
+      account: name,
+      category: name.min(1).optional(),
+      categoryId: id.optional(),
+    })
+    .refine(({ category, categoryId }) => category !== undefined || categoryId !== undefined),
   z.strictObject({ kind: z.enum(['consent', 'decline']), documentId: id, revision }),
   z.strictObject({ kind: z.literal('applyColumns'), documentId: id, revision, fields }),
 ]);
@@ -124,9 +165,17 @@ export class DesktopReviewBody {
           action: {
             oneOf: [
               { $ref: getSchemaPath(SetTypeActionDto) },
+              { $ref: getSchemaPath(ReceiptActionDto) },
+              receiptDetailsActionSchema,
+              { $ref: getSchemaPath(CorrectRowActionDto) },
+              { $ref: getSchemaPath(MatchingActionDto) },
               {
                 type: 'object',
-                not: { properties: { kind: { enum: ['setType'] } } },
+                not: {
+                  properties: {
+                    kind: { enum: ['setType', 'receipt', 'receiptDetails', 'correctRow', 'match'] },
+                  },
+                },
                 additionalProperties: true,
               },
             ],

@@ -5,12 +5,13 @@ import { AppException } from '../common/exceptions/app.exception';
 import type { Prisma } from '../generated/prisma/client';
 import type { PrismaService } from '../prisma/prisma.service';
 import type { ImportMatchingCatalog } from './import-matching.service';
-import { DecisionDto, SetTypeActionDto } from './import-intake.dto';
+import { DecisionDto, ReceiptDetailsActionDto, SetTypeActionDto } from './import-intake.dto';
 import { desktopCommand } from './import-desktop-test.dto';
 import { connectGroup, hasPostedReceiptSource as findPostedReceipt } from './import-posting-data';
 import { postingGroups } from './import-posting-plan';
 import { ImportPostingService } from './import-posting.service';
 import { reviewPages, type ImportReviewSnapshot } from './import-review-integration';
+import { reasonText } from './import-review-reasons';
 import { ImportReviewSession } from './import-review-session';
 import { sourceUnit } from './import-review-session-digest';
 import { ImportReviewViewService, matchingView } from './import-review-view.service';
@@ -224,6 +225,185 @@ describe('T09 審核續辦', () => {
       () => false,
     );
   }
+
+  it('核心原因有中文，待配對只顯示缺少的欄位', async () => {
+    const source = row(1);
+    changeSource([{ page: 1, rows: [source], drafts: [draft(source, { candidateGroups: [] })] }]);
+    const view = await reviewView(open()).view(scope, screenScope);
+    expect(view.rows[0]?.reasons).toEqual(expect.arrayContaining(['請配對帳戶', '請配對分類']));
+    expect(view.rows[0]?.reasons).not.toContain('帳戶或分類待配對');
+    expect(Object.values(reasonText).every((label) => /\p{Script=Han}/u.test(label))).toBe(true);
+  });
+
+  it('無品項的收據限用總額，分次補填日期與店名後可入帳', async () => {
+    const paid = row(1, { disposition: 'receipt-paid', amountMinor: '50000' });
+    changeSource([
+      {
+        page: 1,
+        rows: [paid],
+        drafts: [draft(paid, { amountMinor: '-50000', date: undefined })],
+      },
+    ]);
+    const session = open();
+    await decide(session, {
+      kind: 'CORRECTION',
+      documentId: 'card',
+      draftId: 'draft-1',
+      values: { amountMinor: '-50000' },
+    });
+    await decide(session, {
+      kind: 'DETAIL',
+      documentId: 'card',
+      draftId: 'draft-1',
+      detail: { original: { amountMinor: '-50000', currency: 'TWD' } },
+    });
+    const view = reviewView(session);
+    let screen = await view.view(scope, screenScope);
+    const receipt = screen.rows[0]!;
+    expect(receipt.reasons).toContain('請補上日期');
+    const action = {
+      kind: 'receipt' as const,
+      id: receipt.draftId!,
+      paid: receipt.receipt!.paid!.id,
+      items: [],
+      adjustments: [],
+    };
+    for (const mode of ['ITEMS', 'CATEGORY'] as const)
+      await expect(
+        view.apply(scope, screenScope, screen.version, {
+          ...action,
+          mode,
+        }),
+      ).rejects.toMatchObject({ status: 400 });
+    screen = await view.apply(scope, screenScope, screen.version, {
+      ...action,
+      mode: 'TOTAL',
+    });
+    expect(screen.rows[0]?.receipt?.plannedEntries).toBe(0);
+    for (const fields of [{ date: '2026-12-18' }, { merchant: '虛構商店' }]) {
+      const detailAction = {
+        kind: 'receiptDetails',
+        id: action.id,
+        ...fields,
+      } as const;
+      screen = await view.apply(scope, screenScope, screen.version, detailAction);
+    }
+    const reopened = open();
+    const resumed = await reviewView(reopened).view(scope, screenScope);
+    expect(resumed.rows[0]).toMatchObject({
+      title: '虛構商店',
+      date: '2026-12-18',
+      receipt: { plannedEntries: 1, mode: 'TOTAL' },
+    });
+    expect((await reopened.preview(scope, all)).rows[0]?.drafts[0]).toMatchObject({
+      original: { amountMinor: '-50000', currency: 'TWD' },
+      correction: { date: '2026-12-18', amountMinor: '-50000' },
+    });
+  });
+
+  it('兩個入口只接受收據識別碼、日期與店名', () => {
+    const id = '11111111-1111-4111-a111-111111111111';
+    const action = { kind: 'receiptDetails', id };
+    const version = 'a'.repeat(64);
+    for (const [fields, valid] of [
+      [{ date: '2026-12-18' }, true],
+      [{ merchant: '虛構商店' }, true],
+      [{ merchant: '' }, true],
+      [{ date: '2026-12-18', merchant: '虛構商店' }, true],
+      [{}, false],
+      [{ date: '2026-02-30' }, false],
+      [{ date: '2026-12-18T00:00:00Z' }, false],
+      [{ merchant: null }, false],
+      [{ merchant: '虛構商店', amount: '499' }, false],
+      [{ merchant: '虛構商店', flow: 'IN' }, false],
+      [{ merchant: '虛構商店', accountId: id }, false],
+      [{ merchant: '虛構商店', categoryId: id }, false],
+    ] as const) {
+      const payload = { ...action, ...fields };
+      const dto = plainToInstance(DecisionDto, { scope: screenScope, version, action: payload });
+      expect(dto.action).toBeInstanceOf(ReceiptDetailsActionDto);
+      expect(validateSync(dto, { whitelist: true, forbidNonWhitelisted: true }).length === 0).toBe(
+        valid,
+      );
+      expect(
+        desktopCommand.safeParse({
+          scope: screenScope,
+          viewer: id,
+          operation: { kind: 'apply', version, action: payload },
+        }).success,
+      ).toBe(valid);
+    }
+  });
+
+  it('收據的總額用支出分類識別碼，舊名稱仍可配對唯一分類', async () => {
+    const paid = row(1, { disposition: 'receipt-paid', amountMinor: '50000' });
+    changeSource([
+      {
+        page: 1,
+        rows: [paid],
+        drafts: [draft(paid, { amountMinor: '-50000', date: undefined, candidateGroups: [] })],
+      },
+    ]);
+    catalog.categories = [
+      { id: 'expense', ledgerId: 'ledger', name: '其他', type: 'EXPENSE' },
+      { id: 'income', ledgerId: 'ledger', name: '其他', type: 'INCOME' },
+      { id: 'food', ledgerId: 'ledger', name: '食品', type: 'EXPENSE' },
+    ];
+    const session = open();
+    const view = reviewView(session);
+    let before = await view.view(scope, screenScope);
+    const anchor = before.rows[0]!;
+    for (const action of [
+      { kind: 'setType', id: anchor.id, type: 'INCOME', flow: 'IN' },
+      {
+        kind: 'edit',
+        id: anchor.id,
+        fields: {
+          title: '',
+          date: '2026-12-18',
+          amount: '500',
+          direction: '收入',
+          account: '現金',
+          category: '其他',
+          keepDuplicate: false,
+        },
+      },
+    ] as const)
+      await expect(view.apply(scope, screenScope, before.version, action)).rejects.toMatchObject({
+        status: 400,
+      });
+    before = await view.apply(scope, screenScope, before.version, {
+      kind: 'receipt',
+      id: anchor.draftId!,
+      paid: anchor.id,
+      mode: 'TOTAL',
+      items: [],
+      adjustments: [],
+    });
+    const match = matchingView(await session.preview(scope, all));
+    const action = {
+      kind: 'match',
+      revision: match.revision,
+      ids: match.suggestedIds,
+      account: '現金',
+    } as const;
+    await expect(
+      view.apply(scope, screenScope, before.version, { ...action, categoryId: 'income' }),
+    ).rejects.toMatchObject({ status: 400 });
+    const matched = await view.apply(scope, screenScope, before.version, {
+      ...action,
+      categoryId: 'expense',
+    });
+    expect(matched.rows[0]).toMatchObject({ category: '其他', flow: 'OUT' });
+    const latestMatch = matchingView(await session.preview(scope, all));
+    const named = await view.apply(scope, screenScope, matched.version, {
+      ...action,
+      revision: latestMatch.revision,
+      ids: latestMatch.suggestedIds,
+      category: '食品',
+    });
+    expect(named.rows[0]?.category).toBe('食品');
+  });
 
   it('正式與隔離入口接受相同的種類請求欄位', () => {
     const uuid = '11111111-1111-4111-a111-111111111111';

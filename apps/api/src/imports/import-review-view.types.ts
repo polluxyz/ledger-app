@@ -59,6 +59,15 @@ export type ReceiptAction = {
   }[];
 };
 
+export const receiptDatePattern = /^\d{4}-\d{2}-\d{2}$/;
+
+export type ReceiptDetailsAction = {
+  kind: 'receiptDetails';
+  id: string;
+  date?: string;
+  merchant?: string;
+};
+
 export type CorrectRowAction = {
   kind: 'correctRow';
   id: string;
@@ -83,6 +92,14 @@ export type ReviewViewAction =
   | { kind: 'skip'; id: string; skipped: boolean }
   | { kind: 'reviewIndividually'; id: string }
   | ReceiptAction
+  | ReceiptDetailsAction
   | CorrectRowAction
   | SetTypeAction
-  | { kind: 'match'; revision: string; ids: string[]; account: string; category: string };
+  | {
+      kind: 'match';
+      revision: string;
+      ids: string[];
+      account: string;
+      category?: string;
+      categoryId?: string;
+    };

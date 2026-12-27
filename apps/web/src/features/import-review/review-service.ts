@@ -112,6 +112,8 @@ export interface ReceiptSource {
 }
 
 export interface ReviewReceipt {
+  date: string;
+  merchant: string;
   mode: ReceiptMode | null;
   paid: ReceiptSource | null;
   items: (ReceiptSource & { categoryId: string | null })[];
@@ -225,6 +227,7 @@ export interface MatchingPreview {
   revision: string;
   account: { name: string; kind: string; institution: string };
   category: string;
+  categoryId?: string | null;
   candidates: { id: string; title: string; source: string; exception: string | null }[];
   suggestedIds: string[];
 }
@@ -276,10 +279,18 @@ export type ReviewAction =
       items: Pick<ReviewReceipt['items'][number], 'id' | 'categoryId'>[];
       adjustments: Pick<ReviewReceipt['adjustments'][number], 'id' | 'itemId' | 'kind'>[];
     }
+  | { kind: 'receiptDetails'; id: string; date?: string; merchant?: string }
   | { kind: 'correctRow'; id: string; itemId: string; amount: string; reason: string }
   | { kind: 'skip'; id: string; skipped: boolean }
   | { kind: 'reviewIndividually'; id: string }
-  | { kind: 'match'; revision: string; ids: string[]; account: string; category: string }
+  | {
+      kind: 'match';
+      revision: string;
+      ids: string[];
+      account: string;
+      category?: string;
+      categoryId?: string;
+    }
   | { kind: 'consent' | 'decline'; documentId: string; revision: string; reviewedPages?: number[] }
   | { kind: 'applyColumns'; documentId: string; revision: string; fields: ColumnFields };
 

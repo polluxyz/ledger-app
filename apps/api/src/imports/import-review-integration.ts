@@ -23,6 +23,7 @@ import type {
   ReconciliationReview,
   ReviewedDraft,
 } from './import-reconciliation.types';
+import type { ReviewReason } from './import-review-reasons';
 import type { ImportStagingService } from './import-staging.service';
 import type { BatchScope, ImportPage } from './import-staging.types';
 
@@ -214,7 +215,7 @@ export async function reconcileImportReview(
         return [];
       }
       for (const ordinal of draft.sourceOrdinals) activeOrdinals.add(ordinal);
-      const issueCodes = [...draft.issueCodes];
+      const issueCodes: ReviewReason[] = [];
       if (conflictingDecisions?.has(draft.id)) issueCodes.push('IMPORT_DECISION_REVIEW_REQUIRED');
       if (conflicts.has(draft.id)) issueCodes.push('IMPORT_MATCH_CONFLICT');
       else if (
@@ -228,7 +229,7 @@ export async function reconcileImportReview(
       return [
         {
           ...draft,
-          issueCodes,
+          issueCodes: [...draft.issueCodes, ...issueCodes],
           ...(result.transfer && { matchingTransfer: true as const }),
           matches: result.matches.map(({ role, selection }) => ({
             role,

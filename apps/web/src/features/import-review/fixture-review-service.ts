@@ -70,6 +70,7 @@ function classify(row: FixtureRow): { status: ReviewDraft['status']; reasons: st
     row.sourceMoney !== null && row.money?.minor !== row.sourceMoney.minor
       ? '草稿金額與來源不同。'
       : '',
+    row.receipt && !row.receipt.mode ? '請核對收據與記法' : '',
     row.explicitOnly && !row.reviewed ? '來源缺少總額，須逐筆複核。' : '',
   ].filter(Boolean);
   const statuses = [
@@ -108,12 +109,16 @@ function buildReview(batch: FixtureBatch, scope: ReviewScope): ReviewView {
       settlement: row.settlement?.replace(/^-/, ''),
       type,
       flow: row.direction === '轉帳' ? null : row.direction === '收入' ? 'IN' : 'OUT',
-      canSetType: !row.booked && !row.skipped && type !== 'TRANSFER',
+      canSetType: !row.receipt && !row.booked && !row.skipped && type !== 'TRANSFER',
+      ...(row.receipt && {
+        draftId: row.id,
+        receipt: { ...row.receipt, plannedEntries: status === 'ready' ? 1 : 0 },
+      }),
       status,
       reasons,
       selection,
       selected: selection !== 'none' && batch.selected.has(row.id),
-      canEdit: !row.booked && !row.skipped,
+      canEdit: !row.receipt && !row.booked && !row.skipped,
       canSkip: !row.booked,
       canReviewIndividually: row.explicitOnly && !row.reviewed && !row.skipped && !row.booked,
     };
@@ -191,6 +196,7 @@ function buildMatching(batch: FixtureBatch): MatchingPreview {
     revision: String(batch.revision),
     account: { name: EXAMPLE_ACCOUNT, kind: '信用卡', institution: '霧峰銀行' },
     category: EXAMPLE_CATEGORY,
+    categoryId: CATEGORY_OPTIONS.find(({ name }) => name === EXAMPLE_CATEGORY)?.id,
     candidates: candidates.map(({ id, title, positions, exception }) => ({
       id,
       title,
@@ -248,6 +254,31 @@ function editRow(batch: FixtureBatch, action: ReviewAction, scope: ReviewScope):
     else batch.selected.delete(row.id);
     return;
   }
+  if (action.kind === 'receiptDetails' || action.kind === 'receipt') {
+    const receipt = row.receipt;
+    if (!receipt?.canEdit) throw new Error('請選擇可修改的收據。');
+    if (action.kind === 'receiptDetails') {
+      if (action.date === undefined && action.merchant === undefined)
+        throw new Error('請填寫日期或店名。');
+      if (action.date !== undefined) row.date = receipt.date = action.date;
+      if (action.merchant !== undefined)
+        row.title = receipt.merchant = action.merchant.trim().slice(0, 100);
+    } else {
+      if (
+        action.mode !== 'TOTAL' ||
+        action.items.length ||
+        action.adjustments.length ||
+        action.paid !== receipt.paid?.id
+      )
+        throw new Error('請核對收據來源與記法。');
+      receipt.mode = 'TOTAL';
+      receipt.difference = money(0);
+    }
+    batch.selected.delete(row.id);
+    return;
+  }
+  if (row.receipt && (action.kind === 'edit' || action.kind === 'setType'))
+    throw new Error('請使用收據核對方式更正。');
   if (action.kind === 'edit') {
     const parsed = parseFixtureAmount(action.fields.amount);
     const direction = row.type
@@ -325,17 +356,22 @@ function applyAction(batch: FixtureBatch, scope: ReviewScope, action: ReviewActi
   if (action.kind === 'match') {
     const plan = buildMatching(batch);
     const ids = new Set(action.ids);
+    const category =
+      action.categoryId === undefined
+        ? action.category
+        : CATEGORY_OPTIONS.find(({ id }) => id === action.categoryId)?.name;
     if (
       action.revision !== plan.revision ||
       [...ids].some((id) => !plan.candidates.some((candidate) => candidate.id === id)) ||
       !EXAMPLE_ACCOUNTS.includes(action.account) ||
-      !EXAMPLE_CATEGORIES.includes(action.category)
+      !category ||
+      !EXAMPLE_CATEGORIES.includes(category)
     ) {
       throw new Error('配對內容已變更，請重新預覽。');
     }
     for (const row of batch.rows.filter(({ id }) => ids.has(id))) {
       row.account = action.account;
-      row.category = action.category;
+      row.category = category;
     }
     return;
   }
