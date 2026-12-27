@@ -209,12 +209,16 @@ function Options({
 
 export function DraftEditDialog({
   row,
+  typeLocked,
+  typeVersion,
   accounts,
   categories,
   onSave,
   ...state
 }: DialogState & {
   row: ReviewDraft;
+  typeLocked?: boolean;
+  typeVersion?: string;
   accounts: string[];
   categories: string[];
   onSave: (edit?: EditDraft, setType?: SetDraftType) => void;
@@ -235,6 +239,7 @@ export function DraftEditDialog({
     row.id,
     document,
     () => typeDefaults,
+    typeVersion,
   );
   const transfer = row.type === 'TRANSFER' || row.direction === '轉帳';
   const canSetType = row.canSetType && !transfer;
@@ -247,6 +252,7 @@ export function DraftEditDialog({
   const flow = categoryType === 'INCOME' ? 'IN' : 'OUT';
   const setType: SetDraftType | undefined =
     canSetType &&
+    !typeLocked &&
     type &&
     (row.typeConfirmationRequired ||
       type !== typeDefaults.type ||
@@ -305,6 +311,7 @@ export function DraftEditDialog({
               <label>
                 種類
                 <select
+                  disabled={typeLocked}
                   value={type ?? ''}
                   onChange={(event) => {
                     const next = event.target.value as EditableReviewType;
@@ -333,7 +340,7 @@ export function DraftEditDialog({
                 分類
                 <select
                   value={typeFields.categoryId}
-                  disabled={!type || !availableCategories.length}
+                  disabled={typeLocked || !type || !availableCategories.length}
                   onChange={(event) => setTypeFields({ categoryId: event.target.value })}
                 >
                   <option value="" disabled>

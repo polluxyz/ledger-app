@@ -1072,7 +1072,15 @@ describe('T18a 信用卡退款與手續費入帳', () => {
       const item = review.rows[0]!;
       expect(item.type).toBe('REFUND');
       expect(item.refundReferences).toEqual(
-        original ? [{ id: original.id, extent: 'PARTIAL' }] : [],
+        original
+          ? [
+              {
+                id: original.id,
+                extent: 'PARTIAL',
+                reference: '2026-01-30 · 虛構商店 · 支出 TWD 1000.00',
+              },
+            ]
+          : [],
       );
       const typed = await decision(path, review, {
         kind: 'setType',

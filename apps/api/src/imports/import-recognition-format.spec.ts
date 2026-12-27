@@ -398,8 +398,8 @@ describe('正式文件辨識格式', () => {
         date: refund.date,
         amount: '250',
         direction: '收入',
-        account: refund.account,
-        category: refund.category,
+        account: changed.rows[0]!.account,
+        category: changed.rows[0]!.category,
         keepDuplicate: false,
       },
     } as const;

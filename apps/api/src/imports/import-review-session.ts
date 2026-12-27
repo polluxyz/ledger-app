@@ -44,6 +44,7 @@ import type {
   SavedReviewDecision,
 } from './import-review-session.types';
 import type { BatchScope } from './import-staging.types';
+import { canSetReviewRowType, rowId } from './import-review-view';
 import type { ReceiptDetailsAction, SetTypeAction } from './import-review-view.types';
 
 const filters: readonly ReviewStatus[] = [
@@ -187,19 +188,23 @@ export class ImportReviewSession {
     for (const row of documentRows) for (const status of row.statuses) filterCounts[status]++;
     const page = rows.slice(offset, offset + limit);
     // 桌機的第二段編輯可能已移出篩選。只補同文件範圍內已確認種類的列。
-    const editRow =
-      display?.editRowId &&
-      documentRows.find(
-        (row) =>
-          `${row.documentId}:${row.ordinal}` === display.editRowId &&
-          row.drafts.some(({ id }) => context.options.details?.[id]?.kind !== undefined),
-      );
+    const candidate = display?.editRowId
+      ? documentRows.find((row) => rowId(row) === display.editRowId)
+      : undefined;
     const receipts = reviewReceipts(
       context.documents,
       reconciliation,
       context.options,
-      editRow ? [...page, editRow] : page,
+      candidate ? [...page, candidate] : page,
     );
+    const confirmedKind =
+      candidate?.drafts[0] && context.options.details?.[candidate.drafts[0].id]?.kind;
+    const editRow =
+      candidate &&
+      confirmedKind &&
+      canSetReviewRowType(candidate, receipts.has(candidate.documentId))
+        ? candidate
+        : undefined;
     const refundDetails = new Map<string, ReturnType<typeof duplicateDetails>>();
     const refundIds = new Set(
       display?.refunds ? page.flatMap((row) => row.refundCandidates.map(({ id }) => id)) : [],
