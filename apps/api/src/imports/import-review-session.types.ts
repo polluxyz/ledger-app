@@ -22,7 +22,7 @@ type DraftDecision = { draftId: string } & (
   | { kind: 'CORRECTION'; values: DraftValues }
   | {
       kind: 'DETAIL';
-      detail: Omit<ReconciliationDetail, 'accountId' | 'categoryId' | 'transferAccountId'>;
+      detail: Omit<ReconciliationDetail, 'accountId' | 'categoryId'>;
     }
   | { kind: 'SKIP'; skipped: boolean }
   | { kind: 'DUPLICATE'; keep: boolean }

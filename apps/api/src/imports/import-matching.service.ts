@@ -404,14 +404,19 @@ export function restoreMatching(
   records: readonly SavedMatchingDecision[],
   now: number,
   sources: MatchingSource[],
-  categoryTypes: ReadonlyMap<string, CategoryType>,
+  categoryTypes: ReadonlyMap<string, CategoryType | null>,
 ) {
   const effective = sources.map((source) => {
     const type = categoryTypes.get(source.draft.id);
-    if (!type) return source;
-    const evidence = source.evidence.map((item) =>
-      item.role === 'CATEGORY' ? { ...item, type } : item,
-    );
+    if (type === undefined) return source;
+    // 人工種類與單列轉帳帳戶由核對決定保存，來源的另一端不再要求配對。
+    const evidence = source.evidence.flatMap<MatchEvidence>((item) => {
+      if (item.role === 'TRANSFER_ACCOUNT') return [];
+      if (item.role !== 'CATEGORY') return [item];
+      return type === null ? [] : [{ ...item, type }];
+    });
+    if (type !== null && !evidence.some(({ role }) => role === 'CATEGORY'))
+      evidence.push({ role: 'CATEGORY', type });
     const selected = new Map(source.selected);
     const category = selected.get('CATEGORY');
     if (

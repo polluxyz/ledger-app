@@ -79,6 +79,9 @@ function groups(
     byRoot.set(key, group);
   }
   const singleTransfers = new Set(options.singleTransferDraftIds);
+  const pairedTransfers = new Set(
+    (options.transfers ?? []).flatMap(({ fromDraftId, toDraftId }) => [fromDraftId, toDraftId]),
+  );
   return [...byRoot.values()].map((rows) => {
     const draftIds = [...new Set(rows.flatMap(({ draftIds }) => draftIds))].sort();
     return {
@@ -86,8 +89,12 @@ function groups(
       draftIds,
       rows,
       explicitOnly:
-        draftIds.some((id) => singleTransfers.has(id)) ||
-        rows.some(({ issues }) => issues.some(requiresIndividualReview)),
+        draftIds.some(
+          (id) =>
+            singleTransfers.has(id) ||
+            pairedTransfers.has(id) ||
+            !!options.details?.[id]?.transferAccountId,
+        ) || rows.some(({ issues }) => issues.some(requiresIndividualReview)),
       eligible: draftIds.every((id) => eligible.has(id)),
       expiresAt: Math.min(...draftIds.map((id) => expiries.get(id) ?? 0)),
     };

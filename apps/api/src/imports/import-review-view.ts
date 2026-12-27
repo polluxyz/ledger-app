@@ -207,11 +207,7 @@ function canEditReviewRow(row: ReviewRow, receipt: boolean) {
 }
 
 export function canSetReviewRowType(row: ReviewRow, receipt: boolean) {
-  return (
-    canEditReviewRow(row, receipt) &&
-    row.status !== 'SKIPPED' &&
-    rowType(row.drafts[0]) !== 'TRANSFER'
-  );
+  return canEditReviewRow(row, receipt) && row.status !== 'SKIPPED';
 }
 
 export function reviewRowView(review: DesktopReview, row: SessionReviewRow) {

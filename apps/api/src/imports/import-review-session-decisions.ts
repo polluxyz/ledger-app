@@ -48,16 +48,21 @@ const decisionSchema = z.union([
   z.object({
     ...draft,
     kind: z.literal('DETAIL'),
-    detail: z.object({
-      merchant: z.string().max(300).optional(),
-      kind: z.enum(['TRANSFER', ...editableTransactionKinds]).optional(),
-      installment: z
-        .object({ current: ordinal, total: ordinal, currentAmountMinor: amount })
-        .optional(),
-      original: amountSchema.optional(),
-      settlement: amountSchema.optional(),
-      fee: amountSchema.extend({ included: z.boolean(), draftId: id.optional() }).optional(),
-    }),
+    detail: z
+      .object({
+        merchant: z.string().max(300).optional(),
+        kind: z.enum(['TRANSFER', ...editableTransactionKinds]).optional(),
+        transferAccountId: id.optional(),
+        installment: z
+          .object({ current: ordinal, total: ordinal, currentAmountMinor: amount })
+          .optional(),
+        original: amountSchema.optional(),
+        settlement: amountSchema.optional(),
+        fee: amountSchema.extend({ included: z.boolean(), draftId: id.optional() }).optional(),
+      })
+      .refine(
+        ({ kind, transferAccountId }) => transferAccountId === undefined || kind === 'TRANSFER',
+      ),
   }),
   z.object({ ...draft, kind: z.literal('SKIP'), skipped: z.boolean() }),
   z.object({ ...draft, kind: z.literal('DUPLICATE'), keep: z.boolean() }),
@@ -294,6 +299,7 @@ export function duplicateBasis(
   attestation: string,
   draftId: string,
   review: ReconciliationReview,
+  transferDetails = transferCandidateDetails(review),
 ): string {
   const candidates = review.rows.flatMap((row) =>
     row.draftIds.includes(draftId) ? row.duplicates : [],
@@ -302,7 +308,40 @@ export function duplicateBasis(
   const digests = candidates.map(({ id, documentId, origin, reasons }) =>
     reviewDigest({ id, ...(documentId !== undefined && { documentId }), origin, reasons }),
   );
+  const transfers = new Set(
+    review.rows.flatMap((row) => (row.draftIds.includes(draftId) ? row.transferCandidates : [])),
+  );
+  for (const id of transfers) digests.push(transferDetails.get(id)!);
+  for (const { details } of candidates)
+    if (details.transferMatch) digests.push(reviewDigest(details));
   return reviewDigest([attestation, [...new Set(digests)].sort()]);
+}
+
+/** 顯示內容變動時，保留兩筆的決定須重新確認。 */
+export function transferCandidateDetails(review: ReconciliationReview): Map<string, string> {
+  const ids = new Set(review.rows.flatMap(({ transferCandidates }) => transferCandidates));
+  const details = new Map<string, string>();
+  for (const row of review.rows) {
+    for (const draft of row.drafts) {
+      const { id, date, purchaseDate, postingDate, accountId, amountMinor, currency, merchant } =
+        draft;
+      if (ids.has(id) && !details.has(id))
+        details.set(
+          id,
+          reviewDigest([
+            id,
+            date,
+            purchaseDate,
+            postingDate,
+            merchant ?? row.title,
+            accountId,
+            amountMinor,
+            currency,
+          ]),
+        );
+    }
+  }
+  return details;
 }
 
 export function applyReviewDecisions(active: readonly ReviewDecision[]): ReconciliationOptions {

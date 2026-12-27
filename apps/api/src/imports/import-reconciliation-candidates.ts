@@ -1,7 +1,8 @@
 /** 比對重複、轉帳及退款。只讀本批與取得權限的既有交易。 */
 import type { BatchScope, DraftValues, SourceRow } from './import-staging.types';
 import { absolute, money } from './import-reconciliation-amounts';
-import { undone } from './import-reconciliation-drafts';
+import { posted, undone } from './import-reconciliation-drafts';
+import { taiwanDay } from './import-recognition-day';
 import type {
   CheckedDraft,
   DuplicateCandidate,
@@ -93,12 +94,15 @@ export function visibleReferences(
 }
 
 /** 重複提示等人工處理。退款與轉帳沿用各自的配對條件。 */
-export function findCandidates(drafts: CheckedDraft[], history: ReconciliationReference[]) {
+export function findCandidates(
+  drafts: CheckedDraft[],
+  history: ReconciliationReference[],
+  resolved: ReadonlySet<string> = new Set(),
+) {
   const byReference = new Map<string, Candidate[]>();
   const bySource = new Map<string, Candidate[]>();
   const byAmountDate = new Map<string, Candidate[]>();
   const manualByMerchantDate = new Map<string, Candidate[]>();
-  const transfers = new Map<string, CheckedDraft[]>();
   const purchases = new Map<string, Candidate[]>();
   const byDraft = new Map<string, Candidate>();
   const amountDateKey = ({ accountKey, currency, amount }: Candidate, date: string): string =>
@@ -157,8 +161,6 @@ export function findCandidates(drafts: CheckedDraft[], history: ReconciliationRe
     // 已撤銷的列沒有正式交易，不提供任何比對對象。
     if (undone(draft)) continue;
     if (data.kind !== 'TRANSFER') add(candidate);
-    else if (amount !== undefined && amount !== 0n && data.currency && data.date && data.accountId)
-      put(transfers, JSON.stringify([data.currency, data.date, amount.toString()]), draft);
   }
   for (const entry of history) {
     if (entry.transferAccountId) continue;
@@ -232,13 +234,6 @@ export function findCandidates(drafts: CheckedDraft[], history: ReconciliationRe
     if (draft.duplicates.length && !draft.decision)
       draft.issues.set('POSSIBLE_DUPLICATE', 'DUPLICATE');
 
-    if (data.kind === 'TRANSFER' && amount !== undefined) {
-      draft.transfers = (
-        transfers.get(JSON.stringify([data.currency, data.date, (-amount).toString()])) ?? []
-      )
-        .filter((other) => canPair(amount < 0n ? draft : other, amount < 0n ? other : draft))
-        .map(({ data: other }) => other.id);
-    }
     if (data.kind === 'REFUND' && amount !== undefined && amount > 0n && data.date) {
       const candidates = purchases.get(merchantKey(candidate)) ?? [];
       draft.refunds = candidates
@@ -255,6 +250,7 @@ export function findCandidates(drafts: CheckedDraft[], history: ReconciliationRe
     }
   }
 
+  findTransferCandidates(drafts, resolved);
   return function overlapCandidates(documentId: string, row: SourceRow): DuplicateCandidate[] {
     const key = referenceKey(normalize(row.reference), row.currency, money(row));
     return (bySource.get(key) ?? [])
@@ -269,10 +265,32 @@ export function findCandidates(drafts: CheckedDraft[], history: ReconciliationRe
   };
 }
 
+export const transferWindow = 5;
+
+export function transferDays(values: DraftValues): number[] {
+  return [
+    ...new Set(
+      reconciliationDates(values).flatMap((date) => {
+        const inTaiwan =
+          date.includes('T') && !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(date) ? date + '+08:00' : date;
+        const time = Date.parse(inTaiwan);
+        return Number.isFinite(time) ? [taiwanDay(time)] : [];
+      }),
+    ),
+  ];
+}
+
+export function transferDayGap(left: readonly number[], right: readonly number[]): number {
+  let minimum = Infinity;
+  for (const a of left) for (const b of right) minimum = Math.min(minimum, Math.abs(a - b));
+  return minimum;
+}
+
 export function canPair(from: CheckedDraft, to: CheckedDraft): boolean {
   return (
-    from.data.kind === 'TRANSFER' &&
-    to.data.kind === 'TRANSFER' &&
+    (from.data.kind === 'TRANSFER' || to.data.kind === 'TRANSFER') &&
+    !from.isReceipt &&
+    !to.isReceipt &&
     from.amount !== undefined &&
     from.amount < 0n &&
     to.amount === -from.amount &&
@@ -280,8 +298,98 @@ export function canPair(from: CheckedDraft, to: CheckedDraft): boolean {
     from.data.currency === to.data.currency &&
     !!from.data.accountId &&
     !!to.data.accountId &&
+    !from.issues.has('ACCOUNT_REQUIRED') &&
+    !to.issues.has('ACCOUNT_REQUIRED') &&
     from.data.accountId !== to.data.accountId &&
     (!from.data.transferAccountId || from.data.transferAccountId === to.data.accountId) &&
-    (!to.data.transferAccountId || to.data.transferAccountId === from.data.accountId)
+    (!to.data.transferAccountId || to.data.transferAccountId === from.data.accountId) &&
+    transferDayGap(
+      transferDays(from.transferDates ?? from.data),
+      transferDays(to.transferDates ?? to.data),
+    ) <= transferWindow
   );
+}
+
+/** 先按幣別、金額及帳戶分組，再建立組內日期查詢。 */
+function findTransferCandidates(drafts: CheckedDraft[], resolved: ReadonlySet<string>): void {
+  if (!drafts.some(({ data }) => data.kind === 'TRANSFER' && !resolved.has(data.id))) return;
+  type DayIndex = Map<number, Map<string, CheckedDraft[]>>;
+  const all = new Map<string, DayIndex>();
+  const transfers = new Map<string, DayIndex>();
+  const dateCache = new Map<string, number[]>();
+  const eligible = drafts.flatMap((draft) => {
+    const { data, amount } = draft;
+    if (
+      posted(draft) ||
+      draft.decision === 'SKIP' ||
+      draft.isReceipt ||
+      resolved.has(data.id) ||
+      !amount ||
+      !data.currency ||
+      !data.accountId ||
+      draft.issues.has('ACCOUNT_REQUIRED')
+    )
+      return [];
+    const values = draft.transferDates ?? data;
+    const dateKey = JSON.stringify([values.date, values.purchaseDate, values.postingDate]);
+    let days = dateCache.get(dateKey);
+    if (!days) {
+      days = transferDays(values);
+      dateCache.set(dateKey, days);
+    }
+    const key = JSON.stringify([data.currency, String(amount)]);
+    return [{ draft, days, key, amount, account: data.accountId }];
+  });
+  const byAmount = new Map<string, Map<string, typeof eligible>>();
+  for (const item of eligible) {
+    const accounts = byAmount.get(item.key) ?? new Map<string, typeof eligible>();
+    byAmount.set(item.key, accounts);
+    put(accounts, item.account, item);
+  }
+  for (const [key, accounts] of byAmount) {
+    const allDays: DayIndex = new Map();
+    const markedDays: DayIndex = new Map();
+    for (const [account, items] of accounts) {
+      for (const { draft, days } of items) {
+        const indexes = draft.data.kind === 'TRANSFER' ? [allDays, markedDays] : [allDays];
+        for (const index of indexes) {
+          for (const day of days) {
+            const dated = index.get(day) ?? new Map<string, CheckedDraft[]>();
+            index.set(day, dated);
+            put(dated, account, draft);
+          }
+        }
+      }
+    }
+    all.set(key, allDays);
+    if (markedDays.size) transfers.set(key, markedDays);
+  }
+  for (const { draft, days, amount, account } of eligible) {
+    const { data } = draft;
+    const index = data.kind === 'TRANSFER' ? all : transfers;
+    const group = index.get(JSON.stringify([data.currency, String(-amount)]));
+    if (!group) continue;
+    const matches = new Map<string, number>();
+    for (const day of days) {
+      for (let delta = -transferWindow; delta <= transferWindow; delta++) {
+        for (const [otherAccount, rows] of group.get(day + delta) ?? []) {
+          if (
+            otherAccount === account ||
+            (data.transferAccountId && data.transferAccountId !== otherAccount)
+          )
+            continue;
+          for (const other of rows) {
+            if (other.data.transferAccountId && other.data.transferAccountId !== account) continue;
+            matches.set(
+              other.data.id,
+              Math.min(Math.abs(delta), matches.get(other.data.id) ?? Infinity),
+            );
+          }
+        }
+      }
+    }
+    draft.transfers = [...matches]
+      .sort(([a, gapA], [b, gapB]) => gapA - gapB || (a < b ? -1 : a > b ? 1 : 0))
+      .map(([id]) => id);
+  }
 }

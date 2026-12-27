@@ -198,7 +198,7 @@ export async function reconcileImportReview(
       // 人工修正可補交易性質。帳戶與分類一律取自已驗過的配對。
       const detail = { ...command.details?.[draftId] };
       delete detail.accountId;
-      delete detail.transferAccountId;
+      if (detail.kind !== 'TRANSFER') delete detail.transferAccountId;
       delete detail.categoryId;
       return [draftId, detail];
     }),

@@ -140,6 +140,8 @@ function editDecisions(
     ? decimalAmount(currency, fields.amount, negative)
     : draft.amountMinor;
   const type = rowType(draft);
+  if (type === 'TRANSFER' && fields.direction !== '轉帳')
+    throw invalidDesktop('請使用種類欄位更改轉帳流向');
   if (type && type !== 'TRANSFER' && (amountMinor !== undefined || fields.settlement)) {
     const expected = categoryTypeByKind[type] === 'EXPENSE' ? '支出' : '收入';
     if (
@@ -551,7 +553,7 @@ export class ImportReviewViewService {
         const base = { documentId: row.documentId, draftId: row.drafts[0]!.id };
         if (action.kind === 'setType') {
           if (!reviewRowView(current, row).canSetType)
-            throw invalidDesktop('有轉帳跡象的草稿目前無法更改種類');
+            throw invalidDesktop('請選擇可更改種類的草稿');
           await this.review.setType(scope, request, {
             ...base,
             type: action.type,

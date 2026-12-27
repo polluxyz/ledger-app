@@ -458,7 +458,7 @@ describe('T09 審核續辦', () => {
       ).toBeUndefined();
       expect(
         (await view.view(scope, screenScope)).rows.find(({ id }) => id === 'card:1')?.canSetType,
-      ).toBe(false);
+      ).toBe(status === '轉帳');
     },
   );
 
@@ -541,103 +541,96 @@ describe('T09 審核續辦', () => {
     }
   });
 
+  const allKinds = [...kinds, 'TRANSFER'] as const;
+
   it.each(
-    kinds.flatMap((from) => kinds.filter((to) => to !== from).map((to) => [from, to] as const)),
-  )('IMP-21 從 %s 改成 %s 時同時更新決定及清除舊配對', async (from, to) => {
-    catalog = {
-      ...catalog,
-      categories: [
-        ...catalog.categories,
-        { id: 'income', ledgerId: 'ledger', name: '收入', type: 'INCOME' },
-      ],
-    };
-    changeSource([statement(2)]);
-    const session = open();
-    const view = reviewView(session);
-    const first = await view.view(scope, screenScope);
-    const id = first.rows[0]!.id;
-    const initialCategory = directions[from] === 'OUT' ? 'expense' : 'income';
-    const classified = await view.apply(scope, screenScope, first.version, {
-      kind: 'setType',
-      id,
-      type: from,
-      flow: directions[from],
-      categoryId: initialCategory,
-    });
-    expect(classified.rows[0]).toMatchObject({
-      type: from,
-      flow: directions[from],
-      canSetType: true,
-    });
-    // 舊配對可指向有效種類已不是轉帳的列。另一端的決定要一併失效。
-    await decide(session, {
-      kind: 'TRANSFER',
-      documentId: 'card',
-      draftId: directions[from] === 'OUT' ? 'draft-1' : 'draft-2',
-      toDraftId: directions[from] === 'OUT' ? 'draft-2' : 'draft-1',
-      existingId: 'prior',
-    });
-    await decide(session, { kind: 'SINGLE_TRANSFER', documentId: 'card', draftId: 'draft-1' });
-    for (const draftId of ['draft-1', 'draft-2']) {
-      await decide(session, { kind: 'REVIEWED', documentId: 'card', draftId });
-      await decide(session, { kind: 'DUPLICATE', documentId: 'card', draftId, keep: true });
-    }
-    for (const draftId of ['draft-1', 'draft-2']) {
-      expect(state.decisions.map(({ decision }) => decision)).toEqual(
-        expect.arrayContaining([
-          { kind: 'REVIEWED', documentId: 'card', draftId },
-          { kind: 'DUPLICATE', documentId: 'card', draftId, keep: true },
-        ]),
-      );
-    }
-    // 模擬補件前曾儲存、目前已沒有對方帳戶角色的配對。
-    state.matching = [
-      ...state.matching,
-      {
-        documentId: 'card',
-        draftId: 'draft-1',
+    ['表格', '文件'].flatMap((source) =>
+      allKinds.flatMap((from) =>
+        allKinds.filter((to) => from !== to).map((to) => [source, from, to] as const),
+      ),
+    ),
+  )('IMP-21 %s 的 %s 改成 %s 後續辦', async (source, from, to) => {
+    catalog.categories = [
+      ...catalog.categories,
+      { id: 'income', ledgerId: 'ledger', name: '收入', type: 'INCOME' },
+    ];
+    const input = statement(1);
+    if (source === '表格') {
+      input.rows[0]!.positions = [{ sheet: '帳目', row: 2 }];
+      input.drafts![0]!.issueCodes.push('TABLE_DIRECTION_CONFLICT', 'TABLE_TRANSFER_REVIEW');
+      input.drafts![0]!.candidateGroups!.push({
         role: 'TRANSFER_ACCOUNT',
+        candidates: [
+          { target: { kind: 'ACCOUNT', id: 'bank', ownerId: 'owner' }, reason: 'verified' },
+        ],
+        selection: { candidateIndex: 0, reason: 'verified' },
+      });
+    } else input.drafts![0]!.issueCodes.push('RECOGNIZED_TRANSFER_MATCH');
+    changeSource([input]);
+    const session = open();
+    const target = { documentId: 'card', draftId: 'draft-1' };
+    const flow = (type: typeof from) => (type === 'TRANSFER' ? 'OUT' : directions[type]);
+    const first = await session.preview(scope, all);
+    const initialCategory = flow(from) === 'OUT' ? 'expense' : 'income';
+    await session.setType(
+      scope,
+      { ...all, version: first.version },
+      {
+        ...target,
+        type: from,
+        flow: flow(from),
+        ...(from === 'TRANSFER' ? { transferAccountId: 'bank' } : { categoryId: initialCategory }),
+      },
+    );
+    expect((await open().preview(scope, all)).rows[0]?.drafts[0]?.kind).toBe(from);
+    await decide(session, { ...target, kind: 'REVIEWED' });
+    await decide(session, { ...target, kind: 'DUPLICATE', keep: true });
+    expect((await open().preview(scope, all)).decisionConflicts).toEqual([]);
+    state.selections = [
+      {
+        draftId: target.draftId,
+        mode: 'EXPLICIT',
+        filter: 'ALL',
         expiresAt,
+        decisionVersion: state.decisionVersion,
+        groupId: 'old-group',
         basisDigest: 'old-basis',
-        value: { kind: 'DEFER', groupId: 'old-group' },
       },
     ];
-    const resumed = await view.view(scope, screenScope);
-    expect(resumed.rows).toHaveLength(classified.rows.length);
-    expect((await open().preview(scope, all)).matchingConflicts).toEqual([]);
-    const after = await view.apply(scope, screenScope, resumed.version, {
-      kind: 'setType',
-      id,
-      type: to,
-      flow: directions[to],
-    });
-    expect(after.rows[0]).toMatchObject({
-      type: to,
-      flow: directions[to],
-      amount: '1.00',
-      category:
-        directions[from] === directions[to]
-          ? initialCategory === 'expense'
-            ? '支出'
-            : '收入'
-          : '',
-    });
-    expect(state.decisions.map(({ decision }) => decision)).toEqual(
-      expect.arrayContaining([
-        { kind: 'DETAIL', documentId: 'card', draftId: 'draft-1', detail: { kind: to } },
-      ]),
+    const { version } = await open().preview(scope, all);
+    await session.setType(
+      scope,
+      { ...all, version },
+      {
+        ...target,
+        type: to,
+        flow: flow(to),
+        ...(to === 'TRANSFER' && { transferAccountId: 'bank' }),
+      },
     );
+    const result = await open().preview(scope, all);
+    const row = result.rows[0]!;
+    expect(row.drafts[0]).toMatchObject({
+      kind: to,
+      amountMinor: flow(to) === 'OUT' ? '-100' : '100',
+    });
+    expect(row.drafts[0]?.transferAccountId).toBe(to === 'TRANSFER' ? 'bank' : undefined);
+    expect(row.drafts[0]?.categoryId).toBe(
+      from !== 'TRANSFER' && to !== 'TRANSFER' && flow(from) === flow(to)
+        ? initialCategory
+        : undefined,
+    );
+    expect(row.issues).not.toContain('TABLE_TRANSFER_REVIEW');
+    expect(row.issues).not.toContain('TABLE_DIRECTION_CONFLICT');
+    expect(row.issues).toContain('TOTAL_UNAVAILABLE');
     expect(
-      state.decisions.filter(({ decision }) =>
-        ['TRANSFER', 'SINGLE_TRANSFER', 'REVIEWED', 'DUPLICATE'].includes(decision.kind),
+      state.decisions.some(
+        ({ decision }) => decision.kind === 'REVIEWED' || decision.kind === 'DUPLICATE',
       ),
-    ).toEqual([]);
+    ).toBe(false);
     expect(state.matching.some(({ role }) => role === 'TRANSFER_ACCOUNT')).toBe(false);
-    expect(
-      state.matching.find(({ draftId, role }) => draftId === 'draft-1' && role === 'CATEGORY')
-        ?.value.kind,
-    ).toBe(directions[from] === directions[to] ? 'EXISTING' : 'DEFER');
-    expect((await open().preview(scope, all)).matchingConflicts).toEqual([]);
+    expect(state.selections).toEqual([]);
+    expect(result.matchingConflicts).toEqual([]);
   });
 
   it('IMP-21 保留同方向分類提案，換方向後撤掉提案和可入帳列的選取', async () => {
@@ -687,6 +680,61 @@ describe('T09 審核續辦', () => {
     ).toBe('DEFER');
     expect(state.selections).toEqual([]);
     expect(income.selection.expected).toBe(0);
+  });
+
+  it('IMP-21 房租改成支出後移除舊單列轉帳與對方帳戶', async () => {
+    const payment = row(1, {
+      description: '房租',
+      positions: [{ sheet: '帳目', row: 2 }],
+    });
+    const item = draft(payment, {
+      issueCodes: ['TABLE_TRANSFER_REVIEW', 'TABLE_DIRECTION_CONFLICT'],
+    });
+    item.candidateGroups!.push({
+      role: 'TRANSFER_ACCOUNT',
+      candidates: [
+        { target: { kind: 'ACCOUNT', id: 'bank', ownerId: 'owner' }, reason: 'verified' },
+      ],
+    });
+    changeSource([
+      { page: 1, rows: [payment, row(2, { disposition: 'subtotal' })], drafts: [item] },
+    ]);
+    const session = open();
+    await control(session, 2);
+    const { version, matching } = await session.preview(scope, all);
+    await session.applyMatching(scope, {
+      ...all,
+      version,
+      selections: [
+        {
+          draftIds: ['draft-1'],
+          groupId: matching.groups.find(({ role }) => role === 'TRANSFER_ACCOUNT')!.id,
+          choice: { kind: 'EXISTING', id: 'bank' },
+        },
+      ],
+    });
+    const target = { documentId: 'card', draftId: 'draft-1' };
+    await decide(session, { ...target, kind: 'SINGLE_TRANSFER' });
+    expect(state.matching.some(({ role }) => role === 'TRANSFER_ACCOUNT')).toBe(true);
+    await session.setType(
+      scope,
+      { ...all, version: (await session.preview(scope, all)).version },
+      {
+        ...target,
+        type: 'EXPENSE',
+        flow: 'OUT',
+        categoryId: 'expense',
+      },
+    );
+    const after = await open().preview(scope, all);
+    expect(after.rows[0]).toMatchObject({
+      title: '房租',
+      status: 'READY',
+      issues: [],
+      drafts: [{ kind: 'EXPENSE' }],
+    });
+    expect(state.matching.some(({ role }) => role === 'TRANSFER_ACCOUNT')).toBe(false);
+    expect(state.decisions.some(({ decision }) => decision.kind === 'SINGLE_TRANSFER')).toBe(false);
   });
 
   it.each(['EXPENSE', 'FEE'] as const)('負數退款拒絕流入，仍可改成 %s', async (type) => {
@@ -832,47 +880,6 @@ describe('T09 審核續辦', () => {
     ).rejects.toMatchObject({ status: 400 });
     expect((await view.view(scope, screenScope)).version).toBe(edited.version);
   });
-
-  it.each(['繳款', '轉帳辨識', '已定轉帳', '有對方帳戶', '表格方向矛盾'] as const)(
-    'IMP-21 %s 不能改成收入',
-    async (scenario) => {
-      const input = statement(1);
-      const sourceDraft = input.drafts![0]!;
-      if (scenario === '繳款') sourceDraft.issueCodes.push('RECOGNIZED_PAYMENT_MATCH');
-      if (scenario === '轉帳辨識') sourceDraft.issueCodes.push('RECOGNIZED_TRANSFER_MATCH');
-      if (scenario === '表格方向矛盾') sourceDraft.issueCodes.push('TABLE_DIRECTION_CONFLICT');
-      if (scenario === '有對方帳戶')
-        sourceDraft.candidateGroups!.push({
-          role: 'TRANSFER_ACCOUNT',
-          candidates: [
-            { target: { kind: 'ACCOUNT', id: 'bank', ownerId: 'owner' }, reason: 'verified' },
-          ],
-          selection: { candidateIndex: 0, reason: 'verified' },
-        });
-      changeSource([input]);
-      const session = open();
-      if (scenario === '已定轉帳')
-        await decide(session, {
-          kind: 'DETAIL',
-          documentId: 'card',
-          draftId: 'draft-1',
-          detail: { kind: 'TRANSFER' },
-        });
-      const view = reviewView(session);
-      const before = await view.view(scope, screenScope);
-      const item = before.rows[0]!;
-      expect(item).toMatchObject({ type: 'TRANSFER', canSetType: false });
-      await expect(
-        view.apply(scope, screenScope, before.version, {
-          kind: 'setType',
-          id: item.id,
-          type: 'INCOME',
-          flow: 'IN',
-        }),
-      ).rejects.toMatchObject({ status: 400 });
-      expect((await view.view(scope, screenScope)).version).toBe(before.version);
-    },
-  );
 
   it('金額空白可先確認種類，補金額後驗證流向及分類', async () => {
     const source = row(1);
@@ -1391,6 +1398,462 @@ describe('T09 審核續辦', () => {
     });
     expect(resumed.selection.links).toEqual([
       { transactionId: 'prior-transfer', sources: [pointer(1), pointer(2)] },
+    ]);
+  });
+
+  it.each(['OUT', 'IN'] as const)('IMP-16 選另一帳戶即可確認 %s 轉帳', async (flow) => {
+    const source = row(1, { amountMinor: flow === 'OUT' ? '-1500000' : '1500000' });
+    changeSource([
+      {
+        page: 1,
+        rows: [source, row(2, { disposition: 'subtotal', amountMinor: source.amountMinor })],
+        drafts: [draft(source, { issueCodes: ['RECOGNIZED_PAYMENT_MATCH'] })],
+      },
+    ]);
+    snapshot.documents[0]!.sourceType = 'PDF';
+    const session = open();
+    await control(session, 2);
+    const { version } = await session.preview(scope, all);
+    await session.setType(
+      scope,
+      { ...all, version },
+      {
+        documentId: 'card',
+        draftId: 'draft-1',
+        type: 'TRANSFER',
+        flow,
+        transferAccountId: 'bank',
+      },
+    );
+    const restarted = await open().preview(scope, all);
+    expect(restarted.rows[0]?.selectable).toEqual({ explicit: true, allFiltered: false });
+    const desktop = reviewView(session);
+    const screen = await desktop.view(scope, screenScope);
+    await expect(
+      desktop.apply(scope, screenScope, screen.version, {
+        kind: 'selectPage',
+        selected: true,
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+    await session.select(scope, {
+      ...all,
+      version: restarted.version,
+      mode: 'EXPLICIT',
+      rows: [pointer(1)],
+    });
+    const after = await open().preview(scope, all);
+    const [out, into] = flow === 'OUT' ? ['cash', 'bank'] : ['bank', 'cash'];
+    expect(after.selection.entries).toMatchObject([
+      {
+        date: '2025-12-01',
+        kind: 'TRANSFER',
+        movements: [
+          { accountId: out, amountMinor: '-1500000' },
+          { accountId: into, amountMinor: '1500000' },
+        ],
+      },
+    ]);
+    expect(after.selection.totals).toEqual([
+      { currency: 'TWD', incomeMinor: '0', expenseMinor: '0' },
+    ]);
+    const selection = await session.postingSelection(scope, { ...all, version: after.version });
+    expect(postingGroups(selection)[0]?.entries).toMatchObject([
+      {
+        account: { id: out },
+        toAccount: { id: into },
+        amount: 1500000,
+      },
+    ]);
+    selection.groups[0]?.summary.entries[0]?.movements.reverse();
+    expect(() => postingGroups(selection)).toThrow();
+  });
+
+  /** 轉出辨識為繳款。轉入保留一般收入線索，兩筆分別位於兩份文件。 */
+  function pairSource({
+    amountMinor = '1500000',
+    currency = 'TWD',
+    date = '2025-12-04',
+    accountId = 'bank',
+  } = {}) {
+    const debit = row(1, { amountMinor: '-1500000' });
+    const credit = row(2, { amountMinor, currency });
+    const creditDraft = draft(credit, { date, purchaseDate: date });
+    creditDraft.candidateGroups![0]!.candidates = [
+      { target: { kind: 'ACCOUNT', id: accountId, ownerId: 'owner' }, reason: 'verified' },
+    ];
+    creditDraft.candidateGroups!.pop();
+    const doc = (documentId: string, source: SourceRow, item: DraftInput) => ({
+      documentId,
+      pageCount: 1,
+      expiresAt,
+      pages: [{ page: 1, rows: [source], drafts: [item] }],
+    });
+    snapshot = reviewPages(scope, 1, [
+      doc('card', debit, draft(debit, { issueCodes: ['RECOGNIZED_PAYMENT_MATCH'] })),
+      doc('bank', credit, creditDraft),
+    ]);
+    state.sourceVersion = 1;
+  }
+
+  async function pairControls(session: ImportReviewSession) {
+    for (const [documentId, expectedMinor] of [
+      ['card', '-1500000'],
+      ['bank', '1500000'],
+    ] as const)
+      await decide(session, {
+        kind: 'CONTROL',
+        origin: 'MANUAL',
+        documentId,
+        reason: '核對帳單',
+        control: { kind: 'NET', currency: 'TWD', expectedMinor },
+      });
+  }
+
+  const pairEnds = [
+    { documentId: 'card', draftId: 'draft-1', otherDraftId: 'draft-2' },
+    { documentId: 'bank', draftId: 'draft-2', otherDraftId: 'draft-1' },
+  ] as const;
+
+  it('跨頁的單列轉帳仍須通過接續列複核', async () => {
+    const debit = row(1);
+    const continued = row(2, {
+      positions: [{ page: 2, row: 1 }],
+      amountMinor: undefined,
+      disposition: 'continuation',
+    });
+    changeSource([
+      {
+        page: 1,
+        rows: [debit],
+        drafts: [
+          draft(debit, {
+            rowOrdinals: [1, 2],
+            issueCodes: ['CONTINUATION_REVIEW_REQUIRED', 'RECOGNIZED_TRANSFER_MATCH'],
+          }),
+        ],
+      },
+      { page: 2, rows: [continued, row(3, { disposition: 'subtotal' })] },
+    ]);
+    const session = open();
+    await control(session, 3);
+    const target = { documentId: 'card', draftId: 'draft-1' };
+    await session.setType(
+      scope,
+      { ...all, version: (await session.preview(scope, all)).version },
+      {
+        ...target,
+        type: 'TRANSFER',
+        flow: 'OUT',
+        transferAccountId: 'bank',
+      },
+    );
+    const pending = await open().preview(scope, all);
+    expect(pending.rows[0]?.issues).toEqual(['CONTINUATION_REVIEW_REQUIRED']);
+    expect(pending.rows[0]?.selectable.explicit).toBe(false);
+    await decide(session, { ...target, kind: 'REVIEWED' });
+    const checked = await open().preview(scope, all);
+    expect(checked.rows.slice(0, 2).map(({ selectable }) => selectable.explicit)).toEqual([
+      true,
+      true,
+    ]);
+    await session.select(scope, {
+      ...all,
+      version: checked.version,
+      mode: 'EXPLICIT',
+      rows: [pointer(1), pointer(2)],
+    });
+    expect((await open().preview(scope, all)).selection.entries).toMatchObject([
+      {
+        kind: 'TRANSFER',
+        sources: [pointer(1), pointer(2)],
+      },
+    ]);
+  });
+
+  it.each(['cash', 'other', 'temporary', 'proposed'])('單列轉帳拒絕對方帳戶 %s', async (id) => {
+    catalog.accounts = [
+      ...catalog.accounts,
+      { ...catalog.accounts[1]!, id: 'temporary', isTemporary: true },
+      { ...catalog.accounts[1]!, id: 'other', ownerId: 'other-user' },
+    ];
+    const session = open();
+    const { version } = await session.preview(scope, all);
+    const before = structuredClone(state);
+    await expect(
+      session.setType(
+        scope,
+        { ...all, version },
+        {
+          documentId: 'card',
+          draftId: 'draft-1',
+          type: 'TRANSFER',
+          flow: 'OUT',
+          transferAccountId: id,
+        },
+      ),
+    ).rejects.toMatchObject({ errorCode: 'IMPORT_REVIEW_DECISION_INVALID' });
+    expect(state).toEqual(before);
+  });
+
+  it('單列可更正來源誤用同一帳戶的衝突', async () => {
+    const input = statement(1);
+    input.drafts![0]!.candidateGroups!.push({
+      role: 'TRANSFER_ACCOUNT',
+      candidates: [
+        { target: { kind: 'ACCOUNT', id: 'cash', ownerId: 'owner' }, reason: 'verified' },
+      ],
+      selection: { candidateIndex: 0, reason: 'verified' },
+    });
+    changeSource([input]);
+    const session = open();
+    await control(session, 2);
+    const before = await session.preview(scope, all);
+    expect(before.rows[0]?.issues).toContain('IMPORT_MATCH_CONFLICT');
+    await session.setType(
+      scope,
+      { ...all, version: before.version },
+      {
+        documentId: 'card',
+        draftId: 'draft-1',
+        type: 'TRANSFER',
+        flow: 'OUT',
+        transferAccountId: 'bank',
+      },
+    );
+    expect((await open().preview(scope, all)).rows[0]).toMatchObject({
+      status: 'READY',
+      drafts: [{ accountId: 'cash', transferAccountId: 'bank' }],
+    });
+  });
+
+  it.each(pairEnds)('已知單列轉帳的另一端可從 $documentId 解除', async (target) => {
+    pairSource();
+    const session = open();
+    await pairControls(session);
+    await session.setType(
+      scope,
+      { ...all, version: (await session.preview(scope, all)).version },
+      {
+        ...pairEnds[1],
+        type: 'TRANSFER',
+        flow: 'IN',
+        transferAccountId: 'cash',
+      },
+    );
+    const confirmed = await open().preview(scope, all);
+    expect(confirmed.rows[0]?.issues).toContain('POSSIBLE_DUPLICATE');
+    expect(confirmed.rows[0]?.issues).not.toContain('TRANSFER_MATCH_REQUIRED');
+    await decide(session, { ...pairEnds[0], kind: 'REVIEWED' });
+    await decide(session, { ...pairEnds[0], kind: 'DUPLICATE', keep: true });
+    await session.unlinkTransfer(
+      scope,
+      { ...all, version: (await session.preview(scope, all)).version },
+      target,
+    );
+    const after = await open().preview(scope, all);
+    expect(after.rows.every(({ issues }) => issues.includes('TRANSFER_MATCH_REQUIRED'))).toBe(true);
+    expect(
+      state.decisions.some(
+        ({ decision }) => decision.kind === 'REVIEWED' || decision.kind === 'DUPLICATE',
+      ),
+    ).toBe(false);
+  });
+
+  it.each(pairEnds)('IMP-15 可從 $documentId 配對、明選和解除', async (target) => {
+    pairSource();
+    const session = open();
+    await pairControls(session);
+    const before = await session.preview(scope, all);
+    expect(before.rows.map(({ transferCandidates }) => transferCandidates)).toEqual([
+      ['draft-2'],
+      ['draft-1'],
+    ]);
+    await session.pairTransfer(scope, { ...all, version: before.version }, target);
+    for (const end of pairEnds) {
+      await decide(session, { ...end, kind: 'REVIEWED' });
+      await decide(session, { ...end, kind: 'DUPLICATE', keep: true });
+    }
+    const paired = await open().preview(scope, ready);
+    expect(paired.rows).toHaveLength(2);
+    for (const item of paired.rows) {
+      expect(item).toMatchObject({
+        transferCandidates: [],
+        drafts: [{ kind: 'TRANSFER' }],
+        selectable: { explicit: true, allFiltered: false },
+      });
+      expect(item.issues).not.toContain('TRANSFER_MATCH_REQUIRED');
+    }
+    await session.select(scope, { ...ready, version: paired.version, mode: 'ALL_FILTERED' });
+    const bulk = await open().preview(scope, ready);
+    expect(bulk.selectedRows).toEqual([]);
+    await session.select(scope, {
+      ...ready,
+      version: bulk.version,
+      mode: 'EXPLICIT',
+      rows: [pointer(1), pointer(2, 'bank')],
+    });
+    const selected = await open().preview(scope, all);
+    expect((await open().preview(scope, ready)).selection.entries).toMatchObject([
+      {
+        kind: 'TRANSFER',
+        date: '2025-12-01',
+        amountMinor: '1500000',
+        movements: [
+          { accountId: 'cash', amountMinor: '-1500000' },
+          { accountId: 'bank', amountMinor: '1500000' },
+        ],
+      },
+    ]);
+    expect(state.selections).toHaveLength(2);
+    expect(
+      state.matching.find(({ draftId, role }) => draftId === 'draft-1' && role === 'CATEGORY')
+        ?.value.kind,
+    ).toBe('DEFER');
+    await session.unlinkTransfer(scope, { ...all, version: selected.version }, target);
+    const after = await open().preview(scope, all);
+    expect(after.rows.every(({ issues }) => issues.includes('TRANSFER_MATCH_REQUIRED'))).toBe(true);
+    expect(after.decisionConflicts).toEqual([]);
+    expect(state.decisions.map(({ decision }) => decision.kind)).toEqual(['CONTROL', 'CONTROL']);
+    expect(state.selections).toEqual([]);
+  });
+
+  it.each([
+    { amountMinor: '-1500000' },
+    { amountMinor: '1499999' },
+    { accountId: 'cash' },
+    { date: '2025-12-07' },
+    { currency: 'USD' },
+  ])('核心拒絕偽造配對 %j', async (changes) => {
+    pairSource(changes);
+    const session = open();
+    const { version } = await session.preview(scope, all);
+    const before = structuredClone(state);
+    await expect(
+      session.pairTransfer(scope, { ...all, version }, pairEnds[0]),
+    ).rejects.toMatchObject({ errorCode: 'IMPORT_REVIEW_DECISION_INVALID' });
+    expect(state).toEqual(before);
+  });
+
+  it.each([{ amountMinor: '1400000' }, { date: '2025-12-10' }])(
+    '更正轉入端 %j 會同次清理無效配對',
+    async (values) => {
+      pairSource();
+      const session = open();
+      await pairControls(session);
+      const { version } = await session.preview(scope, all);
+      await session.pairTransfer(scope, { ...all, version }, pairEnds[1]);
+      for (const target of pairEnds) {
+        await decide(session, { ...target, kind: 'REVIEWED' });
+        await decide(session, { ...target, kind: 'DUPLICATE', keep: true });
+      }
+      const readyView = await session.preview(scope, ready);
+      await session.select(scope, {
+        ...ready,
+        version: readyView.version,
+        mode: 'EXPLICIT',
+        rows: [pointer(1), pointer(2, 'bank')],
+      });
+      await decide(session, { ...pairEnds[1], kind: 'CORRECTION', values });
+      const after = await open().preview(scope, all);
+      expect(after.rows).toHaveLength(2);
+      expect(after.rows[1]?.drafts[0]).toMatchObject(values);
+      expect(after.decisionConflicts).toEqual([]);
+      expect(state.decisions.map(({ decision }) => decision.kind).sort()).toEqual([
+        'CONTROL',
+        'CONTROL',
+        'CORRECTION',
+      ]);
+      expect(state.selections).toEqual([]);
+    },
+  );
+
+  it.each(pairEnds)('修改已配對的 $documentId 種類會清理整組', async (target) => {
+    pairSource();
+    const session = open();
+    await pairControls(session);
+    await session.pairTransfer(
+      scope,
+      { ...all, version: (await session.preview(scope, all)).version },
+      target,
+    );
+    for (const end of pairEnds) {
+      await decide(session, { ...end, kind: 'REVIEWED' });
+      await decide(session, { ...end, kind: 'DUPLICATE', keep: true });
+    }
+    const before = await session.preview(scope, ready);
+    await session.select(scope, {
+      ...ready,
+      version: before.version,
+      mode: 'EXPLICIT',
+      rows: [pointer(1), pointer(2, 'bank')],
+    });
+    await session.setType(
+      scope,
+      { ...all, version: (await session.preview(scope, all)).version },
+      {
+        ...target,
+        type: 'EXPENSE',
+        flow: 'OUT',
+        categoryId: 'expense',
+      },
+    );
+    const after = await open().preview(scope, all);
+    expect(
+      after.rows.find(({ documentId }) => documentId === target.documentId)?.drafts[0]?.kind,
+    ).toBe('EXPENSE');
+    expect(after.decisionConflicts).toEqual([]);
+    expect(
+      state.decisions.some(({ decision }) =>
+        ['TRANSFER', 'REVIEWED', 'DUPLICATE'].includes(decision.kind),
+      ),
+    ).toBe(false);
+    expect(state.selections).toEqual([]);
+  });
+
+  it('轉帳候選的名稱改變或新增時，重新核對「不同筆」', async () => {
+    pairSource();
+    const session = open();
+    const keep = { documentId: 'bank', draftId: 'draft-2', kind: 'DUPLICATE', keep: true } as const;
+    await decide(session, keep);
+    expect((await open().preview(scope, all)).decisionConflicts).toEqual([]);
+    await decide(session, {
+      documentId: 'card',
+      draftId: 'draft-1',
+      kind: 'DETAIL',
+      detail: { merchant: '更正繳款名稱' },
+    });
+    expect((await open().preview(scope, all)).decisionConflicts).toEqual([keep]);
+    await decide(session, keep);
+    const extra = row(3, { amountMinor: '-1500000' });
+    const more = reviewPages(scope, 2, [
+      {
+        documentId: 'another',
+        pageCount: 1,
+        expiresAt,
+        pages: [{ page: 1, rows: [extra], drafts: [draft(extra)] }],
+      },
+    ]);
+    snapshot = {
+      ...snapshot,
+      version: more.version,
+      documents: [...snapshot.documents, ...more.documents],
+      drafts: [...snapshot.drafts, ...more.drafts],
+      sourceRows: [...snapshot.sourceRows, ...more.sourceRows],
+    };
+    state.sourceVersion = 2;
+    // 新列為一般支出時，只有另一端表明繳款或轉帳才列為候選。
+    expect((await open().preview(scope, all)).decisionConflicts).toEqual([]);
+    await decide(session, {
+      documentId: 'another',
+      draftId: 'draft-3',
+      kind: 'DETAIL',
+      detail: { kind: 'TRANSFER' },
+    });
+    const after = await open().preview(scope, all);
+    expect(after.decisionConflicts).toEqual([keep]);
+    expect(after.rows.find(({ documentId }) => documentId === 'bank')?.transferCandidates).toEqual([
+      'draft-1',
+      'draft-3',
     ]);
   });
 

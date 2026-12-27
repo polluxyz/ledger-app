@@ -298,7 +298,17 @@ function validMoney(value: Record<string, unknown>): boolean {
 
 function validDetail(value: unknown, draftId: string): boolean {
   if (
-    !fields(value, ['merchant', 'kind', 'installment', 'original', 'settlement', 'fee']) ||
+    !fields(value, [
+      'merchant',
+      'kind',
+      'installment',
+      'original',
+      'settlement',
+      'fee',
+      'transferAccountId',
+    ]) ||
+    (value.transferAccountId !== undefined &&
+      (value.kind !== 'TRANSFER' || !uuid(value.transferAccountId))) ||
     (value.merchant !== undefined &&
       (typeof value.merchant !== 'string' || value.merchant.length > 300)) ||
     (value.kind !== undefined &&

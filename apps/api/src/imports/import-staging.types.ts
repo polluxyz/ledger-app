@@ -148,7 +148,7 @@ export type ReviewDecision = { documentId: string } & (
   | (ReviewDraftSubject & { decisionKind: 'SINGLE_TRANSFER' | 'REVIEWED'; value: boolean })
   | (ReviewDraftSubject & {
       decisionKind: 'DETAIL';
-      value: Omit<ReconciliationDetail, 'accountId' | 'categoryId' | 'transferAccountId'> & {
+      value: Omit<ReconciliationDetail, 'accountId' | 'categoryId'> & {
         settlement?: MoneyAmount;
       };
     })

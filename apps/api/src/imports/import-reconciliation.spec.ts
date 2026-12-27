@@ -408,7 +408,7 @@ describe('T08 離線逐列核對', () => {
     expect(result.entries).toEqual([]);
   });
 
-  it('表格有對方帳戶時，即使保存收支種類仍保留方向矛盾', async () => {
+  it('表格有對方帳戶，保存支出種類後解除方向矛盾並保留合計檢查', async () => {
     const statement = document('table', {
       rows: [row(1, '-100')],
       drafts: [draft('conflict', 1, '-100', { issueCodes: ['TABLE_DIRECTION_CONFLICT'] })],
@@ -420,7 +420,8 @@ describe('T08 離線逐列核對', () => {
         details: { conflict: { kind: 'EXPENSE', accountId: 'bank', categoryId: 'daily' } },
       },
     );
-    expect(result.rows[0]?.issues).toContain('TABLE_DIRECTION_CONFLICT');
+    expect(result.rows[0]?.issues).not.toContain('TABLE_DIRECTION_CONFLICT');
+    expect(result.rows[0]?.issues).toContain('TOTAL_UNAVAILABLE');
   });
 
   it('有效種類是轉帳時保留收支的辨識擋件', async () => {
@@ -445,7 +446,7 @@ describe('T08 離線逐列核對', () => {
         ],
       },
       {
-        details: { transfer: { kind: 'EXPENSE', accountId: 'bank', transferAccountId: 'cash' } },
+        details: { transfer: { kind: 'TRANSFER', accountId: 'bank', transferAccountId: 'cash' } },
         corrections: { transfer: { amountMinor: '-100' } },
       },
     );
@@ -922,6 +923,72 @@ describe('T08 離線逐列核對', () => {
     for (const { issues } of both.rows)
       expect(issues).not.toContain('TRANSFER_PARTNER_NEEDS_REVIEW');
     expect(both.entries).toHaveLength(0);
+  });
+
+  it('IMP-18 轉帳候選取台灣日曆的最小日差，依日差及固定順序排列', async () => {
+    const dates = {
+      debit: '2026-11-30',
+      'same-b': '2026-11-30',
+      'same-a': '2026-11-30',
+      five: '2026-12-06',
+      'six-midnight': '2026-12-05T16:00:00Z',
+      'six-date': '2026-12-06',
+    };
+    const documents = Object.entries(dates).map(([id, date]) => {
+      const signed = id === 'debit' ? '-1500000' : '1500000';
+      return document(id, {
+        rows: [row(1, signed)],
+        drafts: [
+          draft(id, 1, signed, {
+            date,
+            ...(id === 'five' && { postingDate: '2026-12-05' }),
+          }),
+        ],
+      });
+    });
+    const details: ReconciliationOptions['details'] = Object.fromEntries(
+      Object.keys(dates).map((id) => [
+        id,
+        id === 'debit'
+          ? { kind: 'TRANSFER', accountId: 'bank' }
+          : { kind: 'INCOME', accountId: 'card', categoryId: 'daily' },
+      ]),
+    );
+    const result = await openService().review(scope, { scope, documents }, { details });
+    expect(result.rows[0]?.transferCandidates).toEqual(['same-a', 'same-b', 'five']);
+    for (const item of result.rows.slice(1, 4)) expect(item.transferCandidates).toEqual(['debit']);
+    expect(result.rows[4]?.transferCandidates).toEqual([]);
+    expect(result.rows[5]?.transferCandidates).toEqual([]);
+    expect(result.entries).toEqual([]);
+  });
+
+  it('IMP-18 一般收支沿用同日重複檢查，也不互列為轉帳候選', async () => {
+    const documents = [
+      ['base', '2026-11-30', '-100'],
+      ['same', '2026-11-30', '-100'],
+      ['five', '2026-12-05', '-100'],
+      ['opposite', '2026-11-30', '100'],
+    ].map(([id, date, amount]) =>
+      document(id!, {
+        rows: [row(1, amount)],
+        drafts: [draft(id!, 1, amount!, { date })],
+      }),
+    );
+    const result = await openService().review(
+      scope,
+      { scope, documents },
+      {
+        details: {
+          base: { accountId: 'bank', categoryId: 'daily' },
+          same: { accountId: 'bank', categoryId: 'daily' },
+          five: { accountId: 'bank', categoryId: 'daily' },
+          opposite: { accountId: 'card', categoryId: 'daily' },
+        },
+      },
+    );
+    expect(result.rows[0]?.duplicates.map(({ id }) => id)).toEqual(['same']);
+    expect(result.rows[2]?.duplicates).toEqual([]);
+    expect(result.rows.every(({ transferCandidates }) => !transferCandidates.length)).toBe(true);
   });
 
   it('已撤銷的來源只列為已撤銷，不讓其他列出現重複提示或轉帳候選', async () => {

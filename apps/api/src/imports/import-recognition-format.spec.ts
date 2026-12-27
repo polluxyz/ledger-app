@@ -689,7 +689,7 @@ describe('正式文件辨識格式', () => {
     }
   });
 
-  it('使用者標為轉帳後，繳款兩端互列候選，並比對過往匯入', async () => {
+  it('辨識為繳款或轉帳時互列候選，並比對過往匯入', async () => {
     reply = () => ({
       pages: [
         { page: 1, rows: [{ ...flow(1, '80', 'IN'), kind: 'PAYMENT', description: '卡費繳款' }] },
@@ -735,9 +735,15 @@ describe('正式文件辨識格式', () => {
       ],
     );
     const unclassified = await service.review(card, { ...snapshot, documents });
-    expect(
-      unclassified.rows.every(({ transferCandidates }) => transferCandidates.length === 0),
-    ).toBe(true);
+    const unclassifiedDebit = unclassified.rows.find(
+      ({ documentId }) => documentId === bank.documentId,
+    )!;
+    const unclassifiedCredit = unclassified.rows.find(
+      ({ documentId }) => documentId === card.documentId,
+    )!;
+    expect(unclassifiedDebit.transferCandidates).toEqual(unclassifiedCredit.draftIds);
+    expect(unclassifiedCredit.transferCandidates).toEqual(unclassifiedDebit.draftIds);
+    expect(unclassified.entries).toEqual([]);
     const options = applyReviewDecisions(
       documents.flatMap(({ documentId, drafts }) =>
         drafts.map(({ id: draftId }) => ({
@@ -815,8 +821,8 @@ describe('正式文件辨識格式', () => {
     };
     const batch = await service.review(scope, snapshot, options);
     expect(batch.rows.slice(0, 4).map(({ issues }) => issues)).toEqual([
-      ['RECOGNIZED_PAYMENT_MATCH'],
-      ['RECOGNIZED_TRANSFER_MATCH'],
+      ['TRANSFER_MATCH_REQUIRED'],
+      ['TRANSFER_MATCH_REQUIRED'],
       ['RECOGNIZED_REFUND_REVIEW', 'REFUND_AMOUNT_NEGATIVE'],
       ['RECOGNIZED_FEE_DIRECTION'],
     ]);

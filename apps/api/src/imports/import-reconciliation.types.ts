@@ -162,6 +162,7 @@ export interface DuplicateCandidate {
     categoryId?: string;
     categoryName?: string;
     transactionType?: TransactionType;
+    transferMatch?: { accountId?: string; purchaseDate?: string; postingDate?: string };
   };
 }
 
@@ -181,6 +182,7 @@ export interface ReviewRow extends RowPointer {
   issues: string[];
   duplicates: DuplicateCandidate[];
   transferCandidates: string[];
+  resolvedCounterpartDraftIds?: string[];
   existingTransferCandidates: string[];
   refundCandidates: RefundCandidate[];
 }
@@ -220,6 +222,8 @@ export interface ReconciliationReview {
   statusCounts: Record<ReviewStatus, number>;
   entries: EntryPreview[];
   links: { transactionId: string; sources: RowPointer[] }[];
+  /** 現有來源與修正已無法成立的兩列配對。 */
+  invalidTransfers?: TransferSelection[];
   totals: { currency: string; incomeMinor: string; expenseMinor: string }[];
 }
 
@@ -237,6 +241,9 @@ export interface CheckedDraft {
   sources: SourceRow[];
   merchant?: string;
   amount?: bigint;
+  isReceipt?: boolean;
+  transferCounterpartResolved?: boolean;
+  transferDates?: Pick<DraftValues, 'date' | 'purchaseDate' | 'postingDate'>;
   issues: Map<ReviewReason, ReviewStatus>;
   duplicates: DuplicateCandidate[];
   transfers: string[];

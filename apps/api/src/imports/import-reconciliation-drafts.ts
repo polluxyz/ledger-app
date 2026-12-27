@@ -94,12 +94,15 @@ function reportedIssues(
       code === 'RECOGNIZED_FEE' ||
       code === 'RECOGNIZED_CONTINUATION' ||
       (confirmedKind &&
-        confirmedKind !== 'TRANSFER' &&
-        data.kind !== 'TRANSFER' &&
         [
-          'RECOGNIZED_REFUND_REVIEW',
-          'RECOGNIZED_FEE_DIRECTION',
-          'TABLE_DIRECTION_UNKNOWN',
+          'RECOGNIZED_PAYMENT_MATCH',
+          'RECOGNIZED_TRANSFER_MATCH',
+          'TABLE_TRANSFER_REVIEW',
+          'TABLE_TRANSFER_ACCOUNT_INVALID',
+          'TABLE_DIRECTION_CONFLICT',
+          ...(confirmedKind !== 'TRANSFER'
+            ? ['RECOGNIZED_REFUND_REVIEW', 'RECOGNIZED_FEE_DIRECTION', 'TABLE_DIRECTION_UNKNOWN']
+            : []),
         ].includes(code)) ||
       (code === 'RECOGNIZED_FEE_DIRECTION' &&
         data.kind !== 'TRANSFER' &&
@@ -149,10 +152,10 @@ function reportedIssues(
   }
 }
 
-/** 繳款與有對方帳戶的來源先留在既有轉帳流程。 */
+/** 只有尚未確認種類的草稿採用來源的轉帳線索。 */
 export function hasTransferIndicators(draft: ReviewedDraft): boolean {
+  if (draft.kind) return draft.kind === 'TRANSFER';
   return (
-    draft.kind === 'TRANSFER' ||
     !!draft.transferAccountId ||
     draft.issueCodes.some((code) =>
       [
@@ -198,7 +201,8 @@ export function reviewDraftValues(
     transferAccountId: selectedMatchId(draft, 'TRANSFER_ACCOUNT', 'ACCOUNT'),
     ...options.details?.[draft.id],
   };
-  if (matchingTransfer || (!data.kind && data.transferAccountId)) data.kind = 'TRANSFER';
+  if (!data.kind && (matchingTransfer || hasTransferIndicators(data))) data.kind = 'TRANSFER';
+  if (options.details?.[draft.id]?.kind && data.kind !== 'TRANSFER') delete data.transferAccountId;
   if (!data.kind && draft.issueCodes.includes('RECOGNIZED_REFUND_REVIEW')) data.kind = 'REFUND';
   if (!data.kind && draft.issueCodes.includes('RECOGNIZED_FEE')) data.kind = 'FEE';
   return data;
@@ -211,8 +215,18 @@ export function checkDraft(
   access: ReconciliationAccess,
   options: ReconciliationOptions,
   isReceipt: boolean,
+  pairedWith?: string,
 ): CheckedDraft {
   const data = reviewDraftValues(draft, options);
+  const explicitTransfer =
+    pairedWith !== undefined ||
+    (options.details?.[draft.id]?.kind === 'TRANSFER' &&
+      options.details[draft.id]?.transferAccountId !== undefined);
+  if (explicitTransfer) {
+    data.kind = 'TRANSFER';
+    data.transferAccountId = pairedWith ?? data.transferAccountId;
+    delete data.categoryId;
+  }
   const sources = draft.sourceOrdinals.flatMap((ordinal) => rows.get(ordinal) ?? []);
   const receipt = options.receipts?.[doc.documentId];
   // 收據的來源文字是品項或金額標籤。店名只取人工值。
@@ -224,6 +238,7 @@ export function checkDraft(
     sources,
     merchant: (data.merchant ?? description)?.trim() || undefined,
     amount,
+    isReceipt,
     issues: new Map(),
     duplicates: [],
     transfers: [],
@@ -232,6 +247,15 @@ export function checkDraft(
     decision: options.decisions?.[draft.id],
   };
   const issues = result.issues;
+  // 直接更正日期時，轉帳候選只保留未被取代的另一種日期。
+  if (data.correction?.date !== undefined && data.dateBasis === undefined) {
+    const original = effectiveValues(draft.recognized ?? draft);
+    result.transferDates = {
+      date: data.date,
+      ...(original.dateBasis !== 'PURCHASE' && { purchaseDate: data.purchaseDate }),
+      ...(original.dateBasis !== 'POSTING' && { postingDate: data.postingDate }),
+    };
+  }
   const needsCategory =
     data.kind !== 'TRANSFER' && (!receipt || !receipt.mode || receipt.mode === 'TOTAL');
   const accountProposalId = selectedMatchId(draft, 'ACCOUNT', 'PROPOSAL');
@@ -247,8 +271,14 @@ export function checkDraft(
     (!data.accountId || !access.ownedAccountIds.includes(data.accountId))
   )
     issues.set('ACCOUNT_REQUIRED', 'NEEDS_MATCH');
+  if (pairedWith && !issues.has('ACCOUNT_REQUIRED'))
+    data.issueCodes = data.issueCodes.filter(
+      (code) => code !== 'IMPORT_MATCH_REQUIRED' && code !== 'IMPORT_MATCH_CONFLICT',
+    );
   if (
-    selectedMatchId(draft, 'TRANSFER_ACCOUNT', 'PROPOSAL') ||
+    (!explicitTransfer &&
+      (!options.details?.[draft.id]?.kind || data.kind === 'TRANSFER') &&
+      selectedMatchId(draft, 'TRANSFER_ACCOUNT', 'PROPOSAL')) ||
     (data.transferAccountId && !access.ownedAccountIds.includes(data.transferAccountId))
   )
     issues.set('TRANSFER_ACCOUNT_REQUIRED', 'NEEDS_MATCH');
@@ -281,7 +311,11 @@ export function checkDraft(
     draft.recognized ?? draft,
     data.correction ?? {},
     ![...issues.values()].includes('NEEDS_MATCH'),
-    options.details?.[draft.id]?.kind,
+    explicitTransfer
+      ? 'TRANSFER'
+      : options.details?.[draft.id]?.kind === 'TRANSFER'
+        ? undefined
+        : options.details?.[draft.id]?.kind,
   );
   if (!validDate(data.date)) issues.set('DATE_REQUIRED', 'NEEDS_DATA');
   const recognizedSource = sources.filter(({ amountMinor }) => amountMinor !== undefined);
