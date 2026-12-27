@@ -25,7 +25,7 @@
 ### T18a 種類與流向
 
 - `import-reconciliation.types.ts`、`import-review-session-decisions.ts`、`import-review-store.mts`：`DETAIL.kind` 加上 `EXPENSE`、`INCOME`。沒有值代表尚未判定。
-- `import-recognition-format.ts`：把辨識出的流出手續費記成不擋入帳的代碼，核對時還原為 `FEE`。暫存草稿沒有種類欄位，用現有的代碼清單就不必改表。
+- `import-recognition-format.ts`：把辨識出的流出手續費記成 `RECOGNIZED_FEE`，核對時還原為 `FEE`。暫存草稿沒有種類欄位，用現有的代碼清單就不必改表。`reportedIssues` 必須略過這個代碼，否則會擋入帳。跨頁合併會比對 `RECOGNIZED_` 開頭的代碼，手續費與一般消費因此不再合併，要補測試。
 - `import-review-session.ts`、`import-matching-source.ts`：建立配對前先套用有效種類與金額更正。轉帳不建立分類群組，其他種類不建立對方帳戶群組。
 - `import-review-integration.ts`、`import-reconciliation-drafts.ts`：移除「有對方帳戶就強制成為轉帳」的覆寫。使用者的明確種類優先。
 - 新增 1 個純函式，依新種類列出要刪除的決定，涵蓋該列與原配對列。寫入仍走 `setDecisions` 的同一次儲存。
@@ -46,7 +46,7 @@
 - `import-posting-data.ts`：轉帳候選另開 1 個查詢，條件為轉帳類型、相同金額、任一端帳戶與日期範圍。另一端的一般收支用相同金額、帳戶與日期範圍查詢。一般收支的同日查詢不放寬。
 - 本批建立的轉帳要納入查重。續辦時排除同一次確認建立的交易，否則預覽編號會改變而無法續辦。
 - `recheckCandidates`：帳戶條件涵蓋轉出與轉入，鎖定後用和預覽相同的條件重讀。只鎖符合條件的交易。
-- 既有交易的日期以台灣日曆日換算。手動交易可能存成前一天的 UTC 時間。匯入交易存 UTC 午夜，換算後日期不變。
+- 既有交易的日期以台灣日曆日換算。網頁表單與匯入都存 UTC 午夜，換算後日期不變。帶實際時間的交易（例如台灣凌晨、由 API 寫入）用 UTC 切日會早 1 天。
 - `import-undo-evidence.ts`：不改規則，只補測試。
 
 ### T18d 收據
@@ -106,7 +106,7 @@
 
 ## 不在這次範圍
 
-規格 §8 的 8 項、T15d 真實呼叫、T15e 與 T15f 主機操作、API 錯誤原因的介面提案。一般收支同日比對用 UTC 日期，凌晨手動記的交易可能差 1 天。這是既有行為，T18c 只在轉帳比對修正，其餘另案提出。
+規格 §8 的 8 項、T15d 真實呼叫、T15e 與 T15f 主機操作、API 錯誤原因的介面提案。一般收支同日比對用 UTC 日期，帶實際時間的凌晨交易會早 1 天。這是既有行為，T18c 只在轉帳比對修正，其餘另案提出。
 
 ## 實作中的決定
 
