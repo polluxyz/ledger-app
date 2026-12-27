@@ -1048,10 +1048,10 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
       page: 1,
       rows: [
         { ...postingSource(1, -500), currency: 'USD' },
-        postingSource(2, -500),
+        postingSource(2, -700),
         postingSource(3, -2_000_000_001),
       ],
-      drafts: [makeDraft(1, '-500', 'USD'), makeDraft(2, '-500'), makeDraft(3, '-2000000001')],
+      drafts: [makeDraft(1, '-500', 'USD'), makeDraft(2, '-700'), makeDraft(3, '-2000000001')],
     });
     const session = fixture.posting.reviewSession();
     const before = await session.preview(fixture.scope, { filter: 'ALL' });
