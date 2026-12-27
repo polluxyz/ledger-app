@@ -323,6 +323,41 @@ describe('隔離匯入審核', () => {
     ]);
   });
 
+  it.each([false, true])('示範可以儲存待配對轉帳（本列已有帳戶 %s）', async (matched) => {
+    const service = createFixtureReviewService('虛構使用者甲');
+    const apply = vi.spyOn(service, 'apply');
+    const example = fixtureData.exampleBatch('1');
+    const debit = example.rows[0]!;
+    if (matched) {
+      Object.assign(debit, {
+        account: '銀行存款',
+        type: 'TRANSFER',
+        direction: '轉帳',
+        transferAccountId: 'demo-account-1',
+        money: fixtureData.money(-248000),
+        sourceMoney: fixtureData.money(-248000),
+      });
+    }
+    vi.spyOn(fixtureData, 'exampleBatch').mockReturnValueOnce(example);
+    render(<ImportReviewApp identity="虛構使用者甲" createService={() => service} />);
+    await openExample();
+    await user.click(await screen.findByRole('button', { name: '核對 山丘旅店' }));
+    await user.click(screen.getByRole('button', { name: '修正草稿' }));
+    const form = within(screen.getByRole('dialog', { name: '修正草稿' }));
+    if (!matched) await user.selectOptions(form.getByLabelText('種類'), 'TRANSFER');
+    const opposite = form.getByLabelText('另一個帳戶');
+    if (matched) await user.selectOptions(opposite, '');
+    else expect(opposite).toBeDisabled();
+    expect(opposite).toHaveDisplayValue('待配對');
+    const save = form.getByRole('button', { name: '儲存修正' });
+    expect(save).toBeEnabled();
+    await user.click(save);
+    expect(apply.mock.calls.map(([, action]) => action)).toEqual([
+      { kind: 'setType', id: debit.id, type: 'TRANSFER', flow: 'OUT' },
+    ]);
+    expect(debit.transferAccountId).toBeUndefined();
+  });
+
   it('第二個請求失敗後保留金額，重試只送未儲存的修正', async () => {
     const service = createFixtureReviewService('虛構使用者甲');
     const save = service.apply.bind(service);

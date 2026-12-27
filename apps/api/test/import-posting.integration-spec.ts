@@ -230,11 +230,11 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
     const batchPath = (batchId = fixture.scope.batchId) =>
       `${ledgerPath}/import-batches/${batchId}`;
     type View = Awaited<ReturnType<ImportIntakeService['review']>>;
-    const read = async (documentId?: string): Promise<View> =>
+    const read = async (documentId?: string, filter?: View['scope']['filter']): Promise<View> =>
       (
         await client
           .get(`${batchPath()}/reviews`)
-          .query(documentId ? { documentId } : {})
+          .query({ ...(documentId && { documentId }), ...(filter && { filter }) })
           .expect(200)
       ).body as View;
     const apply = async (
@@ -278,6 +278,92 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
 
   const pointerId = ({ documentId, ordinal }: { documentId: string; ordinal: number }) =>
     `${documentId}:${ordinal}`;
+
+  it('正式控制器先標記一般支出並更正摘要，再將兩端配對入帳', async () => {
+    const bank = await fixture.createAccount('虛構轉出帳戶');
+    const card = await fixture.createAccount('虛構轉入帳戶', true);
+    const expense = await fixture.createCategory('虛構支出');
+    const income = await fixture.prisma.category.create({
+      data: { ledgerId: fixture.ledgerId, name: '虛構收入', type: 'INCOME' },
+    });
+    const debit = await transferLeg({ accountId: bank.id, amount: -100, categoryId: expense.id });
+    const credit = await transferLeg({ accountId: card.id, amount: 100, categoryId: income.id });
+    const api = await formalApi();
+    try {
+      let view = await api.read(undefined, 'ready');
+      const original = view.rows.find(({ id }) => id === pointerId(debit))!;
+      expect(original).toMatchObject({ type: 'EXPENSE', status: 'ready' });
+      expect(original.transferCandidates ?? []).toHaveLength(0);
+      expect(view.rows.find(({ id }) => id === pointerId(credit))).toMatchObject({
+        type: 'INCOME',
+        status: 'ready',
+      });
+      view = await api.apply(view, {
+        kind: 'setType',
+        id: original.id,
+        type: 'TRANSFER',
+        flow: 'OUT',
+      });
+      expect(view.rows.some(({ id }) => id === original.id)).toBe(false);
+      expect((await api.read()).rows.find(({ id }) => id === original.id)?.category).toBe('');
+      await api.apply(view, {
+        kind: 'edit',
+        id: original.id,
+        fields: {
+          title: '虛構繳款更正摘要',
+          date: original.date,
+          amount: original.amount,
+          direction: '轉帳',
+          account: original.account,
+          category: '',
+          keepDuplicate: false,
+        },
+      });
+      view = await api.read();
+      const named = view.rows.find(({ id }) => id === original.id)!;
+      expect(named).toMatchObject({ title: '虛構繳款更正摘要', type: 'TRANSFER' });
+      expect(named.transferAccountId).toBeUndefined();
+      expect(named.transferCandidates).toEqual([
+        expect.objectContaining({ kind: 'PAIR', id: credit.draftId }),
+      ]);
+      view = await api.apply(view, {
+        kind: 'pairTransfer',
+        id: original.id,
+        otherDraftId: credit.draftId,
+      });
+      view = await api.apply(
+        view,
+        {
+          kind: 'selectGroup',
+          id: original.id,
+          selected: true,
+        },
+        'selections',
+      );
+      const { approval, summary } = await api.preview(view);
+      expect(summary.entries).toMatchObject([
+        {
+          kind: 'TRANSFER',
+          movements: [
+            { accountId: bank.id, amountMinor: '-100' },
+            { accountId: card.id, amountMinor: '100' },
+          ],
+        },
+      ]);
+      expect((await api.confirm(approval)).groups).toMatchObject([{ status: 'POSTED' }]);
+      expect(await fixture.transactions()).toMatchObject([
+        {
+          type: 'TRANSFER',
+          accountId: bank.id,
+          toAccountId: card.id,
+          title: '虛構繳款更正摘要',
+          amount: 100,
+        },
+      ]);
+    } finally {
+      await api.app.close();
+    }
+  });
 
   it('正式配對拒絕其他帳本、其他批次、已略過與已入帳的目標', async () => {
     const bank = await fixture.createAccount('虛構銀行');

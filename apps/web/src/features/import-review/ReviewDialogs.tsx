@@ -257,13 +257,10 @@ export function DraftEditDialog({
     (type !== typeDefaults.type ||
       flow !== typeDefaults.flow ||
       typeFields.transferAccountId !== typeDefaults.transferAccountId);
-  const missingTransferAccount =
-    transferChanged && (!row.accountId || !typeFields.transferAccountId);
   const setType: SetDraftType | undefined =
     canSetType &&
     !typeLocked &&
     type &&
-    !missingTransferAccount &&
     (row.typeConfirmationRequired ||
       type !== typeDefaults.type ||
       (choosingTransfer ? transferChanged : typeFields.categoryId !== typeDefaults.categoryId))
@@ -293,7 +290,7 @@ export function DraftEditDialog({
         autoComplete="off"
         onSubmit={(event) => {
           event.preventDefault();
-          if (!missingTransferAccount && (edit || setType)) onSave(edit, setType);
+          if (edit || setType) onSave(edit, setType);
         }}
       >
         <fieldset disabled={state.busy} className={styles.formGrid}>
@@ -374,9 +371,7 @@ export function DraftEditDialog({
                       disabled={typeLocked || !row.accountId}
                       onChange={(event) => setTypeFields({ transferAccountId: event.target.value })}
                     >
-                      <option value="" disabled>
-                        {row.accountId ? '請選擇' : '請先配對本列帳戶'}
-                      </option>
+                      <option value="">待配對</option>
                       {accountOptions.map(({ id, name }) => (
                         <option key={id} value={id} disabled={id === row.accountId}>
                           {name}
@@ -505,7 +500,7 @@ export function DraftEditDialog({
           <button
             type="submit"
             className={styles.primary}
-            disabled={state.busy || missingTransferAccount || (!edit && !setType)}
+            disabled={state.busy || (!edit && !setType)}
           >
             儲存修正
           </button>

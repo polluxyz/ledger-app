@@ -173,7 +173,7 @@ async function seedTransfers(staging: ImportStagingService) {
   let { version } = batch;
   for (const entries of [
     [
-      ['同頁扣款', -10000, true],
+      ['同頁扣款', -10000, false],
       ['同頁繳款', 10000, false],
       ['跨文件扣款', -20000, true],
       ['單列轉出', -30000, false],

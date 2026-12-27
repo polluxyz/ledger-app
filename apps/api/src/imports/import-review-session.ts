@@ -285,9 +285,8 @@ function categoryTypesFor(
   const types = new Map<string, CategoryType | null>();
   for (const { decision } of records) {
     if (decision.kind !== 'DETAIL' || !decision.detail.kind) continue;
-    const { kind, transferAccountId } = decision.detail;
-    if (kind !== 'TRANSFER') types.set(decision.draftId, categoryTypeByKind[kind]);
-    else if (transferAccountId) types.set(decision.draftId, null);
+    const { kind } = decision.detail;
+    types.set(decision.draftId, kind === 'TRANSFER' ? null : categoryTypeByKind[kind]);
   }
   return types;
 }
@@ -347,8 +346,6 @@ export class ImportReviewSession {
     const editRow =
       candidate &&
       confirmedKind &&
-      (confirmedKind !== 'TRANSFER' ||
-        context.options.details?.[candidate.drafts[0]!.id]?.transferAccountId) &&
       canSetReviewRowType(candidate, receipts.has(candidate.documentId))
         ? candidate
         : undefined;

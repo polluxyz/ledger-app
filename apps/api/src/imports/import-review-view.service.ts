@@ -134,6 +134,7 @@ function editDecisions(
   const draft = row.drafts[0]!;
   const base = { documentId: row.documentId, draftId: draft.id };
   const currency = draft.currency ?? row.source.currency ?? review.ledgerCurrency;
+  const minorUnitDigits = currencyDigits(currency);
   const negative =
     fields.direction === '支出' ||
     (fields.direction === '轉帳' && draft.amountMinor?.startsWith('-') === true);
@@ -156,7 +157,12 @@ function editDecisions(
     throw invalidDesktop('請先確認交易種類與流向');
   const decisions: ReviewDecision[] = [];
   const dateChanged = draft.date !== (fields.date || undefined);
-  if (previousAmount !== integer(amountMinor) || dateChanged) {
+  // 核對顯示會補預設精度。重填金額時仍要檢查原本保存的值。
+  const savedDigits =
+    draft.correction?.minorUnitDigits ?? (draft.recognized ?? draft).minorUnitDigits;
+  const amountMetadataChanged =
+    fields.amount && (draft.currency !== currency || savedDigits !== minorUnitDigits);
+  if (previousAmount !== integer(amountMinor) || dateChanged || amountMetadataChanged) {
     // 日期順序待查時，只保留使用者先前的日期更正。
     const dateValues =
       !dateChanged && draft.issueCodes.includes('TABLE_DATE_ORDER_REVIEW')
@@ -174,7 +180,7 @@ function editDecisions(
         ...dateValues,
         currency,
         amountMinor,
-        minorUnitDigits: currencyDigits(currency),
+        minorUnitDigits,
       },
     });
   }

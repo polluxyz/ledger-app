@@ -9,6 +9,7 @@ import { DecisionDto, ReceiptDetailsActionDto, SetTypeActionDto } from './import
 import { desktopCommand } from './import-desktop-test.dto';
 import { connectGroup, hasPostedReceiptSource as findPostedReceipt } from './import-posting-data';
 import { postingGroups } from './import-posting-plan';
+import { currencyDigits } from './import-reconciliation-amounts';
 import type { ReconciliationReference, ReconciliationReview } from './import-reconciliation.types';
 import { ImportPostingService } from './import-posting.service';
 import { reviewPages, type ImportReviewSnapshot } from './import-review-integration';
@@ -291,6 +292,44 @@ describe('T09 審核續辦', () => {
     });
   });
 
+  it.each([
+    ['缺少幣別', undefined, 2, true],
+    ['小數位不符', 'TWD', 3, true],
+    ['缺少小數位', 'TWD', undefined, true],
+    ['金額資料完整', 'TWD', 2, false],
+  ] as const)(
+    '重填同一金額時處理%s',
+    async (_label, currency, minorUnitDigits, needsCorrection) => {
+      const source = row(1);
+      changeSource([
+        {
+          page: 1,
+          rows: [source],
+          drafts: [draft(source, { currency, minorUnitDigits })],
+        },
+      ]);
+      const view = reviewView(open());
+      const before = await view.view(scope, screenScope);
+      const item = before.rows[0]!;
+      await view.apply(scope, screenScope, before.version, {
+        kind: 'edit',
+        id: item.id,
+        fields: { ...item, direction: '支出', amount: '1.00', keepDuplicate: !needsCorrection },
+      });
+      const decisions = state.decisions.map(({ decision }) => decision);
+      if (needsCorrection) {
+        expect(decisions).toMatchObject([
+          {
+            kind: 'CORRECTION',
+            values: { currency: 'TWD', amountMinor: '-100', minorUnitDigits: 2 },
+          },
+        ]);
+      } else {
+        expect(decisions).toMatchObject([{ kind: 'DUPLICATE', keep: true }]);
+      }
+    },
+  );
+
   it('外幣轉帳的不同筆只新增查重決定，保留省略精度的舊台幣結算', async () => {
     const debit = row(1, { currency: 'USD', amountMinor: '-001000' });
     const copy = row(2, { currency: 'USD', amountMinor: '-1000', reference: debit.reference });
@@ -298,7 +337,10 @@ describe('T09 審核續辦', () => {
       {
         page: 1,
         rows: [debit, copy],
-        drafts: [draft(debit, { issueCodes: ['TABLE_TRANSFER_REVIEW'] }), draft(copy)],
+        drafts: [
+          draft(debit, { issueCodes: ['TABLE_TRANSFER_REVIEW'], minorUnitDigits: 2 }),
+          draft(copy),
+        ],
       },
     ]);
     const session = open();
@@ -562,17 +604,23 @@ describe('T09 審核續辦', () => {
     expect(named.rows[0]?.category).toBe('食品');
   });
 
-  it.each(['略過', '轉帳', '已入帳', '已撤銷', '收據'] as const)(
+  it.each(['略過', '未確認的轉帳', '已入帳', '已撤銷', '收據'] as const)(
     '隱藏的%s列不可繼續編輯',
     async (status) => {
       if (status === '收據') receiptSource();
+      if (status === '未確認的轉帳') {
+        const input = statement(1);
+        input.drafts![0]!.issueCodes.push('TABLE_TRANSFER_REVIEW');
+        changeSource([input]);
+      }
       const session = open();
-      await decide(session, {
-        kind: 'DETAIL',
-        documentId: 'card',
-        draftId: 'draft-1',
-        detail: { kind: status === '轉帳' ? 'TRANSFER' : 'EXPENSE' },
-      });
+      if (status !== '未確認的轉帳')
+        await decide(session, {
+          kind: 'DETAIL',
+          documentId: 'card',
+          draftId: 'draft-1',
+          detail: { kind: 'EXPENSE' },
+        });
       if (status === '略過')
         await decide(session, {
           kind: 'SKIP',
@@ -602,7 +650,7 @@ describe('T09 審核續辦', () => {
             title: '不得儲存',
             date: '2025-12-01',
             amount: '1.50',
-            direction: status === '轉帳' ? '轉帳' : '支出',
+            direction: status === '未確認的轉帳' ? '轉帳' : '支出',
             account: '現金',
             category: '支出',
             keepDuplicate: false,
@@ -615,7 +663,7 @@ describe('T09 審核續辦', () => {
       ).toBeUndefined();
       expect(
         (await view.view(scope, screenScope)).rows.find(({ id }) => id === 'card:1')?.canSetType,
-      ).toBe(status === '轉帳');
+      ).toBe(status === '未確認的轉帳');
     },
   );
 
@@ -1007,7 +1055,7 @@ describe('T09 審核續辦', () => {
         {
           page: 1,
           rows: [credit],
-          drafts: [draft(credit, { issueCodes: ['RECOGNIZED_REFUND_REVIEW'] })],
+          drafts: [draft(credit, { issueCodes: ['RECOGNIZED_REFUND_REVIEW'], minorUnitDigits: 2 })],
         },
       ],
       1,
@@ -1649,7 +1697,11 @@ describe('T09 審核續辦', () => {
   } = {}) {
     const debit = row(1, { amountMinor: '-1500000' });
     const credit = row(2, { amountMinor, currency });
-    const creditDraft = draft(credit, { date, purchaseDate: date });
+    const creditDraft = draft(credit, {
+      date,
+      purchaseDate: date,
+      minorUnitDigits: currencyDigits(currency),
+    });
     creditDraft.candidateGroups![0]!.candidates = [
       { target: { kind: 'ACCOUNT', id: accountId, ownerId: 'owner' }, reason: 'verified' },
     ];
@@ -1661,7 +1713,11 @@ describe('T09 審核續辦', () => {
       pages: [{ page: 1, rows: [source], drafts: [item] }],
     });
     snapshot = reviewPages(scope, 1, [
-      doc('card', debit, draft(debit, { issueCodes: ['RECOGNIZED_PAYMENT_MATCH'] })),
+      doc(
+        'card',
+        debit,
+        draft(debit, { issueCodes: ['RECOGNIZED_PAYMENT_MATCH'], minorUnitDigits: 2 }),
+      ),
       doc('bank', credit, creditDraft),
     ]);
     state.sourceVersion = 1;
