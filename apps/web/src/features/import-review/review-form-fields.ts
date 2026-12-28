@@ -16,11 +16,15 @@ export const REVIEW_CATEGORY_TYPES = {
   TRANSFER: null,
 } as const satisfies Record<EditableReviewType, ReviewCategory['type'] | null>;
 
+export function hasSavedNonzeroAmount(row: ReviewDraft) {
+  return Boolean(row.amount) && String(row.money?.minor) !== '0';
+}
+
 export function draftTypeDefaults(row: ReviewDraft, categories: ReviewCategory[] = []) {
   const type = row.type ?? null;
   return {
     type,
-    flow: row.flow ?? 'OUT',
+    flow: hasSavedNonzeroAmount(row) ? (row.flow ?? 'OUT') : ('' as const),
     transferAccountId: row.transferAccountId ?? '',
     // 同一帳本的同類分類名稱唯一。用種類區分同名的收入與支出分類。
     categoryId:

@@ -506,8 +506,12 @@ function editRow(batch: FixtureBatch, action: ReviewAction, scope: ReviewScope):
     throw new Error('請使用收據核對方式更正。');
   if (action.kind === 'edit') {
     if (action.fields.direction !== row.direction) throw new Error('請先確認交易種類與流向。');
-    const parsed = parseFixtureAmount(action.fields.amount);
     const priorMinor = Number(row.money?.minor ?? 0);
+    const amount =
+      row.direction === '轉帳' && !priorMinor && !action.fields.amount
+        ? row.amount
+        : action.fields.amount;
+    const parsed = parseFixtureAmount(amount);
     if (row.direction === '轉帳' && !priorMinor && parsed)
       throw new Error('請先改成支出或收入，再儲存金額。');
     const direction =
@@ -527,12 +531,15 @@ function editRow(batch: FixtureBatch, action: ReviewAction, scope: ReviewScope):
               : parsed,
             row.money?.currency ?? row.sourceMoney?.currency,
           );
-    const settlement = action.fields.settlement
-      ? fixtureSettlement(action.fields.settlement, direction)
-      : action.fields.settlement;
+    const settlement =
+      direction === '轉帳' && !priorMinor && !action.fields.settlement
+        ? row.settlement
+        : action.fields.settlement
+          ? fixtureSettlement(action.fields.settlement, direction)
+          : action.fields.settlement;
     if (row.money?.minor !== nextMoney?.minor || row.date !== action.fields.date)
       row.reviewed = false;
-    Object.assign(row, action.fields, { direction, money: nextMoney, settlement });
+    Object.assign(row, action.fields, { amount, direction, money: nextMoney, settlement });
   }
   if (action.kind === 'setType') {
     const type = REVIEW_CATEGORY_TYPES[action.type];

@@ -482,6 +482,72 @@ describe('隔離匯入審核', () => {
     await waitFor(() => expect(draft.money?.minor).toBe(-100));
   });
 
+  it.each([false, true])('既有轉帳可單獨更正摘要與日期（零元 %s）', async (zero) => {
+    const service = createFixtureReviewService('虛構使用者甲');
+    const example = fixtureData.exampleBatch('1');
+    const draft = example.rows[0]!;
+    const { title: originalTitle, date: originalDate } = draft;
+    const amount = zero ? '0.00' : '';
+    Object.assign(draft, {
+      account: '銀行存款',
+      type: 'TRANSFER',
+      direction: '轉帳',
+      amount,
+      money: zero ? fixtureData.money(0) : null,
+      settlement: '-3.00',
+      transferAccountId: 'demo-account-1',
+    });
+    const apply = vi.spyOn(service, 'apply');
+    vi.spyOn(fixtureData, 'exampleBatch').mockReturnValueOnce(example);
+    render(<ImportReviewApp identity="虛構使用者甲" createService={() => service} />);
+    await openExample();
+    await user.click(screen.getByRole('button', { name: '核對 山丘旅店' }));
+    await user.click(screen.getByRole('button', { name: '修正草稿' }));
+    const form = within(screen.getByRole('dialog', { name: '修正草稿' }));
+    const save = form.getByRole('button', { name: '儲存修正' });
+    const prompt = '請先儲存金額，再改成轉帳';
+    if (zero) fireEvent.change(form.getByLabelText('日期'), { target: { value: '2026-11-19' } });
+    else {
+      await user.clear(form.getByLabelText('摘要'));
+      await user.type(form.getByLabelText('摘要'), '已更正摘要');
+    }
+    expect(save).toBeEnabled();
+    expect(form.queryByText(prompt)).toBeNull();
+
+    const flow = form.getByLabelText('流向');
+    expect(flow).toHaveDisplayValue('請選擇');
+    await user.selectOptions(flow, 'OUT');
+    expect(save).toBeDisabled();
+    expect(form.getByText(prompt)).toBeVisible();
+    await user.selectOptions(flow, '');
+    expect(save).toBeEnabled();
+
+    const account = form.getByLabelText('另一個帳戶');
+    await user.selectOptions(account, 'demo-account-3');
+    expect(save).toBeDisabled();
+    expect(form.getByText(prompt)).toBeVisible();
+    await user.selectOptions(account, 'demo-account-1');
+    expect(save).toBeEnabled();
+
+    const amountInput = form.getByLabelText(/^金額/);
+    fireEvent.change(amountInput, { target: { value: '0.01' } });
+    expect(save).toBeDisabled();
+    expect(form.getByText(prompt)).toBeVisible();
+    fireEvent.change(amountInput, { target: { value: '' } });
+    expect(save).toBeEnabled();
+    await user.click(save);
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '修正草稿' })).toBeNull());
+    expect(apply.mock.calls.map(([, action]) => action.kind)).toEqual(['edit']);
+    expect(draft).toMatchObject({
+      title: zero ? originalTitle : '已更正摘要',
+      date: zero ? '2026-11-19' : originalDate,
+      amount,
+      money: zero ? fixtureData.money(0) : null,
+      settlement: '-3.00',
+      transferAccountId: 'demo-account-1',
+    });
+  });
+
   it('第二個請求失敗後保留金額，重試只送未儲存的修正', async () => {
     const service = createFixtureReviewService('虛構使用者甲');
     const save = service.apply.bind(service);
