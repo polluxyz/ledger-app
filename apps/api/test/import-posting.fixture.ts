@@ -381,8 +381,8 @@ export class ImportPostingFixture {
         { ...postingSource(2, 10_000, 'receipt-component'), description: '虛構品項' },
         postingSource(3, 8_000, 'receipt-component'),
         postingSource(4, 12_000, 'receipt-component'),
-        postingSource(5, 21_000, 'receipt-component'),
-        postingSource(6, -1_000, 'receipt-component'),
+        { ...postingSource(5, 21_000, 'receipt-component'), reference: '虛構末項' },
+        { ...postingSource(6, -1_000, 'receipt-component'), reference: 'Discount on 虛構末項' },
       ],
       drafts: [
         {

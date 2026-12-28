@@ -10,13 +10,19 @@ import { basename, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { isDeepStrictEqual, parseEnv } from 'node:util';
 import { ValidationPipe, type INestApplication } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { Test } from '@nestjs/testing';
 import { PrismaPg } from '@prisma/adapter-pg';
 import sharp from 'sharp';
+import { referrerPolicy, xContentTypeOptions } from 'helmet';
 import type { AuthUser } from '@ledger/shared';
 import { AiQuotaService } from '../src/ai/ai-quota.service';
+import { markAiRequestDeadline } from '../src/ai/ai-request-context';
 import { AllExceptionsFilter } from '../src/common/filters/all-exceptions.filter';
+import { corsOptions } from '../src/config/cors-options';
+import type { Env } from '../src/config/env.validation';
+import { installImportBodyParsers } from '../src/imports/import-body-parser';
 import { Prisma, PrismaClient } from '../src/generated/prisma/client';
 import { decodeImportFile } from '../src/imports/import-decode';
 import { renderImportPage } from '../src/imports/import-preview-image';
@@ -214,6 +220,20 @@ async function run(): Promise<void> {
       ? (load(join(old.src, 'app.module.ts')) as typeof import('../src/app.module'))
       : { AppModule };
     const appModule = modules.AppModule;
+    const filter = old
+      ? (
+          load(
+            join(old.src, 'common/filters/all-exceptions.filter.ts'),
+          ) as typeof import('../src/common/filters/all-exceptions.filter')
+        ).AllExceptionsFilter
+      : AllExceptionsFilter;
+    const installBodyParsers = old
+      ? (
+          load(
+            join(old.src, 'imports/import-body-parser.ts'),
+          ) as typeof import('../src/imports/import-body-parser')
+        ).installImportBodyParsers
+      : installImportBodyParsers;
     const quotaToken = old
       ? (
           load(
@@ -279,7 +299,10 @@ async function run(): Promise<void> {
       .overrideProvider(quotaToken)
       .useValue(textQuota)
       .compile();
-    const server = testing.createNestApplication<INestApplication<Server>>({ logger: false });
+    const server = testing.createNestApplication<INestApplication<Server>>({
+      logger: false,
+      bodyParser: !rollback,
+    });
     app = server;
     if (sources) {
       server.use((request: IncomingMessage, response: ServerResponse, next: () => void) => {
@@ -290,11 +313,32 @@ async function run(): Promise<void> {
         next();
       });
     }
+    if (rollback) {
+      const cors = old
+        ? (
+            load(
+              join(old.src, 'config/cors-options.ts'),
+            ) as typeof import('../src/config/cors-options')
+          ).corsOptions
+        : corsOptions;
+      const deadline = old
+        ? (
+            load(
+              join(old.src, 'ai/ai-request-context.ts'),
+            ) as typeof import('../src/ai/ai-request-context')
+          ).markAiRequestDeadline
+        : markAiRequestDeadline;
+      server.use(xContentTypeOptions(), referrerPolicy({ policy: 'no-referrer' }));
+      server.enableCors(cors(server.get(ConfigService<Env, true>)));
+      server.use('/api/ai/parse-transaction', deadline);
+      server.use('/api/ai/assistant-turns', deadline);
+      installBodyParsers(server);
+    }
     server.setGlobalPrefix('api');
     server.useGlobalPipes(
       new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }),
     );
-    server.useGlobalFilters(new AllExceptionsFilter());
+    server.useGlobalFilters(new filter());
     const document = SwaggerModule.createDocument(server, new DocumentBuilder().build());
     SwaggerModule.setup('docs', server, document);
     await server.listen(port, '127.0.0.1');

@@ -62,9 +62,27 @@ test('桌機配對、選另一帳戶、連結、改種類及補填收據', async
       return saved(() => edit.getByRole('button', { name: '儲存修正' }).click());
     }
 
+    async function saveStatementTotal(total: string) {
+      await inspector.getByRole('button', { name: '修正草稿' }).click();
+      await edit.getByLabel('帳單淨額 TWD').fill(total);
+      await edit.getByLabel('帳單更正原因').fill('已核對虛構帳單合計');
+      await saved(() => edit.getByRole('button', { name: '儲存修正' }).click());
+      await expect(edit).toBeHidden();
+    }
+
+    async function screenshot(name: string, file: string) {
+      const path = info.outputPath(file);
+      await page.screenshot({ path });
+      await info.attach(name, { path, contentType: 'image/png' });
+    }
+
     const pair = await open('pair');
+    await drafts.getByRole('button', { name: '核對 虛構卡片繳款' }).click();
+    await saveStatementTotal('15000');
+    await page.getByRole('button', { name: '返回', exact: true }).click();
     await drafts.getByLabel('來源文件篩選').selectOption(pair.documents[0]!);
     await drafts.getByRole('button', { name: '核對 虛構銀行扣款' }).click();
+    await saveStatementTotal('-15000');
     const marked = await editType('TRANSFER');
     const candidate = inspector.getByRole('region', { name: '轉帳候選' });
     const candidateId = marked.rows[0]?.transferCandidates?.find(({ kind }) => kind === 'PAIR')?.id;
@@ -83,16 +101,10 @@ test('桌機配對、選另一帳戶、連結、改種類及補填收據', async
       expect.arrayContaining(pair.documents),
     );
     await expect(inspector).toContainText('虛構卡片繳款');
-    await info.attach('跨文件配對 1440', {
-      body: await page.screenshot(),
-      contentType: 'image/png',
-    });
+    await screenshot('跨文件配對 1440', 'pair-1440.png');
     await page.setViewportSize({ width: 1024, height: 960 });
     await expect(inspector.getByRole('button', { name: '顯示全部文件' })).toBeVisible();
-    await info.attach('跨文件配對 1024', {
-      body: await page.screenshot(),
-      contentType: 'image/png',
-    });
+    await screenshot('跨文件配對 1024', 'pair-1024.png');
     await inspector.getByRole('button', { name: '顯示全部文件' }).click();
     await expect(drafts.getByLabel('來源文件篩選')).toHaveValue('');
     await page.setViewportSize({ width: 1440, height: 960 });
@@ -105,10 +117,10 @@ test('桌機配對、選另一帳戶、連結、改種類及補填收據', async
     const transferTotals = summary.getByText(/^轉帳 TWD 15,000/);
     await expect(transferTotals).toHaveCount(2);
     await expect(transferTotals.first()).toBeVisible();
-    await info.attach('轉帳摘要 1440', { body: await page.screenshot(), contentType: 'image/png' });
+    await screenshot('轉帳摘要 1440', 'transfer-preview-1440.png');
     await page.setViewportSize({ width: 1024, height: 960 });
     await expect(transferTotals.first()).toBeVisible();
-    await info.attach('轉帳摘要 1024', { body: await page.screenshot(), contentType: 'image/png' });
+    await screenshot('轉帳摘要 1024', 'transfer-preview-1024.png');
     await page.setViewportSize({ width: 1440, height: 960 });
 
     await open('single');

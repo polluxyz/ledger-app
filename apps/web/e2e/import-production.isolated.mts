@@ -574,7 +574,7 @@ for (const protect of [false, true]) {
         };
         expect(summary.counts.plannedEntries).toBe(amounts.length);
         expect(summary.totals).toEqual([
-          { currency: 'TWD', incomeMinor: '0', expenseMinor: '50000' },
+          { currency: 'TWD', incomeMinor: '0', expenseMinor: '50000', transferMinor: '0' },
         ]);
         expect(
           summary.entries.map(({ amountMinor }) => Number(amountMinor)).sort((a, b) => a - b),

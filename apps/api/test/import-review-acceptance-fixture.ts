@@ -50,7 +50,8 @@ export async function archiveReviewBaseline() {
       ],
       { cwd: resolve('../..') },
     );
-    execFileSync('tar', ['-xf', archive, '-C', root], { windowsHide: true });
+    // GNU tar 會把 Windows 路徑的磁碟代號當成遠端主機。
+    execFileSync('tar', ['-xf', 'baseline.tar'], { cwd: root, windowsHide: true });
     await cp(resolve('src/generated'), join(api, 'src', 'generated'), { recursive: true });
     return { src: join(api, 'src'), close };
   } catch (error) {
