@@ -1535,6 +1535,7 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
     const to = await fixture.createAccount('收款');
     const debit = await transferLeg({ accountId: from.id, amount: -100, otherAccountId: to.id });
     const preview = await fixture.pick([debit]);
+    const before = await ledgerState();
     let duplicateId: string | undefined;
     fixture.at('beforeGroupLock', async () => {
       duplicateId = (await formalTransfer(from.id, to.id, 100)).id;
@@ -1546,6 +1547,12 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
       errorCode: 'IMPORT_SNAPSHOT_CHANGED',
     });
     await transactionService().remove(fixture.ledgerId, duplicateId!);
+    await expectLedgerState(before, {
+      [duplicateId!]: {
+        ...transferRow(from.id, to.id, 100, '2026-02-04T00:00:00+08:00'),
+        deleted: true,
+      },
+    });
     const fresh = await fixture.posting.preview(fixture.uploaderId, fixture.scope, preview.review);
     expect(fresh.previewId).not.toBe(preview.previewId);
     await expect(fixture.confirm(preview)).rejects.toMatchObject({
@@ -1623,10 +1630,16 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
     expect((await savedLeg(target)).row.existingTransferCandidates).toEqual([prior.id]);
     await fixture.decide({ ...target, kind: 'DUPLICATE', keep: true });
     const approval = await fixture.pick([target]);
+    const beforeDelete = await ledgerState();
     fixture.at('beforeGroupLock', () => transactionService().remove(fixture.ledgerId, prior.id));
     expect((await fixture.confirm(approval)).groups).toMatchObject([
       { status: 'FAILED', code: 'IMPORT_MATCH_CONFLICT' },
     ]);
+    await expectLedgerState(
+      beforeDelete,
+      { [prior.id]: { ...beforeDelete.transactions[prior.id]!, deleted: true } },
+      { [from.id]: 91_000, [to.id]: -91_000 },
+    );
   });
 
   it.each(['金額', '日期', '種類', '略過'] as const)(
@@ -1824,6 +1837,11 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
     });
     await expectLedgerState(initialConflict);
     await transactionService().remove(fixture.ledgerId, candidate!);
+    await expectLedgerState(
+      initialConflict,
+      { [candidate!]: { ...candidateRow, deleted: true } },
+      { [from.id]: candidateAmount, [to.id]: -candidateAmount },
+    );
     const remaining = failedEntry.sources;
     const second = await fixture.pick(remaining);
     const beforeSecond = await ledgerState();
@@ -1838,6 +1856,7 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
       },
     );
     await transactionService().remove(fixture.ledgerId, candidate!);
+    await expectLedgerState(beforeSecond, { [candidate!]: { ...candidateRow, deleted: true } });
     const beforeRetry = await ledgerState();
     await expect(fixture.confirm(second)).rejects.toMatchObject({
       errorCode: 'IMPORT_SNAPSHOT_CHANGED',
