@@ -484,7 +484,7 @@ sudo -u ledger env PATH="${NODE_BIN:-/opt/node/bin}:/usr/bin:/bin" bash -c 'set 
 ### 3.2 共用維護流程
 
 1. 設 `REL` 為目標發布目錄。依該版 `RELEASE` 的 `node=v<版本>` 設定 `NODE_BIN=/opt/node-v<版本>/bin`，並核對 `"$NODE_BIN/node" --version`。目標版含辨識時，完成[發布檔權限](#匯入服務的發布檔權限)。
-2. 依[停接](import-recognizer.md#停接)記錄原模式並停接。以 `systemctl cat ledger-upload-gate{.service,-control.socket,-data.socket} ledger-import-recognizer{.socket,@.service} >/dev/null` 核對 5 個單元都已安裝。再核對 `findmnt --mountpoint /var/lib/ledger-import` 與 T15e 驗收紀錄，確認主機已完成設定。若主機未就緒或目標版沒有辨識接線，將 `IMPORT_ENABLED` 設為 `false` 並清空 `IMPORT_RECOGNIZER_SOCKET`。用下列指令記錄原發布目錄與 Node。需要 migration 時，再完成 §3.3。
+2. 依[停接](import-recognizer.md#停接)停止匯入。一般維護記錄原模式。核對補件退版維持 `IMPORT_ENABLED=false`，不使用原模式。以 `systemctl cat ledger-upload-gate{.service,-control.socket,-data.socket} ledger-import-recognizer{.socket,@.service} >/dev/null` 核對 5 個單元都已安裝。再核對 `findmnt --mountpoint /var/lib/ledger-import` 與 T15e 驗收紀錄，確認主機已完成設定。若主機未就緒或目標版沒有辨識接線，將 `IMPORT_ENABLED` 設為 `false` 並清空 `IMPORT_RECOGNIZER_SOCKET`。用下列指令記錄原發布目錄與 Node。需要 migration 時，再完成 §3.3。
 
    ```bash
    PREV="$(readlink -e /opt/ledger/current)" && PREV_NODE="$(readlink -e /opt/node)" &&
@@ -526,9 +526,9 @@ sudo -u ledger env PATH="${NODE_BIN:-/opt/node/bin}:/usr/bin:/bin" bash -c 'set 
    ```
 
 4. 執行 `sudo systemctl start ledger-api`。依 §2.7 核對服務、監聽位址、工作目錄、文件端點和設定檔權限。略過強制終止與切版演練。
-5. 只有目標版有辨識接線，且主機已裝好匯入單元並完成設定，才依[恢復原模式](import-recognizer.md#恢復原模式)辦理。任一條件不成立時，匯入與辨識維持關閉，切版到第 4 步完成。首次開放依 [§9.1](#91-首次開放)辦理。
+5. 核對補件退版略過本步，回[切版與重新開放](#切版與重新開放)。其他切版只有在目標版有辨識接線，且主機已裝好匯入單元並完成設定時，才依[恢復原模式](import-recognizer.md#恢復原模式)辦理。任一條件不成立時，匯入與辨識維持關閉，切版到第 4 步完成。首次開放依 [§9.1](#91-首次開放)辦理。
 
-切換連結失敗時保持停接和 API 停止。沒有 migration 時，確認兩條連結已恢復到記錄的原路徑，才可恢復原設定並啟動舊版。已執行 migration 時，依 §3.3 先還原。新版已啟動才發現問題時，沒有 migration 就依 §3.4 切回。
+切換連結失敗時保持停接和 API 停止。沒有 migration 時，先確認兩條連結已恢復到記錄的原路徑。核對補件退版以 `IMPORT_ENABLED=false` 啟動 API，回[切版與重新開放](#切版與重新開放)。其他維護可恢復原設定並啟動舊版。已執行 migration 時，依 §3.3 先還原。新版已啟動才發現問題時，沒有 migration 就依 §3.4 切回。
 
 維護途中若主機重開，API 會自動啟動。先停 API，核對兩條連結是同一版再繼續。
 
@@ -555,6 +555,8 @@ sudo -u ledger env PATH="${NODE_BIN:-/opt/node/bin}:/usr/bin:/bin" bash -c 'set 
 ### 3.4 切回前一版（只限沒有 migration 的版本）
 
 已配置匯入時，先核對 §9.3 的暫存相容條件。把 `REL` 設為 `$PREV`，或從 `/opt/ledger/releases` 選定前一版。用該版的 `RELEASE` 決定 `NODE_BIN`，再走 §3.2。
+
+核對補件退版只走 §3.2 第 1 至 4 步。接著回 [§9.3 切版與重新開放](#切版與重新開放)，維持匯入停用。
 
 ### 3.5 清掉舊版
 
@@ -825,6 +827,8 @@ sudo -u ledger /usr/bin/test -r /opt/ledger/current/apps/api/dist/imports/import
 
 ### 9.2 放行匯入
 
+核對補件退版後，先通過 [§9.3 的期限及清空檢查](#切版與重新開放)。兩項通過後，才改匯入設定或啟動辨識單元。
+
 主機開機後，匯入許可保持關閉。先確認主機未還原，或已按還原手冊換世代。確認暫存磁碟已掛載。要提供匯入時，API 須以 `IMPORT_ENABLED=true` 啟動。若 `IMPORT_RECOGNIZER_SOCKET` 有值，在 API 啟動後完成[啟動並查驗](import-recognizer.md#啟動並查驗)。
 
 沿用同一輪已通過的查驗。變更設定後，重查受影響的項目。若單元曾停接，仍須先啟動並核對運行狀態。
@@ -873,9 +877,13 @@ sudo /usr/bin/env -i /opt/node/bin/node /opt/ledger/current/apps/api/dist/import
 
 1. 通知所有上傳者停止新增匯入和修改核對決定。每位上傳者在新版逐一切換自己的帳本，從「續辦」盤點未完成批次。批次只對原上傳者可見。正式介面與維運指令沒有跨上傳者的盤點功能。
 2. 各上傳者列出含新種類、轉帳配對與連結、帶交易編號的略過、空品項收據或手續費標記的批次。部分入帳時，另記下已入帳交易及來源位置。重傳前用匯入紀錄比對文件與列號，只處理剩餘來源。
-3. 確認受影響的上傳者仍有原檔，並取得開發者同意。讓上傳者只處理盤點過的批次。來源暫存從接收上傳起保留最多 24 小時。
+3. 確認受影響的上傳者仍有原檔，並取得開發者同意。讓上傳者只處理盤點過的批次。原檔與工作副本從上傳起最多保留 24 小時。來源列、草稿、提案與核對決定依各自的期限保留最多 30 天。
 4. 請原上傳者在新版完成入帳或取消暫存。用匯入紀錄核對已入帳來源及交易仍在。上傳者回報處理後保持停止操作，避免撤銷前又產生新決定。
 5. 確認處理結果後，執行本節的撤銷指令並保持 `IMPORT_ENABLED=false`。若有人無法完成盤點，維持新版停用，等暫存清空後再切回。切版與重新開放前依下段確認清理狀態。
+
+整批取消會刪除該批暫存的來源列、草稿、提案、核對決定及選取，並清理剩餘的原檔及工作副本。原檔、處理中間檔、預覽與外送副本在來源處理成功時即清理。完成入帳會保存正式交易、已入帳來源位置及撤銷關聯，並同步入帳進度。入帳本身不會刪除整批核對暫存。
+
+部分入帳且未取消時，剩餘來源、草稿、提案、核對決定與選取可續辦。已入帳列的暫存也可能尚未到期。各筆到期後由 API 清理，最長保留 30 天。取消暫存或切版都不會刪除正式入帳紀錄。
 
 隔離演練使用虛構帳本。執行前先核對[測試環境](test-environment.md)，並確認工作區有 `957aaf84`。在該工作區執行：
 
@@ -892,9 +900,11 @@ pnpm --filter @ledger/web exec playwright test --config e2e/import-review-rollba
 
 停用期間保留暫存磁碟掛載、路徑及世代設定。只要磁碟與世代標記有效，API 會在維護模式清理到期暫存。若前一版無法維護現有格式，留在新版停用，直到暫存清空。
 
-確認前一版能接手清理，或已確認暫存清空後，依 [3.4](#34-切回前一版只限沒有-migration-的版本) 切回。舊版先維持停用。等最後一份來源暫存超過 24 小時的保留期限，並確認已清除後，才重新開放。若無法確認清理結果，繼續停用。切回程式不會還原正式帳務。
+確認前一版能接手清理，或已確認暫存清空後，依 [§3.4](#34-切回前一版只限沒有-migration-的版本) 切回。共用流程只做 §3.2 第 1 至 4 步。切回後維持匯入停用，不沿用停接前的開放模式。
 
-在 API 維持停用時，用下列唯讀檢查確認資料列及暫存檔的筆數為 0。此指令只列總筆數。若讀取失敗或任何一項大於 0，維持停用並檢查 API 的清理日誌。
+等剩餘暫存超過各自的期限，再確認已清空。原檔上限為 24 小時。來源列、草稿與核對決定上限為 30 天。兩項檢查都通過後，才依 [§9.2](#92-放行匯入) 重新開放。
+
+保持 API 服務運行，只停用匯入。用下列唯讀檢查確認資料列及暫存檔筆數為 0。指令只列總筆數。若任何一項大於 0，先向上傳者確認是否還有部分入帳且未取消的批次，或已入帳但暫存尚未到期的批次。到期後仍有殘留或檢查無法讀取時，再檢查 API 的清理日誌。結果確認前維持停用。
 
 ```sh
 staging_root=$(sudo sed -n 's/^IMPORT_STAGING_ROOT=//p' /etc/ledger/api.env) &&
