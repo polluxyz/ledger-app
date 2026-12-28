@@ -548,6 +548,80 @@ describe('隔離匯入審核', () => {
     });
   });
 
+  it.each([false, true])('沒有流向的轉帳只可保留原非零結算（已有結算 %s）', async (saved) => {
+    const service = createFixtureReviewService('虛構使用者甲');
+    const example = fixtureData.exampleBatch('1');
+    const draft = example.rows[0]!;
+    const settlement = saved ? '-3.00' : '';
+    Object.assign(draft, {
+      account: '銀行存款',
+      type: 'TRANSFER',
+      direction: '轉帳',
+      amount: saved ? '0.00' : '',
+      money: saved ? fixtureData.money(0) : null,
+      settlementCurrency: 'TWD',
+      settlement,
+    });
+    const apply = vi.spyOn(service, 'apply');
+    vi.spyOn(fixtureData, 'exampleBatch').mockReturnValueOnce(example);
+    render(<ImportReviewApp identity="虛構使用者甲" createService={() => service} />);
+    await openExample();
+    await user.click(screen.getByRole('button', { name: '核對 山丘旅店' }));
+    await user.click(screen.getByRole('button', { name: '修正草稿' }));
+    const form = within(screen.getByRole('dialog', { name: '修正草稿' }));
+    fireEvent.change(form.getByLabelText('摘要'), { target: { value: '只更正摘要' } });
+    const field = form.getByLabelText('結算額 TWD');
+    const save = form.getByRole('button', { name: '儲存修正' });
+    const prompt = '請先儲存金額，再改成轉帳';
+    fireEvent.change(field, { target: { value: '4.00' } });
+    expect(save).toBeDisabled();
+    expect(form.getByText(prompt)).toBeVisible();
+    expect(apply).not.toHaveBeenCalled();
+    fireEvent.change(field, { target: { value: saved ? '3' : '' } });
+    expect(save).toBeEnabled();
+    expect(form.queryByText(prompt)).toBeNull();
+    await user.click(save);
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '修正草稿' })).toBeNull());
+    expect(apply.mock.calls.map(([, action]) => action)).toMatchObject([
+      { kind: 'edit', fields: { settlement: '' } },
+    ]);
+    expect(draft).toMatchObject({ settlement, title: '只更正摘要' });
+  });
+
+  it('示範服務保留同值結算的負號並拒絕不同的非零結算', async () => {
+    const service = createFixtureReviewService('虛構使用者甲');
+    const example = fixtureData.exampleBatch('1');
+    const draft = example.rows[0]!;
+    Object.assign(draft, {
+      type: 'TRANSFER',
+      direction: '轉帳',
+      amount: '',
+      money: null,
+      settlement: '-3.00',
+    });
+    vi.spyOn(fixtureData, 'exampleBatch').mockReturnValueOnce(example);
+    const signal = new AbortController().signal;
+    const batch = await service.seedExample!(signal);
+    const request = {
+      batchId: batch.id,
+      scope: { filter: 'all', documentId: '', page: 1 } as const,
+      signal,
+    };
+    const before = await service.review(request);
+    const edit = (settlement: string) =>
+      ({
+        kind: 'edit',
+        id: draft.id,
+        fields: { ...draft, settlement, title: '新摘要' },
+      }) as const;
+    await expect(
+      service.apply({ ...request, version: before.version }, edit('4.00')),
+    ).rejects.toThrow('請先改成支出或收入，再儲存金額。');
+    expect(await service.review(request)).toEqual(before);
+    await service.apply({ ...request, version: before.version }, edit('3'));
+    expect(draft).toMatchObject({ title: '新摘要', settlement: '-3.00' });
+  });
+
   it('第二個請求失敗後保留金額，重試只送未儲存的修正', async () => {
     const service = createFixtureReviewService('虛構使用者甲');
     const save = service.apply.bind(service);

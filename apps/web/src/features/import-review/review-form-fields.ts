@@ -20,6 +20,15 @@ export function hasSavedNonzeroAmount(row: ReviewDraft) {
   return Boolean(row.amount) && String(row.money?.minor) !== '0';
 }
 
+/** 比對表單金額時忽略前置零與小數末尾的零，保留原有精度。 */
+export function normalizedAmountInput(value = '') {
+  const parts = /^(\d+)(?:\.(\d+))?$/.exec(value);
+  if (!parts) return value;
+  const whole = parts[1]!.replace(/^0+(?=\d)/, '');
+  const fraction = parts[2]?.replace(/0+$/, '');
+  return fraction ? `${whole}.${fraction}` : whole;
+}
+
 export function draftTypeDefaults(row: ReviewDraft, categories: ReviewCategory[] = []) {
   const type = row.type ?? null;
   return {

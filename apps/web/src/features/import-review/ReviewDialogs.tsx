@@ -8,6 +8,7 @@ import {
   draftDefaults,
   draftTypeDefaults,
   hasSavedNonzeroAmount,
+  normalizedAmountInput,
   pruneFields,
   REVIEW_CATEGORY_TYPES,
 } from './review-form-fields';
@@ -248,7 +249,7 @@ export function DraftEditDialog({
   const type = typeFields.type;
   const choosingTransfer = type === 'TRANSFER';
   const amountErrorId = useId();
-  const hasSavedAmount = hasSavedNonzeroAmount(row);
+  const transferWithoutFlow = choosingTransfer && !hasSavedNonzeroAmount(row);
   const categoryType = type && REVIEW_CATEGORY_TYPES[type];
   const availableCategories = categoryOptions.filter((item) => item.type === categoryType);
   const originalCategoryType = typeDefaults.type && REVIEW_CATEGORY_TYPES[typeDefaults.type];
@@ -260,8 +261,12 @@ export function DraftEditDialog({
     (type !== typeDefaults.type ||
       (flow !== '' && flow !== typeDefaults.flow) ||
       typeFields.transferAccountId !== typeDefaults.transferAccountId);
+  const settlement = normalizedAmountInput(fields.settlement);
+  const sameSettlement = settlement === normalizedAmountInput(defaults.settlement);
+  const changesNonzeroSettlement = !sameSettlement && /[1-9]/.test(settlement);
   const needsSavedAmount =
-    choosingTransfer && !hasSavedAmount && (transferChanged || /[1-9]/.test(fields.amount));
+    transferWithoutFlow &&
+    (transferChanged || /[1-9]/.test(fields.amount) || changesNonzeroSettlement);
   const setType: SetDraftType | undefined =
     canSetType &&
     !typeLocked &&
@@ -286,15 +291,12 @@ export function DraftEditDialog({
               : {}),
         }
       : undefined;
-  // 沒有流向時，只在使用者更改結算額的情況下送出結算。
-  const preserveSettlement =
-    choosingTransfer && !hasSavedAmount && fields.settlement === defaults.settlement;
-  const edit: EditDraft | undefined = Object.keys(pruneFields(fields, defaults)).length
-    ? {
-        kind: 'edit',
-        id: row.id,
-        fields: preserveSettlement ? { ...fields, settlement: '' } : fields,
-      }
+  // 空白或寫法不同的同值結算都沿用已存資料。
+  const preserveSettlement = transferWithoutFlow && (!settlement || sameSettlement);
+  const editFields = preserveSettlement ? { ...fields, settlement: '' } : fields;
+  const editDefaults = preserveSettlement ? { ...defaults, settlement: '' } : defaults;
+  const edit: EditDraft | undefined = Object.keys(pruneFields(editFields, editDefaults)).length
+    ? { kind: 'edit', id: row.id, fields: editFields }
     : undefined;
   const confirmFeeDirection = type === 'FEE' && row.type === type && row.typeConfirmationRequired;
   const currency = row.money?.currency ?? row.sourceMoney?.currency;

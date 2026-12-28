@@ -1,7 +1,12 @@
 /** 將 T09 核對與選取轉成畫面資料。所有決定交由共用審核服務保存。 */
 import type { StagedReviewDocument } from './import-document-review';
 import type { ApplyMatching } from './import-matching.service';
-import { currencyDigits, exactTransactionAmount, integer } from './import-reconciliation-amounts';
+import {
+  absolute,
+  currencyDigits,
+  exactTransactionAmount,
+  integer,
+} from './import-reconciliation-amounts';
 import { categoryTypeByKind } from './import-reconciliation.types';
 import { postedSourceConflict } from './import-reconciliation.service';
 import type { ReviewDecision, SessionReviewRow } from './import-review-session.types';
@@ -143,11 +148,11 @@ function editDecisions(
     ? decimalAmount(currency, fields.amount, negative)
     : draft.amountMinor;
   const type = rowType(draft);
+  const transferWithoutFlow = type === 'TRANSFER' && !previousAmount;
   const nextAmount = integer(amountMinor);
   if ((type === 'TRANSFER') !== (fields.direction === '轉帳'))
     throw invalidDesktop('請使用種類欄位更改轉帳流向');
-  if (type === 'TRANSFER' && !previousAmount && nextAmount)
-    throw invalidDesktop('請先改成支出或收入，再儲存金額');
+  if (transferWithoutFlow && nextAmount) throw invalidDesktop('請先改成支出或收入，再儲存金額');
   if (type && type !== 'TRANSFER') {
     const expected = categoryTypeByKind[type] === 'EXPENSE' ? '支出' : '收入';
     if (
@@ -196,11 +201,18 @@ function editDecisions(
   const settlementAmount = fields.settlement
     ? decimalAmount(settlementCurrency, fields.settlement, negative)
     : undefined;
-  // 舊結算可能沒有小數位欄位。比較幣別與金額，避免「不同筆」重寫結算。
+  const savedSettlement = integer(draft.settlement?.amountMinor);
+  const comparableSettlement =
+    transferWithoutFlow && savedSettlement !== undefined
+      ? absolute(savedSettlement)
+      : savedSettlement;
+  const nextSettlement = integer(settlementAmount);
+  // 舊結算可能沒有小數位欄位。沒有流向的轉帳以絕對值辨識原本的結算。
   const settlementChanged =
     settlementAmount !== undefined &&
-    (draft.settlement?.currency !== settlementCurrency ||
-      integer(draft.settlement.amountMinor) !== integer(settlementAmount));
+    (draft.settlement?.currency !== settlementCurrency || comparableSettlement !== nextSettlement);
+  if (transferWithoutFlow && settlementChanged && nextSettlement)
+    throw invalidDesktop('請先改成支出或收入，再儲存金額');
   if (settlementChanged || titleChanged) {
     decisions.push({
       ...base,

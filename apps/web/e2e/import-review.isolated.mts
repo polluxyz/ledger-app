@@ -304,6 +304,11 @@ for (const width of [1440, 1024]) {
       await details.getByRole('button', { name: '修正草稿' }).press('Enter');
       const saveInstallment = dialog.getByRole('button', { name: '儲存修正' });
       await dialog.getByLabel('摘要').fill('分期繳款摘要');
+      const settlement = dialog.getByLabel('結算額 TWD');
+      await settlement.fill('4.00');
+      await expect(saveInstallment).toBeDisabled();
+      await expect(dialog.getByText('請先儲存金額，再改成轉帳')).toBeVisible();
+      await settlement.clear();
       await expect(saveInstallment).toBeEnabled();
       await expect(dialog.getByLabel('流向')).toHaveValue('');
       await saveInstallment.press('Enter');

@@ -1365,6 +1365,63 @@ describe('T09 審核續辦', () => {
     },
   );
 
+  it.each([
+    ['空白金額', undefined, 'TWD'],
+    ['零元金額', '0', 'TWD'],
+    ['沒有結算額', undefined, undefined],
+    ['結算幣別不同', '0', 'USD'],
+  ] as const)('%s 的轉帳只保留原結算正負號', async (_label, amountMinor, settlementCurrency) => {
+    const source = row(1, { currency: 'USD' });
+    changeSource([{ page: 1, rows: [source], drafts: [draft(source, { amountMinor })] }]);
+    const session = open();
+    const view = reviewView(session);
+    const savedSettlement = settlementCurrency
+      ? { currency: settlementCurrency, amountMinor: '-300' }
+      : undefined;
+    await decide(session, {
+      kind: 'DETAIL',
+      documentId: 'card',
+      draftId: 'draft-1',
+      detail: { kind: 'TRANSFER', settlement: savedSettlement },
+    });
+    const before = await view.view(scope, screenScope);
+    const item = before.rows[0]!;
+    const edit = (settlement: string) =>
+      ({
+        kind: 'edit',
+        id: item.id,
+        fields: { ...item, direction: '轉帳', title: '修正後的摘要', settlement },
+      }) as const;
+    const unchanged = structuredClone(state);
+    for (const amount of settlementCurrency === 'TWD' ? ['4.00'] : ['3.00', '4.00']) {
+      await expect(
+        view.apply(scope, screenScope, before.version, edit(amount)),
+      ).rejects.toMatchObject({
+        status: 400,
+        errorCode: 'VALIDATION_FAILED',
+        message: '請先改成支出或收入，再儲存金額',
+      });
+      expect(state).toEqual(unchanged);
+    }
+    const edited = await view.apply(
+      scope,
+      screenScope,
+      before.version,
+      edit(settlementCurrency === 'TWD' ? '3' : ''),
+    );
+    expect(edited.rows[0]?.title).toBe('修正後的摘要');
+    expect((await open().preview(scope, all)).rows[0]?.drafts[0]?.settlement).toEqual(
+      savedSettlement,
+    );
+    if (settlementCurrency === 'TWD') {
+      await view.apply(scope, screenScope, edited.version, edit('0.00'));
+      expect((await open().preview(scope, all)).rows[0]?.drafts[0]?.settlement).toMatchObject({
+        currency: 'TWD',
+        amountMinor: '0',
+      });
+    }
+  });
+
   it('集中配對只提供未入帳草稿，已入帳列在目前頁面之外也不會出現在候選', async () => {
     changeSource([statement(2)]);
     claims = [{ sourceUnitId: sourceUnit(pointer(2)), confirmationId: 'formal', undone: false }];
