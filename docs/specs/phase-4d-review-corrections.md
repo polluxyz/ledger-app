@@ -1,7 +1,7 @@
 # 匯入核對：轉帳、退款與收據補件（4d 補充）
 
 > 狀態：2026-12-27 開發者核可規格與 §7 的 API 改動。[計畫](../../tasks/phase-4d-review-corrections-plan.md)與[任務清單](../../tasks/phase-4d-review-corrections-todo.md)於 2026-12-28 核可，含 §9 的 2 項說明。
-> 整合驗收（PR @@）：[測試對照與待驗項目](../../tasks/phase-4d-review-corrections-todo.md#整合驗收對照)。量測結果 @@。
+> 整合驗收（PR #356）：[測試對照與待驗項目](../../tasks/phase-4d-review-corrections-todo.md#整合驗收對照)。IMP-28 效能比較尚未量測。
 > 主規格是[交易資料匯入中心](phase-4d-transaction-import.md)。本文件補充 §2.3、§3、§3.1、§3.2 與 §4.1，衝突時以本文件為準。
 > 開放文件（PDF、圖片）匯入前必須完成。辨識服務的實測與主機操作不受本文件核可，仍各自送審。
 
