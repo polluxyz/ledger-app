@@ -869,14 +869,13 @@ sudo /usr/bin/env -i /opt/node/bin/node /opt/ledger/current/apps/api/dist/import
 
 #### 核對補件的退版順序
 
-適用於退回[核對補件](../specs/phase-4d-review-corrections.md)之前的版本。這次補件沒有資料表遷移。
-先處理含新決定的批次。撤銷放行後，取消批次的請求也會被拒絕。
+適用於退回[核對補件](../specs/phase-4d-review-corrections.md)之前的版本。這次補件沒有資料表遷移。撤銷放行後，取消批次的請求也會被拒絕。
 
-1. 在新版列出各帳本中含新決定的未完成批次。檢查新種類、轉帳配對與連結、帶交易編號的略過、空品項收據與手續費標記。
-2. 另外記錄部分入帳的批次，以及已入帳來源的位置。若需重傳，先用匯入紀錄比對列號，只處理剩餘來源。
-3. 確認上傳者仍有原檔，並取得開發者同意。暫存最多保留 24 小時。
-4. 請上傳者用新版完成入帳，或透過正式批次操作取消暫存。用匯入紀錄核對已入帳來源及交易仍在。
-5. 確認待處理清單已清空。執行本節的撤銷指令並持續停用匯入，再依 [3.4](#34-切回前一版只限沒有-migration-的版本) 切回。
+1. 通知所有上傳者停止新增匯入和修改核對決定。每位上傳者在新版逐一切換自己的帳本，從「續辦」盤點未完成批次。批次只對原上傳者可見。正式介面與維運指令沒有跨上傳者的盤點功能。
+2. 各上傳者列出含新種類、轉帳配對與連結、帶交易編號的略過、空品項收據或手續費標記的批次。部分入帳時，另記下已入帳交易及來源位置。重傳前用匯入紀錄比對文件與列號，只處理剩餘來源。
+3. 確認受影響的上傳者仍有原檔，並取得開發者同意。讓上傳者只處理盤點過的批次。來源暫存從接收上傳起保留最多 24 小時。
+4. 請原上傳者在新版完成入帳或取消暫存。用匯入紀錄核對已入帳來源及交易仍在。上傳者回報處理後保持停止操作，避免撤銷前又產生新決定。
+5. 確認處理結果後，執行本節的撤銷指令並保持 `IMPORT_ENABLED=false`。若有人無法完成盤點，維持新版停用，等暫存清空後再切回。切版與重新開放前依下段確認清理狀態。
 
 隔離演練使用虛構帳本。執行前先核對[測試環境](test-environment.md)，並確認工作區有 `957aaf84`。在該工作區執行：
 
@@ -887,8 +886,41 @@ pnpm --filter @ledger/web exec playwright test --config e2e/import-review-rollba
 演練以 `git archive` 將基準 API 取到忽略的暫存目錄。基準 API 以正式路由保存選取、略過與保留兩筆的決定。演練用同一份虛構暫存切換版本，登入密鑰在每次執行時產生。
 測試會在 `apps/web/test-results/import-review-rollback/` 下輸出 `baseline-read.json`。檔案記錄舊版讀取新決定的 HTTP 狀態與核對列狀態。
 
-#### 切回後的暫存維護
+隔離演練中，`957aaf84` 讀取兩個含新決定的批次都回 HTTP 200。新版的單列轉帳在舊版顯示「待配對」。取消兩批暫存後，切回基準版再次核對了 3 筆交易及部分入帳的來源。兩者與取消前完全相同。
 
-切回前確認前一版能維護同一暫存格式。若前一版無法清理，留在目前版本。繼續停用匯入，並保留磁碟掛載、路徑與世代設定，等暫存清空。確認前一版可接手清理或暫存已清空後，才依 [3.4](#34-切回前一版只限沒有-migration-的版本) 切回。切回程式不會還原正式帳務。
+#### 切版與重新開放
+
+停用期間保留暫存磁碟掛載、路徑及世代設定。只要磁碟與世代標記有效，API 會在維護模式清理到期暫存。若前一版無法維護現有格式，留在新版停用，直到暫存清空。
+
+確認前一版能接手清理，或已確認暫存清空後，依 [3.4](#34-切回前一版只限沒有-migration-的版本) 切回。舊版先維持停用。等最後一份來源暫存超過 24 小時的保留期限，並確認已清除後，才重新開放。若無法確認清理結果，繼續停用。切回程式不會還原正式帳務。
+
+在 API 維持停用時，用下列唯讀檢查確認資料列及暫存檔的筆數為 0。此指令只列總筆數。若讀取失敗或任何一項大於 0，維持停用並檢查 API 的清理日誌。
+
+```sh
+staging_root=$(sudo sed -n 's/^IMPORT_STAGING_ROOT=//p' /etc/ledger/api.env) &&
+sudo -u ledger /opt/node/bin/node - "$staging_root" <<'JS'
+const { readdirSync } = require('node:fs');
+const { isAbsolute, join } = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
+const root = process.argv[2];
+if (!isAbsolute(root)) throw new Error('Expected absolute staging path');
+const db = new DatabaseSync(join(root, 'staging.sqlite'), { readOnly: true });
+try {
+  const tables = [
+    'files', 'incoming', 'source_rows', 'positions', 'drafts', 'matches',
+    'proposals', 'review_decisions', 'review_selections'
+  ];
+  const counts = Object.fromEntries(
+    tables.map((table) => [table, db.prepare(`SELECT count(*) AS total FROM ${table}`).get().total])
+  );
+  for (const directory of ['files', 'work'])
+    counts[`directory_${directory}`] = readdirSync(join(root, directory)).length;
+  console.table(counts);
+  if (Object.values(counts).some((count) => count !== 0)) process.exitCode = 1;
+} finally {
+  db.close();
+}
+JS
+```
 
 啟用匯入後禁止使用含記憶體的 VM 快照。這類快照會保存匯入資料及開機許可。只還原資料庫時也要在還原前撤銷許可，並依還原手冊換世代。
