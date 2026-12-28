@@ -1104,6 +1104,31 @@ describe('T18a 信用卡退款與手續費入帳', () => {
     },
   );
 
+  it('IMP-22 正式核對的負數退款不能選取或入帳', async () => {
+    const account = await card(-100_000);
+    const { path, review } = await statement(account.id, [
+      { title: '虛構負數退款', amountMinor: '-30000', issue: 'RECOGNIZED_REFUND_REVIEW' },
+    ]);
+    expect(review.rows[0]).toMatchObject({
+      type: 'REFUND',
+      money: { minor: '-30000' },
+      selection: 'none',
+    });
+    const selected = (
+      await write(`${path}/selections`)
+        .send({
+          scope: review.scope,
+          version: review.version,
+          action: { kind: 'selectScope' },
+        })
+        .expect(200)
+    ).body as ReviewPage;
+    expect(selected.selection.expected).toBe(0);
+    await write(`${path}/confirmation-previews`).send(selected.reviewVersion).expect(409);
+    expect(await fixture.prisma.transaction.count({ where: { ledgerId } })).toBe(0);
+    expect(await balance(account.id)).toBe(-100_000);
+  });
+
   it('IMP-23 刷卡與獨立手續費合計 1,015，確認後入帳 2 筆支出', async () => {
     const account = await card();
     const { path, review } = await statement(account.id, [

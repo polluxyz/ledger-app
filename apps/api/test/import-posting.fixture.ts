@@ -370,7 +370,7 @@ export class ImportPostingFixture {
     return this.pick(this.selectedRows.slice(0, options.selected ?? count));
   }
 
-  async prepareReceipt(mode: ReceiptControl['mode'], merchant?: string) {
+  async seedReceipt() {
     const account = await this.createAccount('虛構收據帳戶');
     const food = await this.createCategory('虛構食品');
     const supplies = await this.createCategory('虛構日用品');
@@ -397,6 +397,11 @@ export class ImportPostingFixture {
         },
       ],
     });
+    return { documentId, food, supplies };
+  }
+
+  async prepareReceipt(mode: ReceiptControl['mode'], merchant?: string) {
+    const { documentId, food, supplies } = await this.seedReceipt();
     const beforeReceipt = await this.posting.reviewSession().preview(this.scope, all);
     const draftId = beforeReceipt.rows[0]!.draftIds[0]!;
     if (merchant !== undefined)

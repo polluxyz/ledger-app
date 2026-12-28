@@ -22,6 +22,8 @@ import { decodeImportFile } from '../src/imports/import-decode';
 import { renderImportPage } from '../src/imports/import-preview-image';
 import type { ImportPage } from '../src/imports/import-staging.types';
 import { PrismaService } from '../src/prisma/prisma.service';
+import { ImportStagingService } from '../src/imports/import-staging.service';
+import { archiveReviewBaseline, stageReviewSource } from './import-review-acceptance-fixture';
 import {
   pageIdentity,
   prepareProductionSources,
@@ -162,6 +164,8 @@ async function run(): Promise<void> {
   const itemizedDecoded = await decodeImportFile(itemized.bytes);
   const itemizedPixels = await renderImportPage(itemizedDecoded!.pages[0]!, []);
   const sources = process.argv[3] === 'sources';
+  const rollback = process.argv[3] === 'rollback';
+  const corrections = process.argv[3] === 'corrections';
   const answers = new Map<string, ImportPage>();
   const sourceFiles = sources ? await prepareProductionSources(root, answers) : {};
   answers.set(expected, answer);
@@ -201,40 +205,64 @@ async function run(): Promise<void> {
   } satisfies Pick<AiQuotaService, 'reserve' | 'record'>;
   const reply = (payload: object) => console.log(JSON.stringify(payload));
 
-  async function start(enabled: boolean) {
+  const load = createRequire(__filename);
+  let archive: Awaited<ReturnType<typeof archiveReviewBaseline>> | undefined;
+  let stagingToken = ImportStagingService;
+  async function start(enabled: boolean, baseline = false) {
+    const old = baseline ? (archive ??= await archiveReviewBaseline()) : undefined;
+    const modules = old
+      ? (load(join(old.src, 'app.module.ts')) as typeof import('../src/app.module'))
+      : { AppModule };
+    const appModule = modules.AppModule;
+    const quotaToken = old
+      ? (
+          load(
+            join(old.src, 'ai/ai-quota.service.ts'),
+          ) as typeof import('../src/ai/ai-quota.service')
+        ).AiQuotaService
+      : AiQuotaService;
+    stagingToken = old
+      ? (
+          load(
+            join(old.src, 'imports/import-staging.service.ts'),
+          ) as typeof import('../src/imports/import-staging.service')
+        ).ImportStagingService
+      : ImportStagingService;
     const module = enabled
-      ? AppModule.withImport({
+      ? appModule.withImport({
           staging: {
             root: staging,
             generation,
             clock: () => Date.now() - (initializingUsage ? 86_400_000 : 0),
           },
-          recognition: {
-            dailyPageLimit: sources ? 6 : 4,
-            recognize: async ({ pages }) => {
-              const response = batchFixturePages(
-                pages.map(({ page, png }) => {
-                  const answer = answers.get(pageIdentity(page, png));
-                  if (!answer) throw new Error('找不到虛構副本');
-                  return answer;
-                }),
-              );
-              active++;
-              started++;
-              peak = Math.max(peak, active);
-              try {
-                if (started === 1 && gate) {
-                  held = true;
-                  await gate.promise;
-                  held = false;
+          ...(!(rollback || corrections) && {
+            recognition: {
+              dailyPageLimit: sources ? 6 : 4,
+              recognize: async ({ pages }) => {
+                const response = batchFixturePages(
+                  pages.map(({ page, png }) => {
+                    const answer = answers.get(pageIdentity(page, png));
+                    if (!answer) throw new Error('找不到虛構副本');
+                    return answer;
+                  }),
+                );
+                active++;
+                started++;
+                peak = Math.max(peak, active);
+                try {
+                  if (started === 1 && gate) {
+                    held = true;
+                    await gate.promise;
+                    held = false;
+                  }
+                  recognized++;
+                  return response;
+                } finally {
+                  active--;
                 }
-                recognized++;
-                return response;
-              } finally {
-                active--;
-              }
+              },
             },
-          },
+          }),
           ...(sources && {
             tableSuggestion: {
               transport: {
@@ -246,9 +274,9 @@ async function run(): Promise<void> {
             },
           }),
         })
-      : AppModule;
+      : appModule;
     const testing = await Test.createTestingModule({ imports: [module] })
-      .overrideProvider(AiQuotaService)
+      .overrideProvider(quotaToken)
       .useValue(textQuota)
       .compile();
     const server = testing.createNestApplication<INestApplication<Server>>({ logger: false });
@@ -278,9 +306,16 @@ async function run(): Promise<void> {
   }
 
   try {
-    await start(true);
+    await start(true, rollback);
     const url = `http://127.0.0.1:${port}`;
-    const prisma = app!.get(PrismaService);
+    const prismaToken = archive
+      ? (
+          load(
+            join(archive.src, 'prisma/prisma.service.ts'),
+          ) as typeof import('../src/prisma/prisma.service')
+        ).PrismaService
+      : PrismaService;
+    const prisma = app!.get(prismaToken);
     const [actual] = await prisma.$queryRaw<{ db: string }[]>`SELECT current_database() AS db`;
     if (actual?.db !== database) throw new Error('正式 API 連線未使用匯入專庫');
     const users = await Promise.all(
@@ -299,7 +334,7 @@ async function run(): Promise<void> {
         return { ...actor, id, personalLedgerId: ledger.ledgerId };
       }),
     );
-    await prisma.ledger.create({
+    const ledger = await prisma.ledger.create({
       data: {
         id: ledgerId,
         name: '虛構共享帳本',
@@ -309,9 +344,13 @@ async function run(): Promise<void> {
         },
         people: { create: users.map(({ id }) => ({ userId: id })) },
         categories: {
-          create: ['虛構支出', '虛構日用品'].map((name) => ({ name, type: 'EXPENSE' })),
+          create: [
+            ...['虛構支出', '虛構日用品'].map((name) => ({ name, type: 'EXPENSE' as const })),
+            ...(rollback || corrections ? [{ name: '虛構退款', type: 'INCOME' as const }] : []),
+          ],
         },
       },
+      include: { categories: true },
     });
     await prisma.account.create({
       data: {
@@ -322,6 +361,17 @@ async function run(): Promise<void> {
         initialBalance: 10000,
       },
     });
+    const ownCard =
+      rollback || corrections
+        ? await prisma.account.create({
+            data: {
+              userId: users[0]!.id,
+              name: '虛構自用卡',
+              type: 'CREDIT_CARD',
+              institutionId: 'other',
+            },
+          })
+        : undefined;
     await prisma.account.create({
       data: {
         userId: users[1]!.id,
@@ -335,12 +385,60 @@ async function run(): Promise<void> {
       actors: users,
       ledgerId,
       accountId,
+      ownCardId: ownCard?.id,
+      incomeCategoryId: ledger.categories.find(({ type }) => type === 'INCOME')?.id,
       receipt: receipt.toString('base64'),
       itemizedReceipt: itemized.bytes.toString('base64'),
       sourceFiles,
     });
     for await (const command of createInterface({ input: process.stdin })) {
-      if (command === 'restart' || command === 'disable') {
+      if (rollback && /^(baseline|baseline-off|current)$/.test(command)) {
+        await app!.close();
+        app = undefined;
+        reply({ routes: await start(command !== 'baseline-off', command !== 'current') });
+      } else if (
+        (rollback || corrections) &&
+        /^seed [0-9a-f-]{36} (old-only|old|new|pair|single|link|expense|receipt)$/.test(command)
+      ) {
+        const [, batchId, kind] = command.split(' ');
+        const stage = app!.get(stagingToken);
+        const scope = { batchId: batchId!, ledgerId, uploaderId: users[0]!.id };
+        const categoryId = ledger.categories.find(({ name }) => name === '虛構支出')!.id;
+        const source = (title: string, amount: number, card = false, date = '2026-10-01') => ({
+          title,
+          amount,
+          accountId: card ? ownCard!.id : accountId,
+          date,
+        });
+        const publish = (rows: Parameters<typeof stageReviewSource>[3], receipt = false) =>
+          stageReviewSource(stage, scope, categoryId, rows, receipt);
+        const documents = [];
+        if (kind === 'old' || kind === 'old-only') {
+          const oldDate = kind === 'old-only' ? '2026-09-01' : '2026-10-01';
+          documents.push(
+            await publish([
+              source('虛構同額甲', -1000, false, oldDate),
+              source('虛構同額乙', -1000, false, oldDate),
+              source('虛構略過', -2000, false, oldDate),
+            ]),
+          );
+        } else if (kind === 'new') {
+          documents.push(await publish([source('虛構已入帳', -3000), source('虛構新決定', -4000)]));
+        } else if (kind === 'pair') {
+          documents.push(await publish([source('虛構銀行扣款', -1500000)]));
+          documents.push(await publish([source('虛構卡片繳款', 1500000, true, '2026-10-04')]));
+        } else if (kind === 'receipt') {
+          documents.push(await publish([{ title: '虛構實付', amount: -50000, accountId }], true));
+        } else {
+          const rows = {
+            single: source('虛構單列扣款', -10000),
+            link: source('虛構另一端', 10000, true, '2026-10-03'),
+            expense: source('虛構種類更正', -6000),
+          };
+          documents.push(await publish([rows[kind as keyof typeof rows]]));
+        }
+        reply({ documents });
+      } else if (command === 'restart' || command === 'disable') {
         await app!.close();
         app = undefined;
         const before = await readdir(root, { recursive: true });
@@ -404,7 +502,11 @@ async function run(): Promise<void> {
       });
       await verifyCleanup(preflight, beforeCounts);
     } finally {
-      await preflight.$disconnect();
+      try {
+        await preflight.$disconnect();
+      } finally {
+        await archive?.close();
+      }
     }
   }
 }

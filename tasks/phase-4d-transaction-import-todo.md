@@ -113,6 +113,7 @@ T02 進度見[計畫 §8](phase-4d-transaction-import-plan.md#8-執行紀錄)。
 ## 核對畫面補件（規格 2026-12-27、計畫 2026-12-28 核可）
 
 - [ ] T18 轉帳、退款與收據補件，見[計畫](phase-4d-review-corrections-plan.md)與[任務清單](phase-4d-review-corrections-todo.md)。驗收為 IMP-15 至 IMP-28。
+  - 整合驗收 PR @@。待執行資料庫、瀏覽器與退版演練。時間比較 @@。
 
 ## 重複提示、查詢速度與 CI（2026-12-22 核可）
 
