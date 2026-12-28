@@ -431,6 +431,57 @@ describe('隔離匯入審核', () => {
     expect(await service.review(request)).toEqual(before);
   });
 
+  it('示範零元轉帳保留配對帳戶，須先改成支出才能存金額', async () => {
+    const service = createFixtureReviewService('虛構使用者甲');
+    const example = fixtureData.exampleBatch('1');
+    const draft = example.rows[0]!;
+    Object.assign(draft, {
+      account: '銀行存款',
+      type: 'TRANSFER',
+      direction: '轉帳',
+      amount: '0.00',
+      money: fixtureData.money(0),
+      transferAccountId: 'demo-account-1',
+    });
+    vi.spyOn(fixtureData, 'exampleBatch').mockReturnValueOnce(example);
+    render(<ImportReviewApp identity="虛構使用者甲" createService={() => service} />);
+    await openExample();
+    const request = {
+      batchId: example.id,
+      scope: { filter: 'all', documentId: '', page: 1 } as const,
+      signal: new AbortController().signal,
+    };
+    const before = await service.review(request);
+    await expect(
+      service.apply(
+        { ...request, version: before.version },
+        {
+          kind: 'edit',
+          id: draft.id,
+          fields: { ...draft, amount: '1.00' },
+        },
+      ),
+    ).rejects.toThrow();
+    expect(await service.review(request)).toEqual(before);
+    expect(before.rows[0]).toMatchObject({
+      flow: null,
+      transferAccountId: 'demo-account-1',
+      transfer: { from: '', to: '' },
+    });
+    await user.click(screen.getByRole('button', { name: '核對 山丘旅店' }));
+    await user.click(screen.getByRole('button', { name: '修正草稿' }));
+    const form = within(screen.getByRole('dialog', { name: '修正草稿' }));
+    const amount = form.getByLabelText(/^金額/);
+    await user.clear(amount);
+    await user.type(amount, '1.00');
+    expect(form.getByText('請先儲存金額，再改成轉帳')).toBeVisible();
+    const save = form.getByRole('button', { name: '儲存修正' });
+    expect(save).toBeDisabled();
+    await user.selectOptions(form.getByLabelText('種類'), 'EXPENSE');
+    await user.click(save);
+    await waitFor(() => expect(draft.money?.minor).toBe(-100));
+  });
+
   it('第二個請求失敗後保留金額，重試只送未儲存的修正', async () => {
     const service = createFixtureReviewService('虛構使用者甲');
     const save = service.apply.bind(service);

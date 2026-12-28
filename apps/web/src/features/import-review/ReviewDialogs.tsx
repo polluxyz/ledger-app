@@ -247,7 +247,7 @@ export function DraftEditDialog({
   const type = typeFields.type;
   const choosingTransfer = type === 'TRANSFER';
   const amountErrorId = useId();
-  const needsSavedAmount = choosingTransfer && !row.amount;
+  const needsSavedAmount = choosingTransfer && (!row.amount || String(row.money?.minor) === '0');
   const categoryType = type && REVIEW_CATEGORY_TYPES[type];
   const availableCategories = categoryOptions.filter((item) => item.type === categoryType);
   const originalCategoryType = typeDefaults.type && REVIEW_CATEGORY_TYPES[typeDefaults.type];

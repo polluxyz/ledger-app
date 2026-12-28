@@ -159,14 +159,15 @@ function demoTransfer(row: FixtureRow, other?: FixtureRow) {
   const opposite =
     other?.account ?? ACCOUNT_OPTIONS.find(({ id }) => id === row.transferAccountId)?.name;
   if (!opposite) return;
+  const minor = Number(row.money?.minor ?? 0);
   return {
     kind: row.linkedTransferId
       ? ('LINK' as const)
       : other
         ? ('PAIR' as const)
         : ('ACCOUNT' as const),
-    from: Number(row.money?.minor) < 0 ? row.account : opposite,
-    to: Number(row.money?.minor) < 0 ? opposite : row.account,
+    from: minor === 0 ? '' : minor < 0 ? row.account : opposite,
+    to: minor === 0 ? '' : minor < 0 ? opposite : row.account,
     otherDraftId: other?.id,
   };
 }
@@ -188,6 +189,7 @@ function buildReview(batch: FixtureBatch, scope: ReviewScope): ReviewView {
     const type =
       row.type ??
       (row.direction === '轉帳' ? 'TRANSFER' : row.direction === '收入' ? 'INCOME' : 'EXPENSE');
+    const minor = Number(row.money?.minor ?? 0);
     const groupOutside =
       partner &&
       ((scope.documentId && scope.documentId !== partner.documentId) ||
@@ -250,9 +252,11 @@ function buildReview(batch: FixtureBatch, scope: ReviewScope): ReviewView {
       type,
       flow:
         type === 'TRANSFER'
-          ? Number(row.money?.minor) > 0
-            ? 'IN'
-            : 'OUT'
+          ? minor === 0
+            ? null
+            : minor < 0
+              ? 'OUT'
+              : 'IN'
           : row.direction === '收入'
             ? 'IN'
             : 'OUT',
@@ -503,6 +507,9 @@ function editRow(batch: FixtureBatch, action: ReviewAction, scope: ReviewScope):
   if (action.kind === 'edit') {
     if (action.fields.direction !== row.direction) throw new Error('請先確認交易種類與流向。');
     const parsed = parseFixtureAmount(action.fields.amount);
+    const priorMinor = Number(row.money?.minor ?? 0);
+    if (row.direction === '轉帳' && !priorMinor && parsed)
+      throw new Error('請先改成支出或收入，再儲存金額。');
     const direction =
       row.type === 'TRANSFER'
         ? '轉帳'
@@ -515,8 +522,7 @@ function editRow(batch: FixtureBatch, action: ReviewAction, scope: ReviewScope):
       parsed === null
         ? null
         : money(
-            row.type &&
-              (direction === '支出' || (direction === '轉帳' && Number(row.money?.minor) < 0))
+            row.type && (direction === '支出' || (direction === '轉帳' && priorMinor < 0))
               ? -parsed
               : parsed,
             row.money?.currency ?? row.sourceMoney?.currency,
@@ -538,7 +544,7 @@ function editRow(batch: FixtureBatch, action: ReviewAction, scope: ReviewScope):
     if (
       row.skipped ||
       (transfer
-        ? !row.money ||
+        ? !Number(row.money?.minor) ||
           !!action.categoryId ||
           (action.transferAccountId !== undefined &&
             (!row.account || !opposite || opposite.name === row.account))

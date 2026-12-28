@@ -11,10 +11,11 @@ import { connectGroup, hasPostedReceiptSource as findPostedReceipt } from './imp
 import { postingGroups } from './import-posting-plan';
 import type { ReconciliationReference, ReconciliationReview } from './import-reconciliation.types';
 import { ImportPostingService } from './import-posting.service';
+import { documentRecognition } from './import-recognition-format';
 import { reviewPages, type ImportReviewSnapshot } from './import-review-integration';
 import { reasonText } from './import-review-reasons';
 import { ImportReviewSession } from './import-review-session';
-import { duplicateBasis } from './import-review-session-decisions';
+import { duplicateBasis, ReviewDecisionBasis } from './import-review-session-decisions';
 import { sourceUnit } from './import-review-session-digest';
 import { ImportReviewViewService, matchingView } from './import-review-view.service';
 import type {
@@ -1223,6 +1224,146 @@ describe('T09 審核續辦', () => {
     const raw = await open().preview(scope, all);
     expect(raw.rows[0]?.drafts[0]?.settlement?.amountMinor).toBe(`${sign}300`);
   });
+
+  it('零元支出拒絕改成流出轉帳並選銀行', async () => {
+    const source = row(1, { amountMinor: '0' });
+    changeSource([{ page: 1, rows: [source], drafts: [draft(source)] }]);
+    const session = open();
+    await decide(session, {
+      documentId: 'card',
+      draftId: 'draft-1',
+      kind: 'DETAIL',
+      detail: { kind: 'EXPENSE' },
+    });
+    const view = reviewView(session);
+    const before = await view.view(scope, screenScope);
+    const unchanged = structuredClone(state);
+    await expect(
+      view.apply(scope, screenScope, before.version, {
+        kind: 'setType',
+        id: before.rows[0]!.id,
+        type: 'TRANSFER',
+        flow: 'OUT',
+        transferAccountId: 'bank',
+      }),
+    ).rejects.toMatchObject({ status: 400, errorCode: 'IMPORT_REVIEW_DECISION_INVALID' });
+    expect(state).toEqual(unchanged);
+  });
+
+  it.each(['辨識分期繳款', '舊決定空白', '舊決定零元'] as const)(
+    '%s 不以一般編輯推算轉帳流向',
+    async (scenario) => {
+      const legacy = scenario !== '辨識分期繳款';
+      const rawAmount = scenario === '舊決定零元' ? '0' : undefined;
+      if (legacy) {
+        const source = row(1);
+        changeSource([
+          {
+            page: 1,
+            rows: [source],
+            drafts: [draft(source, { amountMinor: rawAmount })],
+          },
+        ]);
+        const decision = {
+          documentId: 'card',
+          draftId: 'draft-1',
+          kind: 'DETAIL',
+          detail: { kind: 'TRANSFER', transferAccountId: 'bank' },
+        } as const;
+        const basis = new ReviewDecisionBasis(snapshot, new Map([['draft-1', expiresAt]]), now);
+        state.decisions = [
+          {
+            decision,
+            basisDigest: basis.get(decision)!.digest,
+            expiresAt,
+          },
+        ];
+      } else {
+        const pages = documentRecognition.parse(
+          {
+            pages: [
+              {
+                page: 1,
+                rows: [
+                  {
+                    row: 1,
+                    kind: 'PAYMENT',
+                    direction: 'OUT',
+                    purchaseDate: '2025-12-01',
+                    amount: { value: '1.00', currency: 'TWD' },
+                    installment: { current: 2, total: 1 },
+                  },
+                ],
+              },
+            ],
+          },
+          { sourceType: 'PDF', pages: [{ page: 1, png: Buffer.alloc(0) }] },
+        )!;
+        expect(pages[0]?.rows).toMatchObject([
+          { amountMinor: '-100' },
+          { reference: '分期 2/1', disposition: 'non-transaction' },
+        ]);
+        expect(pages[0]?.drafts?.[0]?.amountMinor).toBeUndefined();
+        pages[0]!.drafts![0]!.draftId = 'draft-1';
+        pages[0]!.drafts![0]!.candidateGroups = draft(row(1)).candidateGroups;
+        changeSource(pages);
+      }
+      const session = open();
+      const view = reviewView(session);
+      const before = await view.view(scope, screenScope);
+      const item = before.rows[0]!;
+      expect(item).toMatchObject({ type: 'TRANSFER', flow: null });
+      const unchanged = structuredClone(state);
+      await expect(
+        view.apply(scope, screenScope, before.version, {
+          kind: 'edit',
+          id: item.id,
+          fields: { ...item, direction: '轉帳', amount: '1.00', title: '不得假設流向' },
+        }),
+      ).rejects.toMatchObject({ status: 400 });
+      expect(state).toEqual(unchanged);
+      const named = await view.apply(scope, screenScope, before.version, {
+        kind: 'edit',
+        id: item.id,
+        fields: { ...item, direction: '轉帳', title: '新摘要', date: '2025-12-02' },
+      });
+      const edit = named.rows[0]!;
+      expect(edit).toMatchObject({
+        title: '新摘要',
+        date: '2025-12-02',
+        amount: item.amount,
+        flow: null,
+      });
+      expect(edit.transferAccountId).toBe(legacy ? 'bank' : undefined);
+      if (legacy) expect(edit.transfer).toMatchObject({ from: '', to: '' });
+
+      const expense = await view.apply(scope, screenScope, named.version, {
+        kind: 'setType',
+        id: item.id,
+        type: 'EXPENSE',
+        flow: 'OUT',
+        categoryId: 'expense',
+      });
+      const filled = await view.apply(scope, screenScope, expense.version, {
+        kind: 'edit',
+        id: item.id,
+        fields: { ...expense.rows[0]!, direction: '支出', amount: '1.00' },
+      });
+      const transferred = await view.apply(scope, screenScope, filled.version, {
+        kind: 'setType',
+        id: item.id,
+        type: 'TRANSFER',
+        flow: 'OUT',
+        transferAccountId: 'bank',
+      });
+      expect(transferred.rows[0]).toMatchObject({
+        money: { minor: '-100' },
+        flow: 'OUT',
+        transferAccountId: 'bank',
+        transfer: { from: '現金', to: '銀行' },
+      });
+    },
+  );
 
   it('集中配對只提供未入帳草稿，已入帳列在目前頁面之外也不會出現在候選', async () => {
     changeSource([statement(2)]);

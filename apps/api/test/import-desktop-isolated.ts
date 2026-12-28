@@ -183,6 +183,7 @@ async function seedTransfers(staging: ImportStagingService) {
       ['另筆繳款', 80000, false],
     ],
     [['跨文件繳款', 20000, false]],
+    [['分期繳款', -100, true]],
   ] as const) {
     const file = await staging.receive(scope, Readable.from(['title,amount\nfiction,1\n']));
     const uploaded = (await staging.upload(scope, version, 'CSV', file, randomUUID())) as {
@@ -198,13 +199,20 @@ async function seedTransfers(staging: ImportStagingService) {
       disposition: 'keep',
       positions: [{ sheet: '虛構帳單', row: index + 1 }],
     }));
+    if (entries[0][0] === '分期繳款')
+      rows.push({
+        ordinal: 2,
+        reference: '分期 2/1',
+        disposition: 'non-transaction',
+        positions: [{ sheet: '虛構帳單', row: 1 }],
+      });
     await staging.publishPage(await staging.claim(document), {
       page: 1,
       rows,
-      drafts: entries.map(([, amount, transfer], index) => ({
+      drafts: entries.map(([title, amount, transfer], index) => ({
         date: amount === 20000 ? '2026-12-13' : transferDate,
         currency: 'TWD',
-        amountMinor: String(amount),
+        amountMinor: title === '分期繳款' ? undefined : String(amount),
         rowOrdinals: [index + 1],
         issueCodes: transfer ? ['RECOGNIZED_PAYMENT_MATCH'] : [],
         candidateGroups: [

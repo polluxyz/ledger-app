@@ -135,15 +135,19 @@ function editDecisions(
   const base = { documentId: row.documentId, draftId: draft.id };
   const currency = draft.currency ?? row.source.currency ?? review.ledgerCurrency;
   const minorUnitDigits = currencyDigits(currency);
+  const previousAmount = integer(draft.amountMinor);
   const negative =
     fields.direction === '支出' ||
-    (fields.direction === '轉帳' && draft.amountMinor?.startsWith('-') === true);
+    (fields.direction === '轉帳' && previousAmount !== undefined && previousAmount < 0n);
   const amountMinor = fields.amount
     ? decimalAmount(currency, fields.amount, negative)
     : draft.amountMinor;
   const type = rowType(draft);
+  const nextAmount = integer(amountMinor);
   if ((type === 'TRANSFER') !== (fields.direction === '轉帳'))
     throw invalidDesktop('請使用種類欄位更改轉帳流向');
+  if (type === 'TRANSFER' && !previousAmount && nextAmount)
+    throw invalidDesktop('請先改成支出或收入，再儲存金額');
   if (type && type !== 'TRANSFER') {
     const expected = categoryTypeByKind[type] === 'EXPENSE' ? '支出' : '收入';
     if (
@@ -152,7 +156,6 @@ function editDecisions(
     )
       throw invalidDesktop('交易種類與金額流向不符');
   }
-  const previousAmount = integer(draft.amountMinor);
   if (!type && previousAmount && previousAmount < 0n !== negative)
     throw invalidDesktop('請先確認交易種類與流向');
   const decisions: ReviewDecision[] = [];
@@ -163,7 +166,7 @@ function editDecisions(
   const amountMetadataChanged =
     fields.amount &&
     (draft.currency !== currency || (savedDigits !== undefined && savedDigits !== minorUnitDigits));
-  if (previousAmount !== integer(amountMinor) || dateChanged || amountMetadataChanged) {
+  if (previousAmount !== nextAmount || dateChanged || amountMetadataChanged) {
     // 日期順序待查時，只保留使用者先前的日期更正。
     const dateValues =
       !dateChanged && draft.issueCodes.includes('TABLE_DATE_ORDER_REVIEW')

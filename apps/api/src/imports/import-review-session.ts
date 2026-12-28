@@ -613,7 +613,7 @@ export class ImportReviewSession {
         (type === 'TRANSFER' && reviewFeeDraftIds(context).has(draftId)) ||
         (flow !== 'IN' && flow !== 'OUT') ||
         (type === 'TRANSFER'
-          ? !draft.amountMinor ||
+          ? !integer(draft.amountMinor) ||
             categoryId !== undefined ||
             (transferAccountId !== undefined &&
               (!accountId ||

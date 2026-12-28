@@ -54,15 +54,17 @@ export function desktopTransfers(
       const link = pair?.existingId ?? options.transferLinks?.[id];
       const linked = row.duplicates.find((item) => item.id === link)?.details.transferMatch;
       const signed = integer(draft.amountMinor);
-      const inbound = signed !== undefined && signed > 0n;
+      const [sourceAccount, destinationAccount] = signed
+        ? signed > 0n
+          ? [single, accountId]
+          : [accountId, single]
+        : [];
       const state = link ? 'LINK' : pair ? 'PAIR' : single ? 'ACCOUNT' : undefined;
       const otherDraftId = pair && (pair.fromDraftId === id ? pair.toDraftId : pair.fromDraftId);
-      const from = pair
-        ? accountsFor(pair.fromDraftId)
-        : (linked?.accountId ?? (inbound ? single : accountId));
+      const from = pair ? accountsFor(pair.fromDraftId) : (linked?.accountId ?? sourceAccount);
       const to = pair
         ? accountsFor(pair.toDraftId)
-        : (linked?.transferAccountId ?? (inbound ? accountId : single));
+        : (linked?.transferAccountId ?? destinationAccount);
       const days = transferDays(transferDateValues(draft));
       const gap = (other: Parameters<typeof transferDays>[0]) => {
         const value = transferDayGap(days, transferDays(other));

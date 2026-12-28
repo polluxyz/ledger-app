@@ -299,6 +299,19 @@ for (const width of [1440, 1024]) {
       await expect(details.getByRole('region', { name: '已核對的轉帳' })).toContainText(
         '虛構錢包 → 虛構信用卡',
       );
+
+      details = await inspectTransfer('分期繳款');
+      await details.getByRole('button', { name: '修正草稿' }).press('Enter');
+      await dialog.getByLabel('金額 TWD').fill('1.00');
+      const saveInstallment = dialog.getByRole('button', { name: '儲存修正' });
+      await expect(saveInstallment).toBeDisabled();
+      await expect(dialog.getByText('請先儲存金額，再改成轉帳')).toBeVisible();
+      await dialog.getByLabel('種類').selectOption('EXPENSE');
+      await dialog.getByLabel('分類').selectOption({ label: '旅遊花費' });
+      await saveInstallment.press('Enter');
+      await expect(dialog).toBeHidden();
+      await editTransfer('分期繳款', 'OUT', '虛構信用卡');
+      await expect(details.getByRole('definition').filter({ hasText: '−1.00' })).toHaveCount(2);
       expect(blocked).toEqual([]);
     } finally {
       await harness.close();
