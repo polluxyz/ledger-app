@@ -249,14 +249,21 @@ function PostingTotals({
     <>
       <h3>{title}</h3>
       <ul className={styles.resultList}>
-        {totals.map(({ currency, incomeMinor, expenseMinor }) => {
+        {totals.map(({ currency, incomeMinor, expenseMinor, transferMinor }) => {
           const decimalPlaces = amounts.find(
             (amount) => amount.currency === currency,
           )?.minorUnitDigits;
+          const kinds = [
+            ['收入', incomeMinor],
+            ['支出', expenseMinor],
+            ['轉帳', transferMinor],
+          ] as const;
+          const displayed = kinds.filter(([, minor]) => minor && minor !== '0');
           return (
             <li key={currency}>
-              收入 {displayMinor(currency, incomeMinor, decimalPlaces)} · 支出{' '}
-              {displayMinor(currency, expenseMinor, decimalPlaces)}
+              {(displayed.length ? displayed : kinds.slice(0, 2))
+                .map(([label, minor]) => `${label} ${displayMinor(currency, minor, decimalPlaces)}`)
+                .join(' · ')}
             </li>
           );
         })}

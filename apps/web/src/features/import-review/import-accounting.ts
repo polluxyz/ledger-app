@@ -29,7 +29,7 @@ export interface PostingSummary {
     remainingDrafts: number;
     alreadyPostedDrafts?: number;
   };
-  totals: { currency: string; incomeMinor: string; expenseMinor: string }[];
+  totals: { currency: string; incomeMinor: string; expenseMinor: string; transferMinor: string }[];
   settlementTotals: PostingSummary['totals'];
   entries: {
     date: string;

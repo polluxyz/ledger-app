@@ -2,7 +2,7 @@
 import { AppException } from '../common/exceptions/app.exception';
 import { requiresIndividualReview } from './import-individual-review';
 import type { MatchingReview } from './import-matching.service';
-import { reconciliationTotals } from './import-reconciliation.service';
+import { reconciliationIncomeExpenseTotals } from './import-reconciliation.service';
 import type {
   ReconciliationOptions,
   ReconciliationReview,
@@ -223,8 +223,8 @@ export function prepareSelection(
         linkOnly: links.length,
         remainingDrafts: review.counts.drafts - postedDraftIds.size - draftIds.size,
       },
-      totals: reconciliationTotals(entries),
-      settlementTotals: reconciliationTotals(
+      totals: reconciliationIncomeExpenseTotals(entries),
+      settlementTotals: reconciliationIncomeExpenseTotals(
         entries.map((entry) => ({ ...entry, ...entry.settlement })),
       ),
       entries,

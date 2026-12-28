@@ -535,11 +535,22 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
           ],
         },
       ]);
-      expect(summary.totals).toMatchObject([{ incomeMinor: '0', expenseMinor: '0' }]);
+      const total = {
+        currency: 'TWD',
+        incomeMinor: '0',
+        expenseMinor: '0',
+        transferMinor: '1500000',
+      };
+      expect(summary.totals).toEqual([total]);
+      expect(summary.settlementTotals).toEqual([total]);
       expect((await api.confirm(approval)).groups).toMatchObject([{ status: 'POSTED' }]);
-      expect(
-        (await fixture.transactions()).filter(({ type }) => type === 'TRANSFER'),
-      ).toMatchObject([{ accountId: bank.id, toAccountId: card.id, amount: 1500000 }]);
+      const transfers = (await fixture.transactions()).filter(({ type }) => type === 'TRANSFER');
+      expect(transfers).toMatchObject([
+        { accountId: bank.id, toAccountId: card.id, amount: 1500000 },
+      ]);
+      expect(summary.totals[0]?.transferMinor).toBe(
+        String(transfers.reduce((sum, { amount }) => sum + amount, 0)),
+      );
       expect(await fixture.balances()).toEqual(expect.arrayContaining([-1500000, 1500000]));
     } finally {
       await api.app.close();
@@ -616,6 +627,8 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
         );
         const link = await api.preview(view);
         expect(link.summary.entries).toHaveLength(0);
+        expect(link.summary.totals).toEqual([]);
+        expect(link.summary.settlementTotals).toEqual([]);
         expect(link.summary.links).toMatchObject([{ transactionId: original!.id }]);
         const linked = await api.confirm(link.approval);
         expect(await fixture.transactions()).toHaveLength(1);

@@ -2,6 +2,7 @@
 import { AppException } from '../common/exceptions/app.exception';
 import { trimImportDescription } from './import-description';
 import { requiresIndividualReview } from './import-individual-review';
+import { reconciliationTotals } from './import-reconciliation.service';
 import { hasTransferIndicators } from './import-reconciliation-drafts';
 import type { ReviewViewScope } from './import-review-view.types';
 import { currencyDigits, integer, money as exactMoney } from './import-reconciliation-amounts';
@@ -320,20 +321,11 @@ export function reviewRowView(review: DesktopReview, row: SessionReviewRow) {
 }
 
 export function summaryView(summary: SessionSelectionSummary, scope: Scope) {
-  const { counts, entries, totals } = summary;
-  const transfers = new Map<string, bigint>();
+  const { counts, entries } = summary;
   const entryCounts = new Map<string, number>();
   for (const entry of entries) {
     entryCounts.set(entry.currency, (entryCounts.get(entry.currency) ?? 0) + 1);
-    if (entry.kind === 'TRANSFER') {
-      const amount = BigInt(entry.amountMinor);
-      transfers.set(
-        entry.currency,
-        (transfers.get(entry.currency) ?? 0n) + (amount < 0n ? -amount : amount),
-      );
-    }
   }
-  const byCurrency = new Map(totals.map((total) => [total.currency, total]));
   return {
     scope: filterLabels[scope.filter],
     selected: counts.drafts,
@@ -342,17 +334,14 @@ export function summaryView(summary: SessionSelectionSummary, scope: Scope) {
     drafts: counts.drafts,
     expected: counts.plannedEntries,
     links: counts.linkOnly,
-    totals: [...entryCounts]
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([currency, count]) => ({
+    totals: reconciliationTotals(entries)
+      .sort((left, right) => left.currency.localeCompare(right.currency))
+      .map(({ currency, incomeMinor, expenseMinor, transferMinor }) => ({
         currency,
-        count,
-        income: totalMoney(currency, byCurrency.get(currency)?.incomeMinor ?? '0'),
-        expense: totalMoney(
-          currency,
-          byCurrency.get(currency)?.expenseMinor.replace(/^-/, '') ?? '0',
-        ),
-        transfer: totalMoney(currency, String(transfers.get(currency) ?? 0n)),
+        count: entryCounts.get(currency) ?? 0,
+        income: totalMoney(currency, incomeMinor),
+        expense: totalMoney(currency, expenseMinor.replace(/^-/, '')),
+        transfer: totalMoney(currency, transferMinor),
       })),
     accounts: summary.proposals.filter(({ kind }) => kind === 'ACCOUNT').map(({ name }) => name),
     categories: summary.proposals.filter(({ kind }) => kind === 'CATEGORY').map(({ name }) => name),

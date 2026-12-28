@@ -108,7 +108,7 @@ const posting = {
     ],
     links: [],
     proposals: [],
-    totals: [{ currency: 'TWD', incomeMinor: '0', expenseMinor: '-12345' }],
+    totals: [{ currency: 'TWD', incomeMinor: '0', expenseMinor: '-12345', transferMinor: '0' }],
     settlementTotals: [],
   },
 };
@@ -2480,7 +2480,9 @@ describe('正式桌機匯入', () => {
                   ...posting.summary.entries[0],
                   amountMinor,
                 })),
-                totals: [{ currency: 'TWD', incomeMinor: '0', expenseMinor: '-50000' }],
+                totals: [
+                  { currency: 'TWD', incomeMinor: '0', expenseMinor: '-50000', transferMinor: '0' },
+                ],
               },
             }),
           );
@@ -3788,7 +3790,7 @@ describe('正式桌機匯入', () => {
     expect(screen.queryByText(/虛構資料|36 筆示範/)).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '查看確認前摘要' }));
     const preview = await screen.findByRole('dialog', { name: '確認前摘要' });
-    expect(within(preview).getByText(/收入 TWD 0 · 支出 TWD −123.45/)).toBeInTheDocument();
+    expect(within(preview).getByText('支出 TWD −123.45')).toBeInTheDocument();
     expect(requestCount('/confirmations')).toBe(0);
     const previewRequest = serve.mock.lastCall?.[1];
     expect(JSON.parse(previewRequest?.body as string)).toEqual(view.reviewVersion);
@@ -3944,7 +3946,7 @@ describe('正式桌機匯入', () => {
       await user.click(screen.getByRole('button', { name: '查看確認前摘要' }));
       const summary = await screen.findByRole('dialog', { name: '確認前摘要' });
       expect(within(summary).getByText(new RegExp(`預計入帳 ${count} 筆`))).toBeInTheDocument();
-      expect(within(summary).getByText('收入 TWD 0 · 支出 TWD −500')).toBeInTheDocument();
+      expect(within(summary).getByText('支出 TWD −500')).toBeInTheDocument();
       await user.click(within(summary).getByText('草稿與來源列', { selector: 'summary' }));
       expect(summary.querySelectorAll('details ol li')).toHaveLength(count);
       expect(lastBody('/confirmation-previews')).toEqual({

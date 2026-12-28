@@ -266,20 +266,32 @@ function applyChecks(draft: CheckedDraft, checks: CurrencyCheck[], status: strin
   if (status !== 'REVIEW_READY') draft.issues.set('DOCUMENT_NOT_READY', 'RECONCILIATION_ISSUE');
 }
 
-export function reconciliationTotals(
-  entries: readonly EntryPreview[],
-): ReconciliationReview['totals'] {
-  const sums = new Map<string, { income: bigint; expense: bigint }>();
+export function reconciliationTotals(entries: readonly EntryPreview[]) {
+  const sums = new Map<string, { income: bigint; expense: bigint; transfer: bigint }>();
   for (const entry of entries) {
-    const sum = sums.get(entry.currency) ?? { income: 0n, expense: 0n };
-    if (entry.kind === 'INCOME') sum.income += BigInt(entry.amountMinor);
-    if (entry.kind === 'EXPENSE') sum.expense += BigInt(entry.amountMinor);
+    const sum = sums.get(entry.currency) ?? { income: 0n, expense: 0n, transfer: 0n };
+    const amount = BigInt(entry.amountMinor);
+    if (entry.kind === 'INCOME') sum.income += amount;
+    if (entry.kind === 'EXPENSE') sum.expense += amount;
+    if (entry.kind === 'TRANSFER') sum.transfer += amount < 0n ? -amount : amount;
     sums.set(entry.currency, sum);
   }
-  return [...sums].map(([currency, { income, expense }]) => ({
+  return [...sums].map(([currency, { income, expense, transfer }]) => ({
     currency,
     incomeMinor: income.toString(),
     expenseMinor: expense.toString(),
+    transferMinor: transfer.toString(),
+  }));
+}
+
+/** 核對核心沿用原有的收支合計格式。 */
+export function reconciliationIncomeExpenseTotals(
+  entries: readonly EntryPreview[],
+): ReconciliationReview['totals'] {
+  return reconciliationTotals(entries).map(({ currency, incomeMinor, expenseMinor }) => ({
+    currency,
+    incomeMinor,
+    expenseMinor,
   }));
 }
 
@@ -705,6 +717,6 @@ function reconcile(
     entries,
     links,
     ...(invalidTransfers.length && { invalidTransfers }),
-    totals: reconciliationTotals(entries),
+    totals: reconciliationIncomeExpenseTotals(entries),
   };
 }

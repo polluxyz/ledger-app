@@ -435,7 +435,7 @@ describe('S5c1 正式匯入帳務 API', () => {
     const { approval, summary } = await preview(batch);
     expect(summary.counts).toMatchObject({ sourceRows: 1, plannedEntries: 1 });
     expect(summary.settlementTotals).toEqual([
-      { currency: 'TWD', incomeMinor: '0', expenseMinor: '100' },
+      { currency: 'TWD', incomeMinor: '0', expenseMinor: '100', transferMinor: '0' },
     ]);
     expect(await fixture.prisma.transaction.count({ where: { ledgerId: fixture.ledgerId } })).toBe(
       before,
@@ -1113,7 +1113,9 @@ describe('T18a 信用卡退款與手續費入帳', () => {
     expect(review.rows.map(({ type }) => type)).toEqual(['EXPENSE', 'FEE']);
     const { summary } = await confirmStatement(path, review, '-1015');
     expect(summary.counts.plannedEntries).toBe(2);
-    expect(summary.totals).toEqual([{ currency: 'TWD', expenseMinor: '101500', incomeMinor: '0' }]);
+    expect(summary.totals).toEqual([
+      { currency: 'TWD', expenseMinor: '101500', incomeMinor: '0', transferMinor: '0' },
+    ]);
     const transactions = await fixture.prisma.transaction.findMany({
       where: { ledgerId, accountId: account.id },
       orderBy: { amount: 'desc' },

@@ -33,7 +33,14 @@ const review = record(
 const rowPointer = record({ documentId: uuid, ordinal: integer });
 const moneyFields = { currency: label, amountMinor: amount, minorUnitDigits: integer };
 const amountView = record(moneyFields, ['minorUnitDigits']);
-const totals = array(record({ currency: label, incomeMinor: amount, expenseMinor: amount }));
+const totals = array(
+  record({
+    currency: label,
+    incomeMinor: amount,
+    expenseMinor: amount,
+    transferMinor: { ...amount, pattern: '^[0-9]+$' },
+  }),
+);
 
 export const importConfirmationPreviewSchema: Schema = record({
   approval: record({ review, previewId: digest, groupIds: array(digest) }),
