@@ -526,7 +526,7 @@ sudo -u ledger env PATH="${NODE_BIN:-/opt/node/bin}:/usr/bin:/bin" bash -c 'set 
    ```
 
 4. 執行 `sudo systemctl start ledger-api`。依 §2.7 核對服務、監聽位址、工作目錄、文件端點和設定檔權限。略過強制終止與切版演練。
-5. 核對補件退版略過本步，回[切版與重新開放](#切版與重新開放)。其他切版只有在目標版有辨識接線，且主機已裝好匯入單元並完成設定時，才依[恢復原模式](import-recognizer.md#恢復原模式)辦理。任一條件不成立時，匯入與辨識維持關閉，切版到第 4 步完成。首次開放依 [§9.1](#91-首次開放)辦理。
+5. 核對補件退版略過本步，回[期限及清空檢查](#期限及清空檢查)。其他切版只有在目標版有辨識接線，且主機已裝好匯入單元並完成設定時，才依[恢復原模式](import-recognizer.md#恢復原模式)辦理。任一條件不成立時，匯入與辨識維持關閉，切版到第 4 步完成。首次開放依 [§9.1](#91-首次開放)辦理。
 
 切換連結失敗時保持停接和 API 停止。沒有 migration 時，先確認兩條連結已恢復到記錄的原路徑。核對補件退版以 `IMPORT_ENABLED=false` 啟動 API，回[切版與重新開放](#切版與重新開放)。其他維護可恢復原設定並啟動舊版。已執行 migration 時，依 §3.3 先還原。新版已啟動才發現問題時，沒有 migration 就依 §3.4 切回。
 
@@ -556,7 +556,7 @@ sudo -u ledger env PATH="${NODE_BIN:-/opt/node/bin}:/usr/bin:/bin" bash -c 'set 
 
 已配置匯入時，先核對 §9.3 的暫存相容條件。把 `REL` 設為 `$PREV`，或從 `/opt/ledger/releases` 選定前一版。用該版的 `RELEASE` 決定 `NODE_BIN`，再走 §3.2。
 
-核對補件退版只走 §3.2 第 1 至 4 步。接著回 [§9.3 切版與重新開放](#切版與重新開放)，維持匯入停用。
+核對補件退版只走 §3.2 第 1 至 4 步。接著回 [§9.3 的期限及清空檢查](#期限及清空檢查)，維持匯入停用。
 
 ### 3.5 清掉舊版
 
@@ -827,7 +827,7 @@ sudo -u ledger /usr/bin/test -r /opt/ledger/current/apps/api/dist/imports/import
 
 ### 9.2 放行匯入
 
-核對補件退版後，先通過 [§9.3 的期限及清空檢查](#切版與重新開放)。兩項通過後，在 `/etc/ledger/api.env` 設 `IMPORT_ENABLED=true` 並保留現有名單。原本未開辨識時，保持 `IMPORT_RECOGNIZER_SOCKET` 為空白。重啟 API，依 [§3.2 第 4 步](#32-共用維護流程)查驗，再確認本次啟動沒有 `IMPORT_STORAGE_UNAVAILABLE` 或 `IMPORT_CONFIG_INVALID`。這段期間保持許可撤銷。
+核對補件退版後，先通過 [§9.3 的期限及清空檢查](#期限及清空檢查)。兩項通過後，在 `/etc/ledger/api.env` 設 `IMPORT_ENABLED=true` 並保留現有名單。原本未開辨識時，保持 `IMPORT_RECOGNIZER_SOCKET` 為空白。重啟 API，依 [§3.2 第 4 步](#32-共用維護流程)查驗，再確認本次啟動沒有 `IMPORT_STORAGE_UNAVAILABLE` 或 `IMPORT_CONFIG_INVALID`。這段期間保持許可撤銷。
 
 主機開機後，匯入許可保持關閉。先確認主機未還原，或已按還原手冊換世代。確認暫存磁碟已掛載。要提供匯入時，API 須以 `IMPORT_ENABLED=true` 啟動。若 `IMPORT_RECOGNIZER_SOCKET` 有值，在 API 啟動後完成[啟動並查驗](import-recognizer.md#啟動並查驗)。
 
@@ -857,7 +857,7 @@ sudo -u ledger /usr/bin/test -r /opt/ledger/current/apps/api/dist/imports/import
 3. 執行[停接](import-recognizer.md#停接)的停止單元指令。
 4. 核對關閉狀態。`sudo test ! -e /run/ledger-import/permit` 須成功。API 須以 `IMPORT_ENABLED=false` 運行，或已停止。停接指令須成功結束。
 5. 許可檔刪不掉時，保持 `IMPORT_ENABLED=false`。排除原因並撤銷成功前，不可再設為 `true`。
-6. 將這次查驗記為失敗。之後的掃描沒有命中，也不能改判為通過。首次開放修正後，從 [§9.1 第 7 步](#91-首次開放)重做。退版後重新開放失敗，修正後先回 [§9.3 的期限及清空檢查](#切版與重新開放)，再執行 [§9.2 的查驗與放行](#92-放行匯入)。沿用現有名單與辨識設定，原本未開辨識時維持關閉。
+6. 將這次查驗記為失敗。之後的掃描沒有命中，也不能改判為通過。首次開放修正後，從 [§9.1 第 7 步](#91-首次開放)重做。退版後重新開放失敗，修正後先回 [§9.3 的期限及清空檢查](#期限及清空檢查)，再執行 [§9.2 的查驗與放行](#92-放行匯入)。沿用現有名單與辨識設定，原本未開辨識時維持關閉。
 
 第 4 步未確認前，不開始掃描，也不重新放行。退版後若 API 曾停止，修正後以 `IMPORT_ENABLED=false` 啟動 API，再做 §9.3 的期限及清空檢查。
 
@@ -905,6 +905,8 @@ pnpm --filter @ledger/web exec playwright test --config e2e/import-review-rollba
 停用期間保留暫存磁碟掛載、路徑及世代設定。只要磁碟與世代標記有效，API 會在維護模式清理到期暫存。若前一版無法維護現有格式，留在新版停用，直到暫存清空。
 
 確認前一版能接手清理，或已確認暫存清空後，依 [§3.4](#34-切回前一版只限沒有-migration-的版本) 切回。共用流程只做 §3.2 第 1 至 4 步。切回後維持匯入停用，不沿用停接前的開放模式。
+
+#### 期限及清空檢查
 
 等剩餘暫存超過各自的期限，再確認已清空。原檔上限為 24 小時。來源列、草稿與核對決定上限為 30 天。兩項檢查都通過後，才依 [§9.2](#92-放行匯入) 重新開放。
 
