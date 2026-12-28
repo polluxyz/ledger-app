@@ -265,7 +265,7 @@ sudo /bin/sh ~/ledger-src/ops/deploy/check-import-ready.sh "$REL" "$NODE_BIN/nod
 
 ### 恢復原模式
 
-核對補件退版後，保持匯入停用，依[切版與重新開放](production.md#切版與重新開放)檢查期限與清空結果。通過後直接依正式手冊 §9.2 放行。
+核對補件退版後，保持匯入停用，依[切版與重新開放](production.md#切版與重新開放)檢查期限與清空結果。通過後直接依[正式手冊 §9.2](production.md#92-放行匯入)查驗與放行。失敗時依[失敗收尾](production.md#失敗收尾)的退版重試流程處理。
 
 其他切版、切回或重載防火牆後，核對通過才依停接前記錄恢復原模式。
 
