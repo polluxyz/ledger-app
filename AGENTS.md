@@ -94,6 +94,7 @@ At stage end, report work done, actual verification numbers, deviations and open
 After a complete work unit merges, start a fresh session subject to the [handoff conditions](docs/multi-agent-handoff.md#63-switch-when-a-work-unit-finishes). Above about 120,000 context tokens, update the plan or handoff with decisions, approvals and ongoing operations. The bundled Claude template sets `autoCompactWindow` to 250,000; the project's settings give the actual value. After compaction use live branch, PR and worker values from the hook. Log each completed long-operation step (e.g., deployments, walkthroughs) in the plan or runbook.
 <!-- workflow:end 5 -->
 
+- Before taking on new work, the ledger-app bot and workers must check the [project manager pilot](docs/multi-agent-local.md#project-manager-pilot). Only for eligible tasks during the recorded two weeks, developer approval of the goal, scope and acceptance criteria covers the technical plan and task list. Keep the required documents and all §15 approvals.
 - Plans also record alternatives and rationale. Submit the plan and task list for review together.
 - For design changes update the spec first and commit it with the code.
 - When consultation is needed, the coordinator selects one or two advisors by risk and complexity per [§2.1](docs/multi-agent.md#21-independent-advice).
@@ -171,6 +172,7 @@ Branch from `main`, commit, run `git push -u origin <branch>`, then `gh pr creat
 Keep the repo private while a developer-hosted runner is registered: untrusted fork PRs could run code on that machine.
 <!-- workflow:end 11 -->
 
+- For §5 pilot tasks, stop at a review-ready PR. No autonomous merge, post-merge cleanup or deployment, even after the pilot ends.
 - CI (`.github/workflows/ci.yml`, GitHub-hosted `ubuntu-latest`) checks format, lint, types, unit tests, build, both end-to-end suites, the import suites and production dependency advisories (critical fails, high is listed); `codeql.yml` scans the code. Both run on PRs to `main` and pushes to `main`; neither has a manual trigger. No developer-hosted runner is registered; the repo is public.
 - Never bypass protection with `--admin`. Link the spec section and self-review before submission.
 - In each PR state the impact on: Prisma migration, API interface (DTOs, OpenAPI), Web/App, environment variables and `.worktreeinclude`, dependencies. Give acceptance evidence for money and ledger isolation when touched. Mask `JWT_SECRET` and email. Describe restoring data separately from rolling back code.
@@ -189,6 +191,7 @@ Each workspace uses `orca orchestration` to dispatch workers, consult advisors a
 At worker closeout, before handoff and before reporting a milestone, inventory your direct worker workspaces with `orca worktree ps --json`. Per [§1](docs/multi-agent.md#1-responsibilities), remove each one or record in its comment why it stays and when to recheck.
 <!-- workflow:end 12 -->
 
+- For §5 pilot tasks, follow the [project manager pilot](docs/multi-agent-local.md#project-manager-pilot) for question routing, worker visibility and release. Include the link and approval limits in each Task.
 - Run `pnpm install` in each new worktree. Reuse suitable worktrees. Read-only consultations may share an existing one.
 - Exception to the `.env` rule above: `.worktreeinclude` copies `apps/api/.env` and `apps/api/.env.test` per the [測試環境](docs/operations/test-environment.md) guide.
 - Follow that guide for shared e2e resources and the concurrent-test check. Web e2e uses fixed ports 3100/5273/5274, one run per host at a time; dev uses 3000/5173. Workers skip e2e unless their Task says otherwise. Before dropping test databases, list them and get confirmation.

@@ -2,6 +2,27 @@
 
 This file is project-owned and is never overwritten by the workflow update. It holds ledger-app rules that add to `docs/multi-agent.md`. Where they differ, this file applies to ledger-app.
 
+## Project manager pilot
+
+**Off by default.** The ledger-app bot’s main chat records the merged rules revision, evidence of a passed task-chat rehearsal, and explicit start and end dates together in the pilot Item (Orca task record). Require all three before activation. Count 14 consecutive calendar days in Asia/Taipei, including both dates. Check this record and today’s date before granting authority. Missing or conflicting evidence grants no authority. At expiry stop granting new authority, report unfinished work to the main chat and retain the PR limit. No automatic extension.
+
+Only new, low-risk ledger-app tasks qualify. Existing workstreams and the [import workstream](handoff/transaction-import.md) keep their original approvals and exceptions. Apply [AGENTS.md](../AGENTS.md) as usual outside the exceptions below.
+
+### Decisions
+
+1. Check the original spec, decisions and prior approvals first. Record the developer’s approval of **goal, scope and acceptance criteria** for each task in its Item. Without all three, do not plan, dispatch or implement under the pilot.
+2. The bot chooses the technical plan and task breakdown within those limits. Keep the §5 documents together for review without waiting for a second technical sign-off. Dispatch, verify, commit and open a PR. Resolve in-scope check failures and stop at review. Neither the bot nor workers may merge or deploy on this authority.
+3. Pause affected work for the developer on any scope or acceptance change, layout design (even local adjustments), product or business rules, accounting or data risk, database structure, external interfaces, new or changed dependencies, automated check settings, production, costs, permissions or any other §15 boundary. High-risk work leaves the pilot and requires independent review under the normal process.
+4. Workers ask the owning chat. It answers authorized questions directly using the verified sources. For a genuine developer decision, follow [§2.1](multi-agent.md#21-independent-advice). Briefly give context, the unresolved problem, why the developer must decide, each option’s effect and the recommendation with reasons. Ask one question last. Record the answer and relay it to the worker.
+
+### Ownership and closeout
+
+- Use one ledger-app bot. Its main chat coordinates shared resources and cross-workstream conflicts with the main workspace. Keep trivial work in the current chat. Allow at most two concurrent new task chats. Each task has one responsible chat and one Item linking its approvals, worker Dispatches, branch, evidence and PR.
+- Before opening a chat or dispatching, check authorization and duplicates against Items, chats and the [dispatch inventory](#dispatch-and-acceptance-in-this-project). Resume matching work. Before writing or switching to a fallback, verify authorization, the current owner and that no other writer or duplicate attempt is running. If uncertain, pause and report. Follow the existing [roles](multi-agent-roles.md), [quota rules](multi-agent.md#4-quota-checks-fallback-and-recovery) and [handoff](multi-agent-handoff.md). On handoff the outgoing chat stops writing. Confirm takeover on the same Item before the incoming chat writes.
+- Keep task chats and results. Hide temporary workers when supported, overriding the usual visibility preference in [§1](multi-agent.md#1-responsibilities). Preserve traceability through Orca. With or without a hide control, verify each criterion against the diff, tests and PR using the project acceptance checks below. Record the evidence and promptly release finished workers per [Cleanup](#cleanup). Verify automatic release before issuing a manual release. Remove only safe temporary workspaces. Preserve branches, failure evidence and pending previews. Retain open-PR, failed or uncertain workspaces with a reason and recheck event.
+- No progress monitoring or new schedules now. Only when requested for a designated long-running or overnight task may monitoring cover progress across all involved models. This grants no new automatic restart or retry authority.
+- In each Item count routine technical decisions resolved without the developer versus all routine technical decisions. Record repeat questions, authority violations, duplicate dispatches, omissions, rework and quota interruptions. Main chat totals the counts and reports the decision rate (no decisions means no rate). **Any authority violation, duplicate write or lost result stops the entire pilot immediately.** Preserve evidence and return control to the main chat.
+
 ## Project resource measurements
 
 - Context cost measurements: none recorded yet. Add measured figures here with their date.
