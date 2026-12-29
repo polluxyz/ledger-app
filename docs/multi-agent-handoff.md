@@ -1,6 +1,6 @@
 # 6. Session handoff
 
-Use §6.3 to decide when to switch, and §§6.0–6.2 for the procedure.
+Use §6.3 for planned switches. If the current assignment becomes unavailable, follow the coordinator policy in [§0](multi-agent.md#0-roles) and preserve the handoff before switching or pausing.
 
 ## 6.0 Keep one active session
 
@@ -24,7 +24,7 @@ Include only what Orca cannot retrieve: decisions and rationale, failed attempts
 
 ## 6.2 Incoming session
 
-Start in the appropriate coordinator role in `docs/multi-agent-roles.md`. Confirm this is a fresh session independent of the old conversation. Read `docs/handoff.md` and only your own workstream's file, if present. Verify the worktree, branch, HEAD, next step, pending approvals, and listed worker workspaces read-only. If there is a Run:
+Verify the actual model and effort against [§0](multi-agent.md#0-roles) and the appropriate coordinator row before accepting the handoff. For a workspace, confirm this is a fresh session independent of the old conversation. Read `docs/handoff.md` and only your own workstream's file, if present. Verify the worktree, branch, HEAD, next step, pending approvals, and listed worker workspaces read-only. For a bot task, also confirm that it is taking over the same Orca Item (task record) before writing. If there is a Run:
 
 ```bash
 orca orchestration run-use     --id <run_id> --json
@@ -54,13 +54,15 @@ Long sessions resend the conversation each turn. See `docs/multi-agent-local.md`
 **Procedure:**
 
 1. Update the handoff per §6.1 and stop writing.
-2. Start the incoming session as a chat and pass the handoff prompt with `--prompt`. Fill in the agent, model, and effort from `docs/multi-agent-roles.md`. Run it from Bash with the prompt in single quotes; Chinese text and nested double quotes arrived intact this way on Windows (tested 2026-11-24). If there is a Run, add its `run_id` and 「依 §6.2 綁定 Run」 to the prompt.
-   `orca agent launch --agent <agent> --worktree path:<目前的 worktree> --model <id> [--effort <level>] --surface chat --prompt '讀 docs/handoff.md 與 docs/handoff/<線>.md，依 docs/multi-agent-handoff.md §6.2 接手<工作線>。先唯讀確認 worktree、分支、HEAD 與下一步、待核可事項，回報後等開發者指示。' --json`
+2. Start the incoming session as a chat and pass the handoff prompt with `--prompt`. Pick the eligible agent and exact model ID under [§0](multi-agent.md#0-roles), and pass `--effort high`. Run it from Bash with the prompt in single quotes; Chinese text and nested double quotes arrived intact this way on Windows (tested 2026-11-24). If there is a Run, add its `run_id` and 「依 §6.2 綁定 Run」 to the prompt.
+   `orca agent launch --agent <agent> --worktree path:<目前的 worktree> --model <id> --effort high --surface chat --prompt '讀 docs/handoff.md 與 docs/handoff/<線>.md，依 docs/multi-agent-handoff.md §6.2 接手<工作線>。先唯讀確認 worktree、分支、HEAD 與下一步、待核可事項，回報後等開發者指示。' --json`
 3. Check the result. `outcome.kind` must be `structured` and `prompt.outcome` must be `journaled`. If the launch reply is lost, re-issue the same command with `--retry-launch <operationId>`; never launch again from scratch. If `receipt.detail` reports a fallback to a terminal, continue with `orca terminal wait` and `orca terminal read` on the returned handle instead of step 4.
 4. Run `orca agent read orca_session_id:<outcome.sessionId> --limit 5`. Confirm the first user entry is the complete prompt and the session started reading the handoff. `state: working` means the reply is not there yet; read again, do not resend.
 5. Chats take no follow-up from the CLI. If the prompt was wrong, tell the developer to correct it in the chat window; do not launch a second session.
 6. Per §6.0 report the new session ID and your own handle or session ID. The developer closes the old tab. `orca terminal close --terminal <舊 handle>` applies only when the old session is a terminal; a chat tab has no CLI close.
 
 This procedure covers coordinator sessions only. Use `worker-start` for workers with assignments in `docs/multi-agent-roles.md`. Orca selects the worker's chat or terminal surface from the agent's launch setting.
+
+**Unavailable coordinator:** If the outgoing session cannot write, recover the existing handoff, task record and Run from saved state. Record the blocker and leave ownership traceable. Use only the eligible fallback in [§0](multi-agent.md#0-roles). For bots, set the eligible agent, model and effort in Bot Settings and verify the receiving chat before continuing the same task. If neither assignment is available, retain progress and pause until one is available again. Check the actual assignment of any existing chat before resuming work.
 
 Both sessions still exist until the developer closes the old tab. Single-agent operation during this interval depends on the old session staying idle. Without newly approved work, the incoming session confirms handoff and waits.

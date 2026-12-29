@@ -6,7 +6,13 @@ Use `orca skills get orchestration` for commands for the installed version. For 
 
 Use role names in guides and Task specs. See [multi-agent-roles.md](multi-agent-roles.md) for responsibilities, agent, model, effort, and fallback order. The developer sets the model order and effort based on cost and availability. Check availability before changing model IDs. When the developer changes the model order or effort, record the date and exact wording in `docs/multi-agent-local.md` and mark earlier decisions as superseded. Specify model and effort separately, except for agents whose model ID includes effort.
 
-Start each new coordinator session with the primary assignment for its role in `docs/multi-agent-roles.md`. If unavailable or its quota is exhausted, use the listed fallback. Check the primary again at the next session start. Keep active sessions on their original settings. See §4 for worker quotas.
+For the bot's home chat and task chats, the main workspace and workstream coordination, allow only Claude `claude-opus-5-6` at `high` or Codex `gpt-6.3-astra` at `high`. Apply this at launch, handoff and fallback, including with a legacy role table. Use exact IDs and levels.
+
+Executing a delegated `default` or `backend` Task uses only Codex `gpt-6.2-sol` or Claude `claude-sonnet-5-6`, with effort from the project table. Independent advisors use their own rows and may use other models only for advice. A worker coordinating a project workstream is acting as a coordinator and must meet the coordinator policy before taking ownership.
+
+Honor any developer instruction disabling a provider or model for the stated scope and duration. Start with the eligible primary for the role. If unavailable, use the listed fallback only when the workflow policy and the developer's instructions allow it. Check the primary again at the next session start. If neither is eligible, preserve the handoff, report the blocker and pause. Keep active sessions on their original settings until a handoff is needed. See §4 for worker quotas.
+
+Pass the exact agent, model ID and effort to `orca agent launch`, or to `orca worktree create` when creating a workstream with its first session. Set all three in Orca's picker for app launches and bot defaults. Check the actual chat settings before beginning or resuming work. If Orca or the provider substitutes an ineligible model or effort, stop and preserve progress. Apply this check to existing bot task chats before resuming them.
 
 Keep in-progress Claude conversations on their original account because [Opus 5.6 thinking blocks](https://platform.claude.com/docs/en/models/opus-5-6/whats-new-opus-5-6) are valid only on the producing account or a linked account.
 
@@ -24,7 +30,7 @@ orca orchestration worker-start --environment local --spec "<task spec>" --workt
 orca orchestration worker-start --environment local --spec "<task spec>" --worktree <selector> --agent <agent> --model <id> [--effort <level>] --json
 ```
 
-For one-command dispatch, verify the model and effort in `launch.effective`. Antigravity uses Orca's `agentDefaultArgs`.
+For one-command dispatch, verify the model and effort in `launch.effective`. For two-stage dispatch, verify the session settings before binding it. Antigravity uses Orca's `agentDefaultArgs` for the independent second advisor.
 
 <a id="1-分工"></a>
 
@@ -143,10 +149,10 @@ If the output only says rate limit, too many requests, or 「請稍後再試」 
 
 Before each `worker-start`, run `orca account list --json` and choose the highest available tier in the fallback order in `docs/multi-agent-roles.md`.
 
-- For worker roles with a fallback order (`default` and `backend` in the default role table), use each tier until its quota is exhausted, regardless of how little quota remains. If the tier shares quota with the coordinator, also apply the shared-quota dispatch limit below. The coordinator still reviews backend diffs line by line and reruns DB tests.
+- For `default` and `backend`, skip tiers outside the workflow model policy in §0, including any legacy Gemini implementation fallback. Use each eligible tier until its quota is exhausted, regardless of how little quota remains. If the tier shares quota with the coordinator, also apply the shared-quota dispatch limit below. The coordinator still reviews backend diffs line by line and reruns DB tests.
 - Check only advisors selected under §2.1. For `advisor`, follow its listed fallback conditions; other provider errors do not qualify as quota exhaustion. Shared session or weekly exhaustion rules out all models sharing that quota. Skip unavailable advisors and report who was absent and why. If none selected is available, disclose skipped consultation and take the decision to the developer.
 - For worker roles with a fallback order (`default` and `backend` in the default role table), skip any tier that shares quota with the coordinator (uses the same agent account) when its session usage exceeds the shared-quota dispatch limit listed for that tier in `docs/multi-agent-roles.md`. A tier listed as `none` has no limit. If the file lists no limit for the tier, use 80%. The limit governs new dispatches only and does not apply to advisors.
-- If every tier is skipped or exhausted, do not dispatch that role, including a redispatch after exhaustion; wait for a quota reset or take the decision to the developer.
+- If every tier is skipped or exhausted, preserve the Task and work already produced. Pause dispatch and redispatch for that role until an eligible tier is available or the developer decides how to proceed.
 
 ### While workers run
 

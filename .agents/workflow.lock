@@ -2,7 +2,7 @@
   "blocks": {
     "10": "1c007384affbc569b118a1d106d7c74b9238409d465ded379f110ac9ad59bf17",
     "11": "35b5af2b1f9ab6952879a774f0bc3fe04a73ae696a156e5ac6473f43c63ba8b6",
-    "12": "78d41012aeeeaa8fd3a0a09a8fbc9af6a93820fae7c8c1212404abf2cb182278",
+    "12": "7d6581cb3e049dd45f7862db16b4bd1d48e1f0f53145757756b973832f750cd5",
     "13": "4de81879ce456349254919b12599bea868b9756385978fc6a814a8f40ff45773",
     "14": "902f702ea4ff8fd81c607e0ca72575aa3ed83c34cb0e53c87b83f92b9b09ff31",
     "15": "3a08cc18cf8c21a02edc737bdc674ec55261e336609832094e197c2382f080a8",
@@ -43,11 +43,11 @@
     ".claude/skills/workflow-setup/SKILL.md": "0431d07e32a2fcea4a2d557f2f0343f66e6ca36067fd9699bf7dc0d5d9454791",
     ".githooks/pre-push": "f3e62bf59a28156e989f7dc8ec6d68ba12ef60491bdd6cfe109c3db348ed154f",
     ".github/pull_request_template.md": "de3fe4dd75152540e9749ab02f99d4a6ff51680ba2223ca7811088c1d4982a55",
-    "docs/multi-agent-handoff.md": "77e6ac2d50fea05eceadbd2ebe708e0261128d5efbb831163bf77e5cea87d434",
+    "docs/multi-agent-handoff.md": "531ca1377665f8b2710bcabc1b9bf34695b34c9e2b6d588579a6edd6ae505e86",
     "docs/multi-agent-tools.md": "206c747bf7419f46163e9b2d13c52d1de946031bdce1b18270be6cbff0ca4c3e",
-    "docs/multi-agent.md": "c1a9c23da287d39427ce47192905512d72eb2115a3dbdf3b8c3cf0237871e340"
+    "docs/multi-agent.md": "2810ee8b162e79733867f277faf0d6f7ae1aefd669181bf52c2ee4c2d60c6464"
   },
   "override": [],
   "scope": "full",
-  "source_commit": "c37a3b329304779f08578286c6d5500690a9a396"
+  "source_commit": "17ed00fbf5134108567e4ad25d9f9079d2749714"
 }
