@@ -191,6 +191,7 @@ Each workspace uses `orca orchestration` to dispatch workers, consult advisors a
 At worker closeout, before handoff and before reporting a milestone, inventory your direct worker workspaces with `orca worktree ps --json`. Per [§1](docs/multi-agent.md#1-responsibilities), remove each one or record in its comment why it stays and when to recheck.
 <!-- workflow:end 12 -->
 
+- Before starting, resuming or handing off any bot or workspace coordinator, or before dispatching a worker, follow the [project model policy](docs/multi-agent-roles.md#model-selection-for-startup-dispatch-and-handoff). It takes precedence over older handoff and dispatch guidance.
 - For §5 pilot tasks, follow the [project manager pilot](docs/multi-agent-local.md#project-manager-pilot) for question routing, worker visibility and release. Include the link and approval limits in each Task.
 - Run `pnpm install` in each new worktree. Reuse suitable worktrees. Read-only consultations may share an existing one.
 - Exception to the `.env` rule above: `.worktreeinclude` copies `apps/api/.env` and `apps/api/.env.test` per the [測試環境](docs/operations/test-environment.md) guide.

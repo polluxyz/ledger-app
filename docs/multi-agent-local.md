@@ -79,6 +79,7 @@ Verify that the removed instance is absent from the project-scoped list and that
 
 ## Dated notes
 
+- 2026-12-29 — The owner requested 「幫我統一各個專案的模型分配」 for 「全部 3 個專案」. The [role table](multi-agent-roles.md) sets the current coordinator and worker assignments. It supersedes older entries on their models and fallback order. The independent advisor assignments and scope-specific instructions still apply.
 - 2026-12-29: 「然後我發現claude用完 他交接時備援卻是chatgpt sol 6.2 xhigh要改成 astra 6.3 high」. This supersedes only the Codex fallback model and effort for the workspace coordinator.
 - 2026-12-24: 「我想把gemini的advisor改成neon high」, given in the scout session. `second advisor` is now Antigravity `gemini-4-neon-high`. This supersedes the 2026-12-21 `second advisor` setting only. The first advisor, worker fallbacks and the §2.1 consultation rule are unchanged.
 - 2026-12-23: 「可以幫我把全部的專案 claude上下文都拉到250k嗎」. `autoCompactWindow` in `.claude/settings.json` is now 250000. This supersedes the 2026-10-22 decision 「壓縮值維持 150K」 (`tasks/token-saving-plan.md`). To restore, set it back to 150000.
