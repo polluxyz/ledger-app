@@ -1,5 +1,7 @@
 # 對話式助手（4e）
 
+> 2026-12-30 更新。§0、§3 的手機入口改依[手機 AI 記帳對話](mobile-ai-chat.md)。原有的查詢、帳本權限與入帳確認規則不變。
+
 > 狀態：**第 1 段 2026-12-24 開發者核可**，含 §4 的 2 個新端點。真實呼叫（SC-P80）2026-12-26 核可並通過。
 > 第 1b、2、3 段只列方向，之後各自送審，核可前不改程式。
 > 計畫：[`phase-4e-assistant-chat-plan.md`](../../tasks/phase-4e-assistant-chat-plan.md)。任務：[`phase-4e-assistant-chat-todo.md`](../../tasks/phase-4e-assistant-chat-todo.md)。
