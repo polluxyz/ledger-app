@@ -37,6 +37,7 @@
   --color-on-primary: #1a1408;
   --color-primary-soft: #262015;
   --color-accent: #d4af37;
+  --color-assistant-gold: var(--color-primary);
 
   /* ---- 金額語意色 ----
      支出與「危險操作」分開：花錢不是錯誤，不該跟刪除同一個紅。 */
@@ -214,6 +215,7 @@
   --color-on-primary: #e6c65c;
   --color-primary-soft: #f3ead3;
   --color-accent: #8a6a12;
+  --color-assistant-gold: var(--color-on-primary);
   --color-income: #1d7550;
   --color-expense: #b03a2c;
   --color-transfer: #6a6252;
@@ -238,6 +240,7 @@
     --color-on-primary: #e6c65c;
     --color-primary-soft: #f3ead3;
     --color-accent: #8a6a12;
+    --color-assistant-gold: var(--color-on-primary);
     --color-income: #1d7550;
     --color-expense: #b03a2c;
     --color-transfer: #6a6252;

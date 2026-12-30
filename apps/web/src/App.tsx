@@ -2,6 +2,7 @@ import { BrowserRouter } from 'react-router-dom';
 import { AppRoutes } from './app/routes';
 import { AppSidebar } from './app/AppSidebar';
 import { AppTopBar } from './app/AppTopBar';
+import { MobileAssistant } from './app/MobileAssistant';
 import { PageErrorBoundary } from './app/PageErrorBoundary';
 import { PageToolbar } from './app/PageToolbar';
 import { PageToolbarSlotProvider } from './app/PageToolbarSlotProvider';
@@ -59,6 +60,7 @@ export default function App() {
                   </main>
                   <RightPanel />
                 </div>
+                <MobileAssistant />
               </div>
             </PageToolbarSlotProvider>
           </RightPanelProvider>

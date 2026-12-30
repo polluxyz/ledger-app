@@ -33,29 +33,54 @@ test.describe('AI 文字記帳草稿', () => {
       request,
     }) => {
       const { personal } = await createAiDraftCatalog(request, userA.token);
-      await submitAiText(page, TWO_MEALS_TEXT);
-      await expect(page.getByRole('button', { name: '修改草稿：早餐' })).toBeVisible();
-      if (narrow) await page.setViewportSize({ width: 820, height: 900 });
-      await page
-        .getByRole('button', { name: narrow ? '編輯草稿：早餐' : '修改草稿：早餐' })
-        .click();
-      const oldForm = narrow
-        ? newTransactionForm(page)
-        : page.getByRole('region', { name: '修改支出草稿' });
-      await expect(oldForm).toBeVisible();
-      if (narrow) await page.setViewportSize({ width: 1440, height: 900 });
-      await page.getByRole('button', { name: /^AI 記帳/ }).click();
-      const assistant = page.getByRole('region', { name: 'AI 記帳助手' });
-      await expect(assistant.getByRole('button', { name: '回到編輯' })).toBeVisible();
       let posts = 0;
       page.on('request', (sent) => {
         if (sent.method() === 'POST' && new URL(sent.url()).pathname.endsWith('/transactions'))
           posts++;
       });
+      await submitAiText(page, TWO_MEALS_TEXT);
+      const assistant = page.getByRole('region', { name: 'AI 記帳助手' });
+      const launcher = page.getByRole('button', { name: /^AI 記帳/ });
+      const mobile = page.getByRole('dialog', { name: 'AI 記帳助手' });
+      const mobileLauncher = page
+        .getByRole('navigation', { name: '手機導覽' })
+        .getByRole('button', { name: 'AI 記帳', exact: true });
+      const breakfast = { name: '修改草稿：早餐' };
+      const lunch = { name: '修改草稿：午餐' };
+      await expect(assistant.getByRole('button', breakfast)).toBeVisible();
+
+      if (narrow) {
+        await page.setViewportSize({ width: 820, height: 900 });
+        await mobileLauncher.click();
+        await mobile.getByRole('button', breakfast).click();
+        const amount = mobile.getByRole('region', { name: '修改支出草稿' }).getByLabel('金額');
+        await expect(amount).toHaveValue('60');
+        await amount.fill('75');
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await expect(mobile).toHaveCount(0);
+        await expect(launcher).toBeVisible();
+        // 回桌機時，原本開啟的助手可能已恢復顯示。
+        if ((await launcher.getAttribute('aria-expanded')) !== 'true') await launcher.click();
+      }
+
+      await assistant.getByRole('button', breakfast).click();
+      const oldForm = page.getByRole('region', { name: '修改支出草稿', includeHidden: true });
+      await expect(oldForm).toBeVisible();
+      if (narrow) await expect(oldForm.getByLabel('金額')).toHaveValue('75');
+      await launcher.click();
+      await expect(assistant.getByRole('button', { name: '回到編輯' })).toBeVisible();
       await assistant.getByRole('button', { name: '新對話' }).click();
       await page.getByRole('button', { name: '放棄', exact: true }).click();
       await expect(assistant.getByRole('button', { name: '回到編輯' })).toHaveCount(0);
-      await expect(assistant.getByRole('button', { name: '修改草稿：早餐' })).toHaveCount(0);
+      await expect(assistant.getByRole('button', breakfast)).toHaveCount(0);
+      await expect(assistant.getByRole('button', lunch)).toHaveCount(0);
+      await expect(oldForm).toHaveCount(0);
+
+      await page.setViewportSize({ width: 820, height: 900 });
+      await mobileLauncher.click();
+      await expect(mobile.getByRole('heading', { name: '你好，今天想記下什麼？' })).toBeVisible();
+      await expect(mobile.getByRole('button', breakfast)).toHaveCount(0);
+      await expect(mobile.getByRole('button', lunch)).toHaveCount(0);
       await expect(oldForm).toHaveCount(0);
       expect(posts).toBe(0);
       expect((await listLedgerTransactions(request, userA.token, personal.id)).items).toHaveLength(

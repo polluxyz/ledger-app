@@ -14,10 +14,12 @@ import {
   type AssistantQuery,
   type AssistantTurnResponse,
   type CreateTransactionRequest,
+  type LedgerSummary,
   type ManualTransactionType,
   type TransactionDraft,
 } from '@ledger/shared';
 import { ErrorCode } from '@ledger/shared';
+import { useMobileViewport } from '../../app/use-mobile-viewport';
 import { ApiError } from '../../lib/api-client';
 import { readToken } from '../../lib/token-storage';
 import { toDateInputValue } from '../../lib/format';
@@ -109,7 +111,7 @@ interface AiSessionValue extends AiSessionState {
   sendTurn: (
     text: string,
     ledgerId: string,
-    options?: { canStartNewConversation?: boolean },
+    options?: TurnOptions,
   ) => Promise<AssistantTurnResponse | null>;
   cancelTurn: () => void;
   updateTurnQuery: (turnId: number, query: AssistantQuery) => void;
@@ -125,6 +127,11 @@ interface AiSessionValue extends AiSessionState {
   cancelRetype: (key: string) => void;
   fillRetypedDraft: (key: string) => string | null;
   updateReviewedDraft: (key: string, draft: TransactionDraft, note: string) => boolean;
+}
+
+interface TurnOptions {
+  canStartNewConversation?: boolean;
+  queryOnlyLedger?: LedgerSummary;
 }
 
 const EMPTY_STATE: AiSessionState = {
@@ -159,6 +166,7 @@ export function AiSessionProvider({
   activeLedgerId?: string;
 }) {
   const { token } = useAuth();
+  const mobile = useMobileViewport();
   const queryClient = useContext(QueryClientContext);
   const activeLedger = useContext(ActiveLedgerContext)?.ledger;
   const ledgerId = activeLedgerId ?? activeLedger?.id ?? null;
@@ -266,11 +274,14 @@ export function AiSessionProvider({
       error: null,
       isParsing: false,
       pendingMessageId: null,
+      turns: mobile
+        ? current.turns.filter(({ response }) => response.kind !== 'QUERY')
+        : current.turns,
       lastQuery: null,
       lastQueryTurnId: null,
       lastQueryScopeLedgerId: null,
     }));
-  }, [ledgerId, ledgerAccess, updateState]);
+  }, [ledgerId, ledgerAccess, mobile, updateState]);
 
   const updateText = useCallback(
     (text: string) => {
@@ -425,7 +436,7 @@ export function AiSessionProvider({
     async (
       text: string,
       targetLedgerId: string,
-      options: { canStartNewConversation?: boolean } = {},
+      options: TurnOptions = {},
     ): Promise<AssistantTurnResponse | null> => {
       const sentence = text.trim();
       const identity = identityRef.current;
@@ -459,9 +470,20 @@ export function AiSessionProvider({
       }));
 
       try {
-        const response = await requestAssistantTurn(source, request.signal);
+        const result = await requestAssistantTurn(source, request.signal);
         if (!isCurrentSession(snapshot) || parseRequestIdRef.current !== requestId) return null;
         if (stateRef.current.text !== '') textVersionRef.current += 1;
+
+        // 手機以檢視者或封存帳本查詢時，即使句子提到可寫帳本，也不建立草稿。
+        const readOnly = options.queryOnlyLedger;
+        const response: AssistantTurnResponse =
+          readOnly && result.kind === 'DRAFTS' && result.drafts.length
+            ? {
+                kind: 'REJECTED',
+                reason: readOnly.archivedAt ? 'LEDGER_ARCHIVED' : 'LEDGER_READ_ONLY',
+                ledgerName: readOnly.name,
+              }
+            : result;
 
         if (response.kind === 'DRAFTS' && response.drafts.length > 0) {
           const items = response.drafts.map((draft, messagePosition) => {

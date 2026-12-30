@@ -6,14 +6,17 @@ import { isSupportedImportFile } from '../import-review/production-review-servic
 import type { ImportReviewService } from '../import-review/review-service';
 import { useImportCapability } from '../import-review/use-import-capability';
 
-export function useAssistantImport(ledger: LedgerSummary, active: boolean) {
-  const session = useImportReviewSession();
+export function useAssistantImport(ledger: LedgerSummary, active: boolean, enabled = true) {
+  const review = useImportReviewSession();
+  const session = enabled ? review : undefined;
   const workspace = session?.panel;
-  const { desktop, status, observed, generation, retry } = useImportCapability(
-    active ? ledger : undefined,
+  const capability = useImportCapability(
+    enabled && active ? ledger : undefined,
     workspace?.rejections,
     workspace?.getAccessGeneration,
   );
+  const { status, observed, generation, retry } = capability;
+  const desktop = enabled && capability.desktop;
   const canOperate =
     desktop &&
     Boolean(workspace) &&

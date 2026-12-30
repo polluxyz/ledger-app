@@ -1,0 +1,130 @@
+/* 底部導覽保留與按鈕相同的安全區，避免捲動終點被蓋住。 */
+.nav {
+  position: fixed;
+  z-index: 12;
+  inset: auto 0 0;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  align-items: end;
+  min-height: var(--mobile-nav-height);
+  padding: 0 max(5px, env(safe-area-inset-right)) calc(4px + env(safe-area-inset-bottom))
+    max(5px, env(safe-area-inset-left));
+  border-top: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.nav > * {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 2px;
+  min-width: 44px;
+  min-height: 53px;
+  padding: 3px 0 2px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--color-text-muted);
+  text-decoration: none;
+  font: inherit;
+  font-size: var(--text-xs);
+  touch-action: manipulation;
+}
+
+.symbol {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 28px;
+  border-radius: var(--radius);
+}
+
+.nav [aria-current='page'] {
+  color: var(--color-accent);
+  font-weight: 750;
+}
+
+.nav [aria-current='page'] .symbol {
+  background: var(--color-primary-soft);
+}
+
+.nav .launcher {
+  --ring: color-mix(in srgb, var(--color-accent) 61%, var(--color-chrome));
+  margin-top: -14px;
+  color: var(--color-text);
+  cursor: pointer;
+  font-weight: 750;
+  white-space: nowrap;
+}
+
+.circle {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  color: var(--color-chrome);
+  background: color-mix(in srgb, var(--color-assistant-gold) 87%, var(--color-accent));
+  box-shadow:
+    0 0 0 4px var(--color-surface),
+    inset 0 0 0 1.5px var(--ring),
+    var(--shadow-sm);
+}
+
+.circle::before {
+  content: '';
+  position: absolute;
+  inset: 5px;
+  border: 1px solid color-mix(in srgb, var(--ring) 66%, transparent);
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.dialog {
+  position: fixed;
+  inset: var(--assistant-top, 0) auto auto var(--assistant-left, 0);
+  width: var(--assistant-width, 100vw);
+  height: var(--assistant-height, 100dvh);
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  border: 0;
+  overflow: hidden;
+  overscroll-behavior: contain;
+  color: var(--color-text);
+  background: var(--color-surface);
+}
+
+.dialog::backdrop {
+  background: transparent;
+}
+
+:global(html):has(.dialog[open]) {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+.placeholder {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: var(--space-xs) var(--space-md);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.placeholder h2 {
+  margin: 0;
+  font-size: var(--text-lg);
+}
+
+.placeholder button {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.message {
+  padding: var(--space-md);
+  color: var(--color-text-muted);
+}
