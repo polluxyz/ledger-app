@@ -1,4 +1,5 @@
 import { fileURLToPath } from 'node:url';
+import type { TransactionDraft } from '@ledger/shared';
 import { expect, test, type Page } from '@playwright/test';
 import {
   fictionalDraft,
@@ -10,7 +11,11 @@ const origin = 'http://ledger-offline.test';
 const dist = new URL('../dist/', import.meta.url);
 
 /** 攔截所有瀏覽器請求，從本機提供前端檔案及虛構帳務。 */
-async function useFictionalLedger(page: Page, theme: 'light' | 'dark' = 'light') {
+async function useFictionalLedger(
+  page: Page,
+  theme: 'light' | 'dark' = 'light',
+  drafts: readonly TransactionDraft[] = [fictionalDraft],
+) {
   const requests: { path: string; method: string; body: unknown }[] = [];
   await page.addInitScript((theme) => {
     localStorage.setItem('ledger.accessToken', 'fictional-token');
@@ -34,7 +39,7 @@ async function useFictionalLedger(page: Page, theme: 'light' | 'dark' = 'light')
         return route.fulfill({
           json: {
             kind: 'DRAFTS',
-            drafts: [fictionalDraft],
+            drafts,
             hasOtherRequest: false,
             skippedReadOnlyCount: 0,
           },
@@ -226,6 +231,63 @@ test('縮放切換入口但保留交易篩選、表單與未送出的文字', as
   }
   await expect(amount).toHaveValue('725');
   await expect(page).toHaveURL(/type=EXPENSE/);
+});
+
+test('T17g 跨寬度保留未更新的金額，放棄後清除兩種版面的草稿', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const requests = await useFictionalLedger(page, 'light', [
+    { ...fictionalDraft, title: '早餐', amount: 6000 },
+    fictionalDraft,
+  ]);
+  await page.goto(`${origin}/transactions`);
+  const launcher = page.getByRole('button', { name: /^AI 記帳/ });
+  const desktop = page.getByRole('region', { name: 'AI 記帳助手' });
+  const mobile = page.getByRole('dialog', { name: 'AI 記帳助手' });
+  const nav = page.getByRole('navigation', { name: '手機導覽' });
+  const desktopForm = page.getByRole('region', { name: '修改支出草稿', includeHidden: true });
+  const breakfast = { name: '修改草稿：早餐' };
+  const lunch = { name: '修改草稿：午餐' };
+
+  await launcher.click();
+  await desktop.getByRole('textbox').fill('早餐 60 現金、午餐 145 現金');
+  await desktop.getByRole('button', { name: '送出' }).click();
+  await expect(desktop.getByRole('button', breakfast)).toBeVisible();
+
+  await page.setViewportSize({ width: 820, height: 900 });
+  await nav.getByRole('button', { name: 'AI 記帳', exact: true }).click();
+  await mobile.getByRole('button', breakfast).click();
+  const mobileAmount = mobile.getByRole('region', { name: '修改支出草稿' }).getByLabel('金額');
+  await expect(mobileAmount).toHaveValue('60');
+  await mobileAmount.fill('75');
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(mobile).toHaveCount(0);
+  await expect(launcher).toBeVisible();
+  if ((await launcher.getAttribute('aria-expanded')) !== 'true') await launcher.click();
+  await desktop.getByRole('button', breakfast).click();
+  await expect(desktopForm.getByLabel('金額')).toHaveValue('75');
+  await launcher.click();
+
+  await expect(desktop.getByRole('button', { name: '回到編輯' })).toBeVisible();
+  await desktop.getByRole('button', { name: '新對話' }).click();
+  await page.getByRole('button', { name: '放棄', exact: true }).click();
+  await expect(desktop.getByRole('button', { name: '回到編輯' })).toHaveCount(0);
+  await expect(desktopForm).toHaveCount(0);
+  await expect(desktop.getByRole('button', breakfast)).toHaveCount(0);
+  await expect(desktop.getByRole('button', lunch)).toHaveCount(0);
+
+  await page.setViewportSize({ width: 820, height: 900 });
+  await nav.getByRole('button', { name: 'AI 記帳', exact: true }).click();
+  await expect(mobile.getByRole('heading', { name: '你好，今天想記下什麼？' })).toBeVisible();
+  await expect(mobile.getByRole('button', breakfast)).toHaveCount(0);
+  await expect(mobile.getByRole('button', lunch)).toHaveCount(0);
+  await expect(mobileAmount).toHaveCount(0);
+  expect(
+    requests.filter(({ method, path }) => method === 'POST' && path.startsWith('/ai/')),
+  ).toHaveLength(1);
+  expect(
+    requests.filter(({ method, path }) => method === 'POST' && path.endsWith('/transactions')),
+  ).toHaveLength(0);
 });
 
 test('帳戶頁修改單筆草稿，連按只入帳一次並到交易明細', async ({ page }) => {
