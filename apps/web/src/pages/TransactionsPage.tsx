@@ -22,10 +22,8 @@ import { DebtHistoryView } from '../features/debts/DebtHistoryView';
 import { DebtsView } from '../features/debts/DebtsView';
 import { readOpenCounterpartyState } from '../features/linking/navigation';
 import { SharedSettlementsView } from '../features/settlements/SharedSettlementsView';
-import { AiDraftSection } from '../features/ai/AiDraftSection';
 import { AiAssistant } from '../features/ai/AiAssistant';
-import { AiEntry } from '../features/ai/AiEntry';
-import { useHomeViewportIsNarrow } from '../features/home/use-home-viewport';
+import { useMobileViewport } from '../app/use-mobile-viewport';
 import { useAiSession } from '../features/ai/ai-session';
 import { readSettleIntentState } from '../features/settlements/settle-intent';
 import {
@@ -115,7 +113,7 @@ type DebtsTab = 'overview' | 'personal' | 'shared' | 'history';
 function LedgerTransactions({ ledger, paused }: { ledger: LedgerSummary; paused: boolean }) {
   const { close, isOpen, isFormVisible, open, requestFocus, canReplaceForm, canSwitchForm } =
     useRightPanel();
-  const narrow = useHomeViewportIsNarrow();
+  const mobile = useMobileViewport();
   const aiSession = useAiSession();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -263,7 +261,7 @@ function LedgerTransactions({ ledger, paused }: { ledger: LedgerSummary; paused:
     setPanelTarget({
       kind: 'draft',
       item,
-      review: !narrow || item.needsReview || Boolean(item.edit),
+      review: true,
     });
     open();
   }
@@ -368,18 +366,9 @@ function LedgerTransactions({ ledger, paused }: { ledger: LedgerSummary; paused:
         event.stopPropagation();
       }}
     >
-      {!paused &&
-        (narrow ? (
-          <AiEntry ledger={ledger} isVisible={view === 'details'} />
-        ) : (
-          view === 'details' && (
-            <AiAssistant
-              ledger={ledger}
-              activeDraftKey={activeDraftKey}
-              onSelect={startEditingDraft}
-            />
-          )
-        ))}
+      {!paused && !mobile && view === 'details' && (
+        <AiAssistant ledger={ledger} activeDraftKey={activeDraftKey} onSelect={startEditingDraft} />
+      )}
       <PageContent>
         <PageHeader title="交易" />
 
@@ -494,13 +483,6 @@ function LedgerTransactions({ ledger, paused }: { ledger: LedgerSummary; paused:
         ) : (
           // 篩選是獨立的一張卡片，列表與分頁收在下面那一張。
           <>
-            {narrow && (
-              <AiDraftSection
-                currentLedgerId={ledger.id}
-                activeDraftKey={activeDraftKey}
-                onSelect={startEditingDraft}
-              />
-            )}
             <TransactionFilterDrawer
               open={filtersOpen}
               id={filterPanelId}

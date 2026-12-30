@@ -27,9 +27,8 @@ import { AccountsQueryProvider, useAccounts } from '../features/accounts/use-acc
 import { HomeAccountList } from '../features/accounts/HomeAccountList';
 import { useCounterparties } from '../features/debts/use-debts';
 import { DEBTS_OVERVIEW_HREF, DebtsCard } from '../features/debts/DebtsCard';
-import { AiDraftSection } from '../features/ai/AiDraftSection';
 import { AiAssistant } from '../features/ai/AiAssistant';
-import { AiEntry } from '../features/ai/AiEntry';
+import { useMobileViewport } from '../app/use-mobile-viewport';
 import { useAiSession } from '../features/ai/ai-session';
 import { useLedgerGroups } from '../features/ledger-people/use-ledger-pointers';
 import { AuthDialog, type AuthDialogMode } from '../features/auth/AuthDialog';
@@ -238,6 +237,7 @@ function Dashboard({
   const aiSession = useAiSession();
   const currentUser = useCurrentUser();
   const homeLayout = useHomeLayout(currentUser.data?.id ?? null, true);
+  const mobile = useMobileViewport();
   const period = currentTaiwanMonthRange();
   const [trendMetric, setTrendMetric] = useState<HomeTrendMetric>('assets');
   const monthlyTrend = useStatisticsTrend(ledger.id, {
@@ -375,7 +375,7 @@ function Dashboard({
     setCurrentPanelTarget({
       kind: 'draft',
       item,
-      review: !homeLayout.isNarrow || item.needsReview || Boolean(item.edit),
+      review: true,
     });
     open();
   }
@@ -522,9 +522,7 @@ function Dashboard({
 
   return (
     <>
-      {homeLayout.isNarrow ? (
-        <AiEntry ledger={ledger} />
-      ) : (
+      {!mobile && (
         <AiAssistant ledger={ledger} activeDraftKey={activeDraftKey} onSelect={startEditingDraft} />
       )}
       <PageContent>
@@ -570,13 +568,6 @@ function Dashboard({
               </>
             }
           />
-          {homeLayout.isNarrow && (
-            <AiDraftSection
-              currentLedgerId={ledger.id}
-              activeDraftKey={activeDraftKey}
-              onSelect={startEditingDraft}
-            />
-          )}
           {homeLayout.error && <FormError error={homeLayout.error} />}
           <HomeLayoutRenderer
             layout={homeLayout.layout ?? DEFAULT_HOME_LAYOUT_V1}

@@ -221,7 +221,7 @@ function configureApi() {
 
 describe('AI drafts on the transactions page', () => {
   beforeEach(() => {
-    // 既有測試繼續覆蓋 900px 以下的原表單與橫條入口。
+    // 既有手動表單測試在 900px 以下執行，另有案例切至桌機助手。
     vi.stubGlobal('matchMedia', (query: string) => ({
       matches: query === '(max-width: 900px)',
       addEventListener: vi.fn(),
@@ -1147,45 +1147,48 @@ describe('AI drafts on the transactions page', () => {
     }
   });
 
-  it('修正 2 R1 窄版草稿儲存時鎖欄位與類型，失敗後保留值', async () => {
+  it('修正 2 R1 手機入帳時鎖住助手，失敗後保留草稿修改', async () => {
     const user = userEvent.setup();
     render(<App />);
-    await parseDrafts(user, [makeDraft()]);
-    await user.click(screen.getByRole('button', { name: '編輯草稿：早餐' }));
+    const assistant = await parseDrafts(user, [makeDraft()]);
+    await user.click(assistant.getByRole('button', { name: '修改草稿：早餐' }));
+    const amount = assistant.getByLabelText('金額');
+    await user.clear(amount);
+    await user.type(amount, '75');
+    await user.click(assistant.getByRole('button', { name: '更新草稿' }));
     const pending = deferredResponse();
     transactionResponses.push(
       pending.promise.then(() => {
         throw new Error('寫入失敗');
       }),
     );
-    await user.click(newForm().getByRole('button', { name: '新增' }));
+    await user.click(assistant.getByRole('button', { name: '確認入帳：早餐' }));
     await waitFor(() => expect(transactionRequests).toHaveLength(1));
     try {
-      expect(newForm().getByRole('button', { name: '借還' })).toBeDisabled();
-      expect(newForm().getByLabelText('金額')).toBeDisabled();
-      expect(newForm().getByLabelText('備註')).toBeDisabled();
+      expect(assistant.getByRole('button', { name: '收起對話' })).toBeDisabled();
+      expect(assistant.getByRole('button', { name: '切換類型' })).toBeDisabled();
+      expect(assistant.getByRole('button', { name: '修改草稿：早餐' })).toBeDisabled();
     } finally {
       await act(async () => {
         pending.resolve(undefined);
         await pending.promise;
       });
     }
-    await waitFor(() => expect(newForm().getByRole('button', { name: '借還' })).toBeEnabled());
-    expect(newForm().getByLabelText('金額')).toHaveValue('60');
+    await user.click(await assistant.findByRole('button', { name: '修改草稿：早餐' }, WAIT));
+    expect(assistant.getByLabelText('金額')).toHaveValue('75');
   }, 15000);
 
-  describe('修正 7｜離開窄版草稿表單後才收到成功回應', () => {
+  /** 模擬已送出的確認晚於上一頁或換帳號返回。 */
+  describe('修正 7｜離開手機助手後才收到成功回應', () => {
     async function submitDraft(user: ReturnType<typeof userEvent.setup>, draft: TransactionDraft) {
       const pending = deferredResponse();
       transactionResponses.push(pending.promise);
-      await user.click(screen.getByRole('button', { name: `編輯草稿：${draft.title}` }));
-      const form = newForm();
-      const amount = form.getByLabelText('金額');
-      const submit = form.getByRole('button', { name: '新增' });
+      const dialog = screen.getByRole('dialog', { name: 'AI 記帳助手' });
+      const submit = within(dialog).getByRole('button', { name: `確認入帳：${draft.title}` });
       await waitFor(() => expect(submit).toBeEnabled(), WAIT);
       await user.click(submit);
       await waitFor(() => expect(transactionRequests).toHaveLength(1), WAIT);
-      return { pending, amount };
+      return { pending, dialog };
     }
 
     it.each([
@@ -1201,18 +1204,19 @@ describe('AI drafts on the transactions page', () => {
         const remaining = makeDraft({ title: '晚餐', amount: 21000 });
         render(<App />);
         await parseDrafts(user, [draft, remaining]);
-        const { pending, amount } = await submitDraft(user, draft);
+        const { pending, dialog } = await submitDraft(user, draft);
         try {
           window.history.back();
           await screen.findByRole('heading', { name: destination }, WAIT);
-          expect(amount).not.toBeInTheDocument();
-          const savedDraft = await screen.findByRole('button', { name: '編輯草稿：早餐' }, WAIT);
-          const otherDraft = screen.getByRole('button', { name: '編輯草稿：晚餐' });
-          expect(savedDraft).toBeDisabled();
+          expect(dialog).not.toBeInTheDocument();
+          await user.click(screen.getByRole('button', { name: 'AI 記帳' }));
+          expect(screen.queryByRole('dialog', { name: 'AI 記帳助手' })).not.toBeInTheDocument();
           await resolveResponse(pending, { ...lunch, title: draft.title });
-          await waitFor(() => expect(otherDraft).toBeEnabled(), WAIT);
-          expect(screen.queryByRole('button', { name: '編輯草稿：早餐' })).not.toBeInTheDocument();
-          expect(screen.getAllByRole('button', { name: /^編輯草稿/ })).toEqual([otherDraft]);
+          const assistant = await openMobileAssistant(user);
+          expect(
+            assistant.queryByRole('button', { name: '修改草稿：早餐' }),
+          ).not.toBeInTheDocument();
+          expect(assistant.getByRole('button', { name: '修改草稿：晚餐' })).toBeEnabled();
           expect(transactionRequests).toHaveLength(1);
           expect(transactionRequests[0]?.path).toBe('/ledgers/ledger-1/transactions');
           expect(transactionRequests[0]?.body).toMatchObject({ title: '早餐', amount: 6000 });
@@ -1230,11 +1234,11 @@ describe('AI drafts on the transactions page', () => {
       const draft = makeDraft();
       render(<App />);
       await parseDrafts(user, [draft]);
-      const { pending, amount } = await submitDraft(user, draft);
+      const { pending, dialog } = await submitDraft(user, draft);
       try {
         window.history.back();
         await screen.findByRole('heading', { name: '交易' }, WAIT);
-        expect(amount).not.toBeInTheDocument();
+        expect(dialog).not.toBeInTheDocument();
 
         currentUserResponse = () => Promise.resolve({ id: 'user-2', name: '小明' });
         listedTransactions = [lunch];
@@ -1250,12 +1254,12 @@ describe('AI drafts on the transactions page', () => {
         await waitFor(
           () =>
             expect(
-              screen.queryByRole('button', { name: '編輯草稿：早餐' }),
+              screen.queryByRole('button', { name: '修改草稿：早餐' }),
             ).not.toBeInTheDocument(),
           WAIT,
         );
-        await parseDrafts(user, [makeDraft({ amount: 21000 })]);
-        const otherDraft = screen.getByRole('button', { name: '編輯草稿：早餐' });
+        const assistant = await parseDrafts(user, [makeDraft({ amount: 21000 })]);
+        await user.click(assistant.getByRole('button', { name: '收起對話' }));
         await user.click(await screen.findByText('午餐', undefined, WAIT));
         const newAmount = editForm().getByLabelText('金額');
         await user.clear(newAmount);
@@ -1268,7 +1272,9 @@ describe('AI drafts on the transactions page', () => {
         expect(editForm().getByLabelText('金額')).toBe(newAmount);
         expect(newAmount).toHaveValue('725');
         expect(newAmount.closest('[inert]')).toBeNull();
-        expect(otherDraft).toBeInTheDocument();
+        expect(
+          (await openMobileAssistant(user)).getByRole('button', { name: '修改草稿：早餐' }),
+        ).toBeEnabled();
         expect(transactionRequests).toHaveLength(1);
       } finally {
         await resolveResponse(pending, lunch);
@@ -1321,7 +1327,11 @@ describe('AI drafts on the transactions page', () => {
       render(<App />);
       await openNew(user);
       fireEvent.change(newForm().getByLabelText('金額'), { target: { value: '725' } });
-      await user.click(screen.getByRole('link', { name: '交易' }));
+      await user.click(
+        within(screen.getByRole('navigation', { name: '主要導覽' })).getByRole('link', {
+          name: '交易',
+        }),
+      );
       expect(confirm).toHaveBeenCalledTimes(1);
       await openNew(user);
       expect(newForm().getByLabelText('金額')).toHaveValue('');
@@ -1582,7 +1592,11 @@ describe('AI drafts on the transactions page', () => {
             await rowMenu('晚餐', action);
             break;
           case '側欄連結':
-            await user.click(screen.getByRole('link', { name: '交易' }));
+            await user.click(
+              within(screen.getByRole('navigation', { name: '主要導覽' })).getByRole('link', {
+                name: '交易',
+              }),
+            );
             break;
           case '收起':
             await user.click(newFormClose());
@@ -1900,11 +1914,12 @@ describe('AI drafts on the transactions page', () => {
       viewport.dispatchEvent(new Event('change'));
     });
     expect(screen.getByLabelText('備註')).toHaveValue('跨寬度保留');
-    await user.click(screen.getByRole('button', { name: '更新草稿' }));
-    await user.click(screen.getByRole('button', { name: '編輯草稿：早餐' }));
-    const form = screen.getByRole('group', { name: '新增一筆交易' });
-    expect(within(form).getByLabelText('備註')).toHaveValue('跨寬度保留');
-    await user.click(within(form).getByRole('button', { name: '新增' }));
+    const mobile = await openMobileAssistant(user);
+    await user.click(mobile.getByRole('button', { name: '修改草稿：早餐' }));
+    expect(mobile.getByLabelText('備註')).toHaveValue('跨寬度保留');
+    await user.click(mobile.getByRole('button', { name: '更新草稿' }));
+    expect(transactionRequests).toHaveLength(0);
+    await user.click(mobile.getByRole('button', { name: '確認入帳：早餐' }));
     await waitFor(() => expect(transactionRequests[0]?.body.note).toBe('跨寬度保留'), WAIT);
   });
 
@@ -2778,40 +2793,46 @@ describe('AI drafts on the transactions page', () => {
     }
   });
 
-  async function parseDrafts(user: ReturnType<typeof userEvent.setup>, drafts: TransactionDraft[]) {
-    parseResponses.push({ drafts });
-    const toggle = await screen.findByRole('button', { name: 'AI 記帳' }, WAIT);
+  async function openMobileAssistant(user: ReturnType<typeof userEvent.setup>) {
+    const nav = await screen.findByRole('navigation', { name: '手機導覽' }, WAIT);
+    const toggle = within(nav).getByRole('button', { name: 'AI 記帳' });
     if (toggle.getAttribute('aria-expanded') !== 'true') await user.click(toggle);
-    const input = await screen.findByRole('textbox', { name: '用一句話記帳' }, WAIT);
-    await user.type(input, '早餐 60 現金');
-    await user.click(screen.getByRole('button', { name: '送出' }));
-    await waitFor(
-      () =>
-        expect(screen.getAllByRole('button', { name: /^編輯草稿/ })).toHaveLength(drafts.length),
-      WAIT,
-    );
+    return within(await screen.findByRole('dialog', { name: 'AI 記帳助手' }, WAIT));
   }
 
-  it('W246 portals the icon and expanded input to the toolbar and appends returned drafts', async () => {
+  async function parseDrafts(user: ReturnType<typeof userEvent.setup>, drafts: TransactionDraft[]) {
+    parseResponses.push({ drafts });
+    const assistant = await openMobileAssistant(user);
+    await user.type(
+      await assistant.findByRole('textbox', { name: '記帳或查詢' }, WAIT),
+      '早餐 60 現金',
+    );
+    await user.click(assistant.getByRole('button', { name: '送出' }));
+    await waitFor(
+      () =>
+        expect(assistant.getAllByRole('button', { name: /^確認入帳：/ })).toHaveLength(
+          drafts.length,
+        ),
+      WAIT,
+    );
+    return assistant;
+  }
+
+  it('MC3 從底部圓鈕開啟對話，明確送出後才收到草稿', async () => {
     const user = userEvent.setup();
     parseResponses.push({ drafts: [makeDraft()] });
     render(<App />);
 
-    const toggle = await screen.findByRole('button', { name: 'AI 記帳' }, WAIT);
-    const details = await screen.findByText(
-      '還沒有任何交易，從上方新增第一筆吧。',
-      undefined,
-      WAIT,
-    );
-    expect(toggle.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(toggle).toHaveAttribute('aria-expanded', 'false');
-    await user.click(toggle);
-    const input = await screen.findByRole('textbox', { name: '用一句話記帳' }, WAIT);
+    const assistant = await openMobileAssistant(user);
+    const input = await assistant.findByRole('textbox', { name: '記帳或查詢' }, WAIT);
     await user.type(input, '早餐 60 現金');
-    await user.click(screen.getByRole('button', { name: '送出' }));
+    expect(requestApi.mock.calls.filter(([path]) => path.startsWith('/ai/'))).toHaveLength(0);
+    await user.click(assistant.getByRole('button', { name: '送出' }));
 
-    expect(await screen.findByRole('button', { name: '確認草稿：早餐' }, WAIT)).toBeInTheDocument();
-    const parseCall = requestApi.mock.calls.find(([path]) => path === '/ai/parse-transaction');
+    expect(
+      await assistant.findByRole('button', { name: '確認入帳：早餐' }, WAIT),
+    ).toBeInTheDocument();
+    const parseCall = requestApi.mock.calls.find(([path]) => path === '/ai/assistant-turns');
     expect(parseCall?.[1]?.body).toMatchObject({
       ledgerId: personalLedger.id,
       text: '早餐 60 現金',
@@ -2821,20 +2842,24 @@ describe('AI drafts on the transactions page', () => {
   it('W210 confirms one complete draft, removes it only on success, and discards without writing', async () => {
     const user = userEvent.setup();
     render(<App />);
-    await parseDrafts(user, [makeDraft(), makeDraft({ title: '午餐', amount: 12000 })]);
+    const assistant = await parseDrafts(user, [
+      makeDraft(),
+      makeDraft({ title: '午餐', amount: 12000 }),
+    ]);
 
-    await user.click(screen.getByRole('button', { name: '移除草稿：午餐' }));
-    expect(screen.queryByRole('button', { name: '編輯草稿：午餐' })).not.toBeInTheDocument();
+    await user.click(assistant.getByRole('button', { name: '移除草稿：午餐' }));
+    expect(assistant.queryByRole('button', { name: '修改草稿：午餐' })).not.toBeInTheDocument();
     expect(transactionRequests).toHaveLength(0);
 
-    await user.click(screen.getByRole('button', { name: '確認草稿：早餐' }));
+    await user.click(assistant.getByRole('button', { name: '確認入帳：早餐' }));
     await waitFor(
       () =>
-        expect(screen.queryByRole('button', { name: '編輯草稿：早餐' })).not.toBeInTheDocument(),
+        expect(assistant.queryByRole('button', { name: '修改草稿：早餐' })).not.toBeInTheDocument(),
       WAIT,
     );
     expect(transactionRequests).toHaveLength(1);
     expect(transactionRequests[0]?.path).toBe('/ledgers/ledger-1/transactions');
+    expect(screen.getByRole('dialog', { name: 'AI 記帳助手' })).toBeVisible();
   });
 
   it('W242 confirms proposal, existing-category, and transfer drafts with only their applicable category fields', async () => {
@@ -2853,7 +2878,7 @@ describe('AI drafts on the transactions page', () => {
     ]);
 
     for (const title of ['衛生紙', '早餐', '轉帳']) {
-      await user.click(screen.getByRole('button', { name: `確認草稿：${title}` }));
+      await user.click(screen.getByRole('button', { name: `確認入帳：${title}` }));
       await waitFor(
         () =>
           expect(transactionRequests).toHaveLength(['衛生紙', '早餐', '轉帳'].indexOf(title) + 1),
@@ -2893,65 +2918,64 @@ describe('AI drafts on the transactions page', () => {
     await parseDrafts(user, [makeDraft({ title: '早餐' })]);
     transactionResponses.push(new ApiError(400, 'VALIDATION_ERROR', 'private error detail'));
 
-    await user.click(screen.getByRole('button', { name: '確認草稿：早餐' }));
+    await user.click(screen.getByRole('button', { name: '確認入帳：早餐' }));
 
-    const draftRow = screen.getByRole('button', { name: '編輯草稿：早餐' }).closest('li');
-    expect(await within(draftRow!).findByRole('alert')).toHaveTextContent('寫入失敗，請稍後再試。');
-    expect(screen.getByRole('button', { name: '編輯草稿：早餐' })).toBeInTheDocument();
+    const draftCard = screen.getByRole('region', { name: '請核對交易草稿' });
+    expect(await within(draftCard).findByText('寫入失敗，請稍後再試。')).toBeVisible();
+    expect(screen.getByRole('button', { name: '修改草稿：早餐' })).toBeInTheDocument();
     expect(screen.queryByText('private error detail')).not.toBeInTheDocument();
   });
 
   it.each([
     {
-      first: '確認草稿：早餐',
-      retry: '新增',
+      first: '單筆',
+      retry: '單筆',
       overrides: {},
     },
     {
-      first: '全部確認',
-      retry: '新增',
+      first: '整批',
+      retry: '單筆',
       overrides: { title: '衛生紙', categoryId: null, newCategoryName: '日用品' },
     },
     {
-      first: '新增',
-      retry: '確認草稿：轉帳',
+      first: '單筆',
+      retry: '整批',
       overrides: { title: '轉帳', type: 'TRANSFER', categoryId: null, toAccountId: 'acc-bank' },
     },
     {
-      first: '新增',
-      retry: '全部確認',
+      first: '整批',
+      retry: '整批',
       overrides: { title: '午餐', amount: 12345 },
     },
   ] satisfies Array<{ first: string; retry: string; overrides: Partial<TransactionDraft> }>)(
-    'W290 resends the same draft from $first to $retry',
+    'W290 手機入帳逾時，從 $first 改用 $retry 仍沿用原防重鍵',
     async ({ first, retry, overrides }) => {
       const user = userEvent.setup();
       const draft = makeDraft(overrides);
       render(<App />);
-      await parseDrafts(user, [draft]);
+      let assistant = await parseDrafts(user, [draft, makeDraft({ title: '備用草稿' })]);
       transactionResponses.push(new TypeError('connection lost'));
 
-      const editor = screen.getByRole('button', { name: `編輯草稿：${draft.title}` });
-      const form = () => screen.findByRole('group', { name: '新增一筆交易' }, WAIT);
       async function submitDraft(entry: string) {
-        if (entry === '新增') {
-          await user.click(editor);
-          await user.click(within(await form()).getByRole('button', { name: entry }));
-        } else {
-          await user.click(screen.getByRole('button', { name: entry }));
-        }
+        await user.click(
+          assistant.getByRole('button', {
+            name: entry === '整批' ? '全部確認' : `確認入帳：${draft.title}`,
+          }),
+        );
       }
 
       await submitDraft(first);
-      if (first === '新增') {
-        expect(await within(await form()).findByRole('alert')).toBeVisible();
-        await user.click(screen.getByRole('button', { name: '收起新增面板' }));
-      } else {
-        expect(await screen.findByText('尚未確認，請重試')).toBeVisible();
-      }
-      expect(editor).toBeVisible();
+      expect(await assistant.findByText('尚未確認，請重試')).toBeVisible();
+      await user.click(assistant.getByRole('button', { name: '收起對話' }));
+      assistant = await openMobileAssistant(user);
       await submitDraft(retry);
-      await waitFor(() => expect(editor).not.toBeInTheDocument(), WAIT);
+      await waitFor(
+        () =>
+          expect(
+            assistant.queryByRole('button', { name: `確認入帳：${draft.title}` }),
+          ).not.toBeInTheDocument(),
+        WAIT,
+      );
 
       const writes = requestApi.mock.calls
         .filter(([path, options]) => path.endsWith('/transactions') && options?.method === 'POST')
@@ -2960,7 +2984,8 @@ describe('AI drafts on the transactions page', () => {
           key: options?.idempotencyKey,
           // JSON 會省略值為 undefined 的欄位，這裡比對實際傳送的內容。
           body: JSON.parse(JSON.stringify(options?.body)) as Record<string, unknown>,
-        }));
+        }))
+        .filter(({ body }) => body.title === draft.title);
       expect(writes).toHaveLength(2);
       expect(writes[0]?.key).toBeTruthy();
       expect(writes[1]).toEqual(writes[0]);
@@ -2979,7 +3004,7 @@ describe('AI drafts on the transactions page', () => {
   it('W211 writes complete A, skips incomplete B, stops when C fails, and retry does not write A again', async () => {
     const user = userEvent.setup();
     render(<App />);
-    await parseDrafts(user, [
+    const assistant = await parseDrafts(user, [
       makeDraft({ title: 'A' }),
       makeDraft({ title: 'B', categoryId: null }),
       makeDraft({ title: 'C' }),
@@ -2987,24 +3012,20 @@ describe('AI drafts on the transactions page', () => {
     ]);
     transactionResponses = [{ id: 'txn-A' }, new ApiError(400, 'VALIDATION_ERROR', 'safe failure')];
 
-    await user.click(screen.getByRole('button', { name: '全部確認' }));
-    await waitFor(
-      () => expect(screen.getByRole('alert')).toHaveTextContent('寫入失敗，請稍後再試。'),
-      WAIT,
-    );
-    expect(screen.queryByRole('button', { name: '編輯草稿：A' })).not.toBeInTheDocument();
-    const failedDraft = screen.getByRole('button', { name: '編輯草稿：C' }).closest('li');
-    expect(within(failedDraft!).getByRole('alert')).toHaveTextContent('寫入失敗，請稍後再試。');
+    await user.click(assistant.getByRole('button', { name: '全部確認' }));
+    const failedDraft = assistant.getByRole('button', { name: '修改草稿：C' }).closest('section');
+    expect(await within(failedDraft!).findByText('寫入失敗，請稍後再試。')).toBeVisible();
+    expect(assistant.queryByRole('button', { name: '修改草稿：A' })).not.toBeInTheDocument();
     for (const title of ['B', 'C', 'D']) {
-      expect(screen.getByRole('button', { name: `編輯草稿：${title}` })).toBeInTheDocument();
+      expect(assistant.getByRole('button', { name: `確認入帳：${title}` })).toBeInTheDocument();
     }
     expect(transactionRequests.map((request) => request.body.title)).toEqual(['A', 'C']);
 
-    await user.click(screen.getByRole('button', { name: '全部確認' }));
+    await user.click(assistant.getByRole('button', { name: '全部確認' }));
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: '編輯草稿：B' })).toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: '編輯草稿：C' })).not.toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: '編輯草稿：D' })).not.toBeInTheDocument();
+      expect(assistant.getByRole('button', { name: '確認入帳：B' })).toBeDisabled();
+      expect(assistant.queryByRole('button', { name: '修改草稿：C' })).not.toBeInTheDocument();
+      expect(assistant.queryByRole('button', { name: '修改草稿：D' })).not.toBeInTheDocument();
     }, WAIT);
     expect(transactionRequests.map((request) => request.body.title)).toEqual(['A', 'C', 'C', 'D']);
     expect(
@@ -3014,7 +3035,7 @@ describe('AI drafts on the transactions page', () => {
     ).toBe(true);
   }, 15000);
 
-  it('W212 keeps null fields blank, switches drafts, uses the draft ledger, and starts shared entries without a split', async () => {
+  it('W212 手機保留空白與轉帳欄位，確認共享帳本草稿時不加入分帳', async () => {
     const user = userEvent.setup();
     render(<App />);
     const emptyDraft = makeDraft({
@@ -3041,50 +3062,39 @@ describe('AI drafts on the transactions page', () => {
       accountId: 'acc-cash',
       toAccountId: 'acc-bank',
     });
-    await parseDrafts(user, [emptyDraft, sharedDraft, transferDraft]);
+    const assistant = await parseDrafts(user, [emptyDraft, sharedDraft, transferDraft]);
 
-    await user.click(screen.getByRole('button', { name: '編輯草稿：名稱未提供' }));
-    const form = await screen.findByRole('group', { name: '新增一筆交易' }, WAIT);
-    expect(within(form).getByLabelText('金額')).toHaveValue('');
-    expect(within(form).getByLabelText('日期')).toHaveValue('');
-    expect(within(form).getByLabelText('帳戶')).toHaveValue('');
-    expect(within(form).getByLabelText('名稱')).toHaveValue('');
-    expect(within(form).getByRole('combobox', { name: '分類' })).toHaveAttribute(
-      'aria-valuetext',
-      '請選擇分類',
-    );
-    expect(screen.getByRole('button', { name: '確認草稿：名稱未提供' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: '全部確認' })).toBeEnabled();
+    await user.click(assistant.getByRole('button', { name: '補欄位草稿：名稱未提供' }));
+    expect(assistant.getByLabelText('金額')).toHaveValue('');
+    expect(assistant.getByLabelText('日期')).toHaveValue('');
+    expect(assistant.getByLabelText('帳戶')).toHaveValue('');
+    expect(assistant.getByLabelText('名稱')).toHaveValue('');
+    expect(assistant.getByRole('combobox', { name: '分類' })).toHaveValue('');
+    await user.click(assistant.getByRole('button', { name: '回到助手' }));
+    expect(assistant.getByRole('button', { name: '確認入帳：名稱未提供' })).toBeDisabled();
+    expect(assistant.getByRole('button', { name: '全部確認' })).toBeEnabled();
 
-    await user.click(screen.getByRole('button', { name: '編輯草稿：轉帳' }));
-    const transferForm = await screen.findByRole('group', { name: '新增一筆交易' }, WAIT);
-    expect(within(transferForm).getByRole('button', { name: '轉帳' })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
-    expect(within(transferForm).getByLabelText('金額')).toHaveValue('100');
-    expect(within(transferForm).getByLabelText('日期')).toHaveValue('2026-10-21');
-    expect(within(transferForm).getByLabelText('轉出帳戶')).toHaveValue('acc-cash');
-    expect(within(transferForm).getByLabelText('轉入帳戶')).toHaveValue('acc-bank');
+    await user.click(assistant.getByRole('button', { name: '修改草稿：轉帳' }));
+    await expect(assistant.findByRole('region', { name: '修改轉帳草稿' })).resolves.toBeVisible();
+    expect(assistant.getByLabelText('金額')).toHaveValue('100');
+    expect(assistant.getByLabelText('日期')).toHaveValue('2026-10-21');
+    await waitFor(() => expect(assistant.getByLabelText('轉出帳戶')).toHaveValue('acc-cash'));
+    expect(assistant.getByLabelText('轉入帳戶')).toHaveValue('acc-bank');
+    await user.click(assistant.getByRole('button', { name: '回到助手' }));
 
-    await user.click(screen.getByRole('button', { name: '編輯草稿：計程車' }));
-    const sharedForm = await screen.findByRole('group', { name: '新增一筆交易' }, WAIT);
-    await waitFor(
-      () => expect(within(sharedForm).getByLabelText('日期')).toHaveValue('2026-10-22'),
-      WAIT,
+    await user.click(assistant.getByRole('button', { name: '修改草稿：計程車' }));
+    expect(assistant.getByLabelText('日期')).toHaveValue('2026-10-22');
+    expect(assistant.getByLabelText('金額')).toHaveValue('250');
+    expect(assistant.getByLabelText('帳戶')).toHaveValue('acc-bank');
+    expect(assistant.getByLabelText('名稱')).toHaveValue('計程車');
+    await waitFor(() =>
+      expect(assistant.getByRole('combobox', { name: '分類' })).toHaveValue('cat-travel'),
     );
-    expect(within(sharedForm).getByLabelText('金額')).toHaveValue('250');
-    expect(within(sharedForm).getByLabelText('帳戶')).toHaveValue('acc-bank');
-    expect(within(sharedForm).getByLabelText('名稱')).toHaveValue('計程車');
-    expect(within(sharedForm).getByRole('combobox', { name: '分類' })).toHaveAttribute(
-      'aria-valuetext',
-      '交通',
-    );
-    expect(
-      within(screen.getByRole('region', { name: '分帳' })).getByRole('checkbox', { name: '分帳' }),
-    ).not.toBeChecked();
+    expect(assistant.queryByRole('checkbox', { name: '分帳' })).not.toBeInTheDocument();
 
-    await user.click(within(sharedForm).getByRole('button', { name: '新增' }));
+    await user.click(assistant.getByRole('button', { name: '回到助手' }));
+    expect(transactionRequests).toHaveLength(0);
+    await user.click(assistant.getByRole('button', { name: '確認入帳：計程車' }));
     await waitFor(() => expect(transactionRequests).toHaveLength(1), WAIT);
     expect(transactionRequests[0]).toMatchObject({
       path: '/ledgers/ledger-2/transactions',
@@ -3097,62 +3107,70 @@ describe('AI drafts on the transactions page', () => {
     });
     expect(transactionRequests[0]?.body).not.toHaveProperty('payerPersonId');
     expect(transactionRequests[0]?.body).not.toHaveProperty('ledgerSplit');
-    expect(screen.queryByRole('button', { name: '編輯草稿：計程車' })).not.toBeInTheDocument();
+    expect(assistant.queryByRole('button', { name: '修改草稿：計程車' })).not.toBeInTheDocument();
   });
 
-  it('W212 keeps a draft after closing and after a failed form write', async () => {
+  it('W212 收起保留草稿的未更新欄位，更新草稿仍不入帳', async () => {
     const user = userEvent.setup();
     render(<App />);
-    await parseDrafts(user, [makeDraft({ amount: 8000 })]);
+    let assistant = await parseDrafts(user, [makeDraft({ amount: 8000 })]);
 
-    await user.click(screen.getByRole('button', { name: '編輯草稿：早餐' }));
-    let form = await screen.findByRole('group', { name: '新增一筆交易' }, WAIT);
-    await user.clear(within(form).getByLabelText('金額'));
-    await user.type(within(form).getByLabelText('金額'), '99');
-    const discard = vi.spyOn(window, 'confirm').mockReturnValue(true);
-    try {
-      await user.click(screen.getByRole('button', { name: '收起新增面板' }));
-      expect(discard).toHaveBeenCalledTimes(1);
-    } finally {
-      discard.mockRestore();
-    }
-    expect(screen.getByRole('button', { name: '編輯草稿：早餐' })).toBeInTheDocument();
+    await user.click(assistant.getByRole('button', { name: '修改草稿：早餐' }));
+    await user.clear(assistant.getByLabelText('金額'));
+    await user.type(assistant.getByLabelText('金額'), '99');
+    await user.click(assistant.getByRole('button', { name: '回到助手' }));
+    expect(assistant.getByRole('button', { name: '確認入帳：早餐' })).toBeDisabled();
+    await user.click(assistant.getByRole('button', { name: '收起對話' }));
 
-    await user.click(screen.getByRole('button', { name: '編輯草稿：早餐' }));
-    form = await screen.findByRole('group', { name: '新增一筆交易' }, WAIT);
-    expect(within(form).getByLabelText('金額')).toHaveValue('80');
+    assistant = await openMobileAssistant(user);
+    await user.click(assistant.getByRole('button', { name: '修改草稿：早餐' }));
+    expect(assistant.getByLabelText('金額')).toHaveValue('99');
+    await user.click(assistant.getByRole('button', { name: '更新草稿' }));
+    expect(transactionRequests).toHaveLength(0);
     transactionResponses.push(new ApiError(400, 'VALIDATION_ERROR', '安全錯誤'));
-    await user.click(within(form).getByRole('button', { name: '新增' }));
-    expect(await screen.findByText('安全錯誤', undefined, WAIT)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '編輯草稿：早餐' })).toBeInTheDocument();
+    await user.click(assistant.getByRole('button', { name: '確認入帳：早餐' }));
+    expect(await assistant.findByText('寫入失敗，請稍後再試。', undefined, WAIT)).toBeVisible();
+    expect(assistant.getByRole('button', { name: '修改草稿：早餐' })).toBeInTheDocument();
   });
 
   it('W250 keeps a response and its draft across route changes, but a fresh page lifetime starts empty', async () => {
     const user = userEvent.setup();
     let resolveParse: ((value: ParseTransactionResponse) => void) | undefined;
     requestApi.mockImplementation((path: string, options?: { method?: string; body?: unknown }) => {
-      if (path === '/ai/parse-transaction') {
+      if (path === '/ai/assistant-turns') {
         return new Promise<ParseTransactionResponse>((resolve) => {
           resolveParse = resolve;
-        });
+        }).then(({ drafts }) => ({
+          kind: 'DRAFTS',
+          drafts,
+          hasOtherRequest: false,
+          skippedReadOnlyCount: 0,
+        }));
       }
       return configureFallback(path, options);
     });
     const { unmount } = render(<App />);
-    await user.click(await screen.findByRole('button', { name: 'AI 記帳' }, WAIT));
-    const input = await screen.findByRole('textbox', { name: '用一句話記帳' }, WAIT);
+    let assistant = await openMobileAssistant(user);
+    const input = await assistant.findByRole('textbox', { name: '記帳或查詢' }, WAIT);
     await user.type(input, '晚餐 180 現金');
-    await user.click(screen.getByRole('button', { name: '送出' }));
-    await user.click(screen.getByRole('link', { name: '帳戶' }));
+    await user.click(assistant.getByRole('button', { name: '送出' }));
+    await user.click(assistant.getByRole('button', { name: '收起對話' }));
+    await user.click(
+      within(screen.getByRole('navigation', { name: '手機導覽' })).getByRole('link', {
+        name: '帳戶',
+      }),
+    );
     resolveParse?.({ drafts: [makeDraft({ title: '晚餐' })] });
-    await user.click(await screen.findByRole('link', { name: '交易' }, WAIT));
-    expect(await screen.findByRole('button', { name: 'AI 記帳' }, WAIT)).toBeInTheDocument();
-    expect(await screen.findByRole('button', { name: '編輯草稿：晚餐' }, WAIT)).toBeInTheDocument();
+    assistant = await openMobileAssistant(user);
+    await waitFor(
+      () => expect(assistant.getByRole('button', { name: '修改草稿：晚餐' })).toBeVisible(),
+      WAIT,
+    );
 
     unmount();
     render(<App />);
-    expect(await screen.findByRole('button', { name: 'AI 記帳' }, WAIT)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '編輯草稿：晚餐' })).not.toBeInTheDocument();
+    assistant = await openMobileAssistant(user);
+    expect(assistant.queryByRole('button', { name: '修改草稿：晚餐' })).not.toBeInTheDocument();
     expect(window.location.search).toBe('');
     expect(localStorage.getItem('ledger.aiDrafts')).toBeNull();
     expect(sessionStorage.getItem('ledger.aiDrafts')).toBeNull();

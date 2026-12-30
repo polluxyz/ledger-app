@@ -10,6 +10,8 @@ interface AiDraftSectionProps {
   currentLedgerId: string;
   activeDraftKey?: string | null;
   onSelect: (key: string) => void;
+  queryOnly?: boolean;
+  onConfirmed?: (key: string) => void;
   onSwitch?: (item: AiDraftItem) => void;
   onFillRetyped?: () => void;
   extraTurns?: readonly AssistantExtraTurn[];
@@ -20,6 +22,8 @@ export function AiDraftSection({
   currentLedgerId,
   activeDraftKey = null,
   onSelect,
+  queryOnly = false,
+  onConfirmed,
   onSwitch,
   onFillRetyped,
   extraTurns,
@@ -42,7 +46,9 @@ export function AiDraftSection({
   const blockedReasons = new Map<string, string>();
   for (const item of session.drafts) {
     const ledger = ledgerById.get(item.draft.ledgerId);
-    if (ledgers.isLoading) {
+    if (queryOnly) {
+      blockedReasons.set(item.key, '目前帳本只能檢視。');
+    } else if (ledgers.isLoading) {
       blockedReasons.set(item.key, '載入中…');
     } else if (ledgers.error) {
       blockedReasons.set(item.key, '找不到草稿的帳本，請重新解析。');
@@ -85,7 +91,12 @@ export function AiDraftSection({
       blockedReasons={blockedReasons}
       editingKey={activeDraftKey}
       isConfirmingAll={session.isConfirmingAll}
-      onConfirm={(item) => void session.confirmDraft(item.key, activeDraftKey)}
+      onConfirm={(item) => {
+        if (queryOnly) return;
+        void session.confirmDraft(item.key, activeDraftKey).then((saved) => {
+          if (saved) onConfirmed?.(item.key);
+        });
+      }}
       onDiscard={discardDraft}
       onUpdateDraftAccount={(key, field, accountId) => {
         if (key !== activeDraftKey && !blockedReasons.has(key))
@@ -94,7 +105,9 @@ export function AiDraftSection({
       onSelect={(item) => {
         if (!blockedReasons.has(item.key)) onSelect(item.key);
       }}
-      onConfirmAll={() => void session.confirmAll(activeDraftKey, candidateKeys)}
+      onConfirmAll={() => {
+        if (!queryOnly) void session.confirmAll(activeDraftKey, candidateKeys);
+      }}
       onSwitch={onSwitch}
       onCancelRetype={session.cancelRetype}
       onFillRetype={(key) => {

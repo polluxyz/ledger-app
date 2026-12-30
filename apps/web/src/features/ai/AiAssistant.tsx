@@ -13,12 +13,16 @@ import { AI_TEXT_MAX_LENGTH, type LedgerSummary } from '@ledger/shared';
 import {
   ArrowUp,
   BookOpen,
+  ChartNoAxesColumn,
+  ChevronDown,
   ChevronLeft,
+  ChevronRight,
   Clock3,
   History,
   Paperclip,
   PenLine,
   SquarePen,
+  Utensils,
   X,
 } from 'lucide-react';
 import { RightPanelContent } from '../../app/RightPanel';
@@ -34,6 +38,7 @@ import { TransactionDetail } from '../import-review/ImportedTransactionDetail';
 import { isLedgerWritable, useLedgers } from '../ledgers/use-ledgers';
 import { AiDraftSection } from './AiDraftSection';
 import { AssistantAttachment } from './AssistantAttachment';
+import { AssistantDraftEditor } from './AssistantDraftEditor';
 import { AssistantHelpList } from './AssistantHelpList';
 import { AssistantImportCards } from './AssistantImportCards';
 import { AssistantPendingFiles } from './AssistantPendingFiles';
@@ -141,19 +146,42 @@ function restoreReviewScroll(container: HTMLElement, anchor: ReviewScrollAnchor)
     : anchor.scroll;
 }
 
-/** 桌機入口與對話共用一個助手，切換至表單時由右側欄保留兩層內容。 */
-export function AiAssistant({
-  ledger,
-  activeDraftKey,
-  onSelect,
+type AssistantProps = { ledger: LedgerSummary } & (
+  | { mobile: { active: boolean; close: (showTransactions?: boolean) => void } }
+  | { mobile?: undefined; activeDraftKey: string | null; onSelect: (key: string) => void }
+);
+
+const mobileExamples = [
+  { text: '午餐 145 元', icon: PenLine },
+  { text: '這個月花了多少？', icon: ChartNoAxesColumn },
+  { text: '這個月餐飲花了多少？', icon: Utensils },
+];
+
+function AssistantFrame({
+  mobile,
+  expanded,
+  children,
 }: {
-  ledger: LedgerSummary;
-  activeDraftKey: string | null;
-  onSelect: (key: string) => void;
+  mobile: boolean;
+  expanded: boolean;
+  children: React.ReactNode;
 }) {
+  return mobile ? (
+    children
+  ) : (
+    <RightPanelContent layer="assistant" expanded={expanded}>
+      {children}
+    </RightPanelContent>
+  );
+}
+
+/** 同一個對話供桌機右側欄和手機全螢幕使用。 */
+export function AiAssistant(props: AssistantProps) {
+  const { ledger, mobile } = props;
+  const isMobile = Boolean(mobile);
   const panel = useRightPanel();
   const { token } = useAuth();
-  const { isAssistantOpen: active } = panel;
+  const active = mobile ? mobile.active : panel.isAssistantOpen;
   const session = useAiSession();
   const saving = session.isConfirmingAll || session.busyKeys.size > 0;
   const { element } = usePageToolbarSlot();
@@ -186,6 +214,8 @@ export function AiAssistant({
   const voiceFocusPending = useRef(false);
   const submitFocusPending = useRef(false);
   const [typeKey, setTypeKey] = useState<string | null>(null);
+  const [mobileDraftKey, setMobileDraftKey] = useState<string | null>(null);
+  const [confirmedOnMobile, setConfirmedOnMobile] = useState<string | null>(null);
   const [lengthError, setLengthError] = useState<string | null>(null);
   const [typeAnnouncement, setTypeAnnouncement] = useState('');
   const [confirmReset, setConfirmReset] = useState<{ ledgerId: string; open: boolean } | null>(
@@ -210,8 +240,17 @@ export function AiAssistant({
     (picking.draft.ledgerId === ledger.id
       ? ledger
       : ledgers.data?.find((entry) => entry.id === picking.draft.ledgerId));
-  const typeItem = isLedgerWritable(pickingLedger) ? picking : undefined;
-  const attachment = useAssistantImport(ledger, active && !typeItem);
+  const typeItem = (!mobile || writable) && isLedgerWritable(pickingLedger) ? picking : undefined;
+  const mobileDraft =
+    mobile && writable ? session.drafts.find(({ key }) => key === mobileDraftKey) : undefined;
+  const mobileDraftLedger =
+    mobileDraft &&
+    (mobileDraft.draft.ledgerId === ledger.id
+      ? ledger
+      : ledgers.data?.find(({ id }) => id === mobileDraft.draft.ledgerId));
+  const editingMobileDraft =
+    mobileDraft && isLedgerWritable(mobileDraftLedger) ? mobileDraft : undefined;
+  const attachment = useAssistantImport(ledger, active && !typeItem, !mobile);
   const importSession = attachment.session;
   const importService = importSession?.service;
   const [navigation, setNavigation] = useState<{
@@ -279,7 +318,7 @@ export function AiAssistant({
 
   const voice = useVoiceInput({
     ledgerId: ledger.id,
-    isVisible: active && writable && !typeItem && !hasAttachments && !screen,
+    isVisible: active && writable && !typeItem && !hasAttachments && !screen && !editingMobileDraft,
     canStart: active && writable && !session.isParsing && !session.text.trim() && !hasAttachments,
     getTextVersion: session.getTextVersion,
     getIdentitySnapshot: session.getIdentitySnapshot,
@@ -289,7 +328,7 @@ export function AiAssistant({
   });
 
   useLayoutEffect(() => {
-    if (!active || typeItem || screen || currentOverlay) return;
+    if (!active || typeItem || screen || currentOverlay || editingMobileDraft) return;
     const overlayBack = overlayRestore.current;
     if (overlayBack) {
       overlayRestore.current = null;
@@ -316,9 +355,10 @@ export function AiAssistant({
       (trigger && !trigger.matches(':disabled') ? trigger : card)?.focus();
       if (card) return;
     }
-    if (input.current && !input.current.disabled) input.current.focus();
+    if (isMobile) closeButton.current?.focus({ preventScroll: true });
+    else if (input.current && !input.current.disabled) input.current.focus();
     else root.current?.querySelector<HTMLButtonElement>('header button:not(:disabled)')?.focus();
-  }, [active, typeItem, screen, currentOverlay]);
+  }, [active, typeItem, screen, currentOverlay, editingMobileDraft, isMobile]);
 
   useLayoutEffect(() => {
     if (!active || !currentOverlay) return;
@@ -427,8 +467,8 @@ export function AiAssistant({
   });
   const registerAssistantRecord = panel.registerAssistantRecord;
   useLayoutEffect(
-    () => registerAssistantRecord((target) => openSource(target)),
-    [registerAssistantRecord],
+    () => (isMobile ? undefined : registerAssistantRecord((target) => openSource(target))),
+    [registerAssistantRecord, isMobile],
   );
 
   const { isParsing, text } = session;
@@ -453,6 +493,7 @@ export function AiAssistant({
     hasAttachments ||
     Boolean(importSession?.pendingFields.size) ||
     [...(importBatches?.values() ?? [])].some((batch) => !batch.settled || batch.uncertain);
+  const resetNeedsConfirmation = hasUnfinishedContent || Boolean(mobile && text.trim());
   const hasConversation =
     session.messages.length > 0 ||
     session.turns.length > 0 ||
@@ -461,7 +502,7 @@ export function AiAssistant({
       importBatches?.size || attachment.workspace?.view || attachment.workspace?.sentNames.length,
     );
   const resetDisabled =
-    (!hasConversation && !hasUnfinishedContent) ||
+    (!hasConversation && !resetNeedsConfirmation) ||
     saving ||
     isParsing ||
     session.drafts.some(isDraftRetyping) ||
@@ -513,7 +554,7 @@ export function AiAssistant({
     }
   }, [active, screen, currentOverlay, typeItem, session.turns]);
   if (confirmReset && (!active || confirmReset.ledgerId !== ledger.id)) setConfirmReset(null);
-  else if (confirmReset?.open && !hasUnfinishedContent)
+  else if (confirmReset?.open && !resetNeedsConfirmation)
     setConfirmReset({ ledgerId: ledger.id, open: false });
   const resetAutoClosed = confirmReset?.open === false;
   useLayoutEffect(() => {
@@ -589,6 +630,8 @@ export function AiAssistant({
     setNavigation(undefined);
     setExpandedFor(undefined);
     setTypeKey(null);
+    setMobileDraftKey(null);
+    setConfirmedOnMobile(null);
     setLengthError(null);
     setTypeAnnouncement('');
     returnTo.current = null;
@@ -698,7 +741,7 @@ export function AiAssistant({
 
   function requestNewConversation() {
     if (resetDisabled || session.hasPendingWrite() || importSession?.active.current) return;
-    if (hasUnfinishedContent) setConfirmReset({ ledgerId: ledger.id, open: true });
+    if (resetNeedsConfirmation) setConfirmReset({ ledgerId: ledger.id, open: true });
     else {
       resetToWelcome();
       input.current?.focus();
@@ -744,6 +787,7 @@ export function AiAssistant({
     submitFocusPending.current = true;
     void session.sendTurn(text, ledger.id, {
       canStartNewConversation: !hasUnfinishedContent,
+      ...(mobile && !writable ? { queryOnlyLedger: ledger } : {}),
     });
   }
 
@@ -754,6 +798,12 @@ export function AiAssistant({
 
   function close() {
     if (!panel.canSwitchForm() || importSession?.active.current) return;
+    if (mobile) {
+      if (completed) clearConversation();
+      else voice.cancel();
+      mobile.close();
+      return;
+    }
     resetPicture.current?.node.remove();
     if (!panel.isOpen) {
       const picture = assistantSnapshot(root.current);
@@ -884,57 +934,79 @@ export function AiAssistant({
   }
   const draftNotice = count > 0 ? `有 ${count} 筆草稿待核對` : '';
 
+  const closeAfterConfirmation = useEffectEvent(() => {
+    if (!mobile || !active || completed?.kind !== 'text' || completed.count !== 1 || text.trim())
+      return;
+    const posted = session.history.find(({ key }) => key === confirmedOnMobile);
+    const source = session.messages.find(({ id }) => id === posted?.messageId);
+    if (!source || source.originalAmounts.length !== 1 || session.messages.length !== 1) return;
+    clearConversation();
+    mobile.close(true);
+  });
+  useLayoutEffect(() => {
+    if (!confirmedOnMobile) return;
+    const frame = requestAnimationFrame(() => closeAfterConfirmation());
+    return () => cancelAnimationFrame(frame);
+  }, [confirmedOnMobile]);
+
+  const launcher =
+    !mobile &&
+    element &&
+    createPortal(
+      <button
+        ref={star}
+        className={`${styles.launcher} ${motionStyles.launcher}`}
+        type="button"
+        aria-label={accessLabel()}
+        aria-expanded={active}
+        aria-controls={id}
+        aria-disabled={saving || undefined}
+        data-error={Boolean(error)}
+        {...launcherHandlers}
+        onClick={() => {
+          if (active) close();
+          else panel.openAssistant();
+        }}
+      >
+        <span data-assistant-shade className={motionStyles.shade} aria-hidden="true" />
+        <span data-assistant-glyph className={motionStyles.glyph}>
+          <Icon name="assistant" size={21}>
+            {active && <AssistantTwinkle />}
+          </Icon>
+        </span>
+        {!active && (error || count > 0) && (
+          <span
+            className={styles.launcherBadge}
+            data-error={error ? '' : undefined}
+            aria-hidden="true"
+          >
+            {count || '!'}
+          </span>
+        )}
+      </button>,
+      element,
+    );
+  const announcement = (
+    <span className={styles.visuallyHidden} role="status" aria-live="polite">
+      {error
+        ? [error, draftNotice].filter(Boolean).join(' ')
+        : status || (isParsing ? '處理中' : typeAnnouncement || draftNotice)}
+    </span>
+  );
   return (
     <AssistantMotionContext.Provider
-      value={{ registry: motion, visible: active && !screen && !typeItem }}
+      value={{ registry: motion, visible: active && !screen && !typeItem && !editingMobileDraft }}
     >
-      {element &&
-        createPortal(
-          <button
-            ref={star}
-            className={`${styles.launcher} ${motionStyles.launcher}`}
-            type="button"
-            aria-label={accessLabel()}
-            aria-expanded={active}
-            aria-controls={id}
-            aria-disabled={saving || undefined}
-            data-error={Boolean(error)}
-            {...launcherHandlers}
-            onClick={() => {
-              if (active) close();
-              else panel.openAssistant();
-            }}
-          >
-            <span data-assistant-shade className={motionStyles.shade} aria-hidden="true" />
-            <span data-assistant-glyph className={motionStyles.glyph}>
-              <Icon name="assistant" size={21}>
-                {active && <AssistantTwinkle />}
-              </Icon>
-            </span>
-            {!active && (error || count > 0) && (
-              <span
-                className={styles.launcherBadge}
-                data-error={error ? '' : undefined}
-                aria-hidden="true"
-              >
-                {count || '!'}
-              </span>
-            )}
-          </button>,
-          element,
-        )}
-      <span className={styles.visuallyHidden} role="status" aria-live="polite">
-        {error
-          ? [error, draftNotice].filter(Boolean).join(' ')
-          : status || (isParsing ? '處理中' : typeAnnouncement || draftNotice)}
-      </span>
-      <RightPanelContent layer="assistant" expanded={expanded}>
+      {launcher}
+      {!mobile && announcement}
+      <AssistantFrame mobile={isMobile} expanded={expanded}>
         <div
-          className={styles.panel}
+          className={mobile ? `${styles.panel} ${styles.mobile}` : styles.panel}
           ref={root}
           id={id}
-          role="region"
-          aria-label="AI 記帳助手"
+          role={mobile ? undefined : 'region'}
+          aria-label={mobile ? undefined : 'AI 記帳助手'}
+          inert={mobile ? !active : undefined}
           onDrop={(event) => attachmentEvents().onDrop?.(event)}
           onDragOver={(event) => attachmentEvents().onDragOver?.(event)}
           onPaste={(event) => {
@@ -955,7 +1027,10 @@ export function AiAssistant({
             event.preventDefault();
             event.stopPropagation();
             voice.cancel();
-            if (!(event.target instanceof HTMLElement && event.target.closest('dialog'))) {
+            if (!(
+              event.target instanceof HTMLElement &&
+              event.target.closest('dialog:not([data-mobile-assistant])')
+            )) {
               microphone.current?.focus();
             }
           }}
@@ -967,9 +1042,43 @@ export function AiAssistant({
             } else if (currentOverlay) {
               event.preventDefault();
               closeOverlay();
+            } else if (
+              mobile &&
+              event.target instanceof HTMLElement &&
+              event.target.closest('dialog') === root.current?.closest('dialog')
+            ) {
+              event.preventDefault();
+              close();
             }
           }}
+          onClick={
+            mobile
+              ? (event) => {
+                  if (
+                    event.button ||
+                    event.altKey ||
+                    event.ctrlKey ||
+                    event.metaKey ||
+                    event.shiftKey
+                  )
+                    return;
+                  if (event.target instanceof Element && event.target.closest('a[href]')) close();
+                }
+              : undefined
+          }
         >
+          {mobile && announcement}
+          {editingMobileDraft && mobileDraftLedger && (
+            <AssistantDraftEditor
+              key={editingMobileDraft.key}
+              item={editingMobileDraft}
+              ledger={mobileDraftLedger}
+              onBack={() => setMobileDraftKey(null)}
+              onUpdate={(draft, note) =>
+                session.updateReviewedDraft(editingMobileDraft.key, draft, note)
+              }
+            />
+          )}
           {typeItem ? (
             <AssistantTypePicker
               key={typeItem.key}
@@ -988,20 +1097,47 @@ export function AiAssistant({
             />
           ) : (
             <>
-              <header className={styles.header} hidden={Boolean(screen || currentOverlay)}>
-                <div className={styles.row}>
-                  <Icon name="assistant" size={24} className={styles.bot} />
-                  <h2>AI 記帳助手</h2>
-                </div>
-                <div className={styles.row}>
+              <header
+                className={styles.header}
+                hidden={Boolean(screen || currentOverlay || editingMobileDraft)}
+              >
+                {mobile && (
                   <button
                     type="button"
-                    className={styles.history}
-                    onClick={showHistory}
-                    disabled={!canReadHistory}
+                    className={styles.square}
+                    aria-label="收起對話"
+                    data-mobile-collapse=""
+                    ref={closeButton}
+                    disabled={saving}
+                    onClick={close}
                   >
-                    匯入紀錄
+                    <ChevronDown size={22} aria-hidden="true" />
                   </button>
+                )}
+                <div className={styles.row}>
+                  {mobile ? (
+                    <div className={styles.mobileTitle}>
+                      <h2>AI 記帳助手</h2>
+                      <strong title={ledger.name}>{ledger.name}</strong>
+                    </div>
+                  ) : (
+                    <>
+                      <Icon name="assistant" size={24} className={styles.bot} />
+                      <h2>AI 記帳助手</h2>
+                    </>
+                  )}
+                </div>
+                <div className={styles.row}>
+                  {!mobile && (
+                    <button
+                      type="button"
+                      className={styles.history}
+                      onClick={showHistory}
+                      disabled={!canReadHistory}
+                    >
+                      匯入紀錄
+                    </button>
+                  )}
                   <button
                     type="button"
                     className={styles.square}
@@ -1012,52 +1148,56 @@ export function AiAssistant({
                   >
                     <SquarePen size={18} aria-hidden="true" />
                   </button>
-                  <button
-                    type="button"
-                    className={styles.square}
-                    aria-label="關閉助手"
-                    ref={closeButton}
-                    disabled={saving}
-                    onClick={close}
-                  >
-                    <X size={18} />
-                  </button>
+                  {!mobile && (
+                    <button
+                      type="button"
+                      className={styles.square}
+                      aria-label="關閉助手"
+                      ref={closeButton}
+                      disabled={saving}
+                      onClick={close}
+                    >
+                      <X size={18} />
+                    </button>
+                  )}
                 </div>
               </header>
-              <div
-                className={`${styles.scope} ${styles.spread}`}
-                hidden={Boolean(screen || currentOverlay)}
-              >
-                <div className={styles.row}>
-                  <BookOpen size={18} aria-hidden="true" />
-                  <strong>{ledger.name}</strong>
+              {!mobile && (
+                <div
+                  className={`${styles.scope} ${styles.spread}`}
+                  hidden={Boolean(screen || currentOverlay)}
+                >
+                  <div className={styles.row}>
+                    <BookOpen size={18} aria-hidden="true" />
+                    <strong>{ledger.name}</strong>
+                  </div>
+                  <div className={styles.scopeActions}>
+                    {resumeCount > 0 && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        aria-expanded={attachment.resumeOpen}
+                        onClick={attachment.toggleResume}
+                      >
+                        <Clock3 size={16} aria-hidden="true" /> 續辦 {resumeCount} 批
+                      </Button>
+                    )}
+                    {panel.isOpen && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        disabled={saving}
+                        onClick={panel.resumeForm}
+                      >
+                        回到編輯
+                      </Button>
+                    )}
+                  </div>
                 </div>
-                <div className={styles.scopeActions}>
-                  {resumeCount > 0 && (
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      aria-expanded={attachment.resumeOpen}
-                      onClick={attachment.toggleResume}
-                    >
-                      <Clock3 size={16} aria-hidden="true" /> 續辦 {resumeCount} 批
-                    </Button>
-                  )}
-                  {panel.isOpen && (
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      disabled={saving}
-                      onClick={panel.resumeForm}
-                    >
-                      回到編輯
-                    </Button>
-                  )}
-                </div>
-              </div>
+              )}
               <div
                 ref={chat}
-                hidden={Boolean(screen || currentOverlay)}
+                hidden={Boolean(screen || currentOverlay || editingMobileDraft)}
                 className={styles.chat}
                 data-assistant-part="chat"
                 aria-label="記帳對話"
@@ -1073,16 +1213,49 @@ export function AiAssistant({
               >
                 {welcome && (
                   <div className={styles.welcome} ref={welcomeHeading}>
-                    <Icon name="assistant" size={38} className={styles.bot} />
+                    {mobile ? (
+                      <span className={styles.mobileEmblem}>
+                        <Icon name="assistant" size={32} />
+                      </span>
+                    ) : (
+                      <Icon name="assistant" size={38} className={styles.bot} />
+                    )}
                     <h3>{writable ? '你好，今天想記下什麼？' : '你好，想查什麼？'}</h3>
+                    {mobile && (
+                      <div className={styles.mobileExamples}>
+                        {mobileExamples
+                          .slice(writable ? 0 : 1)
+                          .map(({ text: example, icon: ExampleIcon }) => (
+                            <Button
+                              key={example}
+                              type="button"
+                              variant="secondary"
+                              disabled={inputDisabled}
+                              onClick={() => {
+                                session.setText(example);
+                                setLengthError(null);
+                                voice.clearError();
+                                input.current?.focus({ preventScroll: true });
+                              }}
+                            >
+                              <ExampleIcon size={20} aria-hidden="true" />
+                              {example}
+                              <ChevronRight size={16} aria-hidden="true" />
+                            </Button>
+                          ))}
+                      </div>
+                    )}
                   </div>
                 )}
                 <AiDraftSection
                   currentLedgerId={ledger.id}
-                  activeDraftKey={activeDraftKey}
+                  activeDraftKey={mobile ? (editingMobileDraft?.key ?? null) : props.activeDraftKey}
+                  queryOnly={isMobile && !writable}
+                  onConfirmed={mobile ? setConfirmedOnMobile : undefined}
                   onSelect={(key) => {
                     rememberCard(key);
-                    onSelect(key);
+                    if (mobile) setMobileDraftKey(key);
+                    else props.onSelect(key);
                   }}
                   onSwitch={(item) => {
                     rememberCard(item.key);
@@ -1099,6 +1272,7 @@ export function AiAssistant({
                         writable={writable}
                         canAttach={canAttach}
                         canReadHistory={canReadHistory}
+                        mobile={isMobile}
                         entryActionResult={entryActionResults[turn.id]}
                         onQueryChange={session.updateTurnQuery}
                         onOpenTransaction={openQueryTransaction}
@@ -1165,10 +1339,10 @@ export function AiAssistant({
               </div>
               <div
                 className={styles.bottom}
-                hidden={Boolean(screen || currentOverlay)}
+                hidden={Boolean(screen || currentOverlay || editingMobileDraft)}
                 data-assistant-part="input"
               >
-                {welcome && (
+                {welcome && !mobile && (
                   <div className={styles.quickActions}>
                     {writable && (
                       <>
@@ -1228,7 +1402,7 @@ export function AiAssistant({
                   )}
                   <textarea
                     ref={input}
-                    rows={2}
+                    rows={mobile ? 1 : 2}
                     maxLength={AI_TEXT_MAX_LENGTH}
                     aria-label={writable ? '記帳或查詢' : '查詢帳本'}
                     placeholder={writable ? '記一筆，或問這個月花多少' : '問這個月花多少'}
@@ -1348,7 +1522,7 @@ export function AiAssistant({
                       <button
                         type="button"
                         className={styles.square}
-                        aria-label="關閉助手"
+                        aria-label={mobile ? '收起對話' : '關閉助手'}
                         disabled={saving}
                         onClick={close}
                       >
@@ -1363,6 +1537,7 @@ export function AiAssistant({
                         writable={writable}
                         canAttach={canAttach}
                         canReadHistory={canReadHistory}
+                        mobile={isMobile}
                         onPanelAction={handlePanelAction}
                       />
                     ) : (
@@ -1497,12 +1672,13 @@ export function AiAssistant({
             onConfirm={() => {
               if (resetDisabled || session.hasPendingWrite() || importSession?.active.current)
                 return;
+              if (mobile) session.clearInput();
               resetToWelcome();
             }}
             onCancel={() => setConfirmReset(null)}
           />
         </div>
-      </RightPanelContent>
+      </AssistantFrame>
     </AssistantMotionContext.Provider>
   );
 }

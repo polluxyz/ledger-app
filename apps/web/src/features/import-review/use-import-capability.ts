@@ -1,31 +1,13 @@
 /** 只在桌機已登入的可編輯帳本檢查正式匯入能力。 */
-import {
-  useCallback,
-  useContext,
-  useLayoutEffect,
-  useMemo,
-  useState,
-  useSyncExternalStore,
-} from 'react';
+import { useCallback, useContext, useLayoutEffect, useMemo, useState } from 'react';
 import type { LedgerSummary } from '@ledger/shared';
+import { useMobileViewport } from '../../app/use-mobile-viewport';
 import { AuthContext } from '../auth/auth-context';
 import { isLedgerWritable } from '../ledgers/use-ledgers';
 import { probeImport, type ImportCapability } from './production-review-service';
 
-const mobileQuery = '(max-width: 900px)';
-
-function subscribe(notify: () => void) {
-  const viewport = window.matchMedia?.(mobileQuery);
-  viewport?.addEventListener?.('change', notify);
-  return () => viewport?.removeEventListener?.('change', notify);
-}
-
-function isDesktop() {
-  return !window.matchMedia?.(mobileQuery).matches;
-}
-
 export function useImportDesktop() {
-  return useSyncExternalStore(subscribe, isDesktop);
+  return !useMobileViewport();
 }
 
 /** 帳本或登入憑證改變後，上一個探測結果立即失效。 */

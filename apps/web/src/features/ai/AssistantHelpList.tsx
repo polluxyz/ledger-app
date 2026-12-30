@@ -81,15 +81,19 @@ export function AssistantHelpList({
   writable,
   canAttach,
   canReadHistory,
+  mobile = false,
   onPanelAction,
 }: {
   importOpen: boolean;
   writable: boolean;
   canAttach: boolean;
   canReadHistory: boolean;
+  mobile?: boolean;
   onPanelAction: (target: 'input' | 'file' | 'history' | 'help') => void;
 }) {
-  const items = getAssistantHelpItems({ importOpen });
+  const items = getAssistantHelpItems({ importOpen }).filter(
+    ({ code }) => !mobile || (code !== 'IMPORT_HISTORY' && (writable || code !== 'RECORD_ENTRY')),
+  );
   return (
     <div className={styles.helpList}>
       {items.map((item) => (

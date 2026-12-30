@@ -43,6 +43,7 @@ export function AssistantTurnReply({
   writable,
   canAttach,
   canReadHistory,
+  mobile = false,
   entryActionResult,
   onQueryChange,
   onOpenTransaction,
@@ -54,6 +55,7 @@ export function AssistantTurnReply({
   writable: boolean;
   canAttach: boolean;
   canReadHistory: boolean;
+  mobile?: boolean;
   entryActionResult?: boolean;
   onQueryChange: (turnId: number, query: AssistantQuery) => void;
   onOpenTransaction: (target: QueryTransactionTarget, trigger: HTMLElement | null) => void;
@@ -94,15 +96,20 @@ export function AssistantTurnReply({
       break;
     }
     case 'HELP':
-      body = (
-        <AssistantHelpCard
-          item={getAssistantHelpItem(response.code)}
-          writable={writable}
-          canAttach={canAttach}
-          canReadHistory={canReadHistory}
-          onPanelAction={onPanelAction}
-        />
-      );
+      body =
+        mobile && (response.code === 'IMPORT_FILE' || response.code === 'IMPORT_HISTORY') ? (
+          <p className={panelStyles.card}>手機不提供匯入功能。</p>
+        ) : mobile && !writable && response.code === 'RECORD_ENTRY' ? (
+          <p className={panelStyles.card}>目前帳本只能檢視。</p>
+        ) : (
+          <AssistantHelpCard
+            item={getAssistantHelpItem(response.code)}
+            writable={writable}
+            canAttach={canAttach}
+            canReadHistory={canReadHistory}
+            onPanelAction={onPanelAction}
+          />
+        );
       break;
     case 'ENTRY_ACTION': {
       const notice = getEntryActionNotice(response.action);
@@ -121,18 +128,20 @@ export function AssistantTurnReply({
         <div className={panelStyles.card}>
           <strong className={styles.cardTitle}>{reply.title}</strong>
           <p className={styles.cardSub}>{reply.label}</p>
-          <div className={styles.cardActions}>
-            <AssistantActionButton
-              label={reply.actionLabel}
-              action={reply.action}
-              disabled={
-                reply.action.kind === 'panel' &&
-                reply.action.target === 'history' &&
-                !canReadHistory
-              }
-              onPanelAction={onPanelAction}
-            />
-          </div>
+          {!(mobile && reply.action.kind === 'panel' && reply.action.target === 'history') && (
+            <div className={styles.cardActions}>
+              <AssistantActionButton
+                label={reply.actionLabel}
+                action={reply.action}
+                disabled={
+                  reply.action.kind === 'panel' &&
+                  reply.action.target === 'history' &&
+                  !canReadHistory
+                }
+                onPanelAction={onPanelAction}
+              />
+            </div>
+          )}
         </div>
       );
       break;
