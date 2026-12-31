@@ -75,10 +75,10 @@ export interface DraftMatch {
   selection?: { candidateIndex: number; reason: string };
 }
 
-export interface DraftInput extends DraftValues {
+export interface DraftInput<Issue extends string = string> extends DraftValues {
   rowOrdinals: number[];
   draftId?: string;
-  issueCodes: string[];
+  issueCodes: Issue[];
   matches?: { role: 'CATEGORY' | 'ACCOUNT' | 'TRANSFER_ACCOUNT'; proposalIndex: number }[];
   candidateGroups?: DraftMatch[];
 }
@@ -88,10 +88,10 @@ export interface ProposalInput {
   name: string;
 }
 
-export interface ImportPage {
+export interface ImportPage<Issue extends string = string> {
   page: number;
   rows: SourceRow[];
-  drafts?: DraftInput[];
+  drafts?: DraftInput<Issue>[];
   proposals?: ProposalInput[];
 }
 
@@ -139,7 +139,8 @@ export type ReviewDecision = { documentId: string } & (
       decisionKind: 'ROW_CORRECTION';
       value: Partial<MoneyAmount> & { reason: string };
     })
-  | ((ReviewDraftSubject | ReviewRowSubject) & { decisionKind: 'SKIP'; value: boolean })
+  | (ReviewDraftSubject & { decisionKind: 'SKIP'; value: boolean | { transactionId: string } })
+  | (ReviewRowSubject & { decisionKind: 'SKIP'; value: boolean })
   | (ReviewDraftSubject & { decisionKind: 'DUPLICATE'; value: 'KEEP' | 'SKIP' })
   | (ReviewDraftSubject & {
       decisionKind: 'TRANSFER';
@@ -148,8 +149,9 @@ export type ReviewDecision = { documentId: string } & (
   | (ReviewDraftSubject & { decisionKind: 'SINGLE_TRANSFER' | 'REVIEWED'; value: boolean })
   | (ReviewDraftSubject & {
       decisionKind: 'DETAIL';
-      value: Omit<ReconciliationDetail, 'accountId' | 'categoryId' | 'transferAccountId'> & {
+      value: Omit<ReconciliationDetail, 'accountId' | 'categoryId'> & {
         settlement?: MoneyAmount;
+        linkedTransferId?: string;
       };
     })
   | (ReviewDraftSubject & { decisionKind: 'RECEIPT'; value: Omit<ReceiptControl, 'draftId'> })
@@ -265,6 +267,7 @@ export type Operation =
   | { operation: 'verifyPosting'; scope: BatchScope; token: string; basis: PostingBasis }
   | { operation: 'readPostingProgress'; scope: BatchScope }
   | { operation: 'readPostingFailures'; scope: BatchScope; previewId: string }
+  | { operation: 'readFailedPostingPreviewIds'; scope: BatchScope; code: string }
   | {
       operation: 'recordPostingFailure';
       scope: BatchScope;

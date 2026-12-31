@@ -1197,17 +1197,51 @@ describe('正式匯入暫存及審核', () => {
     expect(
       docs.paths['/api/ledgers/{ledgerId}/import-batches/{id}/selections']?.post?.security,
     ).toEqual([{ jwt: [] }]);
-    expect(docs.components?.schemas?.DecisionDto).toMatchObject({
+    const decision = docs.components?.schemas?.DecisionDto;
+    const action = decision && 'properties' in decision ? decision.properties?.action : undefined;
+    expect(action && 'oneOf' in action ? action.oneOf : undefined).toEqual([
+      { $ref: '#/components/schemas/EditActionDto' },
+      { $ref: '#/components/schemas/SetTypeActionDto' },
+      { $ref: '#/components/schemas/SkipActionDto' },
+      { $ref: '#/components/schemas/ReviewActionDto' },
+      { $ref: '#/components/schemas/ReceiptActionDto' },
+      { $ref: '#/components/schemas/CorrectRowActionDto' },
+      { $ref: '#/components/schemas/PairTransferActionDto' },
+      { $ref: '#/components/schemas/LinkTransferActionDto' },
+      { $ref: '#/components/schemas/UnlinkTransferActionDto' },
+      {
+        allOf: [
+          { $ref: '#/components/schemas/ReceiptDetailsActionDto' },
+          {
+            type: 'object',
+            properties: { kind: {}, id: {}, date: {}, merchant: {} },
+            additionalProperties: false,
+            anyOf: [{ required: ['date'] }, { required: ['merchant'] }],
+          },
+        ],
+      },
+    ]);
+    expect(docs.components?.schemas?.ReceiptDetailsActionDto).toEqual({
+      type: 'object',
       properties: {
-        action: {
-          oneOf: [
-            { $ref: '#/components/schemas/EditActionDto' },
-            { $ref: '#/components/schemas/SkipActionDto' },
-            { $ref: '#/components/schemas/ReviewActionDto' },
-            { $ref: '#/components/schemas/ReceiptActionDto' },
-            { $ref: '#/components/schemas/CorrectRowActionDto' },
-          ],
-        },
+        kind: { type: 'string', enum: ['receiptDetails'] },
+        id: { type: 'string', format: 'uuid' },
+        date: { type: 'string', format: 'date', pattern: '^(?!0000-)\\d{4}-\\d{2}-\\d{2}$' },
+        merchant: { type: 'string', maxLength: 300 },
+      },
+      required: ['kind', 'id'],
+    });
+    const setTypeSchema = docs.components?.schemas?.SetTypeActionDto;
+    expect(
+      setTypeSchema && 'required' in setTypeSchema ? setTypeSchema.required?.toSorted() : undefined,
+    ).toEqual(['flow', 'id', 'kind', 'type']);
+    expect(setTypeSchema).toMatchObject({
+      properties: {
+        kind: { enum: ['setType'] },
+        type: { enum: ['EXPENSE', 'INCOME', 'REFUND', 'FEE', 'TRANSFER'] },
+        flow: { enum: ['IN', 'OUT'] },
+        categoryId: { format: 'uuid' },
+        transferAccountId: { format: 'uuid' },
       },
     });
     expect(docs.components?.schemas?.ReceiptItemDto).toMatchObject({
@@ -1220,9 +1254,28 @@ describe('正式匯入暫存及審核', () => {
         'application/json': {
           schema: {
             properties: {
+              categoryOptions: {
+                items: {
+                  properties: { id: { format: 'uuid' }, type: { enum: ['EXPENSE', 'INCOME'] } },
+                },
+              },
               rows: {
                 items: {
                   properties: {
+                    type: {
+                      enum: ['EXPENSE', 'INCOME', 'REFUND', 'FEE', 'TRANSFER', null],
+                      nullable: true,
+                    },
+                    flow: { enum: ['IN', 'OUT', null], nullable: true },
+                    canSetType: { type: 'boolean' },
+                    refundReferences: {
+                      items: {
+                        properties: {
+                          id: { format: 'uuid' },
+                          extent: { enum: ['FULL', 'PARTIAL'] },
+                        },
+                      },
+                    },
                     draftId: { format: 'uuid' },
                     receipt: {
                       properties: {

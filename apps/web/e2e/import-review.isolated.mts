@@ -127,6 +127,212 @@ async function consent(page: Page) {
   await expect(dialog).toBeHidden();
 }
 
+for (const width of [1440, 1024]) {
+  test(`離線轉帳核對與鍵盤操作 ${width}`, async ({ page, context }, testInfo) => {
+    page.setDefaultTimeout(15_000);
+    const harness = await startImportReviewHarness('transfers');
+    const blocked = await restrictNetwork(context, harness);
+    const shot = (name: string) =>
+      page.screenshot({
+        path: testInfo.outputPath(`t18d-${width}-${name}.png`),
+        animations: 'disabled',
+        fullPage: true,
+      });
+    const inspectTransfer = async (title: string) => {
+      await page.getByRole('button', { name: `核對 ${title}`, exact: true }).press('Enter');
+      return page.getByRole('region', { name: '逐列核對' });
+    };
+    const idle = async () =>
+      expect(page.getByRole('region', { name: '匯入工作區' })).toHaveAttribute(
+        'aria-busy',
+        'false',
+      );
+    const editTransfer = async (
+      title: string,
+      flow: 'IN' | 'OUT',
+      account: string,
+      capture = false,
+    ) => {
+      const details = await inspectTransfer(title);
+      await details.getByRole('button', { name: '修正草稿' }).press('Enter');
+      const dialog = page.getByRole('dialog', { name: '修正草稿' });
+      await dialog.getByRole('combobox', { name: '種類' }).selectOption('TRANSFER');
+      await dialog.getByRole('combobox', { name: '流向' }).selectOption(flow);
+      await expect(dialog.getByRole('combobox', { name: '分類' })).toHaveCount(0);
+      const opposite = dialog.getByRole('combobox', { name: '另一個帳戶' });
+      await expect(opposite.locator('option:disabled')).toHaveCount(1);
+      await opposite.selectOption({ label: account });
+      if (capture) {
+        await opposite.selectOption({ label: '待配對' });
+        await expect(dialog.getByRole('button', { name: '儲存修正' })).toBeEnabled();
+        await opposite.selectOption({ label: account });
+        await shot('choose-account');
+      }
+      await dialog.getByRole('button', { name: '儲存修正' }).press('Enter');
+      await expect(dialog).toBeHidden();
+      await expect(details.getByRole('region', { name: '已核對的轉帳' })).toContainText(
+        '虛構錢包 → 虛構信用卡',
+      );
+    };
+    try {
+      await page.setViewportSize({ width, height: 1120 });
+      await page.goto(harness.url);
+      await page.getByRole('button', { name: /^續辦 匯入批次/ }).press('Enter');
+      await filter(page, '可入帳');
+      let details = await inspectTransfer('同頁扣款');
+      const candidateGroup = () => details.getByRole('region', { name: '轉帳候選' });
+      await expect(candidateGroup()).toHaveCount(0);
+      await expect(page.getByRole('row', { name: /核對 同頁扣款/ })).toContainText('支出');
+      await expect(page.getByRole('row', { name: /核對 同頁繳款/ })).toContainText('收入');
+      await details.getByRole('button', { name: '修正草稿' }).press('Enter');
+      const mark = page.getByRole('dialog', { name: '修正草稿' });
+      await mark.getByRole('combobox', { name: '種類' }).selectOption('TRANSFER');
+      await expect(mark.getByRole('combobox', { name: '另一個帳戶' })).toHaveValue('');
+      await expect(mark.getByRole('combobox', { name: '另一個帳戶' })).toContainText('待配對');
+      const saveMark = mark.getByRole('button', { name: '儲存修正' });
+      await expect(saveMark).toBeEnabled();
+      await mark.getByLabel('摘要').fill('同頁轉帳扣款');
+      await shot('mark-transfer');
+      await saveMark.press('Enter');
+      await expect(mark).toBeHidden();
+      await filter(page, '全部');
+      details = await inspectTransfer('同頁轉帳扣款');
+      await expect(candidateGroup()).toContainText('同頁繳款');
+      await expect(details.getByRole('button', { name: '略過這筆', exact: true })).toBeVisible();
+      await shot('pair-candidate');
+      await candidateGroup().getByRole('button', { name: '配對' }).press('Enter');
+      await expect(details.getByRole('heading', { name: '逐列核對' })).toBeFocused();
+      await expect(details.getByRole('region', { name: '已核對的轉帳' })).toContainText(
+        '虛構錢包 → 虛構信用卡',
+      );
+      const debit = page.getByRole('checkbox', { name: '選取 同頁轉帳扣款 所屬整組' });
+      const credit = page.getByRole('checkbox', { name: '選取 同頁繳款 所屬整組' });
+      await expect(debit).toBeEnabled();
+      await expect(credit).toBeEnabled();
+      await expect(page.getByRole('row').filter({ has: debit })).toContainText('整組一起入帳');
+      await shot('paired');
+      await debit.press('Space');
+      await expect(credit).toBeChecked();
+      await expect(page.getByRole('region', { name: '本次選取' })).toContainText('預計入帳 1 筆');
+      await credit.press('Space');
+      await expect(debit).not.toBeChecked();
+      details = await inspectTransfer('同頁繳款');
+      await details.getByRole('button', { name: '解除', exact: true }).press('Enter');
+      await expect(details.getByRole('region', { name: '已核對的轉帳' })).toHaveCount(0);
+
+      const source = page.getByLabel('來源文件篩選');
+      await source.selectOption({ label: 'CSV 文件 1' });
+      await idle();
+      details = await inspectTransfer('跨文件扣款');
+      await candidateGroup().getByRole('button', { name: '配對' }).press('Enter');
+      await expect(details.getByRole('list', { name: '整組成員' })).toContainText('跨文件繳款');
+      await expect(page.getByRole('checkbox', { name: '選取 跨文件扣款 所屬整組' })).toBeDisabled();
+      await expect(details.getByRole('button', { name: '選取整組一起入帳' })).toHaveCount(0);
+      await shot('cross-document');
+      await details.getByRole('button', { name: '顯示全部文件' }).press('Enter');
+      await expect(source).toHaveValue('');
+
+      await editTransfer('單列轉出', 'OUT', '虛構信用卡', true);
+      await editTransfer('單列轉入', 'IN', '虛構錢包');
+      details = await inspectTransfer('可連結繳款');
+      const link = candidateGroup().getByRole('button', { name: '連結', exact: true });
+      await expect(
+        candidateGroup().getByRole('button', { name: '略過', exact: true }),
+      ).toBeVisible();
+      await expect(details.getByRole('button', { name: '略過這筆', exact: true })).toHaveCount(0);
+      await shot('link-candidate');
+      await link.press('Enter');
+      const confirm = page.getByRole('dialog', { name: '確認連結' });
+      await expect(confirm).toContainText('原批次無法撤銷這筆');
+      await shot('link-confirmation');
+      await page.keyboard.press('Escape');
+      await expect(page.locator('dialog[aria-label="確認連結"]')).toHaveCount(0);
+      await expect(link).toBeFocused();
+      await link.press('Enter');
+      await confirm.getByRole('button', { name: '確認連結' }).press('Enter');
+      await expect(details.getByRole('region', { name: '已核對的轉帳' })).toContainText('已連結');
+      await details.getByRole('button', { name: '解除', exact: true }).press('Enter');
+      await expect(link).toBeVisible();
+
+      details = await inspectTransfer('另筆繳款');
+      await candidateGroup().getByRole('button', { name: '不同筆' }).press('Enter');
+      await expect(details.getByText('疑似重複', { exact: true })).toHaveCount(0);
+      details = await inspectTransfer('本批重複繳款');
+      await expect(candidateGroup()).toContainText('虛構本批已入帳');
+      await expect(candidateGroup().getByRole('button', { name: '連結', exact: true })).toHaveCount(
+        0,
+      );
+      await expect(details.getByRole('button', { name: '略過這筆', exact: true })).toHaveCount(0);
+      await shot('batch-duplicate');
+      await candidateGroup().getByRole('button', { name: '略過', exact: true }).press('Enter');
+      await expect(details.getByText('已略過', { exact: true })).toBeVisible();
+      await expect(details.getByRole('button', { name: '復原略過' })).toBeVisible();
+
+      details = await inspectTransfer('單列轉出');
+      await details.getByRole('button', { name: '修正草稿' }).press('Enter');
+      const dialog = page.getByRole('dialog', { name: '修正草稿' });
+      await dialog.getByRole('combobox', { name: '種類' }).selectOption('EXPENSE');
+      await dialog.getByRole('combobox', { name: '分類' }).selectOption({ label: '旅遊花費' });
+      await dialog.getByRole('button', { name: '儲存修正' }).press('Enter');
+      await expect(dialog).toBeHidden();
+      await expect(details.getByRole('region', { name: '已核對的轉帳' })).toHaveCount(0);
+      await expect(details.getByText('旅遊花費', { exact: true })).toBeVisible();
+      await shot('expense');
+
+      await filter(page, '待配對');
+      details = await inspectTransfer('同頁轉帳扣款');
+      await details.getByRole('button', { name: '修正草稿' }).press('Enter');
+      await dialog
+        .getByRole('combobox', { name: '另一個帳戶' })
+        .selectOption({ label: '虛構信用卡' });
+      await dialog.getByLabel('摘要').fill('已更正同頁扣款');
+      await dialog.getByLabel('日期').fill('2026-12-14');
+      await dialog.getByLabel('金額 TWD').fill('101');
+      await dialog.getByRole('button', { name: '儲存修正' }).press('Enter');
+      await expect(dialog).toBeHidden();
+      await filter(page, '全部');
+      details = await inspectTransfer('已更正同頁扣款');
+      await expect(page.getByRole('row', { name: /核對 已更正同頁扣款/ })).toContainText(
+        '2026-12-14',
+      );
+      await expect(details).toContainText('101.00');
+      await expect(details.getByRole('region', { name: '已核對的轉帳' })).toContainText(
+        '虛構錢包 → 虛構信用卡',
+      );
+
+      details = await inspectTransfer('分期繳款');
+      await details.getByRole('button', { name: '修正草稿' }).press('Enter');
+      const saveInstallment = dialog.getByRole('button', { name: '儲存修正' });
+      await dialog.getByLabel('摘要').fill('分期繳款摘要');
+      const settlement = dialog.getByLabel('結算額 TWD');
+      await settlement.fill('4.00');
+      await expect(saveInstallment).toBeDisabled();
+      await expect(dialog.getByText('請先儲存金額，再改成轉帳')).toBeVisible();
+      await settlement.clear();
+      await expect(saveInstallment).toBeEnabled();
+      await expect(dialog.getByLabel('流向')).toHaveValue('');
+      await saveInstallment.press('Enter');
+      await expect(dialog).toBeHidden();
+      details = await inspectTransfer('分期繳款摘要');
+      await details.getByRole('button', { name: '修正草稿' }).press('Enter');
+      await expect(dialog.getByLabel('金額 TWD')).toHaveValue('');
+      await dialog.getByLabel('金額 TWD').fill('1.00');
+      await expect(saveInstallment).toBeDisabled();
+      await expect(dialog.getByText('請先儲存金額，再改成轉帳')).toBeVisible();
+      await dialog.getByLabel('種類').selectOption('EXPENSE');
+      await dialog.getByLabel('分類').selectOption({ label: '旅遊花費' });
+      await saveInstallment.press('Enter');
+      await expect(dialog).toBeHidden();
+      await editTransfer('分期繳款摘要', 'OUT', '虛構信用卡');
+      await expect(details.getByRole('definition').filter({ hasText: '−1.00' })).toHaveCount(2);
+      expect(blocked).toEqual([]);
+    } finally {
+      await harness.close();
+      expect(harness.reports).toEqual([{ recognized: 0, suggested: 0, writes: 0, outgoing: 0 }]);
+    }
+  });
+}
+
 test('桌機從虛構文件進入審核，重啟後保留人工決定', async ({ page, context }) => {
   const harness = await startImportReviewHarness();
   const blocked = await restrictNetwork(context, harness);
@@ -646,6 +852,211 @@ for (const source of sourceCases) {
     expect(harness.reports).toEqual([
       { recognized: pages ?? 0, suggested: 0, writes: 0, outgoing: 0 },
     ]);
+  });
+}
+
+test('表格草稿轉成退款、改回支出及單獨更換分類', async ({ page, context }) => {
+  const harness = await startImportReviewHarness();
+  const blocked = await restrictNetwork(context, harness);
+  try {
+    await page.goto(harness.url);
+    await upload(page, harness.workbook);
+    await page.getByRole('button', { name: /^檢查欄位/ }).click();
+    const columns = page.getByRole('dialog', { name: '檢查表格欄位' });
+    await columns.getByRole('combobox', { name: '工作表', exact: true }).selectOption('匯出');
+    await columns.getByLabel('表頭列').fill('2');
+    await columns.getByRole('button', { name: '讀取工作表' }).click();
+    await expect(columns.getByText('已取得欄位建議')).toBeVisible();
+    await columns.getByRole('button', { name: '套用欄位' }).click();
+    await expect(columns).toBeHidden();
+
+    const title = '匯出・第 4 列';
+    const inspection = await inspect(page, title);
+    const draft = page
+      .getByRole('row')
+      .filter({ has: page.getByRole('button', { name: `核對 ${title}` }) });
+    const dialog = page.getByRole('dialog', { name: '修正草稿' });
+    const type = dialog.getByRole('combobox', { name: '種類', exact: true });
+    const category = dialog.getByRole('combobox', { name: '分類', exact: true });
+    const open = () => inspection.getByRole('button', { name: '修正草稿' }).click();
+    async function save() {
+      const response = page.waitForResponse(
+        (reply) =>
+          reply.url().endsWith('/desktop-review') &&
+          reply.request().postDataJSON()?.command?.operation?.kind === 'apply',
+      );
+      await dialog.getByRole('button', { name: '儲存修正' }).click();
+      const reply = await response;
+      expect(reply.status()).toBe(200);
+      await expect(dialog).toBeHidden();
+      return reply.request().postDataJSON().command.operation.action as {
+        kind: string;
+        type: string;
+        flow: string;
+        categoryId: string;
+      };
+    }
+
+    await expect(draft.getByText('支出', { exact: true })).toBeVisible();
+    await open();
+    await type.selectOption({ label: '退款' });
+    await expect(dialog.getByRole('status')).toHaveText('方向改為流入');
+    await expect(category.locator('option')).toHaveText(['請選擇', '其他收入']);
+    await category.selectOption({ label: '其他收入' });
+    await dialog.getByRole('textbox', { name: '金額 TWD' }).fill('2.15');
+    const editResponse = page.waitForResponse(
+      (reply) =>
+        reply.url().endsWith('/desktop-review') &&
+        reply.request().postDataJSON()?.command?.operation?.action?.kind === 'edit',
+    );
+    expect(await save()).toMatchObject({
+      kind: 'setType',
+      type: 'REFUND',
+      flow: 'IN',
+      categoryId: expect.any(String),
+    });
+    const edited = await editResponse;
+    expect(edited.status()).toBe(200);
+    const updated = (await edited.json()) as ReviewView;
+    const { id: editedId } = edited.request().postDataJSON().command.operation.action as {
+      id: string;
+    };
+    expect(updated.rows.find(({ id }) => id === editedId)?.money?.minor).toBe('215');
+    await expect(draft.getByText('退款', { exact: true })).toBeVisible();
+    await expect(inspection.getByText('其他收入', { exact: true })).toBeVisible();
+
+    await open();
+    await type.selectOption({ label: '支出' });
+    await expect(dialog.getByRole('status')).toHaveText('方向改為流出');
+    await expect(category.locator('option')).toHaveText(['請選擇', '旅遊花費', '日常用品']);
+    await category.selectOption({ label: '旅遊花費' });
+    expect(await save()).toMatchObject({ kind: 'setType', type: 'EXPENSE', flow: 'OUT' });
+    await expect(draft.getByText('支出', { exact: true })).toBeVisible();
+    await expect(inspection.getByText('旅遊花費', { exact: true })).toBeVisible();
+    await expect(inspection.getByText('TWD −2.15', { exact: true })).toBeVisible();
+
+    await open();
+    await category.selectOption({ label: '日常用品' });
+    await expect(dialog.getByRole('status')).toHaveCount(0);
+    expect(await save()).toMatchObject({ kind: 'setType', type: 'EXPENSE', flow: 'OUT' });
+    await expect(inspection.getByText('日常用品', { exact: true })).toBeVisible();
+    expect(blocked).toEqual([]);
+  } finally {
+    await harness.close();
+  }
+  expect(harness.reports).toEqual([{ recognized: 0, suggested: 0, writes: 0, outgoing: 0 }]);
+});
+
+test('直接確認辨識預填的退款種類', async ({ page, context }) => {
+  const harness = await startImportReviewHarness();
+  const blocked = await restrictNetwork(context, harness);
+  try {
+    await page.goto(harness.url);
+    await upload(page, harness.refund);
+    await page.getByRole('button', { name: /^預覽 PDF/ }).click();
+    await checkPage(page, 1, 1);
+    await consent(page);
+    const details = await inspect(page, '松丘咖啡');
+    await expect(details.getByText('退款待核對，請確認種類')).toBeVisible();
+    await details.getByRole('button', { name: '修正草稿' }).click();
+    const dialog = page.getByRole('dialog', { name: '修正草稿' });
+    await expect(dialog.getByRole('combobox', { name: '種類' })).toHaveValue('REFUND');
+    const save = dialog.getByRole('button', { name: '儲存修正' });
+    await expect(save).toBeEnabled();
+    const response = page.waitForResponse(
+      (reply) =>
+        reply.url().endsWith('/desktop-review') &&
+        reply.request().postDataJSON()?.command?.operation?.action?.kind === 'setType',
+    );
+    await save.click();
+    expect((await response).status()).toBe(200);
+    await expect(dialog).toBeHidden();
+    await expect(details.getByText('退款待核對，請確認種類')).toHaveCount(0);
+    expect(blocked).toEqual([]);
+  } finally {
+    await harness.close();
+  }
+  expect(harness.reports).toEqual([{ recognized: 1, suggested: 0, writes: 0, outgoing: 0 }]);
+});
+
+for (const width of [1440, 1024]) {
+  test(`收據補填與記法 ${width}`, async ({ page, context }, testInfo) => {
+    const harness = await startImportReviewHarness('receipts');
+    const blocked = await restrictNetwork(context, harness);
+    const shot = (name: string, fullPage = false) =>
+      page.screenshot({
+        path: testInfo.outputPath(`${width}-${name}.png`),
+        animations: 'disabled',
+        fullPage,
+      });
+    try {
+      await page.setViewportSize({ width, height: 960 });
+      await page.goto(harness.url);
+      await page.getByRole('button', { name: /^續辦 匯入批次/ }).click();
+      await page.getByRole('button', { name: '集中配對' }).click();
+      const matching = page.getByRole('dialog', { name: '集中配對' });
+      await matching.getByRole('button', { name: '套用至 2 筆' }).click();
+      await expect(matching).toBeHidden();
+      await filter(page, '全部');
+      await page
+        .getByRole('button', { name: '核對 第 1 頁・影像標記區', exact: true })
+        .first()
+        .click();
+      const receipt = page.getByRole('region', { name: '收據核對' });
+      const details = page.getByRole('region', { name: '逐列核對' });
+      await expect(details.getByText('請補上日期')).toBeVisible();
+      await expect(details.getByText('請核對收據與記法')).toBeVisible();
+      await expect(details.getByText('缺少可核對的帳單總額，請逐筆複核')).toHaveCount(0);
+      await expect(receipt.getByRole('button', { name: '逐項' })).toHaveCount(0);
+      await expect(receipt.getByRole('button', { name: '分類' })).toHaveCount(0);
+      const total = receipt.getByRole('button', { name: '總額' });
+      await total.click();
+      await expect(total).toHaveAttribute('aria-pressed', 'true');
+      await expect(receipt).toContainText('0 筆');
+      await shot('receipt-total-only');
+      const date = receipt.getByLabel('日期', { exact: true });
+      const merchant = receipt.getByLabel('店名', { exact: true });
+      const save = receipt.getByRole('button', { name: '儲存', exact: true });
+      await details.getByRole('button', { name: '略過這筆' }).click();
+      await expect(date).toBeDisabled();
+      await expect(merchant).toBeDisabled();
+      await expect(save).toBeDisabled();
+      await details.getByRole('button', { name: '復原略過' }).click();
+      await expect(date).toBeEnabled();
+      await date.fill('2026-12-18');
+      await merchant.fill('晴日雜貨');
+      await shot('receipt-details-editing');
+      await save.click();
+      await expect(details.getByRole('heading', { name: '晴日雜貨' })).toBeVisible();
+      await expect(receipt).toContainText('1 筆');
+      await expect(date).toHaveValue('2026-12-18');
+      await expect(merchant).toHaveValue('晴日雜貨');
+      await expect(details.getByText('請補上日期')).toHaveCount(0);
+      const readyRow = page
+        .getByRole('region', { name: '交易草稿' })
+        .getByRole('checkbox', { name: '選取 晴日雜貨', exact: true });
+      await readyRow.click();
+      await expect(readyRow).toBeChecked();
+      await expect(page.getByRole('button', { name: '查看確認前摘要' })).toBeEnabled();
+      await shot('receipt-ready');
+      await page
+        .getByRole('row')
+        .filter({ hasText: '2026-12-19' })
+        .getByRole('button', { name: '核對 第 1 頁・影像標記區', exact: true })
+        .click();
+      await expect(receipt.getByRole('button', { name: '逐項' })).toBeVisible();
+      await expect(receipt.getByRole('button', { name: '分類' })).toBeVisible();
+      await expect(
+        receipt.getByRole('list', { name: '收據品項' }).getByRole('listitem'),
+      ).toHaveCount(4);
+      await receipt.getByRole('button', { name: '總額' }).click();
+      await expect(receipt).toContainText('1 筆');
+      await shot('receipt-with-items', true);
+      expect(blocked).toEqual([]);
+    } finally {
+      await harness.close();
+    }
+    expect(harness.reports).toEqual([{ recognized: 0, suggested: 0, writes: 0, outgoing: 0 }]);
   });
 }
 

@@ -2,6 +2,7 @@
 import { groupEvidence, type PostingCatalog } from './import-posting-data';
 import { postingDuplicateReferences } from './import-posting-duplicates';
 import type { PostingGroup } from './import-posting-plan';
+import { transferProbe, transferConditions } from './import-transfer-probes';
 
 const scope = { uploaderId: 'owner', ledgerId: 'ledger', batchId: 'batch' };
 const date = new Date('2026-01-31');
@@ -51,6 +52,50 @@ const split: NonNullable<Row['split']> = {
 
 // 用完整交易列檢查記憶體端的候選條件。
 describe('入帳組的候選範圍', () => {
+  it('轉入端與對方一般支出共用台灣日曆、金額與方向', () => {
+    const probe = transferProbe(
+      {
+        accountId: 'cash',
+        transferAccountId: 'other',
+        amountMinor: '100',
+        currency: 'TWD',
+        date: '2026-02-01',
+      },
+      'TWD',
+    )!;
+    const conditions = transferConditions([probe]);
+    const at = new Date('2026-02-05T16:00:00Z');
+    expect(
+      conditions.matches(
+        candidate('in', 'TRANSFER', 100, {
+          accountId: 'other',
+          toAccountId: 'cash',
+          date: at,
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      conditions.matches(
+        candidate('wrong-direction', 'TRANSFER', 100, {
+          accountId: 'cash',
+          toAccountId: 'other',
+          date: at,
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      conditions.matches(candidate('expense', 'EXPENSE', 100, { accountId: 'other', date: at })),
+    ).toBe(true);
+    for (const row of [
+      candidate('income', 'INCOME', 100, { accountId: 'other', date: at }),
+      candidate('wrong-account', 'EXPENSE', 100, { accountId: 'elsewhere', date: at }),
+      candidate('too-late', 'EXPENSE', 100, {
+        accountId: 'other',
+        date: new Date('2026-02-06T16:00:00Z'),
+      }),
+    ])
+      expect(conditions.matches(row)).toBe(false);
+  });
   const draftDay = '2026-01-31';
   const midnight = candidate('midnight', 'EXPENSE', 100);
   const lastMoment = candidate('last', 'EXPENSE', 100, {

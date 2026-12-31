@@ -131,8 +131,8 @@ export class ImportPostingFixture {
     await this.newBatch();
   }
 
-  async newBatch() {
-    const owner = { ledgerId: this.ledgerId, uploaderId: this.uploaderId };
+  async newBatch(ledgerId = this.ledgerId) {
+    const owner = { ledgerId, uploaderId: this.uploaderId };
     const { id } = (await this.stage().mutate(
       { action: 'create', scope: owner },
       randomUUID(),
@@ -156,6 +156,7 @@ export class ImportPostingFixture {
     if (policy && !(await staging.allows(this.uploaderId))) throw new Error('測試匯入未開放');
     this.posting = new ImportPostingService(this.prisma, staging, {
       clock: () => this.now,
+      // 未提供測試提案時，和正式核對入口使用相同的來源快照。
       hints: () =>
         this.proposalDocument
           ? [
@@ -166,7 +167,7 @@ export class ImportPostingFixture {
                 categoryName: '匯入旅費',
               },
             ]
-          : [],
+          : undefined,
       interrupt: async (point) => {
         if (this.hook?.point !== point) return;
         const { run } = this.hook;
@@ -221,6 +222,12 @@ export class ImportPostingFixture {
     });
   }
 
+  createTemporaryAccount() {
+    return this.prisma.account.create({
+      data: { userId: this.uploaderId, isTemporary: true, name: '虛構臨時帳戶' },
+    });
+  }
+
   match(
     accountId: string,
     role: 'ACCOUNT' | 'TRANSFER_ACCOUNT' = 'ACCOUNT',
@@ -250,14 +257,20 @@ export class ImportPostingFixture {
     };
   }
 
-  async publish(page: ImportPage): Promise<string> {
+  async publish(page: ImportPage, pdf?: Buffer): Promise<string> {
     const stage = this.stage();
     const { version } = (await stage.batch(this.scope)) as { version: number };
     const file = await stage.receive(
       this.scope,
-      Readable.from([Buffer.from('name,amount\nsynthetic,50\n')]),
+      Readable.from([pdf ?? Buffer.from('name,amount\nsynthetic,50\n')]),
     );
-    const { documentId } = (await stage.upload(this.scope, version, 'CSV', file, randomUUID())) as {
+    const { documentId } = (await stage.upload(
+      this.scope,
+      version,
+      pdf ? 'PDF' : 'CSV',
+      file,
+      randomUUID(),
+    )) as {
       documentId: string;
     };
     await stage.publishPage(await stage.claim({ ...this.scope, documentId }), page);
@@ -357,7 +370,7 @@ export class ImportPostingFixture {
     return this.pick(this.selectedRows.slice(0, options.selected ?? count));
   }
 
-  async prepareReceipt(mode: ReceiptControl['mode'], merchant?: string) {
+  async seedReceipt() {
     const account = await this.createAccount('虛構收據帳戶');
     const food = await this.createCategory('虛構食品');
     const supplies = await this.createCategory('虛構日用品');
@@ -368,8 +381,8 @@ export class ImportPostingFixture {
         { ...postingSource(2, 10_000, 'receipt-component'), description: '虛構品項' },
         postingSource(3, 8_000, 'receipt-component'),
         postingSource(4, 12_000, 'receipt-component'),
-        postingSource(5, 21_000, 'receipt-component'),
-        postingSource(6, -1_000, 'receipt-component'),
+        { ...postingSource(5, 21_000, 'receipt-component'), reference: '虛構末項' },
+        { ...postingSource(6, -1_000, 'receipt-component'), reference: 'Discount on 虛構末項' },
       ],
       drafts: [
         {
@@ -384,6 +397,11 @@ export class ImportPostingFixture {
         },
       ],
     });
+    return { documentId, food, supplies };
+  }
+
+  async prepareReceipt(mode: ReceiptControl['mode'], merchant?: string) {
+    const { documentId, food, supplies } = await this.seedReceipt();
     const beforeReceipt = await this.posting.reviewSession().preview(this.scope, all);
     const draftId = beforeReceipt.rows[0]!.draftIds[0]!;
     if (merchant !== undefined)

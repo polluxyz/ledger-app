@@ -1,5 +1,10 @@
 /** 審核畫面與文件預覽共用的操作及欄位。 */
-import type { ReceiptControl } from './import-reconciliation.types';
+import type {
+  EditableTransactionKind,
+  ReceiptControl,
+  TransactionFlow,
+} from './import-reconciliation.types';
+import { categoryTypeByKind } from './import-reconciliation.types';
 
 export const desktopFilters = [
   'all',
@@ -55,6 +60,15 @@ export type ReceiptAction = {
   }[];
 };
 
+export const receiptDatePattern = /^(?!0000-)\d{4}-\d{2}-\d{2}$/;
+
+export type ReceiptDetailsAction = {
+  kind: 'receiptDetails';
+  id: string;
+  date?: string;
+  merchant?: string;
+};
+
 export type CorrectRowAction = {
   kind: 'correctRow';
   id: string;
@@ -63,13 +77,45 @@ export type CorrectRowAction = {
   reason: string;
 };
 
+export type SetTypeAction = {
+  kind: 'setType';
+  id: string;
+  type: EditableTransactionKind | 'TRANSFER';
+  flow: TransactionFlow;
+  categoryId?: string;
+  transferAccountId?: string;
+};
+
+export function compatibleTypeFields(action: SetTypeAction): boolean {
+  if (action.type === 'TRANSFER') return action.categoryId === undefined;
+  return (
+    action.transferAccountId === undefined &&
+    action.flow === (categoryTypeByKind[action.type] === 'EXPENSE' ? 'OUT' : 'IN')
+  );
+}
+
+export type TransferReviewAction =
+  | { kind: 'pairTransfer'; id: string; otherDraftId: string; existingId?: string }
+  | { kind: 'linkTransfer'; id: string; existingId: string }
+  | { kind: 'unlinkTransfer'; id: string };
+
 export type ReviewViewAction =
   | { kind: 'select' | 'selectGroup'; id: string; selected: boolean }
   | { kind: 'selectPage'; selected: boolean }
   | { kind: 'selectScope' | 'clearScope' }
   | { kind: 'edit'; id: string; fields: DraftFields }
-  | { kind: 'skip'; id: string; skipped: boolean }
+  | { kind: 'skip'; id: string; skipped: boolean; existingId?: string }
   | { kind: 'reviewIndividually'; id: string }
   | ReceiptAction
+  | ReceiptDetailsAction
   | CorrectRowAction
-  | { kind: 'match'; revision: string; ids: string[]; account: string; category: string };
+  | SetTypeAction
+  | TransferReviewAction
+  | {
+      kind: 'match';
+      revision: string;
+      ids: string[];
+      account: string;
+      category?: string;
+      categoryId?: string;
+    };

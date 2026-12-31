@@ -106,6 +106,7 @@ T02 進度見[計畫 §8](phase-4d-transaction-import-plan.md#8-執行紀錄)。
   - [ ] T15d 虛構資料實測（未核可）
   - [ ] T15e VM 安裝、驗收與部署（未核可）
   - [ ] T15f 大批次入帳與撤銷不逾時（正式開放匯入前必過，主機操作另審）
+    - 含同日 50,000 筆的帳本確認入帳逾時。2026-12-28 開發者同意先接受，[說明](phase-4d-transaction-import-wiring.md)。
 - [ ] T16 備份還原驗收，見[方案](phase-4d-transaction-import-restore.md)。
   - [x] T16a 檢查工具與還原手冊
   - [ ] T16b 至 T16e 主機操作（未核可）
@@ -113,6 +114,7 @@ T02 進度見[計畫 §8](phase-4d-transaction-import-plan.md#8-執行紀錄)。
 ## 核對畫面補件（規格 2026-12-27、計畫 2026-12-28 核可）
 
 - [ ] T18 轉帳、退款與收據補件，見[計畫](phase-4d-review-corrections-plan.md)與[任務清單](phase-4d-review-corrections-todo.md)。驗收為 IMP-15 至 IMP-28。
+  - 整合驗收 PR #356。資料庫、瀏覽器與退版演練已通過。IMP-28 效能比較尚未量測。
 
 ## 重複提示、查詢速度與 CI（2026-12-22 核可）
 

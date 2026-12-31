@@ -73,7 +73,7 @@ Do not implement later phases or create files for them early.
 | [`phase-4a-voice.md`](specs/phase-4a-voice.md)                                     | 4a 補充：語音記帳（桌機 Chrome 先試）                      | 已實作，待真實驗收       |
 | [`phase-4a-ai-haiku.md`](specs/phase-4a-ai-haiku.md)                               | 4a 補充：換模型到 Vertex AI 的 Claude Haiku 5.5            | 已完成                   |
 | [交易資料匯入中心](specs/phase-4d-transaction-import.md)                           | 4d 暫編，歷史明細、文件辨識與集中配對                      | 規格及計畫核可，開發中   |
-| [匯入核對補件](specs/phase-4d-review-corrections.md)                               | 4d 補充：轉帳配對、退款、改種類與收據補填                  | 規格與計畫已核可，實作中 |
+| [匯入核對補件](specs/phase-4d-review-corrections.md)                               | 4d 補充：轉帳配對、退款、改種類與收據補填                  | 整合驗收中，PR #356      |
 | [助手面板](specs/phase-4d-assistant-panel.md)                                      | 4d 補充：文字、語音與附件的統一入口                        | 草案，待核可             |
 | [手機 AI 記帳對話](specs/mobile-ai-chat.md)                                        | 首頁、交易明細、統計及帳戶共用全螢幕助手                   | 本機已實裝，待實機驗收   |
 | [`phase-2k-home-redesign.md`](specs/phase-2k-home-redesign.md)                     | 2k 首頁改版：卡片版面、資產卡、借還卡、分類條配色          | 已完成                   |

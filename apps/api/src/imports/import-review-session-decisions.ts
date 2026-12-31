@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { AppException } from '../common/exceptions/app.exception';
 import type { MatchingReview, ImportMatchingSnapshot } from './import-matching.service';
 import { currencyDigits, money } from './import-reconciliation-amounts';
+import { editableTransactionKinds } from './import-reconciliation.types';
 import type {
   ReconciliationOptions,
   ReconciliationReview,
@@ -47,18 +48,28 @@ const decisionSchema = z.union([
   z.object({
     ...draft,
     kind: z.literal('DETAIL'),
-    detail: z.object({
-      merchant: z.string().max(300).optional(),
-      kind: z.enum(['TRANSFER', 'REFUND', 'FEE']).optional(),
-      installment: z
-        .object({ current: ordinal, total: ordinal, currentAmountMinor: amount })
-        .optional(),
-      original: amountSchema.optional(),
-      settlement: amountSchema.optional(),
-      fee: amountSchema.extend({ included: z.boolean(), draftId: id.optional() }).optional(),
-    }),
+    detail: z
+      .object({
+        merchant: z.string().max(300).optional(),
+        kind: z.enum(['TRANSFER', ...editableTransactionKinds]).optional(),
+        transferAccountId: id.optional(),
+        linkedTransferId: id.optional(),
+        installment: z
+          .object({ current: ordinal, total: ordinal, currentAmountMinor: amount })
+          .optional(),
+        original: amountSchema.optional(),
+        settlement: amountSchema.optional(),
+        fee: amountSchema.extend({ included: z.boolean(), draftId: id.optional() }).optional(),
+      })
+      .refine(
+        ({ kind, transferAccountId, linkedTransferId }) =>
+          transferAccountId === undefined ||
+          (kind === 'TRANSFER' && linkedTransferId === undefined),
+      ),
   }),
-  z.object({ ...draft, kind: z.literal('SKIP'), skipped: z.boolean() }),
+  z
+    .object({ ...draft, kind: z.literal('SKIP'), skipped: z.boolean(), existingId: id.optional() })
+    .refine(({ skipped, existingId }) => skipped || existingId === undefined),
   z.object({ ...draft, kind: z.literal('DUPLICATE'), keep: z.boolean() }),
   z.object({ ...draft, kind: z.literal('TRANSFER'), toDraftId: id, existingId: id.optional() }),
   z.object({ ...draft, kind: z.literal('SINGLE_TRANSFER') }),
@@ -147,11 +158,9 @@ interface DecisionBasis {
 export class ReviewDecisionBasis {
   private readonly documents: Map<string, DocumentBasis>;
   private readonly drafts: Map<string, ReviewDraft>;
-  private readonly matched: Map<string, MatchingReview['drafts'][number]>;
 
   constructor(
     snapshot: ImportReviewSnapshot,
-    matching: MatchingReview,
     private readonly expiries: ReadonlyMap<string, number>,
     now: number,
   ) {
@@ -180,7 +189,6 @@ export class ReviewDecisionBasis {
     this.drafts = new Map(
       snapshot.drafts.filter(({ id }) => expiries.has(id)).map((item) => [item.id, item]),
     );
-    this.matched = new Map(matching.drafts.map((item) => [item.draftId, item]));
   }
 
   affected(decision: ReviewDecision): readonly string[] {
@@ -279,14 +287,11 @@ export class ReviewDecisionBasis {
   attestation(
     decision: ReviewDecision & { draftId: string },
     related: readonly SavedReviewDecision[],
+    matched: MatchingReview['drafts'][number] | undefined,
   ): string | undefined {
     const basis = this.get(decision);
     if (!basis) return;
-    return reviewDigest([
-      basis.digest,
-      this.matched.get(decision.draftId),
-      related.map(({ decision }) => decision),
-    ]);
+    return reviewDigest([basis.digest, matched, related.map(({ decision }) => decision)]);
   }
 
   private draftData(draft: ReviewDraft): unknown {
@@ -299,6 +304,7 @@ export function duplicateBasis(
   attestation: string,
   draftId: string,
   review: ReconciliationReview,
+  transferDetails = transferCandidateDetails(review),
 ): string {
   const candidates = review.rows.flatMap((row) =>
     row.draftIds.includes(draftId) ? row.duplicates : [],
@@ -307,7 +313,40 @@ export function duplicateBasis(
   const digests = candidates.map(({ id, documentId, origin, reasons }) =>
     reviewDigest({ id, ...(documentId !== undefined && { documentId }), origin, reasons }),
   );
+  const transfers = new Set(
+    review.rows.flatMap((row) => (row.draftIds.includes(draftId) ? row.transferCandidates : [])),
+  );
+  for (const id of transfers) digests.push(transferDetails.get(id)!);
+  for (const { details } of candidates)
+    if (details.transferMatch) digests.push(reviewDigest(details));
   return reviewDigest([attestation, [...new Set(digests)].sort()]);
+}
+
+/** 顯示內容變動時，保留兩筆的決定須重新確認。 */
+export function transferCandidateDetails(review: ReconciliationReview): Map<string, string> {
+  const ids = new Set(review.rows.flatMap(({ transferCandidates }) => transferCandidates));
+  const details = new Map<string, string>();
+  for (const row of review.rows) {
+    for (const draft of row.drafts) {
+      const { id, date, purchaseDate, postingDate, accountId, amountMinor, currency, merchant } =
+        draft;
+      if (ids.has(id) && !details.has(id))
+        details.set(
+          id,
+          reviewDigest([
+            id,
+            date,
+            purchaseDate,
+            postingDate,
+            merchant ?? row.title,
+            accountId,
+            amountMinor,
+            currency,
+          ]),
+        );
+    }
+  }
+  return details;
 }
 
 export function applyReviewDecisions(active: readonly ReviewDecision[]): ReconciliationOptions {
@@ -316,6 +355,8 @@ export function applyReviewDecisions(active: readonly ReviewDecision[]): Reconci
   const receipts = new Map<string, NonNullable<ReconciliationOptions['receipts']>[string]>();
   const controls = new Map<string, NonNullable<ReconciliationOptions['controls']>[string]>();
   const decisions = new Map<string, 'KEEP' | 'SKIP'>();
+  const transferLinks = new Map<string, string>();
+  const duplicateTransferSkips = new Map<string, string>();
   const transfers: NonNullable<ReconciliationOptions['transfers']>[number][] = [];
   const rowCorrections: NonNullable<ReconciliationOptions['rowCorrections']>[number][] = [];
   const skippedRows: RowPointer[] = [];
@@ -328,10 +369,15 @@ export function applyReviewDecisions(active: readonly ReviewDecision[]): Reconci
         corrections.set(decision.draftId, decision.values);
         break;
       case 'DETAIL':
-        details.set(decision.draftId, decision.detail);
+        {
+          const { linkedTransferId, ...detail } = decision.detail;
+          details.set(decision.draftId, detail);
+          if (linkedTransferId) transferLinks.set(decision.draftId, linkedTransferId);
+        }
         break;
       case 'SKIP':
-        if (decision.skipped) decisions.set(decision.draftId, 'SKIP');
+        if (decision.existingId) duplicateTransferSkips.set(decision.draftId, decision.existingId);
+        else if (decision.skipped) decisions.set(decision.draftId, 'SKIP');
         break;
       case 'DUPLICATE':
         if (!decision.keep) decisions.set(decision.draftId, 'SKIP');
@@ -376,5 +422,9 @@ export function applyReviewDecisions(active: readonly ReviewDecision[]): Reconci
     skippedRows,
     reviewedDraftIds,
     singleTransferDraftIds,
+    ...(transferLinks.size && { transferLinks: Object.fromEntries(transferLinks) }),
+    ...(duplicateTransferSkips.size && {
+      duplicateTransferSkips: Object.fromEntries(duplicateTransferSkips),
+    }),
   };
 }

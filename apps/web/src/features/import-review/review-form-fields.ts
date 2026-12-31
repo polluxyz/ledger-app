@@ -1,5 +1,49 @@
 /** 從伺服器快照補齊表單，移除已與伺服器一致的暫存欄位。 */
-import type { ColumnPreview, DraftFields, ReviewDraft, ReviewReceipt } from './review-service';
+import type {
+  ColumnPreview,
+  DraftFields,
+  EditableReviewType,
+  ReviewCategory,
+  ReviewDraft,
+  ReviewReceipt,
+} from './review-service';
+
+export const REVIEW_CATEGORY_TYPES = {
+  EXPENSE: 'EXPENSE',
+  INCOME: 'INCOME',
+  REFUND: 'INCOME',
+  FEE: 'EXPENSE',
+  TRANSFER: null,
+} as const satisfies Record<EditableReviewType, ReviewCategory['type'] | null>;
+
+export function hasSavedNonzeroAmount(row: ReviewDraft) {
+  return Boolean(row.amount) && String(row.money?.minor) !== '0';
+}
+
+/** 比對表單金額時忽略前置零與小數末尾的零，保留原有精度。 */
+export function normalizedAmountInput(value = '') {
+  const parts = /^(\d+)(?:\.(\d+))?$/.exec(value);
+  if (!parts) return value;
+  const whole = parts[1]!.replace(/^0+(?=\d)/, '');
+  const fraction = parts[2]?.replace(/0+$/, '');
+  return fraction ? `${whole}.${fraction}` : whole;
+}
+
+export function draftTypeDefaults(row: ReviewDraft, categories: ReviewCategory[] = []) {
+  const type = row.type ?? null;
+  return {
+    type,
+    flow: hasSavedNonzeroAmount(row) ? (row.flow ?? 'OUT') : ('' as const),
+    transferAccountId: row.transferAccountId ?? '',
+    // 同一帳本的同類分類名稱唯一。用種類區分同名的收入與支出分類。
+    categoryId:
+      (type &&
+        categories.find(
+          (item) => item.type === REVIEW_CATEGORY_TYPES[type] && item.name === row.category,
+        )?.id) ||
+      '',
+  };
+}
 
 export function draftDefaults(row: ReviewDraft): DraftFields {
   return {
@@ -14,6 +58,10 @@ export function draftDefaults(row: ReviewDraft): DraftFields {
     statementTotal: '',
     statementReason: '',
   };
+}
+
+export function receiptDetailsDefaults({ date, merchant }: ReviewReceipt) {
+  return { date, merchant };
 }
 
 export function assignmentDefaults(adjustments: ReviewReceipt['adjustments']) {

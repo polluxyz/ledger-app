@@ -298,10 +298,25 @@ function validMoney(value: Record<string, unknown>): boolean {
 
 function validDetail(value: unknown, draftId: string): boolean {
   if (
-    !fields(value, ['merchant', 'kind', 'installment', 'original', 'settlement', 'fee']) ||
+    !fields(value, [
+      'merchant',
+      'kind',
+      'installment',
+      'original',
+      'settlement',
+      'fee',
+      'transferAccountId',
+      'linkedTransferId',
+    ]) ||
+    (value.transferAccountId !== undefined &&
+      (value.kind !== 'TRANSFER' ||
+        !uuid(value.transferAccountId) ||
+        value.linkedTransferId !== undefined)) ||
+    (value.linkedTransferId !== undefined && !uuid(value.linkedTransferId)) ||
     (value.merchant !== undefined &&
       (typeof value.merchant !== 'string' || value.merchant.length > 300)) ||
-    (value.kind !== undefined && !oneOf(value.kind, ['TRANSFER', 'REFUND', 'FEE']))
+    (value.kind !== undefined &&
+      !oneOf(value.kind, ['TRANSFER', 'REFUND', 'FEE', 'EXPENSE', 'INCOME']))
   )
     return false;
   for (const money of [value.original, value.settlement]) {
@@ -356,6 +371,12 @@ function validValue(
     case 'PROPOSAL':
       return validProposal(value);
     case 'SKIP':
+      return (
+        typeof value === 'boolean' ||
+        (decision.subjectKind === 'DRAFT' &&
+          fields(value, ['transactionId']) &&
+          uuid(value.transactionId))
+      );
     case 'REVIEWED':
     case 'SINGLE_TRANSFER':
       return typeof value === 'boolean';

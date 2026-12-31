@@ -484,7 +484,7 @@ sudo -u ledger env PATH="${NODE_BIN:-/opt/node/bin}:/usr/bin:/bin" bash -c 'set 
 ### 3.2 共用維護流程
 
 1. 設 `REL` 為目標發布目錄。依該版 `RELEASE` 的 `node=v<版本>` 設定 `NODE_BIN=/opt/node-v<版本>/bin`，並核對 `"$NODE_BIN/node" --version`。目標版含辨識時，完成[發布檔權限](#匯入服務的發布檔權限)。
-2. 依[停接](import-recognizer.md#停接)記錄原模式並停接。以 `systemctl cat ledger-upload-gate{.service,-control.socket,-data.socket} ledger-import-recognizer{.socket,@.service} >/dev/null` 核對 5 個單元都已安裝。再核對 `findmnt --mountpoint /var/lib/ledger-import` 與 T15e 驗收紀錄，確認主機已完成設定。若主機未就緒或目標版沒有辨識接線，將 `IMPORT_ENABLED` 設為 `false` 並清空 `IMPORT_RECOGNIZER_SOCKET`。用下列指令記錄原發布目錄與 Node。需要 migration 時，再完成 §3.3。
+2. 依[停接](import-recognizer.md#停接)停止匯入。一般維護記錄原模式。核對補件退版維持 `IMPORT_ENABLED=false`，不使用原模式。以 `systemctl cat ledger-upload-gate{.service,-control.socket,-data.socket} ledger-import-recognizer{.socket,@.service} >/dev/null` 核對 5 個單元都已安裝。再核對 `findmnt --mountpoint /var/lib/ledger-import` 與 T15e 驗收紀錄，確認主機已完成設定。若主機未就緒或目標版沒有辨識接線，將 `IMPORT_ENABLED` 設為 `false` 並清空 `IMPORT_RECOGNIZER_SOCKET`。用下列指令記錄原發布目錄與 Node。需要 migration 時，再完成 §3.3。
 
    ```bash
    PREV="$(readlink -e /opt/ledger/current)" && PREV_NODE="$(readlink -e /opt/node)" &&
@@ -526,9 +526,9 @@ sudo -u ledger env PATH="${NODE_BIN:-/opt/node/bin}:/usr/bin:/bin" bash -c 'set 
    ```
 
 4. 執行 `sudo systemctl start ledger-api`。依 §2.7 核對服務、監聽位址、工作目錄、文件端點和設定檔權限。略過強制終止與切版演練。
-5. 只有目標版有辨識接線，且主機已裝好匯入單元並完成設定，才依[恢復原模式](import-recognizer.md#恢復原模式)辦理。任一條件不成立時，匯入與辨識維持關閉，切版到第 4 步完成。首次開放依 [§9.1](#91-首次開放)辦理。
+5. 核對補件退版略過本步，回[期限及清空檢查](#期限及清空檢查)。其他切版只有在目標版有辨識接線，且主機已裝好匯入單元並完成設定時，才依[恢復原模式](import-recognizer.md#恢復原模式)辦理。任一條件不成立時，匯入與辨識維持關閉，切版到第 4 步完成。首次開放依 [§9.1](#91-首次開放)辦理。
 
-切換連結失敗時保持停接和 API 停止。沒有 migration 時，確認兩條連結已恢復到記錄的原路徑，才可恢復原設定並啟動舊版。已執行 migration 時，依 §3.3 先還原。新版已啟動才發現問題時，沒有 migration 就依 §3.4 切回。
+切換連結失敗時保持停接和 API 停止。沒有 migration 時，先確認兩條連結已恢復到記錄的原路徑。核對補件退版以 `IMPORT_ENABLED=false` 啟動 API，回[切版與重新開放](#切版與重新開放)。其他維護可恢復原設定並啟動舊版。已執行 migration 時，依 §3.3 先還原。新版已啟動才發現問題時，沒有 migration 就依 §3.4 切回。
 
 維護途中若主機重開，API 會自動啟動。先停 API，核對兩條連結是同一版再繼續。
 
@@ -555,6 +555,8 @@ sudo -u ledger env PATH="${NODE_BIN:-/opt/node/bin}:/usr/bin:/bin" bash -c 'set 
 ### 3.4 切回前一版（只限沒有 migration 的版本）
 
 已配置匯入時，先核對 §9.3 的暫存相容條件。把 `REL` 設為 `$PREV`，或從 `/opt/ledger/releases` 選定前一版。用該版的 `RELEASE` 決定 `NODE_BIN`，再走 §3.2。
+
+核對補件退版只走 §3.2 第 1 至 4 步。接著回 [§9.3 的期限及清空檢查](#期限及清空檢查)，維持匯入停用。
 
 ### 3.5 清掉舊版
 
@@ -825,9 +827,13 @@ sudo -u ledger /usr/bin/test -r /opt/ledger/current/apps/api/dist/imports/import
 
 ### 9.2 放行匯入
 
+核對補件退版後，先通過 [§9.3 的期限及清空檢查](#期限及清空檢查)。兩項通過後，在 `/etc/ledger/api.env` 設 `IMPORT_ENABLED=true` 並保留現有名單。原本未開辨識時，保持 `IMPORT_RECOGNIZER_SOCKET` 為空白。重啟 API，依 [§3.2 第 4 步](#32-共用維護流程)查驗，再確認本次啟動沒有 `IMPORT_STORAGE_UNAVAILABLE` 或 `IMPORT_CONFIG_INVALID`。這段期間保持許可撤銷。
+
 主機開機後，匯入許可保持關閉。先確認主機未還原，或已按還原手冊換世代。確認暫存磁碟已掛載。要提供匯入時，API 須以 `IMPORT_ENABLED=true` 啟動。若 `IMPORT_RECOGNIZER_SOCKET` 有值，在 API 啟動後完成[啟動並查驗](import-recognizer.md#啟動並查驗)。
 
-沿用同一輪已通過的查驗。變更設定後，重查受影響的項目。若單元曾停接，仍須先啟動並核對運行狀態。
+沿用同一輪已通過的查驗。變更設定後，重查受影響的項目。辨識連線有設定且單元曾停接時，仍須先啟動並核對運行狀態。
+
+查驗或放行指令失敗時，立即走[失敗收尾](#失敗收尾)。
 
 1. 通過查驗後，以管理者身分放行 1 次。下列指令只從 `api.env` 傳入暫存路徑與世代。
 
@@ -851,9 +857,9 @@ sudo -u ledger /usr/bin/test -r /opt/ledger/current/apps/api/dist/imports/import
 3. 執行[停接](import-recognizer.md#停接)的停止單元指令。
 4. 核對關閉狀態。`sudo test ! -e /run/ledger-import/permit` 須成功。API 須以 `IMPORT_ENABLED=false` 運行，或已停止。停接指令須成功結束。
 5. 許可檔刪不掉時，保持 `IMPORT_ENABLED=false`。排除原因並撤銷成功前，不可再設為 `true`。
-6. 將這次驗收記為失敗。之後的掃描沒有命中，也不能改判為通過。修正後從第 7 步重做。
+6. 將這次查驗記為失敗。之後的掃描沒有命中，也不能改判為通過。首次開放修正後，從 [§9.1 第 7 步](#91-首次開放)重做。退版後重新開放失敗，修正後先回 [§9.3 的期限及清空檢查](#期限及清空檢查)，再執行 [§9.2 的查驗與放行](#92-放行匯入)。沿用現有名單與辨識設定，原本未開辨識時維持關閉。
 
-第 4 步未確認前，不開始掃描，也不重新放行。
+第 4 步未確認前，不開始掃描，也不重新放行。退版後若 API 曾停止，修正後以 `IMPORT_ENABLED=false` 啟動 API，再做 §9.3 的期限及清空檢查。
 
 ### 9.3 停用、切回與還原
 
@@ -867,6 +873,70 @@ sudo /usr/bin/env -i /opt/node/bin/node /opt/ledger/current/apps/api/dist/import
 
 磁碟滿等儲存錯誤會停用匯入，排除原因後須重啟 API。
 
-切回前確認前一版能維護同一暫存格式。若前一版無法清理，留在目前版本。繼續停用匯入，並保留磁碟掛載、路徑與世代設定，等暫存清空。確認前一版可接手清理或暫存已清空後，才依 [3.4](#34-切回前一版只限沒有-migration-的版本) 切回。切回程式不會還原正式帳務。
+#### 核對補件的退版順序
+
+適用於退回[核對補件](../specs/phase-4d-review-corrections.md)之前的版本。這次補件沒有資料表遷移。
+
+1. 通知所有上傳者停止新增匯入和修改核對決定。每位上傳者在新版逐一切換自己的帳本，從「續辦」盤點未完成批次。批次只對原上傳者可見。正式介面與維運指令沒有跨上傳者的盤點功能。
+2. 各上傳者列出含新種類、轉帳配對與連結、帶交易編號的略過、空品項收據或手續費標記的批次。部分入帳時，另記下已入帳交易及來源位置。重傳前用匯入紀錄比對文件與列號，只處理剩餘來源。
+3. 確認受影響的上傳者仍有原檔，並取得開發者同意。請原上傳者在新版完成可入帳的批次，只處理已盤點的資料。用匯入紀錄核對已入帳來源及交易仍在。
+4. 遇到無法入帳或上傳者決定不入帳的批次，記下批次及已入帳來源，留待到期清理。原檔與工作副本從上傳起最多保留 24 小時。其餘暫存依各自的期限最多保留 30 天。上傳者回報結果後停止操作。
+5. 執行本節的撤銷指令，再執行[停接](import-recognizer.md#停接)的停止單元指令。設 `IMPORT_ENABLED=false` 並重啟 API，讓 API 清理到期的暫存。撤銷、停接或重啟失敗時，執行[失敗收尾](#失敗收尾)第 1 至 5 步，修正後回本步。若有人無法完成盤點，維持新版停用，等暫存清空後再切回。接著走[切版與重新開放](#切版與重新開放)，通過期限與清空檢查後才能重新開放。
+
+網頁目前沒有整批取消功能。整批取消是 API 端點的行為，隔離演練用它代替等待到期。該端點會刪除該批暫存的來源列、草稿、提案、核對決定及選取，並清理剩餘的原檔及工作副本。撤銷放行後，端點會拒絕取消請求。
+
+原檔、處理中間檔、預覽與外送副本在來源處理成功時即清理。完成入帳會保存正式交易、已入帳來源位置及撤銷關聯，並同步入帳進度。入帳本身不會刪除整批核對暫存。
+
+部分入帳後，剩餘來源、草稿、提案、核對決定與選取可在停用前續辦。已入帳列的暫存也可能尚未到期。各筆到期後由 API 清理，最長保留 30 天。正式入帳紀錄在暫存清理與切版後仍會保留。
+
+隔離演練使用虛構帳本。執行前先核對[測試環境](test-environment.md)，並確認工作區有 `957aaf84`。在該工作區執行：
+
+```sh
+pnpm --filter @ledger/web exec playwright test --config e2e/import-review-rollback.config.mts
+```
+
+演練以 `git archive` 將基準 API 取到忽略的暫存目錄。基準 API 以正式路由保存選取、略過與保留兩筆的決定。演練用同一份虛構暫存切換版本，登入密鑰在每次執行時產生。
+測試會在 `apps/web/test-results/import-review-rollback/` 下輸出 `baseline-read.json`。檔案記錄舊版讀取新決定的 HTTP 狀態與核對列狀態。
+
+隔離演練中，`957aaf84` 讀取兩個含新決定的批次都回 HTTP 200。新版的單列轉帳在舊版顯示「待配對」。演練程式呼叫 API 取消兩批暫存後，切回基準版再次核對了 3 筆交易及部分入帳的來源。兩者與取消前完全相同。
+
+#### 切版與重新開放
+
+停用期間保留暫存磁碟掛載、路徑及世代設定。只要磁碟與世代標記有效，API 會在維護模式清理到期暫存。若前一版無法維護現有格式，留在新版停用，直到暫存清空。
+
+確認前一版能接手清理，或已確認暫存清空後，依 [§3.4](#34-切回前一版只限沒有-migration-的版本) 切回。共用流程只做 §3.2 第 1 至 4 步。切回後維持匯入停用，不沿用停接前的開放模式。
+
+#### 期限及清空檢查
+
+等剩餘暫存超過各自的期限，再確認已清空。原檔上限為 24 小時。來源列、草稿與核對決定上限為 30 天。兩項檢查都通過後，才依 [§9.2](#92-放行匯入) 重新開放。
+
+保持 API 服務運行，只停用匯入。用下列唯讀檢查確認資料列及暫存檔筆數為 0。指令只列總筆數。若任何一項大於 0，先依盤點紀錄向上傳者確認是否仍有未入帳、部分入帳，或已入帳但暫存尚未到期的批次。到期後仍有殘留或檢查無法讀取時，再檢查 API 的清理日誌。結果確認前維持停用。
+
+```sh
+staging_root=$(sudo sed -n 's/^IMPORT_STAGING_ROOT=//p' /etc/ledger/api.env) &&
+sudo -u ledger /opt/node/bin/node - "$staging_root" <<'JS'
+const { readdirSync } = require('node:fs');
+const { isAbsolute, join } = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
+const root = process.argv[2];
+if (!isAbsolute(root)) throw new Error('Expected absolute staging path');
+const db = new DatabaseSync(join(root, 'staging.sqlite'), { readOnly: true });
+try {
+  const tables = [
+    'files', 'incoming', 'source_rows', 'positions', 'drafts', 'matches',
+    'proposals', 'review_decisions', 'review_selections'
+  ];
+  const counts = Object.fromEntries(
+    tables.map((table) => [table, db.prepare(`SELECT count(*) AS total FROM ${table}`).get().total])
+  );
+  for (const directory of ['files', 'work'])
+    counts[`directory_${directory}`] = readdirSync(join(root, directory)).length;
+  console.table(counts);
+  if (Object.values(counts).some((count) => count !== 0)) process.exitCode = 1;
+} finally {
+  db.close();
+}
+JS
+```
 
 啟用匯入後禁止使用含記憶體的 VM 快照。這類快照會保存匯入資料及開機許可。只還原資料庫時也要在還原前撤銷許可，並依還原手冊換世代。

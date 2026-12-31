@@ -108,13 +108,15 @@ const posting = {
     ],
     links: [],
     proposals: [],
-    totals: [{ currency: 'TWD', incomeMinor: '0', expenseMinor: '-12345' }],
+    totals: [{ currency: 'TWD', incomeMinor: '0', expenseMinor: '-12345', transferMinor: '0' }],
     settlementTotals: [],
   },
 };
 
 const receiptMoney = (minor: string) => ({ currency: 'TWD', minor, decimalPlaces: 2 });
 const receipt: ReviewReceipt = {
+  date: '2026-12-18',
+  merchant: '',
   mode: 'TOTAL',
   paid: {
     id: 'paid',
@@ -2478,7 +2480,9 @@ describe('正式桌機匯入', () => {
                   ...posting.summary.entries[0],
                   amountMinor,
                 })),
-                totals: [{ currency: 'TWD', incomeMinor: '0', expenseMinor: '-50000' }],
+                totals: [
+                  { currency: 'TWD', incomeMinor: '0', expenseMinor: '-50000', transferMinor: '0' },
+                ],
               },
             }),
           );
@@ -3786,7 +3790,7 @@ describe('正式桌機匯入', () => {
     expect(screen.queryByText(/虛構資料|36 筆示範/)).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '查看確認前摘要' }));
     const preview = await screen.findByRole('dialog', { name: '確認前摘要' });
-    expect(within(preview).getByText(/收入 TWD 0 · 支出 TWD −123.45/)).toBeInTheDocument();
+    expect(within(preview).getByText('支出 TWD −123.45')).toBeInTheDocument();
     expect(requestCount('/confirmations')).toBe(0);
     const previewRequest = serve.mock.lastCall?.[1];
     expect(JSON.parse(previewRequest?.body as string)).toEqual(view.reviewVersion);
@@ -3942,7 +3946,7 @@ describe('正式桌機匯入', () => {
       await user.click(screen.getByRole('button', { name: '查看確認前摘要' }));
       const summary = await screen.findByRole('dialog', { name: '確認前摘要' });
       expect(within(summary).getByText(new RegExp(`預計入帳 ${count} 筆`))).toBeInTheDocument();
-      expect(within(summary).getByText('收入 TWD 0 · 支出 TWD −500')).toBeInTheDocument();
+      expect(within(summary).getByText('支出 TWD −500')).toBeInTheDocument();
       await user.click(within(summary).getByText('草稿與來源列', { selector: 'summary' }));
       expect(summary.querySelectorAll('details ol li')).toHaveLength(count);
       expect(lastBody('/confirmation-previews')).toEqual({
@@ -4227,21 +4231,50 @@ describe('正式桌機匯入', () => {
     expect(requestCount('/decisions')).toBe(0);
   });
 
-  it.each(['已入帳', '缺草稿識別碼'] as const)('%s時仍可追查收據，但無法改記', async (state) => {
+  it('修正其他品項時把已刪除的分類當成未分類', async () => {
     const user = userEvent.setup();
-    const isBooked = state === '已入帳';
-    const current = receiptView(
-      { ...receipt, canEdit: !isBooked },
-      'locked',
-      isBooked ? 'booked' : 'issue',
-    );
-    if (!isBooked) current.rows[0]!.draftId = undefined;
+    const stale = {
+      ...receipt,
+      items: receipt.items.map((item) =>
+        item.id === 'eggs' ? { ...item, categoryId: 'deleted' } : item,
+      ),
+    };
+    serveReceipt(receiptView(stale, 'deleted-category'));
+    mount();
+    await openBatch(user);
+    const panel = await openReceipt(user);
+    expect(within(panel).getByLabelText('雞蛋分類')).toHaveValue('');
+    await user.selectOptions(within(panel).getByLabelText('牛奶分類'), 'daily');
+    expect(lastBody('/decisions')).toMatchObject({
+      action: {
+        items: [
+          { id: 'milk', categoryId: 'daily' },
+          { id: 'eggs', categoryId: null },
+          { id: 'paper', categoryId: 'daily' },
+          { id: 'soap', categoryId: 'daily' },
+        ],
+      },
+    });
+  });
+
+  it.each([
+    ['已入帳', 'booked', true],
+    ['已撤銷', 'undone', true],
+    ['已略過', 'skipped', true],
+    ['不能編輯', 'issue', false],
+    ['缺草稿識別碼', 'issue', true],
+  ] as const)('%s時仍可追查收據，但無法改記', async (state, status, canEdit) => {
+    const user = userEvent.setup();
+    const current = receiptView({ ...receipt, canEdit }, 'locked', status);
+    if (state === '缺草稿識別碼') current.rows[0]!.draftId = undefined;
     serveReceipt(current);
     mount();
     await openBatch(user);
     const panel = await openReceipt(user);
     expect(within(panel).getByText('第 1 頁第 7 列')).toBeInTheDocument();
-    if (!isBooked) expect(within(panel).getByText(/待核對/)).toBeInTheDocument();
+    expect(within(panel).getByLabelText('日期')).toBeDisabled();
+    expect(within(panel).getByLabelText('店名')).toBeDisabled();
+    expect(within(panel).getByRole('button', { name: '儲存' })).toBeDisabled();
     await user.click(within(panel).getByRole('button', { name: '逐項' }));
     expect(within(panel).getByRole('button', { name: '逐項' })).toBeDisabled();
     expect(within(panel).queryByRole('button', { name: '更正 牛奶 金額' })).not.toBeInTheDocument();

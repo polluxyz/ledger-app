@@ -1,5 +1,6 @@
 /** 離線匯入配對。使用 S2 快照，只更新目前程序內的匯入暫存。 */
 import { createHash } from 'node:crypto';
+import type { CategoryType } from '@ledger/shared';
 import { AppException } from '../common/exceptions/app.exception';
 import {
   existingTarget,
@@ -402,8 +403,29 @@ export function restoreMatching(
   catalog: ImportMatchingCatalog,
   records: readonly SavedMatchingDecision[],
   now: number,
+  sources: MatchingSource[],
+  categoryTypes: ReadonlyMap<string, CategoryType | null>,
 ) {
-  const sources = matchingSources(snapshot, now);
+  const effective = sources.map((source) => {
+    const type = categoryTypes.get(source.draft.id);
+    if (type === undefined) return source;
+    // 人工種類與單列轉帳帳戶由核對決定保存，來源的另一端不再要求配對。
+    const evidence = source.evidence.flatMap<MatchEvidence>((item) => {
+      if (item.role === 'TRANSFER_ACCOUNT') return [];
+      if (item.role !== 'CATEGORY') return [item];
+      return type === null ? [] : [{ ...item, type }];
+    });
+    if (type !== null && !evidence.some(({ role }) => role === 'CATEGORY'))
+      evidence.push({ role: 'CATEGORY', type });
+    const selected = new Map(source.selected);
+    const category = selected.get('CATEGORY');
+    if (
+      category &&
+      !catalog.categories.some(({ id, type: optionType }) => id === category && optionType === type)
+    )
+      selected.delete('CATEGORY');
+    return { ...source, evidence, selected };
+  });
   const key = scopeKey(snapshot.scope);
   const choices = new Map<string, SavedChoice>(
     records.map(({ draftId, role, value, basisDigest, expiresAt, requiresReview }) => [
@@ -413,10 +435,9 @@ export function restoreMatching(
         : { ...value, basisDigest, expiresAt },
     ]),
   );
-  const batch = matchingBatch(snapshot, catalog, sources, key, choices, now);
+  const batch = matchingBatch(snapshot, catalog, effective, key, choices, now);
   const preview = previewBatch(batch);
   const review = reviewBatch(batch, new Set(batch.draftIds));
-  const expiries = new Map(sources.map(({ draft, expiresAt }) => [draft.id, expiresAt]));
 
   function apply(selections: ApplyMatching['selections']) {
     const updated = { ...batch };
@@ -437,7 +458,7 @@ export function restoreMatching(
     return { result, matching: [...next.values()] };
   }
 
-  return { preview, review, expiries, apply };
+  return { preview, review, apply };
 }
 
 function reviewInvariant(): AppException {

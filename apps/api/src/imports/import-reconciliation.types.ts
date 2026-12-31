@@ -1,6 +1,7 @@
 /** 離線核對的輸入與預覽形狀。來源列與草稿欄位沿用暫存型別。 */
 import type { CategoryType } from '@ledger/shared';
 import type { TransactionType } from '../generated/prisma/client';
+import type { ReviewReason } from './import-review-reasons';
 import type {
   BatchScope,
   DraftInput,
@@ -16,6 +17,7 @@ export interface ReconciliationDraft extends DraftValues {
   status?: string;
   recognized?: DraftValues;
   correction?: DraftValues;
+  matchingTransfer?: true;
   matches?: readonly { role: MatchRole; targetKind: string; targetId: string; selected: boolean }[];
 }
 
@@ -62,6 +64,12 @@ export interface ReconciliationReference extends DraftValues {
   manualExpense?: true;
   /** 還原總額與借還帳只供查重。已還原的收支份額仍可供退款核對。 */
   usage?: 'duplicates' | 'refunds';
+  /** 候選查詢保留原始時間及本批關聯，與一般收支的同日資料分開。 */
+  transferEvidence?: {
+    at: Date;
+    cents: number;
+    batchDisposition?: 'CREATED' | 'MATCHED';
+  };
 }
 
 export interface MoneyAmount {
@@ -70,13 +78,24 @@ export interface MoneyAmount {
   minorUnitDigits?: number;
 }
 
+export const editableTransactionKinds = ['EXPENSE', 'INCOME', 'REFUND', 'FEE'] as const;
+export const transactionFlows = ['IN', 'OUT'] as const;
+export type EditableTransactionKind = (typeof editableTransactionKinds)[number];
+export type TransactionFlow = (typeof transactionFlows)[number];
+export const categoryTypeByKind = {
+  EXPENSE: 'EXPENSE',
+  INCOME: 'INCOME',
+  REFUND: 'INCOME',
+  FEE: 'EXPENSE',
+} as const satisfies Record<EditableTransactionKind, CategoryType>;
+
 /** S3 尚無這些欄位。混測可用對應到草稿的人工資料補上。 */
 export interface ReconciliationDetail {
   accountId?: string;
   categoryId?: string;
   transferAccountId?: string;
   merchant?: string;
-  kind?: 'TRANSFER' | 'REFUND' | 'FEE';
+  kind?: 'TRANSFER' | EditableTransactionKind;
   installment?: { current: number; total: number; currentAmountMinor: string };
   original?: MoneyAmount;
   /** 使用者核對的實際結算額，正負方向須與來源一致。 */
@@ -111,6 +130,9 @@ export interface TransferSelection {
 }
 
 export interface ReconciliationOptions {
+  formalTransferCandidates?: boolean;
+  transferLinks?: Readonly<Record<string, string>>;
+  duplicateTransferSkips?: Readonly<Record<string, string>>;
   /** 正式庫已占用且未撤銷的來源識別碼。 */
   postedSourceUnits?: ReadonlySet<string>;
   /** 正式庫已占用且已撤銷的來源識別碼。同樣不得重新入帳。 */
@@ -149,6 +171,13 @@ export interface DuplicateCandidate {
     categoryId?: string;
     categoryName?: string;
     transactionType?: TransactionType;
+    transferMatch?: {
+      accountId?: string;
+      purchaseDate?: string;
+      postingDate?: string;
+      transferAccountId?: string;
+      batchDisposition?: 'CREATED' | 'MATCHED';
+    };
   };
 }
 
@@ -168,6 +197,7 @@ export interface ReviewRow extends RowPointer {
   issues: string[];
   duplicates: DuplicateCandidate[];
   transferCandidates: string[];
+  resolvedCounterpartDraftIds?: string[];
   existingTransferCandidates: string[];
   refundCandidates: RefundCandidate[];
 }
@@ -207,11 +237,14 @@ export interface ReconciliationReview {
   statusCounts: Record<ReviewStatus, number>;
   entries: EntryPreview[];
   links: { transactionId: string; sources: RowPointer[] }[];
+  /** 現有來源與修正已無法成立的兩列配對。 */
+  invalidTransfers?: TransferSelection[];
   totals: { currency: string; incomeMinor: string; expenseMinor: string }[];
 }
 
 /** 逐列預覽使用的欄位。提案及正式配對各自保留識別碼。 */
-export interface ReviewedDraft extends ReconciliationDraft, ReconciliationDetail {
+export interface ReviewedDraft
+  extends Omit<ReconciliationDraft, 'matchingTransfer'>, ReconciliationDetail {
   accountProposalId?: string;
   categoryProposalId?: string;
 }
@@ -223,7 +256,9 @@ export interface CheckedDraft {
   sources: SourceRow[];
   merchant?: string;
   amount?: bigint;
-  issues: Map<string, ReviewStatus>;
+  isReceipt?: boolean;
+  transferCounterpartResolved?: boolean;
+  issues: Map<ReviewReason, ReviewStatus>;
   duplicates: DuplicateCandidate[];
   transfers: string[];
   existingTransfers: string[];

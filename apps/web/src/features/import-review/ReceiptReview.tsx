@@ -1,6 +1,7 @@
 /** 收據核對只呈現服務提供的來源、金額及判定。 */
 import type { ReactNode } from 'react';
 import { Dialog } from '../../components/Dialog';
+import { TextField } from '../../components/TextField';
 import { useImportReviewSession } from './import-review-context';
 import { showAmount } from './review-amount';
 import type {
@@ -11,7 +12,7 @@ import type {
   ReviewReceipt,
 } from './review-service';
 import { useReviewFormFields } from './use-review-form-fields';
-import { assignmentDefaults } from './review-form-fields';
+import { assignmentDefaults, pruneFields, receiptDetailsDefaults } from './review-form-fields';
 import styles from './ImportReview.module.css';
 
 const modes: { mode: ReceiptMode; label: string }[] = [
@@ -26,7 +27,7 @@ export function ReceiptReview({
   document,
   draftId,
   documentName,
-  booked,
+  locked,
   skipOnly = false,
   busy,
   onAction,
@@ -37,14 +38,24 @@ export function ReceiptReview({
   document?: ReviewDocument;
   draftId: string | undefined;
   documentName: string | undefined;
-  booked: boolean;
+  locked: boolean;
   skipOnly?: boolean;
   busy: boolean;
   onAction: (action: ReviewAction) => void;
   onCorrect: (draftId: string, item: ReceiptSource) => void;
 }) {
   const { paid, items, adjustments, categories } = receipt;
-  const editableId = receipt.canEdit && !booked && !skipOnly ? draftId : undefined;
+  const defaults = receiptDetailsDefaults(receipt);
+  const editableId = receipt.canEdit && !locked && !skipOnly ? draftId : undefined;
+  const [details, setDetails] = useReviewFormFields(
+    'receipt-details',
+    draftId ?? version,
+    document,
+    () => defaults,
+  );
+  const changes = pruneFields({ ...details, merchant: details.merchant.trim() }, defaults);
+  const canSaveDetails =
+    editableId && !busy && Object.keys(changes).length > 0 && changes.date !== '';
   const categoriesById = new Map(categories.map(({ id, name }) => [id, name]));
   const [choices, setChoices] = useReviewFormFields<Record<string, string>>(
     'assignments',
@@ -67,7 +78,12 @@ export function ReceiptReview({
       paid: paid.id,
       items: items.map(({ id, categoryId }) => ({
         id,
-        categoryId: category?.itemId === id ? category.categoryId : categoryId,
+        categoryId:
+          category?.itemId === id
+            ? category.categoryId
+            : categoryId && categoriesById.has(categoryId)
+              ? categoryId
+              : null,
       })),
       adjustments: assigned,
     });
@@ -77,6 +93,36 @@ export function ReceiptReview({
     <section className={styles.receipt} aria-label="收據核對">
       <h4>收據核對</h4>
       {documentName && <p className={styles.muted}>{documentName}</p>}
+      <form
+        className={styles.receiptForm}
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (canSaveDetails) onAction({ kind: 'receiptDetails', id: editableId, ...changes });
+        }}
+      >
+        <div className={styles.formGrid}>
+          <TextField
+            label="日期"
+            type="date"
+            max="9999-12-31"
+            value={details.date}
+            disabled={!editableId || busy}
+            onChange={(event) => setDetails({ date: event.target.value })}
+          />
+          <TextField
+            label="店名"
+            maxLength={100}
+            value={details.merchant}
+            disabled={!editableId || busy}
+            onChange={(event) => setDetails({ merchant: event.target.value })}
+          />
+        </div>
+        <div className={styles.actions}>
+          <button type="submit" disabled={!canSaveDetails}>
+            儲存
+          </button>
+        </div>
+      </form>
       <dl className={styles.details} aria-live="polite">
         <dt>收據實付</dt>
         <dd>{paid ? <SourceDetails source={paid} /> : '待核對'}</dd>
@@ -87,24 +133,22 @@ export function ReceiptReview({
       </dl>
       {!skipOnly && (
         <div className={styles.filters} role="group" aria-label="收據記法">
-          {modes.map(({ mode, label }) => (
-            <button
-              type="button"
-              key={mode}
-              aria-pressed={receipt.mode === mode}
-              disabled={
-                busy || !editableId || !paid || !assignmentsComplete || receipt.mode === mode
-              }
-              onClick={() => save(mode)}
-            >
-              {label}
-            </button>
-          ))}
+          {modes
+            .filter(({ mode }) => mode === 'TOTAL' || items.length > 0)
+            .map(({ mode, label }) => (
+              <button
+                type="button"
+                key={mode}
+                aria-pressed={receipt.mode === mode}
+                disabled={
+                  busy || !editableId || !paid || !assignmentsComplete || receipt.mode === mode
+                }
+                onClick={() => save(mode)}
+              >
+                {label}
+              </button>
+            ))}
         </div>
-      )}
-      {!draftId && !booked && <p className={styles.warning}>收據草稿待核對，暫時無法更正。</p>}
-      {editableId && paid && receipt.mode === null && (
-        <p className={styles.muted}>選擇記法後可變更品項分類。</p>
       )}
       {receipt.issues.length > 0 && (
         <ul className={styles.reasons} aria-label="收據核對事項">

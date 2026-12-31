@@ -384,9 +384,80 @@ describe('T08 記帳匯出單列轉帳', () => {
 // 核對來源數與預計筆數。用已知實付額檢查每種預覽的結果。
 describe('T08 離線逐列核對', () => {
   it.each([
+    ['REFUND', '-30000'],
+    ['INCOME', '-30000'],
+    ['REFUND', undefined],
+    ['INCOME', undefined],
+  ] as const)('負數退款的來源經金額更正後仍擋下 %s（辨識金額 %s）', async (kind, amountMinor) => {
+    const statement = document('negative-refund', {
+      rows: [row(1, '-30000')],
+      drafts: [
+        draft('refund', 1, '-30000', { amountMinor, issueCodes: ['RECOGNIZED_REFUND_REVIEW'] }),
+      ],
+    });
+    const result = await openService().review(
+      scope,
+      { scope, documents: [statement] },
+      {
+        details: { refund: { kind, accountId: 'card', categoryId: 'daily' } },
+        corrections: { refund: { amountMinor: '30000' } },
+        controls: { 'negative-refund': [{ kind: 'NET', currency: 'TWD', expectedMinor: '30000' }] },
+      },
+    );
+    expect(result.rows[0]?.issues).toContain('REFUND_AMOUNT_NEGATIVE');
+    expect(result.entries).toEqual([]);
+  });
+
+  it('表格有對方帳戶，保存支出種類後解除方向矛盾並保留合計檢查', async () => {
+    const statement = document('table', {
+      rows: [row(1, '-100')],
+      drafts: [draft('conflict', 1, '-100', { issueCodes: ['TABLE_DIRECTION_CONFLICT'] })],
+    });
+    const result = await openService().review(
+      scope,
+      { scope, documents: [statement] },
+      {
+        details: { conflict: { kind: 'EXPENSE', accountId: 'bank', categoryId: 'daily' } },
+      },
+    );
+    expect(result.rows[0]?.issues).not.toContain('TABLE_DIRECTION_CONFLICT');
+    expect(result.rows[0]?.issues).toContain('TOTAL_UNAVAILABLE');
+  });
+
+  it('有效種類是轉帳時保留收支的辨識擋件', async () => {
+    const codes = [
+      'RECOGNIZED_REFUND_REVIEW',
+      'RECOGNIZED_FEE_DIRECTION',
+      'TABLE_DIRECTION_UNKNOWN',
+    ];
+    const statement = document('transfer', {
+      rows: [row(1, '-100')],
+      drafts: [draft('transfer', 1, '-100', { issueCodes: codes })],
+    });
+    const result = await openService().review(
+      scope,
+      {
+        scope,
+        documents: [
+          {
+            ...statement,
+            drafts: statement.drafts.map((draft) => ({ ...draft, matchingTransfer: true })),
+          },
+        ],
+      },
+      {
+        details: { transfer: { kind: 'TRANSFER', accountId: 'bank', transferAccountId: 'cash' } },
+        corrections: { transfer: { amountMinor: '-100' } },
+      },
+    );
+    expect(result.rows[0]?.drafts[0]?.kind).toBe('TRANSFER');
+    for (const code of codes) expect(result.rows[0]?.issues).toContain(code);
+  });
+
+  it.each([
     ['3000', '-7000', 'PARTIAL'],
     ['10000', '0', 'FULL'],
-  ] as const)('原消費唯一時仍保留 %s 分退款待處理', async (refund, net, extent) => {
+  ] as const)('原消費保留，%s 分退款寫成收入', async (refund, net, extent) => {
     const statement = document('refund-doc', {
       rows: [row(1, '-10000'), row(2, refund)],
       drafts: [draft('purchase', 1, '-10000'), draft('refund', 2, refund)],
@@ -406,14 +477,16 @@ describe('T08 離線逐列核對', () => {
       calculatedMinor: net,
     });
     expect(result.rows[1]).toMatchObject({
-      status: 'NEEDS_DATA',
+      status: 'READY',
       refundCandidates: [{ id: 'purchase', extent }],
     });
-    expect(result.rows[1]?.issues).toContain('REFUND_RULE_REQUIRED');
     expect(result.entries.map(({ kind, amountMinor }) => [kind, amountMinor])).toEqual([
       ['EXPENSE', '10000'],
+      ['INCOME', refund],
     ]);
-    expect(result.totals).toEqual([{ currency: 'TWD', incomeMinor: '0', expenseMinor: '10000' }]);
+    expect(result.totals).toEqual([
+      { currency: 'TWD', incomeMinor: refund, expenseMinor: '10000' },
+    ]);
   });
 
   it('保留內含費與獨立費的來源，等人工解除矛盾後重算', async () => {
@@ -821,6 +894,52 @@ describe('T08 離線逐列核對', () => {
     ]);
   });
 
+  it.each([
+    ['TWD', 'debit', '-1500000', true],
+    ['TWD', 'credit', '1500000', true],
+    ['TWD', 'credit', '1500001', false],
+    ['USD', 'debit', '-1500000', false],
+    ['USD', 'credit', '1500000', false],
+  ] as const)(
+    '%s 的 %s 只填結算 %s，兩端可確認為 %s',
+    async (currency, leg, amountMinor, valid) => {
+      const service = new ImportReconciliationService(() => ({ ...access, ledgerCurrency: 'TWD' }));
+      const doc = document('pair', {
+        rows: [row(1, '-1500000', { currency }), row(2, '1500000', { currency })],
+        drafts: [
+          draft('debit', 1, '-1500000', { currency }),
+          draft('credit', 2, '1500000', { currency }),
+        ],
+      });
+      const review = await service.review(
+        scope,
+        { scope, documents: [doc] },
+        {
+          details: {
+            debit: { kind: 'TRANSFER', accountId: 'bank' },
+            credit: { kind: 'TRANSFER', accountId: 'card' },
+            [leg]: {
+              kind: 'TRANSFER',
+              accountId: leg === 'debit' ? 'bank' : 'card',
+              settlement: { currency: 'TWD', amountMinor },
+            },
+          },
+          controls: { pair: [{ kind: 'NET', currency, expectedMinor: '0' }] },
+          transfers: [{ fromDraftId: 'debit', toDraftId: 'credit' }],
+        },
+      );
+      expect(review.entries).toHaveLength(valid ? 1 : 0);
+      expect(
+        review.rows.map(({ issues }) => issues.includes('TRANSFER_SETTLEMENT_MISMATCH')),
+      ).toEqual([!valid, !valid]);
+      if (valid)
+        expect(review.entries[0]?.movements).toEqual([
+          { accountId: 'bank', amountMinor: '-1500000' },
+          { accountId: 'card', amountMinor: '1500000' },
+        ]);
+    },
+  );
+
   it('轉帳只有單邊已入帳時仍需核對，雙邊已入帳時不提示', async () => {
     const documents = [
       document('bank-doc', { rows: [row(1, '-1500000')], drafts: [draft('debit', 1, '-1500000')] }),
@@ -850,6 +969,72 @@ describe('T08 離線逐列核對', () => {
     for (const { issues } of both.rows)
       expect(issues).not.toContain('TRANSFER_PARTNER_NEEDS_REVIEW');
     expect(both.entries).toHaveLength(0);
+  });
+
+  it('IMP-18 轉帳候選取台灣日曆的最小日差，依日差及固定順序排列', async () => {
+    const dates = {
+      debit: '2026-11-30',
+      'same-b': '2026-11-30',
+      'same-a': '2026-11-30',
+      five: '2026-12-06',
+      'six-midnight': '2026-12-05T16:00:00Z',
+      'six-date': '2026-12-06',
+    };
+    const documents = Object.entries(dates).map(([id, date]) => {
+      const signed = id === 'debit' ? '-1500000' : '1500000';
+      return document(id, {
+        rows: [row(1, signed)],
+        drafts: [
+          draft(id, 1, signed, {
+            date,
+            ...(id === 'five' && { postingDate: '2026-12-05' }),
+          }),
+        ],
+      });
+    });
+    const details: ReconciliationOptions['details'] = Object.fromEntries(
+      Object.keys(dates).map((id) => [
+        id,
+        id === 'debit'
+          ? { kind: 'TRANSFER', accountId: 'bank' }
+          : { kind: 'INCOME', accountId: 'card', categoryId: 'daily' },
+      ]),
+    );
+    const result = await openService().review(scope, { scope, documents }, { details });
+    expect(result.rows[0]?.transferCandidates).toEqual(['same-a', 'same-b', 'five']);
+    for (const item of result.rows.slice(1, 4)) expect(item.transferCandidates).toEqual(['debit']);
+    expect(result.rows[4]?.transferCandidates).toEqual([]);
+    expect(result.rows[5]?.transferCandidates).toEqual([]);
+    expect(result.entries).toEqual([]);
+  });
+
+  it('IMP-18 一般收支沿用同日重複檢查，也不互列為轉帳候選', async () => {
+    const documents = [
+      ['base', '2026-11-30', '-100'],
+      ['same', '2026-11-30', '-100'],
+      ['five', '2026-12-05', '-100'],
+      ['opposite', '2026-11-30', '100'],
+    ].map(([id, date, amount]) =>
+      document(id!, {
+        rows: [row(1, amount)],
+        drafts: [draft(id!, 1, amount!, { date })],
+      }),
+    );
+    const result = await openService().review(
+      scope,
+      { scope, documents },
+      {
+        details: {
+          base: { accountId: 'bank', categoryId: 'daily' },
+          same: { accountId: 'bank', categoryId: 'daily' },
+          five: { accountId: 'bank', categoryId: 'daily' },
+          opposite: { accountId: 'card', categoryId: 'daily' },
+        },
+      },
+    );
+    expect(result.rows[0]?.duplicates.map(({ id }) => id)).toEqual(['same']);
+    expect(result.rows[2]?.duplicates).toEqual([]);
+    expect(result.rows.every(({ transferCandidates }) => !transferCandidates.length)).toBe(true);
   });
 
   it('已撤銷的來源只列為已撤銷，不讓其他列出現重複提示或轉帳候選', async () => {
@@ -967,7 +1152,11 @@ describe('T08 離線逐列核對', () => {
     const service = openService([reference('purchase', { accountId: 'card', date: '2026-11-30' })]);
     const snapshot = { scope, documents: [statement] };
     const review = await service.review(scope, snapshot, options);
-    expect(review.entries.map(({ amountMinor }) => amountMinor)).toEqual(['50400', '40900']);
+    expect(review.entries.map(({ amountMinor }) => amountMinor)).toEqual([
+      '50400',
+      '7000',
+      '40900',
+    ]);
     expect(review.rows[0]).toMatchObject({
       draftIds: ['installment'],
       exclusion: undefined,
@@ -979,7 +1168,9 @@ describe('T08 離線逐列核對', () => {
       original: { currency: 'USD' },
       fee: { included: true },
     });
-    expect(review.totals).toEqual([{ currency: 'TWD', incomeMinor: '0', expenseMinor: '91300' }]);
+    expect(review.totals).toEqual([
+      { currency: 'TWD', incomeMinor: '7000', expenseMinor: '91300' },
+    ]);
     const changed = await service.review(scope, snapshot, {
       ...options,
       corrections: { installment: { dateBasis: 'POSTING' } },
@@ -1068,7 +1259,11 @@ describe('T08 離線逐列核對', () => {
       refundsMinor: '12500',
       paymentsMinor: '0',
     });
-    expect(checked.entries.map(({ amountMinor }) => amountMinor)).toEqual(['40900', '900']);
+    expect(checked.entries.map(({ amountMinor }) => amountMinor)).toEqual([
+      '12500',
+      '40900',
+      '900',
+    ]);
   });
 
   it('以 JPY 最小單位核對超過安全數字範圍的銀行餘額', async () => {

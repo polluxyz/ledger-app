@@ -2,13 +2,14 @@
 import { AppException } from '../common/exceptions/app.exception';
 import { requiresIndividualReview } from './import-individual-review';
 import type { MatchingReview } from './import-matching.service';
-import { reconciliationTotals } from './import-reconciliation.service';
+import { reconciliationIncomeExpenseTotals } from './import-reconciliation.service';
 import type {
   ReconciliationOptions,
   ReconciliationReview,
   ReviewRow,
   RowPointer,
 } from './import-reconciliation.types';
+import type { ReviewReason } from './import-review-reasons';
 import { reviewRowKey } from './import-review-session-decisions';
 import { reviewDigest } from './import-review-session-digest';
 import type {
@@ -78,6 +79,9 @@ function groups(
     byRoot.set(key, group);
   }
   const singleTransfers = new Set(options.singleTransferDraftIds);
+  const pairedTransfers = new Set(
+    (options.transfers ?? []).flatMap(({ fromDraftId, toDraftId }) => [fromDraftId, toDraftId]),
+  );
   return [...byRoot.values()].map((rows) => {
     const draftIds = [...new Set(rows.flatMap(({ draftIds }) => draftIds))].sort();
     return {
@@ -85,8 +89,13 @@ function groups(
       draftIds,
       rows,
       explicitOnly:
-        draftIds.some((id) => singleTransfers.has(id)) ||
-        rows.some(({ issues }) => issues.some(requiresIndividualReview)),
+        draftIds.some(
+          (id) =>
+            singleTransfers.has(id) ||
+            pairedTransfers.has(id) ||
+            !!options.details?.[id]?.transferAccountId ||
+            !!options.transferLinks?.[id],
+        ) || rows.some(({ issues }) => issues.some(requiresIndividualReview)),
       eligible: draftIds.every((id) => eligible.has(id)),
       expiresAt: Math.min(...draftIds.map((id) => expiries.get(id) ?? 0)),
     };
@@ -177,12 +186,16 @@ export function prepareSelection(
         groupSize: group?.rows.length,
         issues:
           group?.eligible && !visibleGroups.has(group)
-            ? [...row.issues, 'GROUP_SELECTION_INCOMPLETE']
+            ? [...row.issues, 'GROUP_SELECTION_INCOMPLETE' satisfies ReviewReason]
             : row.issues,
         selectable: { explicit, allFiltered: explicit && !group?.explicitOnly },
         selected: group !== undefined && selectedGroups.has(group),
       };
     });
+  }
+
+  function members(row: ReviewRow): readonly ReviewRow[] {
+    return byRow.get(reviewRowKey(row))?.rows ?? [];
   }
 
   function summarize(selected: readonly Group[]): SessionSelectionSummary {
@@ -210,8 +223,8 @@ export function prepareSelection(
         linkOnly: links.length,
         remainingDrafts: review.counts.drafts - postedDraftIds.size - draftIds.size,
       },
-      totals: reconciliationTotals(entries),
-      settlementTotals: reconciliationTotals(
+      totals: reconciliationIncomeExpenseTotals(entries),
+      settlementTotals: reconciliationIncomeExpenseTotals(
         entries.map((entry) => ({ ...entry, ...entry.settlement })),
       ),
       entries,
@@ -220,5 +233,5 @@ export function prepareSelection(
     };
   }
 
-  return { choose, restore, view, summarize, postedDraftIds };
+  return { choose, restore, view, summarize, postedDraftIds, members };
 }

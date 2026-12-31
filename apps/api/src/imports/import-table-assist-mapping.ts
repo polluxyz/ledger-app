@@ -1,6 +1,7 @@
 /** 驗證欄位建議，整理成 T05 能逐列轉換的表格，再核對來源和草稿。 */
 import { z } from 'zod';
 import { parsePostingDay } from './import-posting-plan';
+import type { ReviewReason } from './import-review-reasons';
 import { type ImportTableFormulaCell } from './import-table-assist-copy';
 import { type ImportTable, type ImportTableCell } from './import-table-reader';
 import { convertImportTable, type ImportTableMapping } from './import-table';
@@ -216,7 +217,7 @@ interface LocalRow {
   kind?: TransactionKind;
   account?: string;
   transferAccount?: string;
-  issueCodes: string[];
+  issueCodes: ReviewReason[];
 }
 
 interface CurrencyTotals {
@@ -315,7 +316,7 @@ export function convertWithImportTableAssist(
   const normalizedRows = table.rows.map((entry, index) => {
     if (entry.repeatedHeader) return entry;
     const cells = [...entry.cells];
-    const issueCodes: string[] = [];
+    const issueCodes: ReviewReason[] = [];
     const formulaColumns = [
       ...new Set([...(entry.formulaColumns ?? []), ...(formulas.get(entry.row) ?? [])]),
     ];
@@ -402,7 +403,7 @@ function summary(total?: Tally): CurrencyTotals {
 
 function reconcile(
   table: ImportTable,
-  page: ImportPage,
+  page: ImportPage<ReviewReason>,
   rows: LocalRow[],
   explicitTypes: boolean,
 ): ImportTableAssistPreview {

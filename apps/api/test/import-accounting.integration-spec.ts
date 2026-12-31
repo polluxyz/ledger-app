@@ -9,12 +9,14 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as wait } from 'node:timers/promises';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { Logger } from '@nestjs/common';
+import type { Account } from '@ledger/shared';
 import { AppException } from '../src/common/exceptions/app.exception';
 import type { Prisma } from '../src/generated/prisma/client';
 import type { ImportPostingService, PostingApproval } from '../src/imports/import-posting.service';
 import type { ImportUndoService } from '../src/imports/import-undo.service';
 import { IMPORT_RELEASE_CONFIRMATION, manageImportPermit } from '../src/imports/import-boot-permit';
 import { ImportIntakeService } from '../src/imports/import-intake.service';
+import type { ReviewViewAction } from '../src/imports/import-review-view.types';
 import { sourceUnit } from '../src/imports/import-review-session-digest';
 import { initializeGenerationMarker } from '../src/imports/import-staging-disk';
 import { ImportAccountingFixture } from './import-accounting.fixture';
@@ -25,6 +27,7 @@ type PostingPreview = {
   approval: PostingApproval;
   summary: Awaited<ReturnType<ImportPostingService['preview']>>['summary'];
 };
+type ReviewPage = Awaited<ReturnType<ImportIntakeService['review']>>;
 
 async function snapshotDisk(root: string) {
   const files = await readdir(root, { withFileTypes: true, recursive: true });
@@ -432,7 +435,7 @@ describe('S5c1 正式匯入帳務 API', () => {
     const { approval, summary } = await preview(batch);
     expect(summary.counts).toMatchObject({ sourceRows: 1, plannedEntries: 1 });
     expect(summary.settlementTotals).toEqual([
-      { currency: 'TWD', incomeMinor: '0', expenseMinor: '100' },
+      { currency: 'TWD', incomeMinor: '0', expenseMinor: '100', transferMinor: '0' },
     ]);
     expect(await fixture.prisma.transaction.count({ where: { ledgerId: fixture.ledgerId } })).toBe(
       before,
@@ -890,5 +893,262 @@ describe('S5c1 正式匯入帳務 API', () => {
         );
       }
     }
+  });
+});
+
+// 從正式審核 API 選取草稿，確認後比對交易和信用卡即時餘額。
+describe('T18a 信用卡退款與手續費入帳', () => {
+  let fixture: ImportAccountingFixture;
+  let uploader: Login;
+  let ledgerId: string;
+  let expenseId: string;
+
+  beforeEach(async () => {
+    fixture = new ImportAccountingFixture();
+    await fixture.start(true);
+    uploader = await fixture.login();
+    const ledger = await fixture.prisma.ledger.findFirstOrThrow({
+      where: { kind: 'PERSONAL', members: { some: { userId: uploader.userId } } },
+    });
+    ledgerId = ledger.id;
+    const category = await fixture.prisma.category.create({
+      data: { ledgerId, name: '虛構刷卡支出', type: 'EXPENSE' },
+    });
+    expenseId = category.id;
+  });
+
+  afterEach(async () => {
+    await fixture?.close();
+  });
+
+  function read(path: string) {
+    return fixture.http().get(path).auth(uploader.token, { type: 'bearer' });
+  }
+
+  function write(path: string) {
+    return fixture.http().post(path).auth(uploader.token, { type: 'bearer' });
+  }
+
+  async function balance(accountId: string): Promise<number | undefined> {
+    const result = await read('/api/accounts').expect(200);
+    return (result.body as Account[]).find(({ id }) => id === accountId)?.balance;
+  }
+
+  function card(initialBalance = 0) {
+    return fixture.prisma.account.create({
+      data: {
+        userId: uploader.userId,
+        name: '虛構信用卡',
+        type: 'CREDIT_CARD',
+        institutionId: 'taishin',
+        initialBalance,
+      },
+    });
+  }
+
+  async function statement(
+    accountId: string,
+    entries: readonly { title: string; amountMinor: string; issue?: string; categoryId?: string }[],
+  ) {
+    const { scope } = await fixture.publishStatement(
+      { ledgerId, uploaderId: uploader.userId },
+      {
+        page: 1,
+        rows: entries.map(({ title, amountMinor }, index) => ({
+          ordinal: index + 1,
+          reference: `虛構帳單第 ${index + 1} 筆`,
+          description: title,
+          positions: [{ sheet: 'CSV', row: index + 2 }],
+          currency: 'TWD',
+          amountMinor,
+          disposition: 'keep',
+        })),
+        drafts: entries.map(({ amountMinor, issue, categoryId }, index) => ({
+          date: '2026-01-31',
+          currency: 'TWD',
+          amountMinor,
+          rowOrdinals: [index + 1],
+          issueCodes: issue ? [issue] : [],
+          candidateGroups: [
+            {
+              role: 'ACCOUNT',
+              candidates: [
+                {
+                  target: { kind: 'ACCOUNT', id: accountId, ownerId: uploader.userId },
+                  reason: 'VERIFIED',
+                },
+              ],
+              selection: { candidateIndex: 0, reason: 'VERIFIED' },
+            },
+            ...(categoryId
+              ? [
+                  {
+                    role: 'CATEGORY' as const,
+                    candidates: [
+                      {
+                        target: { kind: 'CATEGORY' as const, id: categoryId, ledgerId },
+                        reason: 'VERIFIED',
+                      },
+                    ],
+                    selection: { candidateIndex: 0, reason: 'VERIFIED' },
+                  },
+                ]
+              : []),
+          ],
+        })),
+      },
+    );
+    const path = `/api/ledgers/${ledgerId}/import-batches/${scope.batchId}`;
+    const first = await read(`${path}/reviews`).expect(200);
+    return { path, review: first.body as ReviewPage };
+  }
+
+  async function decision(path: string, review: ReviewPage, action: ReviewViewAction) {
+    const result = await write(`${path}/decisions`)
+      .send({ scope: review.scope, version: review.version, action })
+      .expect(200);
+    return result.body as ReviewPage;
+  }
+
+  async function confirmStatement(path: string, review: ReviewPage, statementTotal: string) {
+    const { id, title, date, amount, account, category, flow } = review.rows[0]!;
+    const controlled = await decision(path, review, {
+      kind: 'edit',
+      id,
+      fields: {
+        title,
+        date,
+        amount,
+        account,
+        category,
+        direction: flow === 'IN' ? '收入' : '支出',
+        keepDuplicate: false,
+        statementTotal,
+        statementReason: '已比對虛構帳單逐筆金額',
+      },
+    });
+    const selected = await write(`${path}/selections`)
+      .send({
+        scope: controlled.scope,
+        version: controlled.version,
+        action: { kind: 'selectScope' },
+      })
+      .expect(200);
+    const { reviewVersion } = selected.body as ReviewPage;
+    const result = await write(`${path}/confirmation-previews`).send(reviewVersion).expect(200);
+    const preview = result.body as PostingPreview;
+    await write(`${path}/confirmations`)
+      .set('Idempotency-Key', randomUUID())
+      .send({ ...preview.approval, confirmed: true })
+      .expect(201);
+    return preview;
+  }
+
+  it.each([true, false])(
+    'IMP-22 退款 300 入帳並減少卡片欠款，原消費存在=%s',
+    async (hasPurchase) => {
+      const account = await card(hasPurchase ? 0 : -100_000);
+      const income = await fixture.prisma.category.create({
+        data: { ledgerId, name: '虛構退款分類', type: 'INCOME' },
+      });
+      const original = hasPurchase
+        ? await fixture.prisma.transaction.create({
+            data: {
+              ledgerId,
+              creatorId: uploader.userId,
+              accountId: account.id,
+              categoryId: expenseId,
+              date: new Date('2026-01-30'),
+              type: 'EXPENSE',
+              amount: 100_000,
+              title: '虛構商店',
+            },
+          })
+        : undefined;
+      expect(await balance(account.id)).toBe(-100_000);
+      const { path, review } = await statement(account.id, [
+        { title: '虛構商店', amountMinor: '30000', issue: 'RECOGNIZED_REFUND_REVIEW' },
+      ]);
+      const item = review.rows[0]!;
+      expect(item.type).toBe('REFUND');
+      expect(item.refundReferences).toEqual(
+        original
+          ? [
+              {
+                id: original.id,
+                extent: 'PARTIAL',
+                reference: '2026-01-30 · 虛構商店 · 支出 TWD 1000.00',
+              },
+            ]
+          : [],
+      );
+      const typed = await decision(path, review, {
+        kind: 'setType',
+        id: item.id,
+        type: 'REFUND',
+        flow: 'IN',
+        categoryId: income.id,
+      });
+      const preview = await confirmStatement(path, typed, '300');
+      expect(preview.summary.counts.plannedEntries).toBe(1);
+      const transactions = await fixture.prisma.transaction.findMany({
+        where: { ledgerId, accountId: account.id },
+      });
+      expect(transactions).toHaveLength(hasPurchase ? 2 : 1);
+      expect(transactions.find(({ type }) => type === 'INCOME')).toMatchObject({
+        amount: 30_000,
+        categoryId: income.id,
+      });
+      if (original) expect(transactions.find(({ id }) => id === original.id)).toEqual(original);
+      expect(await balance(account.id)).toBe(-70_000);
+    },
+  );
+
+  it('IMP-22 正式核對的負數退款不能選取或入帳', async () => {
+    const account = await card(-100_000);
+    const { path, review } = await statement(account.id, [
+      { title: '虛構負數退款', amountMinor: '-30000', issue: 'RECOGNIZED_REFUND_REVIEW' },
+    ]);
+    expect(review.rows[0]).toMatchObject({
+      type: 'REFUND',
+      money: { minor: '-30000' },
+      selection: 'none',
+    });
+    const selected = (
+      await write(`${path}/selections`)
+        .send({
+          scope: review.scope,
+          version: review.version,
+          action: { kind: 'selectScope' },
+        })
+        .expect(200)
+    ).body as ReviewPage;
+    expect(selected.selection.expected).toBe(0);
+    await write(`${path}/confirmation-previews`).send(selected.reviewVersion).expect(409);
+    expect(await fixture.prisma.transaction.count({ where: { ledgerId } })).toBe(0);
+    expect(await balance(account.id)).toBe(-100_000);
+  });
+
+  it('IMP-23 刷卡與獨立手續費合計 1,015，確認後入帳 2 筆支出', async () => {
+    const account = await card();
+    const { path, review } = await statement(account.id, [
+      { title: '虛構刷卡', amountMinor: '-100000', categoryId: expenseId },
+      { title: '虛構手續費', amountMinor: '-1500', issue: 'RECOGNIZED_FEE', categoryId: expenseId },
+    ]);
+    expect(review.rows.map(({ type }) => type)).toEqual(['EXPENSE', 'FEE']);
+    const { summary } = await confirmStatement(path, review, '-1015');
+    expect(summary.counts.plannedEntries).toBe(2);
+    expect(summary.totals).toEqual([
+      { currency: 'TWD', expenseMinor: '101500', incomeMinor: '0', transferMinor: '0' },
+    ]);
+    const transactions = await fixture.prisma.transaction.findMany({
+      where: { ledgerId, accountId: account.id },
+      orderBy: { amount: 'desc' },
+    });
+    expect(transactions.map(({ type, amount }) => [type, amount])).toEqual([
+      ['EXPENSE', 100_000],
+      ['EXPENSE', 1_500],
+    ]);
+    expect(await balance(account.id)).toBe(-101_500);
   });
 });

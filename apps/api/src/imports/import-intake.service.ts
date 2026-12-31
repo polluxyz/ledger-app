@@ -69,6 +69,7 @@ export class ImportIntakeService implements OnApplicationBootstrap, OnModuleDest
       return ledger.currency;
     };
     const review = createStagedReviewSession(staging, {
+      formalTransferCandidates: true,
       clock: this.clock,
       canEdit: async (scope) => {
         await requireLedgerAccess(prisma, scope.uploaderId, scope.ledgerId, 'EDITOR', false);

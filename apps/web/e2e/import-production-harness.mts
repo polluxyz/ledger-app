@@ -12,6 +12,8 @@ interface Fixtures {
   actors: { email: string; password: string; personalLedgerId: string }[];
   ledgerId: string;
   accountId: string;
+  ownCardId?: string;
+  incomeCategoryId?: string;
   receipt: string;
   itemizedReceipt: string;
   sourceFiles: Record<string, string>;
@@ -79,26 +81,36 @@ export async function startProductionImport(scenario = 'regression') {
   try {
     const fixture = await read<Fixtures & { url: string }>();
     if (new URL(fixture.url).hostname !== '127.0.0.1') throw new Error('API 須監聽回環位址');
-    web = await createServer({
-      root: webDir,
-      define: { 'import.meta.env.VITE_API_BASE_URL': JSON.stringify('/api') },
-      server: {
-        host: '127.0.0.1',
-        port: 0,
-        strictPort: true,
-        proxy: { '/api': fixture.url },
-      },
-    });
-    await web.listen(0);
-    const address = web.httpServer?.address();
-    if (!address || typeof address === 'string' || address.address !== '127.0.0.1')
-      throw new Error('Web 須監聽回環位址');
+    let browserUrl = fixture.url;
+    if (scenario !== 'rollback') {
+      web = await createServer({
+        root: webDir,
+        define: { 'import.meta.env.VITE_API_BASE_URL': JSON.stringify('/api') },
+        server: {
+          host: '127.0.0.1',
+          port: 0,
+          strictPort: true,
+          proxy: { '/api': fixture.url },
+        },
+      });
+      await web.listen(0);
+      const address = web.httpServer?.address();
+      if (!address || typeof address === 'string' || address.address !== '127.0.0.1')
+        throw new Error('Web 須監聽回環位址');
+      browserUrl = `http://127.0.0.1:${address.port}`;
+    }
     return {
       ...fixture,
       apiUrl: fixture.url,
-      url: `http://127.0.0.1:${address.port}`,
+      url: browserUrl,
       stagedFiles: () => readdir(join(root, 'staging'), { recursive: true }),
       restart: () => send<{ recognized: number }>('restart'),
+      reviewVersion: (version: 'baseline' | 'baseline-off' | 'current') =>
+        send<{ routes: number }>(version),
+      seedReview: (
+        batchId: string,
+        kind: 'old-only' | 'old' | 'new' | 'pair' | 'single' | 'link' | 'expense' | 'receipt',
+      ) => send<{ documents: string[] }>(`seed ${batchId} ${kind}`),
       downgrade: () => send<{ status: string }>('downgrade'),
       expire: () => send<{ status: string }>('expire'),
       disable: () => send<{ added: string[]; routes: number }>('disable'),
