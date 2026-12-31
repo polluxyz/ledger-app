@@ -139,7 +139,7 @@ export function scaleSamples() {
         closingMinor: '7654321052300',
       } satisfies Sample,
       total: 11,
-      posted: 6,
+      posted: 7,
       holds: [
         {
           reference: 'B03',
@@ -149,7 +149,6 @@ export function scaleSamples() {
         },
         transferHold('B06', '跨頁轉出只有銀行端，缺轉入帳戶與可核對的另一端。'),
         transferHold('B07', '現金存入缺資金來源，不能認作收入。'),
-        refundHold('B09', '退款缺原消費，退款規則待核對。'),
         transferHold('B10', '銀行扣款缺對應的信用卡繳款列。'),
       ] satisfies Hold[],
     },
@@ -163,11 +162,8 @@ export function scaleSamples() {
         closingMinor: '-95357400',
       } satisfies Sample,
       total: 1_286,
-      posted: 1_284,
-      holds: [
-        refundHold('H1', '部分退款缺原消費，退款規則待核對。'),
-        transferHold('H4', '信用卡繳款缺對應的扣款帳戶與來源列。'),
-      ],
+      posted: 1_285,
+      holds: [transferHold('H4', '信用卡繳款缺對應的扣款帳戶與來源列。')],
     },
     { sample: extra, total: 11, posted: 11, holds: [] },
   ];
@@ -175,10 +171,6 @@ export function scaleSamples() {
 
 function transferHold(reference: string, reason: string): Hold {
   return { reference, issue: 'TRANSFER_MATCH_REQUIRED', status: 'NEEDS_MATCH', reason };
-}
-
-function refundHold(reference: string, reason: string): Hold {
-  return { reference, issue: 'REFUND_ORIGINAL_NEEDS_REVIEW', status: 'NEEDS_DATA', reason };
 }
 
 /** 依原文語意請後端覆核退款、轉帳、分期及外幣；從來源取得結算金額。 */

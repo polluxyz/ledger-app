@@ -666,6 +666,10 @@
   padding: 0;
 }
 
+.receiptForm .formGrid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+}
+
 .formGrid label {
   display: grid;
   gap: var(--space-xs);

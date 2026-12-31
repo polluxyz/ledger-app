@@ -18,6 +18,8 @@ import type {
   ReviewedDraft,
   ReviewStatus,
 } from './import-reconciliation.types';
+import { categoryTypeByKind } from './import-reconciliation.types';
+import type { ReviewReason } from './import-review-reasons';
 
 function validDate(date?: string): date is string {
   if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
@@ -82,14 +84,25 @@ function reportedIssues(
   original: DraftValues,
   corrected: DraftValues,
   matched: boolean,
+  confirmedKind?: ReviewedDraft['kind'],
 ): void {
   const { data, amount, issues } = draft;
   for (const code of data.issueCodes) {
     if (
       ((code === 'RECOGNIZED_PAYMENT_MATCH' || code === 'RECOGNIZED_TRANSFER_MATCH') &&
         data.kind === 'TRANSFER') ||
-      (code === 'RECOGNIZED_REFUND_REVIEW' && data.kind === 'REFUND') ||
+      code === 'RECOGNIZED_FEE' ||
+      code === 'RECOGNIZED_CONTINUATION' ||
+      (confirmedKind &&
+        confirmedKind !== 'TRANSFER' &&
+        data.kind !== 'TRANSFER' &&
+        [
+          'RECOGNIZED_REFUND_REVIEW',
+          'RECOGNIZED_FEE_DIRECTION',
+          'TABLE_DIRECTION_UNKNOWN',
+        ].includes(code)) ||
       (code === 'RECOGNIZED_FEE_DIRECTION' &&
+        data.kind !== 'TRANSFER' &&
         corrected.amountMinor !== undefined &&
         amount !== undefined &&
         amount < 0n)
@@ -131,8 +144,42 @@ function reportedIssues(
       continue;
     const status: ReviewStatus =
       code.includes('MATCH') && code !== 'AMOUNT_PRECISION_MISMATCH' ? 'NEEDS_MATCH' : 'NEEDS_DATA';
-    issues.set(code, status);
+    // 舊暫存可帶入既有辨識代碼，桌機會為未知值提供通用中文。
+    issues.set(code as ReviewReason, status);
   }
+}
+
+/** 繳款與有對方帳戶的來源先留在既有轉帳流程。 */
+export function hasTransferIndicators(draft: ReviewedDraft): boolean {
+  return (
+    draft.kind === 'TRANSFER' ||
+    !!draft.transferAccountId ||
+    draft.issueCodes.some((code) =>
+      [
+        'RECOGNIZED_PAYMENT_MATCH',
+        'RECOGNIZED_TRANSFER_MATCH',
+        'TABLE_TRANSFER_REVIEW',
+        'TABLE_TRANSFER_ACCOUNT_INVALID',
+        'TABLE_DIRECTION_CONFLICT',
+      ].includes(code),
+    )
+  );
+}
+
+/** 退款方向以辨識的原值核對，人工更正不能消除原有的負號。 */
+export function hasNegativeRecognizedRefund(
+  draft: ReconciliationDraft,
+  sourceRows: readonly SourceRow[],
+): boolean {
+  if (!draft.issueCodes.includes('RECOGNIZED_REFUND_REVIEW')) return false;
+  const amount = integer((draft.recognized ?? draft).amountMinor);
+  return (
+    (amount ?? 0n) < 0n ||
+    sourceRows.some(
+      ({ ordinal, amountMinor }) =>
+        draft.sourceOrdinals.includes(ordinal) && (integer(amountMinor) ?? 0n) < 0n,
+    )
+  );
 }
 
 /** 查詢既有交易與逐列核對共用同一份套用修正後的值。 */
@@ -141,8 +188,9 @@ export function reviewDraftValues(
   options: ReconciliationOptions,
 ): ReviewedDraft {
   const correction = options.corrections?.[draft.id];
+  const { matchingTransfer, ...sourceDraft } = draft;
   const data: ReviewedDraft = {
-    ...draft,
+    ...sourceDraft,
     ...effectiveValues(draft.recognized ?? draft, correction, draft.correction),
     correction: { ...draft.correction, ...correction },
     accountId: selectedMatchId(draft, 'ACCOUNT', 'ACCOUNT'),
@@ -150,7 +198,9 @@ export function reviewDraftValues(
     transferAccountId: selectedMatchId(draft, 'TRANSFER_ACCOUNT', 'ACCOUNT'),
     ...options.details?.[draft.id],
   };
-  if (!data.kind && data.transferAccountId) data.kind = 'TRANSFER';
+  if (matchingTransfer || (!data.kind && data.transferAccountId)) data.kind = 'TRANSFER';
+  if (!data.kind && draft.issueCodes.includes('RECOGNIZED_REFUND_REVIEW')) data.kind = 'REFUND';
+  if (!data.kind && draft.issueCodes.includes('RECOGNIZED_FEE')) data.kind = 'FEE';
   return data;
 }
 
@@ -231,6 +281,7 @@ export function checkDraft(
     draft.recognized ?? draft,
     data.correction ?? {},
     ![...issues.values()].includes('NEEDS_MATCH'),
+    options.details?.[draft.id]?.kind,
   );
   if (!validDate(data.date)) issues.set('DATE_REQUIRED', 'NEEDS_DATA');
   const recognizedSource = sources.filter(({ amountMinor }) => amountMinor !== undefined);
@@ -325,6 +376,19 @@ export function checkDraft(
   }
   if (data.kind === 'FEE' && (amount === undefined || amount >= 0n))
     issues.set('FEE_AMOUNT_UNRESOLVED', 'NEEDS_DATA');
+  if (
+    (data.kind === 'REFUND' && amount !== undefined && amount < 0n) ||
+    ((data.kind === 'REFUND' || data.kind === 'INCOME') &&
+      hasNegativeRecognizedRefund(draft, options.rowCorrections?.length ? doc.rows : sources))
+  )
+    issues.set('REFUND_AMOUNT_NEGATIVE', 'NEEDS_DATA');
+  if (
+    (data.kind === 'EXPENSE' || data.kind === 'INCOME') &&
+    amount !== undefined &&
+    amount !== 0n &&
+    categoryTypeByKind[data.kind] !== (amount < 0n ? 'EXPENSE' : 'INCOME')
+  )
+    issues.set('TRANSACTION_DIRECTION_MISMATCH', 'NEEDS_DATA');
   return result;
 }
 

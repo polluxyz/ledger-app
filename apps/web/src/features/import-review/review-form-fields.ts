@@ -1,5 +1,33 @@
 /** 從伺服器快照補齊表單，移除已與伺服器一致的暫存欄位。 */
-import type { ColumnPreview, DraftFields, ReviewDraft, ReviewReceipt } from './review-service';
+import type {
+  ColumnPreview,
+  DraftFields,
+  EditableReviewType,
+  ReviewCategory,
+  ReviewDraft,
+  ReviewReceipt,
+} from './review-service';
+
+export const REVIEW_CATEGORY_TYPES = {
+  EXPENSE: 'EXPENSE',
+  INCOME: 'INCOME',
+  REFUND: 'INCOME',
+  FEE: 'EXPENSE',
+} as const satisfies Record<EditableReviewType, ReviewCategory['type']>;
+
+export function draftTypeDefaults(row: ReviewDraft, categories: ReviewCategory[] = []) {
+  const type = row.type === 'TRANSFER' ? null : (row.type ?? null);
+  return {
+    type,
+    // 同一帳本的同類分類名稱唯一。用種類區分同名的收入與支出分類。
+    categoryId:
+      (type &&
+        categories.find(
+          (item) => item.type === REVIEW_CATEGORY_TYPES[type] && item.name === row.category,
+        )?.id) ||
+      '',
+  };
+}
 
 export function draftDefaults(row: ReviewDraft): DraftFields {
   return {
@@ -14,6 +42,10 @@ export function draftDefaults(row: ReviewDraft): DraftFields {
     statementTotal: '',
     statementReason: '',
   };
+}
+
+export function receiptDetailsDefaults({ date, merchant }: ReviewReceipt) {
+  return { date, merchant };
 }
 
 export function assignmentDefaults(adjustments: ReviewReceipt['adjustments']) {

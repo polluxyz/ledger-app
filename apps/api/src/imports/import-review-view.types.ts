@@ -1,5 +1,9 @@
 /** 審核畫面與文件預覽共用的操作及欄位。 */
-import type { ReceiptControl } from './import-reconciliation.types';
+import type {
+  EditableTransactionKind,
+  ReceiptControl,
+  TransactionFlow,
+} from './import-reconciliation.types';
 
 export const desktopFilters = [
   'all',
@@ -55,12 +59,29 @@ export type ReceiptAction = {
   }[];
 };
 
+export const receiptDatePattern = /^(?!0000-)\d{4}-\d{2}-\d{2}$/;
+
+export type ReceiptDetailsAction = {
+  kind: 'receiptDetails';
+  id: string;
+  date?: string;
+  merchant?: string;
+};
+
 export type CorrectRowAction = {
   kind: 'correctRow';
   id: string;
   itemId: string;
   amount: string;
   reason: string;
+};
+
+export type SetTypeAction = {
+  kind: 'setType';
+  id: string;
+  type: EditableTransactionKind;
+  flow: TransactionFlow;
+  categoryId?: string;
 };
 
 export type ReviewViewAction =
@@ -71,5 +92,14 @@ export type ReviewViewAction =
   | { kind: 'skip'; id: string; skipped: boolean }
   | { kind: 'reviewIndividually'; id: string }
   | ReceiptAction
+  | ReceiptDetailsAction
   | CorrectRowAction
-  | { kind: 'match'; revision: string; ids: string[]; account: string; category: string };
+  | SetTypeAction
+  | {
+      kind: 'match';
+      revision: string;
+      ids: string[];
+      account: string;
+      category?: string;
+      categoryId?: string;
+    };

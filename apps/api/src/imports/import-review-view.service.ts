@@ -2,6 +2,7 @@
 import type { StagedReviewDocument } from './import-document-review';
 import type { ApplyMatching } from './import-matching.service';
 import { currencyDigits, exactTransactionAmount } from './import-reconciliation-amounts';
+import { categoryTypeByKind } from './import-reconciliation.types';
 import { postedSourceConflict } from './import-reconciliation.service';
 import type { ReviewDecision, SessionReviewRow } from './import-review-session.types';
 import type { ImportReviewSession } from './import-review-session';
@@ -24,6 +25,7 @@ import {
   PAGE_SIZE,
   reviewPage,
   rowId,
+  rowType,
   sourceTitle,
   staleDesktop,
   summaryView,
@@ -69,6 +71,7 @@ export function matchingView(review: DesktopReview) {
       institution: account?.institutionId ?? '',
     },
     category: category?.name ?? '',
+    categoryId: category?.id ?? null,
     candidates,
     suggestedIds: candidates.filter(({ exception }) => !exception).map(({ id }) => id),
   };
@@ -92,7 +95,10 @@ function choices(review: DesktopReview, action: Match): ApplyMatching['selection
   const { matching } = review;
   if (action.revision !== matching.version) throw staleDesktop();
   const account = uniqueNamedOption(matching.accountOptions, action.account);
-  const category = uniqueNamedOption(matching.categoryOptions, action.category);
+  const category =
+    action.categoryId !== undefined
+      ? matching.categoryOptions.find(({ id }) => id === action.categoryId)
+      : uniqueNamedOption(matching.categoryOptions, action.category ?? '');
   const ids = new Set(action.ids);
   const allowed = new Set(
     matchingView(review)
@@ -133,6 +139,15 @@ function editDecisions(
   const amountMinor = fields.amount
     ? decimalAmount(currency, fields.amount, negative)
     : draft.amountMinor;
+  const type = rowType(draft);
+  if (type && type !== 'TRANSFER' && (amountMinor !== undefined || fields.settlement)) {
+    const expected = categoryTypeByKind[type] === 'EXPENSE' ? '支出' : '收入';
+    if (
+      fields.direction !== expected ||
+      (amountMinor !== undefined && amountMinor !== '0' && amountMinor.startsWith('-') !== negative)
+    )
+      throw invalidDesktop('交易種類與金額流向不符');
+  }
   const decisions: ReviewDecision[] = [];
   const dateChanged = draft.date !== (fields.date || undefined);
   if (draft.amountMinor !== amountMinor || dateChanged) {
@@ -166,7 +181,7 @@ function editDecisions(
       kind: 'DETAIL',
       detail: {
         merchant: titleChanged ? title : draft.merchant,
-        kind: draft.kind,
+        kind: review.confirmedKinds.get(draft.id),
         installment: draft.installment,
         original: draft.original,
         fee: draft.fee,
@@ -232,25 +247,30 @@ function editMatching(
   });
 }
 
-function receiptDecision(
-  review: DesktopReview,
-  action: ReceiptAction | CorrectRowAction,
-): ReviewDecision {
+function editableReceipt(review: DesktopReview, id: string) {
   const row = review.rows.find(({ documentId, ordinal }) => {
     const receipt = review.receipts.get(documentId);
-    return receipt?.draftId === action.id && receipt.anchor === ordinal;
+    return receipt?.draftId === id && receipt.anchor === ordinal;
   });
   if (!row) throw invalidDesktop('請選擇目前頁面的收據草稿');
   const { documentId } = row;
   const receipt = review.receipts.get(documentId)!;
   if (receipt.claimed) throw postedSourceConflict();
   if (!receipt.canEdit || !receipt.paid) throw invalidDesktop('請先核對收據來源');
+  return { documentId, receipt, paid: receipt.paid };
+}
+
+function receiptDecision(
+  review: DesktopReview,
+  action: ReceiptAction | CorrectRowAction,
+): ReviewDecision {
+  const { documentId, receipt, paid } = editableReceipt(review, action.id);
   const sourceId = (ordinal: number) => rowId({ documentId, ordinal });
   const items = new Map(receipt.items.map((item) => [sourceId(item.ordinal), item]));
   if (action.kind === 'correctRow') {
     const item = items.get(action.itemId);
     const currency = item?.currency;
-    if (!item || !currency || currency !== receipt.paid.currency)
+    if (!item || !currency || currency !== paid.currency)
       throw invalidDesktop('請選擇幣別可確認的同張收據品項');
     const amountMinor = decimalAmount(currency, action.amount, false);
     if (!exactTransactionAmount(BigInt(amountMinor), currency))
@@ -263,9 +283,11 @@ function receiptDecision(
       reason: action.reason,
     };
   }
+  if (receipt.items.length === 0 && action.mode !== 'TOTAL')
+    throw invalidDesktop('沒有品項的收據只能記總額');
   const adjustments = new Map(receipt.adjustments.map((row) => [sourceId(row.ordinal), row]));
   if (
-    action.paid !== sourceId(receipt.paid.ordinal) ||
+    action.paid !== sourceId(paid.ordinal) ||
     action.items.length !== items.size ||
     new Set(action.items.map(({ id }) => id)).size !== items.size ||
     action.adjustments.length !== adjustments.size ||
@@ -281,7 +303,7 @@ function receiptDecision(
     receipt: {
       draftId: action.id,
       mode: action.mode,
-      paidOrdinal: receipt.paid.ordinal,
+      paidOrdinal: paid.ordinal,
       items: action.items
         .map(({ id, categoryId }) => {
           const item = items.get(id);
@@ -338,11 +360,12 @@ export class ImportReviewViewService {
   }
 
   async view(scope: BatchScope, requested: Scope, provided?: DesktopReview) {
-    let current = provided ?? (await this.review.preview(scope, reviewPage(requested)));
+    let current =
+      provided ?? (await this.review.preview(scope, reviewPage(requested), { refunds: true }));
     const pages = Math.max(1, Math.ceil(current.total / PAGE_SIZE));
     const query = { ...requested, page: Math.min(requested.page, pages) };
     if (query.page !== requested.page)
-      current = await this.review.preview(scope, reviewPage(query));
+      current = await this.review.preview(scope, reviewPage(query), { refunds: true });
     const docs = await this.documents(scope, current.sourceVersion);
     const summary = summaryView(current.selection, query);
     const documents = docs
@@ -413,6 +436,11 @@ export class ImportReviewViewService {
       canMatch: current.matching.groups.length > 0,
       accounts: current.matching.accountOptions.map(({ name }) => name),
       categories: current.matching.categoryOptions.map(({ name }) => name),
+      categoryOptions: current.matching.categoryOptions.map(({ id, name, type }) => ({
+        id,
+        name,
+        type,
+      })),
       selection: { ...summary, notices: [], canSummarize: summary.expected + summary.links > 0 },
     };
   }
@@ -425,14 +453,23 @@ export class ImportReviewViewService {
     return members;
   }
 
-  async current(scope: BatchScope, query: Scope, version: string) {
-    const snapshot = await this.review.preview(scope, reviewPage(query));
+  async current(scope: BatchScope, query: Scope, version: string, editRowId?: string) {
+    const snapshot = await this.review.preview(
+      scope,
+      reviewPage(query),
+      editRowId ? { editRowId } : undefined,
+    );
     if (version !== snapshot.version) throw staleDesktop();
     return snapshot;
   }
 
   async apply(scope: BatchScope, query: Scope, version: string, action: ReviewViewAction) {
-    const current = await this.current(scope, query, version);
+    const current = await this.current(
+      scope,
+      query,
+      version,
+      action.kind === 'edit' ? action.id : undefined,
+    );
     const request = { ...reviewPage(query), version: current.version };
     switch (action.kind) {
       case 'selectScope':
@@ -472,6 +509,16 @@ export class ImportReviewViewService {
           selections: choices(current, action),
         });
         break;
+      case 'receiptDetails': {
+        const { documentId } = editableReceipt(current, action.id);
+        await this.review.setReceiptDetails(scope, request, {
+          documentId,
+          draftId: action.id,
+          date: action.date,
+          merchant: action.merchant,
+        });
+        break;
+      }
       case 'receipt':
       case 'correctRow':
         await this.review.setDecision(scope, {
@@ -480,9 +527,11 @@ export class ImportReviewViewService {
         });
         break;
       case 'edit':
+      case 'setType':
       case 'skip':
       case 'reviewIndividually': {
-        const row = current.rows.find((item) => rowId(item) === action.id);
+        const visible = current.rows.find((item) => rowId(item) === action.id);
+        const row = visible ?? current.editRow;
         const receipt = row && current.receipts.get(row.documentId);
         if (receipt && action.kind !== 'skip') throw invalidDesktop('請使用收據核對方式更正品項');
         const receiptSkip =
@@ -500,7 +549,25 @@ export class ImportReviewViewService {
         )
           throw invalidDesktop('請選擇目前頁面可修正的草稿');
         const base = { documentId: row.documentId, draftId: row.drafts[0]!.id };
-        const matching = action.kind === 'edit' ? editMatching(current, row, action.fields) : [];
+        if (action.kind === 'setType') {
+          if (!reviewRowView(current, row).canSetType)
+            throw invalidDesktop('有轉帳跡象的草稿目前無法更改種類');
+          await this.review.setType(scope, request, {
+            ...base,
+            type: action.type,
+            flow: action.flow,
+            categoryId: action.categoryId,
+          });
+          break;
+        }
+        if (action.kind === 'edit' && !visible) {
+          const { account, category } = reviewRowView(current, row);
+          if (action.fields.account !== account || action.fields.category !== category)
+            throw invalidDesktop('請開啟目前的草稿再修改帳戶或分類');
+        }
+        // 離開篩選時沿用剛存下的配對。
+        const matching =
+          action.kind === 'edit' && visible ? editMatching(current, row, action.fields) : [];
         const decisions: ReviewDecision[] =
           action.kind === 'edit'
             ? editDecisions(row, current, action.fields)

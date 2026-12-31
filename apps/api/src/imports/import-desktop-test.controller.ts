@@ -1,6 +1,6 @@
 /** 桌機測試入口。身分取自守衛，不接受要求方指定批次擁有者。 */
 import { Body, Controller, Header, HttpCode, Param, Post, UseGuards } from '@nestjs/common';
-import { ApiTags } from '@nestjs/swagger';
+import { ApiExtraModels, ApiOkResponse, ApiTags } from '@nestjs/swagger';
 import type { JwtPayload } from '@ledger/shared';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
@@ -10,9 +10,28 @@ import { LedgerAccessGuard } from '../ledgers/guards/ledger-access.guard';
 import { ImportBatchParams } from './import-staging.dto';
 import { DesktopReviewBody, desktopCommand } from './import-desktop-test.dto';
 import { ImportDesktopTestService } from './import-desktop-test.service';
+import {
+  CorrectRowActionDto,
+  MatchingActionDto,
+  ReceiptActionDto,
+  ReceiptDetailsActionDto,
+  ReceiptItemDto,
+  ReceiptAdjustmentDto,
+  SetTypeActionDto,
+} from './import-intake.dto';
+import { reviewResponse } from './import-intake.responses';
 
 /** 由測試模組明確開啟。 */
 @ApiTags('Desktop import review (offline test)')
+@ApiExtraModels(
+  SetTypeActionDto,
+  ReceiptDetailsActionDto,
+  ReceiptActionDto,
+  ReceiptItemDto,
+  ReceiptAdjustmentDto,
+  CorrectRowActionDto,
+  MatchingActionDto,
+)
 @UseGuards(JwtAuthGuard, LedgerAccessGuard)
 @RequireLedgerRole('EDITOR')
 @Controller('ledgers/:ledgerId/import-batches/:id/desktop-review')
@@ -21,6 +40,9 @@ export class ImportDesktopTestController {
 
   @Post()
   @HttpCode(200)
+  @ApiOkResponse({
+    schema: { anyOf: [reviewResponse, { type: 'object', additionalProperties: true }] },
+  })
   @Header('Cache-Control', 'private, no-store')
   operate(
     @Param() params: ImportBatchParams,

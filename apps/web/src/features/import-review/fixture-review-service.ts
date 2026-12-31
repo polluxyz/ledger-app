@@ -18,16 +18,24 @@ import {
   type CreateReviewService,
   type CurrencyTotals,
   type DocumentRequest,
+  type DraftFields,
   type MatchingPreview,
   type ReviewAction,
   type ReviewBatch,
+  type ReviewCategory,
   type ReviewDraft,
   type ReviewScope,
   type ReviewView,
   type VersionedReviewRequest,
 } from './review-service';
+import { REVIEW_CATEGORY_TYPES } from './review-form-fields';
 
 const PAGE_SIZE = 12;
+const CATEGORY_OPTIONS: ReviewCategory[] = EXAMPLE_CATEGORIES.map((name, index) => ({
+  id: `demo-category-${index + 1}`,
+  name,
+  type: name === '其他收入' ? 'INCOME' : 'EXPENSE',
+}));
 const HEADERS = ['交易日期', '原摘要', '交易說明', '收支方向', '交易金額', '貨幣', '對應帳戶'];
 const TABLE_ROWS = [
   ['2026-11-14', '午後工作坊', '服務收入', '收入', '1800', 'TWD', '已遮蔽'],
@@ -62,6 +70,7 @@ function classify(row: FixtureRow): { status: ReviewDraft['status']; reasons: st
     row.sourceMoney !== null && row.money?.minor !== row.sourceMoney.minor
       ? '草稿金額與來源不同。'
       : '',
+    row.receipt && !row.receipt.mode ? '請核對收據與記法' : '',
     row.explicitOnly && !row.reviewed ? '來源缺少總額，須逐筆複核。' : '',
   ].filter(Boolean);
   const statuses = [
@@ -92,13 +101,28 @@ function buildReview(batch: FixtureBatch, scope: ReviewScope): ReviewView {
   const drafts = staged.map((row): ReviewDraft => {
     const { status, reasons } = classify(row);
     const selection = status !== 'ready' ? 'none' : row.explicitOnly ? 'explicit' : 'bulk';
+    const type =
+      row.type ??
+      (row.direction === '轉帳' ? 'TRANSFER' : row.direction === '收入' ? 'INCOME' : 'EXPENSE');
     return {
       ...row,
+      settlement: row.settlement?.replace(/^-/, ''),
+      type,
+      flow: row.direction === '轉帳' ? null : row.direction === '收入' ? 'IN' : 'OUT',
+      canSetType: !row.receipt && !row.booked && !row.skipped && type !== 'TRANSFER',
+      ...(row.receipt && {
+        draftId: row.id,
+        receipt: {
+          ...row.receipt,
+          canEdit: row.receipt.canEdit && !row.booked && !row.skipped,
+          plannedEntries: status === 'ready' ? 1 : 0,
+        },
+      }),
       status,
       reasons,
       selection,
       selected: selection !== 'none' && batch.selected.has(row.id),
-      canEdit: !row.booked && !row.skipped,
+      canEdit: !row.receipt && !row.booked && !row.skipped,
       canSkip: !row.booked,
       canReviewIndividually: row.explicitOnly && !row.reviewed && !row.skipped && !row.booked,
     };
@@ -157,6 +181,7 @@ function buildReview(batch: FixtureBatch, scope: ReviewScope): ReviewView {
     canMatch: drafts.some((row) => row.status === 'match'),
     accounts: EXAMPLE_ACCOUNTS,
     categories: EXAMPLE_CATEGORIES,
+    categoryOptions: CATEGORY_OPTIONS,
     selection: {
       selected: selected.length,
       remaining: drafts.length - booked - selected.length,
@@ -175,6 +200,7 @@ function buildMatching(batch: FixtureBatch): MatchingPreview {
     revision: String(batch.revision),
     account: { name: EXAMPLE_ACCOUNT, kind: '信用卡', institution: '霧峰銀行' },
     category: EXAMPLE_CATEGORY,
+    categoryId: CATEGORY_OPTIONS.find(({ name }) => name === EXAMPLE_CATEGORY)?.id,
     candidates: candidates.map(({ id, title, positions, exception }) => ({
       id,
       title,
@@ -232,16 +258,91 @@ function editRow(batch: FixtureBatch, action: ReviewAction, scope: ReviewScope):
     else batch.selected.delete(row.id);
     return;
   }
+  if (action.kind === 'receiptDetails' || action.kind === 'receipt') {
+    const receipt = row.receipt;
+    if (!receipt?.canEdit || row.skipped) throw new Error('請選擇可修改的收據。');
+    if (action.kind === 'receiptDetails') {
+      if (action.date === undefined && action.merchant === undefined)
+        throw new Error('請填寫日期或店名。');
+      if (action.date !== undefined) row.date = receipt.date = action.date;
+      if (action.merchant !== undefined)
+        row.title = receipt.merchant = action.merchant.trim().slice(0, 100);
+    } else {
+      if (
+        action.mode !== 'TOTAL' ||
+        action.items.length ||
+        action.adjustments.length ||
+        action.paid !== receipt.paid?.id
+      )
+        throw new Error('請核對收據來源與記法。');
+      receipt.mode = 'TOTAL';
+      receipt.difference = money(0);
+    }
+    batch.selected.delete(row.id);
+    return;
+  }
+  if (row.receipt && (action.kind === 'edit' || action.kind === 'setType'))
+    throw new Error('請使用收據核對方式更正。');
   if (action.kind === 'edit') {
     const parsed = parseFixtureAmount(action.fields.amount);
+    const direction = row.type
+      ? REVIEW_CATEGORY_TYPES[row.type] === 'INCOME'
+        ? '收入'
+        : '支出'
+      : action.fields.direction;
     const nextMoney =
-      parsed === null ? null : money(parsed, row.money?.currency ?? row.sourceMoney?.currency);
-    if (row.money?.minor !== parsed || row.date !== action.fields.date) row.reviewed = false;
-    Object.assign(row, action.fields, { money: nextMoney });
+      parsed === null
+        ? null
+        : money(
+            row.type && direction === '支出' ? -parsed : parsed,
+            row.money?.currency ?? row.sourceMoney?.currency,
+          );
+    const settlement = action.fields.settlement
+      ? fixtureSettlement(action.fields.settlement, direction)
+      : action.fields.settlement;
+    if (row.money?.minor !== nextMoney?.minor || row.date !== action.fields.date)
+      row.reviewed = false;
+    Object.assign(row, action.fields, { direction, money: nextMoney, settlement });
+  }
+  if (action.kind === 'setType') {
+    const type = REVIEW_CATEGORY_TYPES[action.type];
+    const category = CATEGORY_OPTIONS.find(
+      (item) => item.id === action.categoryId && item.type === type,
+    );
+    if (
+      row.direction === '轉帳' ||
+      action.flow !== (type === 'INCOME' ? 'IN' : 'OUT') ||
+      (action.categoryId && !category)
+    )
+      throw new Error('請選擇適用的種類與分類。');
+    const direction = action.flow === 'IN' ? '收入' : '支出';
+    // 舊示範列以絕對值存來源金額。首次確認種類時依原流向補上符號。
+    if (row.sourceMoney && !row.type)
+      row.sourceMoney = {
+        ...row.sourceMoney,
+        minor: Math.abs(Number(row.sourceMoney.minor)) * (row.direction === '支出' ? -1 : 1),
+      };
+    row.category = category?.name ?? (row.direction === direction ? row.category : '');
+    row.type = action.type;
+    row.direction = direction;
+    if (row.money)
+      row.money = {
+        ...row.money,
+        minor: Math.abs(Number(row.money.minor)) * (direction === '支出' ? -1 : 1),
+      };
+    if (row.settlement) row.settlement = fixtureSettlement(row.settlement, direction);
+    row.keepDuplicate = false;
+    row.reviewed = false;
+    batch.selected.clear();
   }
   if (action.kind === 'skip') row.skipped = action.skipped;
   if (action.kind === 'reviewIndividually') row.reviewed = true;
   if (classify(row).status !== 'ready') batch.selected.delete(row.id);
+}
+
+function fixtureSettlement(amount: string, direction: DraftFields['direction']): string {
+  const magnitude = amount.replace(/^-/, '');
+  return direction === '支出' && parseFixtureAmount(magnitude) ? `-${magnitude}` : magnitude;
 }
 
 function applyAction(batch: FixtureBatch, scope: ReviewScope, action: ReviewAction): void {
@@ -265,17 +366,22 @@ function applyAction(batch: FixtureBatch, scope: ReviewScope, action: ReviewActi
   if (action.kind === 'match') {
     const plan = buildMatching(batch);
     const ids = new Set(action.ids);
+    const category =
+      action.categoryId === undefined
+        ? action.category
+        : CATEGORY_OPTIONS.find(({ id }) => id === action.categoryId)?.name;
     if (
       action.revision !== plan.revision ||
       [...ids].some((id) => !plan.candidates.some((candidate) => candidate.id === id)) ||
       !EXAMPLE_ACCOUNTS.includes(action.account) ||
-      !EXAMPLE_CATEGORIES.includes(action.category)
+      !category ||
+      !EXAMPLE_CATEGORIES.includes(category)
     ) {
       throw new Error('配對內容已變更，請重新預覽。');
     }
     for (const row of batch.rows.filter(({ id }) => ids.has(id))) {
       row.account = action.account;
-      row.category = action.category;
+      row.category = category;
     }
     return;
   }
@@ -324,7 +430,7 @@ function fixtureTotals(rows: Pick<FixtureRow, 'money' | 'direction'>[]): Currenc
     };
     const key =
       row.direction === '收入' ? 'income' : row.direction === '轉帳' ? 'transfer' : 'expense';
-    total[key].minor = Number(total[key].minor) + Number(minor);
+    total[key].minor = Number(total[key].minor) + Math.abs(Number(minor));
     total.count += 1;
     totals.set(currency, total);
   }

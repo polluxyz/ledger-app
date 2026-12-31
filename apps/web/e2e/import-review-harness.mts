@@ -17,9 +17,10 @@ interface FixtureFiles {
   statement: string;
   receipt: string;
   workbook: string;
+  refund: string;
 }
 
-async function startApi(root: string, mode: 'review' | 'ordinary' = 'review') {
+async function startApi(root: string, mode: 'review' | 'ordinary' | 'receipts' = 'review') {
   const child = spawn(
     process.execPath,
     [
@@ -103,7 +104,7 @@ export async function startOrdinaryImportHarness() {
   }
 }
 
-export async function startImportReviewHarness() {
+export async function startImportReviewHarness(mode: 'review' | 'receipts' = 'review') {
   const sandbox = await createSandbox();
   const { root } = sandbox;
   let api: Awaited<ReturnType<typeof startApi>> | undefined;
@@ -113,6 +114,7 @@ export async function startImportReviewHarness() {
   const statement = join(root, 'statement.pdf');
   const receipt = join(root, 'receipt.png');
   const workbook = join(root, 'app-export.xlsx');
+  const refund = join(root, 'refund.pdf');
 
   async function stop() {
     const activeWeb = web;
@@ -133,7 +135,7 @@ export async function startImportReviewHarness() {
     }
   }
   async function start() {
-    const activeApi = await startApi(root);
+    const activeApi = await startApi(root, mode);
     api = activeApi;
     web = await createServer({
       configFile,
@@ -159,6 +161,7 @@ export async function startImportReviewHarness() {
     await writeFile(statement, Buffer.from(fixtures.statement, 'base64'), { flag: 'wx' });
     await writeFile(receipt, Buffer.from(fixtures.receipt, 'base64'), { flag: 'wx' });
     await writeFile(workbook, Buffer.from(fixtures.workbook, 'base64'), { flag: 'wx' });
+    await writeFile(refund, Buffer.from(fixtures.refund, 'base64'), { flag: 'wx' });
     return {
       get url() {
         return webUrl + endpoint;
@@ -169,6 +172,7 @@ export async function startImportReviewHarness() {
       statement,
       receipt,
       workbook,
+      refund,
       reports,
       async restart() {
         await stop();

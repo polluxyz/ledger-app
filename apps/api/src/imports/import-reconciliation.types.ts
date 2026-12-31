@@ -1,6 +1,7 @@
 /** 離線核對的輸入與預覽形狀。來源列與草稿欄位沿用暫存型別。 */
 import type { CategoryType } from '@ledger/shared';
 import type { TransactionType } from '../generated/prisma/client';
+import type { ReviewReason } from './import-review-reasons';
 import type {
   BatchScope,
   DraftInput,
@@ -16,6 +17,7 @@ export interface ReconciliationDraft extends DraftValues {
   status?: string;
   recognized?: DraftValues;
   correction?: DraftValues;
+  matchingTransfer?: true;
   matches?: readonly { role: MatchRole; targetKind: string; targetId: string; selected: boolean }[];
 }
 
@@ -70,13 +72,24 @@ export interface MoneyAmount {
   minorUnitDigits?: number;
 }
 
+export const editableTransactionKinds = ['EXPENSE', 'INCOME', 'REFUND', 'FEE'] as const;
+export const transactionFlows = ['IN', 'OUT'] as const;
+export type EditableTransactionKind = (typeof editableTransactionKinds)[number];
+export type TransactionFlow = (typeof transactionFlows)[number];
+export const categoryTypeByKind = {
+  EXPENSE: 'EXPENSE',
+  INCOME: 'INCOME',
+  REFUND: 'INCOME',
+  FEE: 'EXPENSE',
+} as const satisfies Record<EditableTransactionKind, CategoryType>;
+
 /** S3 尚無這些欄位。混測可用對應到草稿的人工資料補上。 */
 export interface ReconciliationDetail {
   accountId?: string;
   categoryId?: string;
   transferAccountId?: string;
   merchant?: string;
-  kind?: 'TRANSFER' | 'REFUND' | 'FEE';
+  kind?: 'TRANSFER' | EditableTransactionKind;
   installment?: { current: number; total: number; currentAmountMinor: string };
   original?: MoneyAmount;
   /** 使用者核對的實際結算額，正負方向須與來源一致。 */
@@ -211,7 +224,8 @@ export interface ReconciliationReview {
 }
 
 /** 逐列預覽使用的欄位。提案及正式配對各自保留識別碼。 */
-export interface ReviewedDraft extends ReconciliationDraft, ReconciliationDetail {
+export interface ReviewedDraft
+  extends Omit<ReconciliationDraft, 'matchingTransfer'>, ReconciliationDetail {
   accountProposalId?: string;
   categoryProposalId?: string;
 }
@@ -223,7 +237,7 @@ export interface CheckedDraft {
   sources: SourceRow[];
   merchant?: string;
   amount?: bigint;
-  issues: Map<string, ReviewStatus>;
+  issues: Map<ReviewReason, ReviewStatus>;
   duplicates: DuplicateCandidate[];
   transfers: string[];
   existingTransfers: string[];

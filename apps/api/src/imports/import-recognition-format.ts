@@ -5,6 +5,7 @@ import type {
   RecognizerOperation,
 } from '../claude-cli/recognizer-operation';
 import { currencyDigits, receiptDirectionIssue } from './import-reconciliation-amounts';
+import type { ReviewReason } from './import-review-reasons';
 import type {
   DraftInput,
   DraftValues,
@@ -80,7 +81,7 @@ type SourceMoney = Pick<SourceRow, 'currency' | 'amountMinor' | 'minorUnitDigits
 type ConvertedRow = {
   source: SourceRow;
   evidence: SourceRow[];
-  draft?: DraftInput;
+  draft?: DraftInput<ReviewReason>;
   kind: RecognitionRow['kind'];
   direction: RecognitionRow['direction'];
 };
@@ -149,7 +150,7 @@ function position(
 
 function sourceMoney(value: z.infer<typeof amount> | undefined): {
   money: SourceMoney;
-  issue?: string;
+  issue?: ReviewReason;
 } {
   if (!value) return { money: {} };
   const [whole, fraction = ''] = value.value.split('.');
@@ -172,6 +173,7 @@ function normalizedMoney(row: RecognitionRow, money: SourceMoney, isFlow: boolea
   if (!isFlow) return money;
   // 尾段金額會補進首段草稿，不能用正負號猜方向。
   if (row.part === 'TAIL' && row.direction === undefined) return unit;
+  if (row.kind === 'REFUND' && amountMinor.startsWith('-')) return money;
   if (magnitude === '0' || row.direction === 'IN') return { ...unit, amountMinor: magnitude };
   if (row.direction === 'OUT') return { ...unit, amountMinor: '-' + magnitude };
   return unit;
@@ -199,7 +201,7 @@ function dates(row: RecognitionRow): DraftValues {
   return { purchaseDate, postingDate, dateBasis: 'PURCHASE', date: purchaseDate };
 }
 
-function recognitionIssue(row: RecognitionRow): string | undefined {
+function recognitionIssue(row: RecognitionRow): ReviewReason | undefined {
   switch (row.kind) {
     case 'PAYMENT':
       return 'RECOGNIZED_PAYMENT_MATCH';
@@ -208,8 +210,7 @@ function recognitionIssue(row: RecognitionRow): string | undefined {
     case 'REFUND':
       return 'RECOGNIZED_REFUND_REVIEW';
     case 'FEE':
-      if (row.direction !== 'OUT') return 'RECOGNIZED_FEE_DIRECTION';
-      break;
+      return row.direction === 'OUT' ? 'RECOGNIZED_FEE' : 'RECOGNIZED_FEE_DIRECTION';
     case 'RECEIPT_PAID':
       if (row.direction === 'IN' || /^-.*[1-9]/.test(row.amount?.value ?? ''))
         return receiptDirectionIssue;
@@ -265,17 +266,20 @@ function convertRow(row: RecognitionRow, located: SourcePosition, ordinal: numbe
     : row.kind === 'RECEIPT_PAID' && amountMinor && amountMinor !== '0'
       ? '-' + amountMinor
       : amountMinor;
-  const draft: DraftInput = {
+  // 舊版的流出手續費沒有標記。跨辨識版本的續行交由人工核對。
+  const reasons: (ReviewReason | undefined)[] = [
+    issue,
+    original.issue,
+    recognitionIssue(row),
+    canContinue ? 'RECOGNIZED_CONTINUATION' : undefined,
+  ];
+  const draft: DraftInput<ReviewReason> = {
     ...dates(row),
     currency: code,
     minorUnitDigits,
     amountMinor: draftAmount,
     rowOrdinals: [ordinal],
-    issueCodes: [
-      ...new Set(
-        [issue, original.issue, recognitionIssue(row)].filter((code) => code !== undefined),
-      ),
-    ],
+    issueCodes: [...new Set(reasons.filter((code) => code !== undefined))],
   };
   return { ...converted, draft };
 }
@@ -303,12 +307,16 @@ function mergeContinuation(head: ConvertedRow | undefined, tail: ConvertedRow): 
     (before.currency !== undefined && before.currency !== after.currency)
   )
     return false;
+  const issueCodes = new Set([...before.issueCodes, ...after.issueCodes]);
+  issueCodes.delete('RECOGNIZED_CONTINUATION');
+  if (issueCodes.has('RECOGNIZED_FEE') && after.amountMinor.startsWith('-'))
+    issueCodes.delete('RECOGNIZED_FEE_DIRECTION');
   Object.assign(before, {
     rowOrdinals: [head.source.ordinal, tail.source.ordinal],
     currency: after.currency,
     minorUnitDigits: after.minorUnitDigits,
     amountMinor: after.amountMinor,
-    issueCodes: [...new Set([...before.issueCodes, ...after.issueCodes])],
+    issueCodes: [...issueCodes],
   });
   return true;
 }

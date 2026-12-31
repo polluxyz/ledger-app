@@ -15,9 +15,13 @@ import { toUserMessage } from '../../lib/error-messages';
 import { collectCheckedPage, type CheckedPages } from './checked-pages';
 import {
   assignmentDefaults,
+  receiptDetailsDefaults,
   columnFormId,
   draftDefaults,
+  draftTypeDefaults,
+  pruneFields,
   reconcileSavedFields,
+  REVIEW_CATEGORY_TYPES,
   worksheetDefaults,
 } from './review-form-fields';
 import {
@@ -41,6 +45,7 @@ import {
   type ColumnPreview,
   type ConfirmationPreview,
   type DocumentPreview,
+  type EditDraft,
   type ImportReviewService,
   type MatchingPreview,
   type ProductionReviewService,
@@ -52,6 +57,7 @@ import {
   type ReviewDraft,
   type ReviewScope,
   type ReviewView,
+  type SetDraftType,
 } from './review-service';
 
 type PreviewDialog = {
@@ -62,12 +68,14 @@ type PreviewDialog = {
   closeAfterSave?: AbortSignal;
 };
 
+type DraftEditSnapshot = Pick<ReviewView, 'batch' | 'scope' | 'version' | 'reviewVersion'>;
+
 export type ReviewDialog =
   | { kind: 'upload'; document?: ReviewDocument; files?: File[]; panel?: boolean }
   | PreviewDialog
   | { kind: 'columns'; doc: ReviewDocument; data: ColumnPreview; panel?: boolean }
   | { kind: 'matching'; data: MatchingPreview }
-  | { kind: 'edit'; row: ReviewDraft }
+  | { kind: 'edit'; row: ReviewDraft; afterType?: DraftEditSnapshot }
   | { kind: 'correctReceipt'; draftId: string; item: ReceiptSource }
   | { kind: 'summary'; data: ConfirmationPreview; key: string }
   | { kind: 'posted'; data: ConfirmationPreview; key: string; result: PostingResult }
@@ -388,6 +396,14 @@ export function useSessionState({
           const receipt = receipts.get(id);
           if (form === 'draft' && row)
             reconcileSavedFields(pendingFields.current, key, draftDefaults(row));
+          if (form === 'draft-type' && row)
+            reconcileSavedFields(
+              pendingFields.current,
+              key,
+              draftTypeDefaults(row, next.categoryOptions),
+            );
+          if (form === 'receipt-details' && receipt)
+            reconcileSavedFields(pendingFields.current, key, receiptDetailsDefaults(receipt));
           if (form === 'assignments' && receipt)
             reconcileSavedFields(
               pendingFields.current,
@@ -458,7 +474,9 @@ export function useSessionState({
       setNeedsRefresh(false);
       setInspectedId((current) => (next.rows.some(({ id }) => id === current) ? current : null));
       setDialog((current) =>
-        current?.kind === 'edit' && !next.rows.some(({ id }) => id === current.row.id)
+        current?.kind === 'edit' &&
+        !current.afterType &&
+        !next.rows.some(({ id }) => id === current.row.id)
           ? null
           : current,
       );
@@ -1141,41 +1159,88 @@ export function useSessionState({
     );
   }
 
-  function request(signal: AbortSignal) {
-    if (!view) throw new Error('請先選擇批次。');
+  function request(signal: AbortSignal, snapshot: DraftEditSnapshot | null = view) {
+    if (!snapshot) throw new Error('請先選擇批次。');
     return {
-      batchId: view.batch.id,
-      version: view.version,
-      coreVersion: view.reviewVersion,
-      scope: view.scope,
+      batchId: snapshot.batch.id,
+      version: snapshot.version,
+      coreVersion: snapshot.reviewVersion,
+      scope: snapshot.scope,
       signal,
     };
   }
 
-  function apply(action: ReviewAction, panel = false, doc?: ReviewDocument) {
+  async function finishDraftEditFailure(
+    reason: unknown,
+    signal: AbortSignal,
+    saved: DraftEditSnapshot,
+    id: string,
+  ) {
+    if (signal.aborted || loseAccess(reason)) return;
+    if (reason instanceof ApiError && reason.statusCode === 409) {
+      try {
+        const latest = await service.review(request(signal, saved));
+        if (signal.aborted) return;
+        acceptSnapshot(latest);
+        const row = latest.rows.find((item) => item.id === id);
+        if (row) {
+          // 重試使用重讀版本。表單會把未儲存欄位疊在這次讀到的草稿上。
+          setDialog((current) =>
+            current?.kind === 'edit' && current.row.id === id
+              ? { ...current, row, afterType: latest }
+              : current,
+          );
+          const message = accounting ? toUserMessage(reason) : errorMessage(reason);
+          setError(`種類與分類已儲存。${message}`);
+          return;
+        }
+      } catch (readError) {
+        if (signal.aborted || loseAccess(readError)) return;
+      }
+      setDialog(null);
+      setError('種類與分類已儲存，其他修改未儲存。');
+      return;
+    }
+    const message = accounting ? toUserMessage(reason) : errorMessage(reason);
+    setError(`種類與分類已儲存。${message}`);
+  }
+
+  function apply(
+    action: ReviewAction,
+    panel = false,
+    doc?: ReviewDocument,
+    beforeEdit?: SetDraftType,
+  ) {
     if (
       action.kind === 'consent' &&
       submittedCopies.get(checkKey(action.documentId)) === action.revision
     )
       return;
-    const changesReceipt = action.kind === 'receipt' || action.kind === 'correctRow';
-    function accepted() {
+    const changesReceipt =
+      action.kind === 'receipt' || action.kind === 'correctRow' || action.kind === 'receiptDetails';
+    function clearAppliedFields(applied: ReviewAction) {
       for (const key of pendingFields.current.keys()) {
         const [batchId, docId, , form, id] = JSON.parse(key) as string[];
         if (batchId !== view?.batch.id) continue;
         if (
-          (action.kind === 'edit' && form === 'draft' && id === action.id) ||
-          (action.kind === 'match' && (form === 'matching' || form === 'matching-selection')) ||
-          (action.kind === 'correctRow' &&
+          ((applied.kind === 'edit' || applied.kind === 'setType') &&
+            (form === 'draft-type' || (applied.kind === 'edit' && form === 'draft')) &&
+            id === applied.id) ||
+          (applied.kind === 'match' && (form === 'matching' || form === 'matching-selection')) ||
+          (applied.kind === 'correctRow' &&
             form === 'correction' &&
-            id === JSON.stringify([action.id, action.itemId])) ||
-          (action.kind === 'receipt' && form === 'assignments' && id === action.id) ||
-          (action.kind === 'applyColumns' &&
-            docId === action.documentId &&
+            id === JSON.stringify([applied.id, applied.itemId])) ||
+          (applied.kind === 'receipt' && form === 'assignments' && id === applied.id) ||
+          (applied.kind === 'receiptDetails' && form === 'receipt-details' && id === applied.id) ||
+          (applied.kind === 'applyColumns' &&
+            docId === applied.documentId &&
             (form === 'columns' || form === 'worksheet'))
         )
           pendingFields.current.delete(key);
       }
+    }
+    function accepted() {
+      clearAppliedFields(action);
       if (action.kind === 'consent' || action.kind === 'decline') {
         forgetDocument(action.documentId);
         if (action.kind === 'consent') {
@@ -1191,9 +1256,66 @@ export function useSessionState({
     }
     run(
       async (signal) => {
+        if (beforeEdit && action.kind === 'edit' && view) {
+          const original =
+            view.rows.find(({ id }) => id === action.id) ??
+            (dialog?.kind === 'edit' && dialog.row.id === action.id ? dialog.row : undefined);
+          if (!original) throw new Error('找不到可處理的草稿。');
+          const changes = pruneFields(action.fields, draftDefaults(original));
+          const typed = await service.apply(request(signal), beforeEdit);
+          signal.throwIfAborted();
+          clearAppliedFields(beforeEdit);
+          const sameCategoryType =
+            original.type && original.type !== 'TRANSFER'
+              ? REVIEW_CATEGORY_TYPES[original.type] === REVIEW_CATEGORY_TYPES[beforeEdit.type]
+              : original.flow === beforeEdit.flow;
+          const row =
+            typed.rows.find(({ id }) => id === action.id) ??
+            ({
+              ...original,
+              type: beforeEdit.type,
+              flow: beforeEdit.flow,
+              direction: beforeEdit.flow === 'IN' ? '收入' : '支出',
+              category: beforeEdit.categoryId
+                ? ((typed.categoryOptions ?? view.categoryOptions)?.find(
+                    ({ id }) => id === beforeEdit.categoryId,
+                  )?.name ?? '')
+                : sameCategoryType
+                  ? original.category
+                  : '',
+              typeConfirmationRequired: false,
+              duplicateReference: null,
+              keepDuplicate: false,
+            } satisfies ReviewDraft);
+          setDialog((current) =>
+            current?.kind === 'edit' && current.row.id === action.id
+              ? { ...current, row, afterType: typed }
+              : current,
+          );
+          acceptSnapshot(typed);
+          try {
+            if (row.type !== beforeEdit.type || row.flow !== beforeEdit.flow || !row.canEdit)
+              throw new Error('草稿已變更，請重新核對。');
+            return await service.apply(request(signal, typed), {
+              ...action,
+              fields: { ...draftDefaults(row), ...changes },
+            });
+          } catch (reason) {
+            await finishDraftEditFailure(reason, signal, typed, action.id);
+            return null;
+          }
+        }
+        const afterType =
+          action.kind === 'edit' && dialog?.kind === 'edit' && dialog.row.id === action.id
+            ? dialog.afterType
+            : undefined;
         try {
-          return await service.apply(request(signal), action, accepted);
+          return await service.apply(request(signal, afterType ?? view), action, accepted);
         } catch (reason) {
+          if (afterType && action.kind === 'edit') {
+            await finishDraftEditFailure(reason, signal, afterType, action.id);
+            return null;
+          }
           // 寫入或重讀失敗時，舊版本可能已失效。欄位錯誤可留在表單修正。
           const invalidInput = reason instanceof ApiError && [400, 422].includes(reason.statusCode);
           if (changesReceipt && !signal.aborted && !invalidInput) {
@@ -1204,12 +1326,22 @@ export function useSessionState({
         }
       },
       (next) => {
+        if (!next) return;
         acceptSnapshot(next);
         accepted();
       },
       panel,
       doc,
     );
+  }
+
+  function saveDraft(
+    edit: EditDraft | undefined,
+    setType: SetDraftType | undefined,
+    panel: boolean,
+  ) {
+    if (edit) apply(edit, panel, undefined, setType);
+    else if (setType) apply(setType, panel);
   }
 
   function openMatching(inPanel: boolean) {
@@ -1611,6 +1743,7 @@ export function useSessionState({
     changeScope,
     request,
     apply,
+    saveDraft,
     preview,
     columns,
     unavailable,

@@ -1,7 +1,9 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
+import { ApiError } from '../../lib/api-client';
 import { ImportReviewApp } from './ImportReviewApp';
+import * as fixtureData from './fixture-review-data';
 import { createFixtureReviewService } from './fixture-review-service';
 import type { ColumnPreview, ImportReviewService } from './review-service';
 
@@ -25,6 +27,319 @@ function uploadFiles(...names: string[]) {
 
 /** 用固定回應核對桌機互動及每次確認的範圍。 */
 describe('隔離匯入審核', () => {
+  it.each([
+    ['REFUND', 'IN', 'IN'],
+    ['FEE', 'OUT', 'OUT'],
+  ] as const)('直接確認預填的種類 %s', async (type, flow, expectedFlow) => {
+    const service = createFixtureReviewService('虛構使用者甲');
+    const read = service.review.bind(service);
+    vi.spyOn(service, 'review').mockImplementation(async (request) => {
+      const snapshot = await read(request);
+      return {
+        ...snapshot,
+        categoryOptions: [],
+        rows: snapshot.rows.map((row) =>
+          row.title === '山丘旅店'
+            ? { ...row, type, flow, category: '原有分類', typeConfirmationRequired: true }
+            : row,
+        ),
+      };
+    });
+    const apply = vi.spyOn(service, 'apply');
+    render(<ImportReviewApp identity="虛構使用者甲" createService={() => service} />);
+    await openExample();
+    const row = await screen.findByRole('button', { name: '核對 山丘旅店' });
+    const id = row.closest('tr')?.getAttribute('data-review-row');
+    await user.click(row);
+    await user.click(screen.getByRole('button', { name: '修正草稿' }));
+    const form = within(screen.getByRole('dialog', { name: '修正草稿' }));
+    expect(form.getByRole<HTMLOptionElement>('option', { name: '原有分類' }).selected).toBe(true);
+    expect(form.getByRole('option', { name: '沒有適用分類' })).toBeDisabled();
+    if (type === 'FEE') expect(form.getByText('方向改為流出')).toBeInTheDocument();
+    const save = form.getByRole('button', { name: '儲存修正' });
+    expect(save).toBeEnabled();
+    await user.click(save);
+    expect(apply.mock.calls.map(([, action]) => action)).toEqual([
+      { kind: 'setType', id, type, flow: expectedFlow },
+    ]);
+  });
+
+  it.each(['成功', '失敗', '409 看得到', '409 看不到', '403', '409 後 401'] as const)(
+    '種類儲存後列離開篩選，第二段%s',
+    async (outcome) => {
+      const service = createFixtureReviewService('虛構使用者甲');
+      const save = service.apply.bind(service);
+      const read = service.review.bind(service);
+      const review = vi.spyOn(service, 'review');
+      let typedVersion: string | undefined;
+      let edits = 0;
+      const apply = vi.spyOn(service, 'apply').mockImplementation(async (request, action) => {
+        if (action.kind === 'setType') {
+          const snapshot = await save(request, action);
+          typedVersion = snapshot.version;
+          return { ...snapshot, rows: snapshot.rows.filter(({ id }) => id !== action.id) };
+        }
+        if (action.kind === 'edit') {
+          edits++;
+          if (edits === 1 && outcome.startsWith('409')) {
+            // 模擬另一頁先存了日期與摘要，再重讀原本的篩選。
+            const fromOtherTab = await save(request, {
+              ...action,
+              fields: {
+                ...action.fields,
+                amount: '2480.00',
+                date: '2026-11-09',
+                title: '另一頁摘要',
+              },
+            });
+            if (outcome === '409 看得到') {
+              await save(
+                { ...request, version: fromOtherTab.version },
+                {
+                  kind: 'setType',
+                  id: action.id,
+                  type: 'INCOME',
+                  flow: 'IN',
+                },
+              );
+            }
+            if (outcome === '409 後 401')
+              review.mockRejectedValueOnce(new ApiError(401, 'UNAUTHORIZED', '登入失效'));
+            if (outcome === '409 看不到')
+              review.mockImplementationOnce(async (latestRequest) => {
+                const latest = await read(latestRequest);
+                return { ...latest, rows: latest.rows.filter(({ id }) => id !== action.id) };
+              });
+            throw new ApiError(409, 'IMPORT_VERSION_CONFLICT', '版本已變更');
+          }
+          if (outcome === '403') throw new ApiError(403, 'FORBIDDEN', '無法存取');
+          if (outcome === '失敗' && edits === 1) throw new Error('金額暫時無法儲存');
+          const snapshot = await save(request, action);
+          return { ...snapshot, rows: snapshot.rows.filter(({ id }) => id !== action.id) };
+        }
+        return save(request, action);
+      });
+      render(<ImportReviewApp identity="虛構使用者甲" createService={() => service} />);
+      await openExample();
+      await user.click(screen.getByRole('button', { name: /^待配對 / }));
+      await user.click(await screen.findByRole('button', { name: '核對 山丘旅店' }));
+      await user.click(screen.getByRole('button', { name: '修正草稿' }));
+      const form = within(screen.getByRole('dialog', { name: '修正草稿' }));
+      await user.selectOptions(form.getByLabelText('種類'), 'REFUND');
+      const amount = form.getByLabelText('金額 TWD');
+      await user.clear(amount);
+      await user.type(amount, '300');
+      const readsAtSubmit = review.mock.calls.length;
+      await user.click(form.getByRole('button', { name: '儲存修正' }));
+      await waitFor(() =>
+        expect(apply.mock.calls.map(([, action]) => action.kind)).toEqual(['setType', 'edit']),
+      );
+      const [first, second] = apply.mock.calls;
+      expect(second?.[0].scope).toMatchObject({ filter: 'match' });
+      expect(second?.[0].version).not.toBe(first?.[0].version);
+      expect(second?.[0].version).toBe(typedVersion);
+      expect(second?.[1]).toMatchObject({ fields: { amount: '300', direction: '收入' } });
+      if (outcome === '成功') {
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: '修正草稿' })).toBeNull());
+        expect(screen.getByRole('button', { name: /^待配對 / })).toHaveAttribute(
+          'aria-pressed',
+          'true',
+        );
+        const next = await read({
+          ...second![0],
+          scope: { filter: 'all', documentId: '', page: 1 },
+        });
+        expect(next.rows.find(({ title }) => title === '山丘旅店')?.money?.minor).toBe(30000);
+        expect(review.mock.calls).toHaveLength(readsAtSubmit);
+      } else if (outcome === '失敗' || outcome === '409 看得到') {
+        expect(await form.findByRole('alert')).toHaveTextContent('種類與分類已儲存');
+        expect(form.getByLabelText('種類')).toHaveValue(outcome === '失敗' ? 'REFUND' : 'INCOME');
+        expect(amount).toHaveValue('300');
+        expect(review.mock.calls).toHaveLength(readsAtSubmit + (outcome === '409 看得到' ? 1 : 0));
+        if (outcome === '失敗') {
+          expect(form.getByLabelText('種類')).toBeDisabled();
+          expect(form.getByLabelText('分類')).toBeDisabled();
+        } else {
+          expect(form.getByLabelText('摘要')).toHaveValue('另一頁摘要');
+          expect(form.getByLabelText('日期')).toHaveValue('2026-11-09');
+        }
+        await user.click(form.getByRole('button', { name: '儲存修正' }));
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: '修正草稿' })).toBeNull());
+        expect(apply.mock.calls.map(([, action]) => action.kind)).toEqual([
+          'setType',
+          'edit',
+          'edit',
+        ]);
+        const retry = apply.mock.calls[2]!;
+        expect(retry[1]).toMatchObject({
+          fields: {
+            amount: '300',
+            ...(outcome === '409 看得到' ? { date: '2026-11-09', title: '另一頁摘要' } : {}),
+          },
+        });
+        if (outcome === '失敗') expect(retry[0].version).toBe(typedVersion);
+        else expect(retry[0].version).not.toBe(typedVersion);
+      } else if (outcome === '409 看不到') {
+        expect(await screen.findByRole('alert')).toHaveTextContent(
+          '種類與分類已儲存，其他修改未儲存。',
+        );
+        expect(screen.queryByRole('dialog', { name: '修正草稿' })).toBeNull();
+        const retry = screen.queryByRole('button', { name: '儲存修正' });
+        if (retry) await user.click(retry);
+        expect(apply.mock.calls).toHaveLength(2);
+      } else {
+        expect(await screen.findByText('目前無法操作這本帳本的匯入。')).toBeInTheDocument();
+        expect(screen.queryByRole('dialog', { name: '修正草稿' })).toBeNull();
+      }
+    },
+  );
+
+  it('示範的可確認支出只換分類，草稿額與來源額仍同方向', async () => {
+    const service = createFixtureReviewService('虛構使用者甲');
+    const signal = new AbortController().signal;
+    const example = fixtureData.exampleBatch('1');
+    const stored = example.rows[0]!;
+    stored.account = '銀行存款';
+    stored.category = '其他支出';
+    stored.settlement = '25.00';
+    vi.spyOn(fixtureData, 'exampleBatch').mockReturnValueOnce(example);
+    const batch = await service.seedExample!(signal);
+    const scope = { filter: 'ready', documentId: '', page: 1 } as const;
+    const request = { batchId: batch.id, scope, signal };
+    const initial = await service.review(request);
+    const original = initial.rows[0]!;
+    expect(original.id).toBe(stored.id);
+    const next = await service.apply(
+      { ...request, version: initial.version },
+      {
+        kind: 'setType',
+        id: original.id,
+        type: 'EXPENSE',
+        flow: 'OUT',
+        categoryId: 'demo-category-1',
+      },
+    );
+    expect(next.rows.find(({ id }) => id === original.id)).toMatchObject({
+      category: '交通',
+      status: 'ready',
+      money: { minor: -Number(original.money?.minor) },
+      sourceMoney: { minor: -Number(original.sourceMoney?.minor) },
+    });
+    expect(stored.settlement).toBe('-25.00');
+  });
+
+  it('改種類時提示流向，分類只列同方向且送出識別碼', async () => {
+    const service = createFixtureReviewService('虛構使用者甲');
+    const apply = vi.spyOn(service, 'apply');
+    render(<ImportReviewApp identity="虛構使用者甲" createService={() => service} />);
+    await openExample();
+    const row = await screen.findByRole('button', { name: '核對 山丘旅店' });
+    const rowId = row.closest('tr')?.getAttribute('data-review-row');
+    await user.click(row);
+    await user.click(screen.getByRole('button', { name: '修正草稿' }));
+    const dialog = screen.getByRole('dialog', { name: '修正草稿' });
+    const form = within(dialog);
+    expect(form.queryByLabelText('方向')).toBeNull();
+    await user.selectOptions(form.getByLabelText('種類'), 'REFUND');
+    expect(form.getByText('方向改為流入')).toBeInTheDocument();
+    const category = within(form.getByLabelText('分類'));
+    expect(category.queryByRole('option', { name: '其他支出' })).toBeNull();
+    const income = category.getByRole<HTMLOptionElement>('option', { name: '其他收入' });
+    expect(income.value).not.toBe(income.textContent);
+    await user.selectOptions(form.getByLabelText('分類'), income.value);
+    await user.click(form.getByRole('button', { name: '儲存修正' }));
+    expect(
+      await within(screen.getByRole('region', { name: '逐列核對' })).findByText('退款'),
+    ).toBeInTheDocument();
+    expect(apply.mock.calls.map(([, action]) => action)).toEqual([
+      {
+        kind: 'setType',
+        id: rowId,
+        type: 'REFUND',
+        flow: 'IN',
+        categoryId: income.value,
+      },
+    ]);
+  });
+
+  it('第二個請求失敗後保留金額，重試只送未儲存的修正', async () => {
+    const service = createFixtureReviewService('虛構使用者甲');
+    const save = service.apply.bind(service);
+    const apply = vi.spyOn(service, 'apply').mockImplementation((request, action) => {
+      if (action.kind === 'edit' && apply.mock.calls.length === 2)
+        return Promise.reject(new Error('金額暫時無法儲存'));
+      return save(request, action);
+    });
+    render(<ImportReviewApp identity="虛構使用者甲" createService={() => service} />);
+    await openExample();
+    await user.click(await screen.findByRole('button', { name: '核對 山丘旅店' }));
+    await user.click(screen.getByRole('button', { name: '修正草稿' }));
+    const dialog = screen.getByRole('dialog', { name: '修正草稿' });
+    const form = within(dialog);
+    await user.selectOptions(form.getByLabelText('種類'), 'REFUND');
+    const amount = form.getByLabelText('金額 TWD');
+    await user.clear(amount);
+    await user.type(amount, '300');
+    await user.click(form.getByRole('button', { name: '儲存修正' }));
+    expect(await form.findByRole('alert')).toHaveTextContent('種類與分類已儲存。金額暫時無法儲存');
+    expect(form.getByLabelText('種類')).toHaveValue('REFUND');
+    expect(form.queryByText('方向改為流入')).toBeNull();
+    expect(amount).toHaveValue('300');
+    expect(apply.mock.calls[0]?.[0].version).not.toBe(apply.mock.calls[1]?.[0].version);
+    await user.click(form.getByRole('button', { name: '儲存修正' }));
+    expect(apply.mock.calls.map(([, action]) => action.kind)).toEqual(['setType', 'edit', 'edit']);
+    expect(apply.mock.calls[2]?.[0].version).toBe(apply.mock.calls[1]?.[0].version);
+  });
+
+  it('退款參考顯示範圍與可用的參考文字，轉帳不開放種類與分類', async () => {
+    const service = createFixtureReviewService('虛構使用者甲');
+    const read = service.review.bind(service);
+    vi.spyOn(service, 'review').mockImplementation(async (request) => {
+      const view = await read(request);
+      return {
+        ...view,
+        rows: view.rows.map((row) => {
+          if (row.title === '島線車票')
+            return {
+              ...row,
+              type: 'TRANSFER',
+              direction: '轉帳',
+              canSetType: false,
+            };
+          if (row.title !== '山丘旅店') return row;
+          return {
+            ...row,
+            type: 'REFUND',
+            flow: 'IN',
+            direction: '收入',
+            refundReferences: [
+              { id: 'refund-internal-1', extent: 'FULL' },
+              {
+                id: 'refund-internal-2',
+                extent: 'PARTIAL',
+                reference: '2026-11-01 山丘旅店 2,480',
+              },
+            ],
+          };
+        }),
+      };
+    });
+    render(<ImportReviewApp identity="虛構使用者甲" createService={() => service} />);
+    await openExample();
+    await user.click(await screen.findByRole('button', { name: '核對 山丘旅店' }));
+    const details = within(screen.getByRole('region', { name: '逐列核對' }));
+    expect(details.getByText('退款')).toBeInTheDocument();
+    expect(details.getByText('全額')).toBeInTheDocument();
+    expect(details.getByText('部分 · 2026-11-01 山丘旅店 2,480')).toBeInTheDocument();
+    expect(details.queryByText(/refund-internal/)).toBeNull();
+    await user.click(screen.getByRole('button', { name: '核對 島線車票' }));
+    await user.click(screen.getByRole('button', { name: '修正草稿' }));
+    const dialog = within(screen.getByRole('dialog', { name: '修正草稿' }));
+    expect(dialog.queryByLabelText('種類')).toBeNull();
+    expect(dialog.queryByLabelText('分類')).toBeNull();
+    expect(dialog.queryByRole('combobox')).toBeNull();
+  });
+
   it('共用附件入口，逐頁確認與遮蔽後才允許模擬外傳', async () => {
     openApp();
     await user.click(screen.getByRole('button', { name: '上傳附件' }));
