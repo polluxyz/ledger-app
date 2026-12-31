@@ -1,4 +1,5 @@
 /** 使用同源的隔離測試代理。測試身分和預覽資料只存在記憶體。 */
+import { ApiError } from '../../lib/api-client';
 import {
   INITIAL_SCOPE,
   type CreateReviewService,
@@ -26,12 +27,13 @@ interface StagingBatch {
   expiringDraftCount?: number;
 }
 
-class IsolatedRequestError extends Error {
+class IsolatedRequestError extends ApiError {
   constructor(
     readonly status: number,
     message: string,
+    errorCode = '',
   ) {
-    super(message);
+    super(status, errorCode, message);
   }
 }
 
@@ -67,8 +69,15 @@ export const createIsolatedReviewService: CreateReviewService = (identity) => {
       cache: 'no-store',
     });
     if (!response.ok) {
-      const payload = (await response.json().catch(() => ({}))) as { message?: string };
-      throw new IsolatedRequestError(response.status, payload.message ?? '無法連線至隔離匯入服務');
+      const payload = (await response.json().catch(() => ({}))) as {
+        message?: string;
+        errorCode?: string;
+      };
+      throw new IsolatedRequestError(
+        response.status,
+        payload.message ?? '無法連線至隔離匯入服務',
+        payload.errorCode,
+      );
     }
     return (await response.json()) as T;
   }

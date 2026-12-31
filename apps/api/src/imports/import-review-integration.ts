@@ -193,13 +193,12 @@ export async function reconcileImportReview(
   const pending = new Set(matching.pendingDraftIds);
   const conflicts = new Set(matching.conflictingDraftIds);
   const details: NonNullable<ReconciliationOptions['details']> = Object.fromEntries(
-    matching.drafts.map(({ draftId, transfer }) => {
+    matching.drafts.map(({ draftId }) => {
       // 人工修正可補交易性質。帳戶與分類一律取自已驗過的配對。
       const detail = { ...command.details?.[draftId] };
       delete detail.accountId;
       delete detail.transferAccountId;
       delete detail.categoryId;
-      if (transfer) detail.kind = 'TRANSFER';
       return [draftId, detail];
     }),
   );
@@ -230,6 +229,7 @@ export async function reconcileImportReview(
         {
           ...draft,
           issueCodes,
+          ...(result.transfer && { matchingTransfer: true as const }),
           matches: result.matches.map(({ role, selection }) => ({
             role,
             selected: true,

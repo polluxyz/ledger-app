@@ -1,6 +1,7 @@
 /** 將後端核對結果整理成桌機顯示資料。金額與選取以核對結果為準。 */
 import { AppException } from '../common/exceptions/app.exception';
 import { requiresIndividualReview } from './import-individual-review';
+import { hasTransferIndicators } from './import-reconciliation-drafts';
 import type { ReviewViewScope } from './import-review-view.types';
 import {
   currencyDigits,
@@ -9,7 +10,12 @@ import {
   receiptDirectionIssue,
   receiptDirectionReason,
 } from './import-reconciliation-amounts';
-import type { DuplicateCandidate, MoneyAmount, RowPointer } from './import-reconciliation.types';
+import type {
+  DuplicateCandidate,
+  MoneyAmount,
+  ReviewRow,
+  RowPointer,
+} from './import-reconciliation.types';
 import type { SourceRow } from './import-staging.types';
 import type { ImportReviewSession } from './import-review-session';
 import type { SessionReviewRow, SessionSelectionSummary } from './import-review-session.types';
@@ -70,7 +76,8 @@ const reasonText: Readonly<Record<string, string>> = {
   CONTINUATION_REVIEW_REQUIRED: '跨頁交易待核對，請逐筆複核',
   RECOGNIZED_PAYMENT_MATCH: '繳款待核對，請標為轉帳並配對兩端',
   RECOGNIZED_TRANSFER_MATCH: '轉帳待核對，請標為轉帳並配對兩端',
-  RECOGNIZED_REFUND_REVIEW: '退款待核對，請標為退款並核對原交易',
+  RECOGNIZED_REFUND_REVIEW: '退款待核對，請確認種類',
+  REFUND_AMOUNT_NEGATIVE: '退款金額不可為負數',
   RECOGNIZED_FEE_DIRECTION: '手續費方向待核對，請更正為流出金額',
   [receiptDirectionIssue]: receiptDirectionReason,
   TABLE_DATE_ORDER_REVIEW: '日期的日月順序不明，請更正日期，或確認無誤後逐筆複核',
@@ -126,9 +133,9 @@ const duplicateTypeLabels = {
   REPAY: '還款',
 };
 
-function describeDuplicate(
+function describeTransaction(
   review: DesktopReview,
-  { details, reasons }: DuplicateCandidate,
+  details: DuplicateCandidate['details'],
 ): string {
   const amount = displayMoney(details);
   const direction = amount?.minor.startsWith('-') ? '支出' : '收入';
@@ -142,13 +149,19 @@ function describeDuplicate(
     (category ? category.name : undefined) ||
     typeName ||
     direction;
-  const description = [
+  return [
     details.date || '日期未明',
     name,
     amount ? `${direction} ${amount.currency} ${decimalText(amount)}` : '金額未明',
-  ];
-  if (reasons.includes('DIFFERENT_AMOUNT')) description.push('金額不同，可能漏記代付');
-  return description.join(' · ');
+  ].join(' · ');
+}
+
+function describeDuplicate(
+  review: DesktopReview,
+  { details, reasons }: DuplicateCandidate,
+): string {
+  const reference = describeTransaction(review, details);
+  return reasons.includes('DIFFERENT_AMOUNT') ? `${reference} · 金額不同，可能漏記代付` : reference;
 }
 
 function sourcePositions({ positions }: SourceRow, showRegion = false): string[] {
@@ -189,6 +202,39 @@ function receiptView(review: DesktopReview, documentId: string, receipt: Receipt
   };
 }
 
+export function rowType(draft: SessionReviewRow['drafts'][number] | undefined) {
+  if (!draft) return null;
+  if (hasTransferIndicators(draft)) return 'TRANSFER';
+  if (draft.kind) return draft.kind;
+  if (draft.issueCodes.includes('RECOGNIZED_FEE_DIRECTION')) return 'FEE';
+  if (
+    draft.issueCodes.some((code) =>
+      ['TABLE_DIRECTION_UNKNOWN', 'TABLE_DIRECTION_CONFLICT'].includes(code),
+    )
+  )
+    return null;
+  const amount = integer(draft.amountMinor);
+  return !amount ? null : amount < 0n ? 'EXPENSE' : 'INCOME';
+}
+
+function canEditReviewRow(row: ReviewRow, receipt: boolean) {
+  return (
+    !receipt &&
+    row.drafts.length === 1 &&
+    !row.exclusion &&
+    row.status !== 'POSTED' &&
+    row.status !== 'UNDONE'
+  );
+}
+
+export function canSetReviewRowType(row: ReviewRow, receipt: boolean) {
+  return (
+    canEditReviewRow(row, receipt) &&
+    row.status !== 'SKIPPED' &&
+    rowType(row.drafts[0]) !== 'TRANSFER'
+  );
+}
+
 export function reviewRowView(review: DesktopReview, row: SessionReviewRow) {
   const draft = row.drafts[0];
   const source = displayMoney(row.source);
@@ -198,12 +244,19 @@ export function reviewRowView(review: DesktopReview, row: SessionReviewRow) {
   const category = review.matching.categoryOptions.find(({ id }) => id === draft?.categoryId);
   const receipt = review.receipts.get(row.documentId);
   const receiptAnchor = receipt?.anchor === row.ordinal ? receipt : undefined;
-  const editable =
-    !receipt &&
-    row.drafts.length === 1 &&
-    !row.exclusion &&
-    row.status !== 'POSTED' &&
-    row.status !== 'UNDONE';
+  const type = receipt ? 'EXPENSE' : rowType(draft);
+  const signed = integer(draft ? draft.amountMinor : row.source.amountMinor);
+  const flow = signed
+    ? signed < 0n
+      ? ('OUT' as const)
+      : ('IN' as const)
+    : type === 'EXPENSE' || type === 'FEE'
+      ? ('OUT' as const)
+      : type === 'INCOME' || type === 'REFUND'
+        ? ('IN' as const)
+        : null;
+  const editable = canEditReviewRow(row, !!receipt);
+  const canSetType = canSetReviewRowType(row, !!receipt);
   // 失效的複核會擋住入帳，即使總額相符也須能重做。其他決定的衝突不受影響。
   const staleReview = review.decisionConflicts.some(
     (decision) =>
@@ -220,7 +273,25 @@ export function reviewRowView(review: DesktopReview, row: SessionReviewRow) {
     amount: decimalText(money),
     money,
     sourceMoney: source,
-    direction: draft?.kind === 'TRANSFER' ? '轉帳' : money?.minor.startsWith('-') ? '支出' : '收入',
+    direction: draft?.kind === 'TRANSFER' ? '轉帳' : flow === 'OUT' ? '支出' : '收入',
+    type,
+    flow,
+    canSetType,
+    typeConfirmationRequired:
+      canSetType &&
+      row.issues.some((issue) =>
+        [
+          'RECOGNIZED_REFUND_REVIEW',
+          'RECOGNIZED_FEE_DIRECTION',
+          'TABLE_DIRECTION_UNKNOWN',
+        ].includes(issue),
+      ),
+    refundReferences: row.refundCandidates.map((candidate) => {
+      const details = review.refundDetails.get(candidate.id);
+      return details
+        ? { ...candidate, reference: describeTransaction(review, details) }
+        : candidate;
+    }),
     account: account?.name ?? '',
     category: category?.name ?? '',
     positions: sourcePositions(row.source),

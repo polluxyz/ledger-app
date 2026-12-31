@@ -239,26 +239,19 @@ export function findCandidates(drafts: CheckedDraft[], history: ReconciliationRe
         .filter((other) => canPair(amount < 0n ? draft : other, amount < 0n ? other : draft))
         .map(({ data: other }) => other.id);
     }
-    if (data.kind === 'REFUND') {
+    if (data.kind === 'REFUND' && amount !== undefined && amount > 0n && data.date) {
       const candidates = purchases.get(merchantKey(candidate)) ?? [];
-      if (amount !== undefined && amount > 0n && data.date) {
-        draft.refunds = candidates
-          .filter(
-            (other) =>
-              other.amount !== undefined &&
-              absolute(other.amount) >= amount &&
-              other.date! <= data.date!,
-          )
-          .map((other) => ({
-            id: other.id,
-            extent: absolute(other.amount!) === amount ? 'FULL' : 'PARTIAL',
-          }));
-      }
-      if (draft.refunds.length !== 1 || amount === undefined || amount <= 0n)
-        draft.issues.set('REFUND_ORIGINAL_NEEDS_REVIEW', 'NEEDS_DATA');
-      else
-        // 原消費候選只能證明退款對象。目前沒有明確規則可將它列入入帳預覽。
-        draft.issues.set('REFUND_RULE_REQUIRED', 'NEEDS_DATA');
+      draft.refunds = candidates
+        .filter(
+          (other) =>
+            other.amount !== undefined &&
+            absolute(other.amount) >= amount &&
+            other.date! <= data.date!,
+        )
+        .map((other) => ({
+          id: other.id,
+          extent: absolute(other.amount!) === amount ? 'FULL' : 'PARTIAL',
+        }));
     }
   }
 

@@ -1,8 +1,12 @@
 /** 用可重開的替身驗證 T09 審核、選取與版本界線。 */
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
 import { AppException } from '../common/exceptions/app.exception';
 import type { Prisma } from '../generated/prisma/client';
 import type { PrismaService } from '../prisma/prisma.service';
 import type { ImportMatchingCatalog } from './import-matching.service';
+import { DecisionDto, SetTypeActionDto } from './import-intake.dto';
+import { desktopCommand } from './import-desktop-test.dto';
 import { connectGroup, hasPostedReceiptSource as findPostedReceipt } from './import-posting-data';
 import { postingGroups } from './import-posting-plan';
 import { ImportPostingService } from './import-posting.service';
@@ -206,6 +210,545 @@ describe('T09 審核續辦', () => {
       },
     };
     changeSource([statement(1)]);
+  });
+
+  const screenScope = { filter: 'all', documentId: '', page: 1 } as const;
+  const directions = { EXPENSE: 'OUT', INCOME: 'IN', REFUND: 'IN', FEE: 'OUT' } as const;
+  const kinds = Object.keys(directions) as (keyof typeof directions)[];
+
+  function reviewView(session: ImportReviewSession) {
+    const staging = { collection: () => Promise.resolve({ version: 1, total: 0, items: [] }) };
+    return new ImportReviewViewService(
+      staging as unknown as ImportStagingService,
+      session,
+      () => false,
+    );
+  }
+
+  it.each(['略過', '轉帳', '已入帳', '已撤銷', '收據'] as const)(
+    '隱藏的%s列不可繼續編輯',
+    async (status) => {
+      if (status === '收據') receiptSource();
+      const session = open();
+      await decide(session, {
+        kind: 'DETAIL',
+        documentId: 'card',
+        draftId: 'draft-1',
+        detail: { kind: status === '轉帳' ? 'TRANSFER' : 'EXPENSE' },
+      });
+      if (status === '略過')
+        await decide(session, {
+          kind: 'SKIP',
+          documentId: 'card',
+          draftId: 'draft-1',
+          skipped: true,
+        });
+      if (status === '已入帳' || status === '已撤銷')
+        claims = [
+          {
+            sourceUnitId: sourceUnit(pointer(1)),
+            confirmationId: 'formal',
+            undone: status === '已撤銷',
+          },
+        ];
+
+      const view = reviewView(session);
+      const query = { ...screenScope, filter: status === '已入帳' ? 'skipped' : 'booked' } as const;
+      const filtered = await view.view(scope, query);
+      expect(filtered.rows.some(({ id }) => id === 'card:1')).toBe(false);
+      const before = structuredClone(state);
+      await expect(
+        view.apply(scope, query, filtered.version, {
+          kind: 'edit',
+          id: 'card:1',
+          fields: {
+            title: '不得儲存',
+            date: '2025-12-01',
+            amount: '1.50',
+            direction: status === '轉帳' ? '轉帳' : '支出',
+            account: '現金',
+            category: '支出',
+            keepDuplicate: false,
+          },
+        }),
+      ).rejects.toMatchObject({ status: 400 });
+      expect(state).toEqual(before);
+      expect(
+        (await view.current(scope, query, filtered.version, 'card:1')).editRow,
+      ).toBeUndefined();
+      expect(
+        (await view.view(scope, screenScope)).rows.find(({ id }) => id === 'card:1')?.canSetType,
+      ).toBe(false);
+    },
+  );
+
+  it.each([{ account: '銀行' }, { category: '其他分類' }])(
+    '隱藏列拒絕修改配對文字 %j',
+    async (changes) => {
+      const session = open();
+      await decide(session, {
+        kind: 'DETAIL',
+        documentId: 'card',
+        draftId: 'draft-1',
+        detail: { kind: 'EXPENSE' },
+      });
+      const view = reviewView(session);
+      const original = (await view.view(scope, screenScope)).rows[0]!;
+      const query = { ...screenScope, filter: 'booked' } as const;
+      const filtered = await view.view(scope, query);
+      const before = structuredClone(state);
+      const action = {
+        kind: 'edit',
+        id: original.id,
+        fields: {
+          ...original,
+          amount: '1.50',
+          direction: '支出',
+        },
+      } as const;
+      await expect(
+        view.apply(scope, query, filtered.version, {
+          ...action,
+          fields: { ...action.fields, ...changes },
+        }),
+      ).rejects.toMatchObject({ status: 400 });
+      expect(state).toEqual(before);
+      await expect(view.apply(scope, query, filtered.version, action)).resolves.toMatchObject({
+        scope: query,
+      });
+    },
+  );
+
+  it('正式與隔離入口接受相同的種類請求欄位', () => {
+    const uuid = '11111111-1111-4111-a111-111111111111';
+    const action = {
+      kind: 'setType',
+      id: `${uuid}:1`,
+      type: 'REFUND',
+      flow: 'IN',
+      categoryId: uuid,
+    };
+    const command = {
+      scope: screenScope,
+      viewer: uuid,
+      operation: { kind: 'apply', version: 'a'.repeat(64), action },
+    };
+    const parse = (action: object) =>
+      plainToInstance(DecisionDto, {
+        scope: screenScope,
+        version: command.operation.version,
+        action,
+      });
+    const rules = { whitelist: true, forbidNonWhitelisted: true };
+    const decision = parse(action);
+    expect(decision.action).toBeInstanceOf(SetTypeActionDto);
+    expect(validateSync(decision, rules)).toEqual([]);
+    expect(desktopCommand.safeParse(command).success).toBe(true);
+    for (const changes of [
+      { type: 'TRANSFER' },
+      { flow: 'CREDIT' },
+      { categoryId: null },
+      { transferAccountId: uuid },
+    ]) {
+      const invalid = { ...action, ...changes };
+      expect(validateSync(parse(invalid), rules)).not.toEqual([]);
+      expect(
+        desktopCommand.safeParse({
+          ...command,
+          operation: { ...command.operation, action: invalid },
+        }).success,
+      ).toBe(false);
+    }
+  });
+
+  it.each(
+    kinds.flatMap((from) => kinds.filter((to) => to !== from).map((to) => [from, to] as const)),
+  )('IMP-21 從 %s 改成 %s 時同時更新決定及清除舊配對', async (from, to) => {
+    catalog = {
+      ...catalog,
+      categories: [
+        ...catalog.categories,
+        { id: 'income', ledgerId: 'ledger', name: '收入', type: 'INCOME' },
+      ],
+    };
+    changeSource([statement(2)]);
+    const session = open();
+    const view = reviewView(session);
+    const first = await view.view(scope, screenScope);
+    const id = first.rows[0]!.id;
+    const initialCategory = directions[from] === 'OUT' ? 'expense' : 'income';
+    const classified = await view.apply(scope, screenScope, first.version, {
+      kind: 'setType',
+      id,
+      type: from,
+      flow: directions[from],
+      categoryId: initialCategory,
+    });
+    expect(classified.rows[0]).toMatchObject({
+      type: from,
+      flow: directions[from],
+      canSetType: true,
+    });
+    // 舊配對可指向有效種類已不是轉帳的列。另一端的決定要一併失效。
+    await decide(session, {
+      kind: 'TRANSFER',
+      documentId: 'card',
+      draftId: directions[from] === 'OUT' ? 'draft-1' : 'draft-2',
+      toDraftId: directions[from] === 'OUT' ? 'draft-2' : 'draft-1',
+      existingId: 'prior',
+    });
+    await decide(session, { kind: 'SINGLE_TRANSFER', documentId: 'card', draftId: 'draft-1' });
+    for (const draftId of ['draft-1', 'draft-2']) {
+      await decide(session, { kind: 'REVIEWED', documentId: 'card', draftId });
+      await decide(session, { kind: 'DUPLICATE', documentId: 'card', draftId, keep: true });
+    }
+    for (const draftId of ['draft-1', 'draft-2']) {
+      expect(state.decisions.map(({ decision }) => decision)).toEqual(
+        expect.arrayContaining([
+          { kind: 'REVIEWED', documentId: 'card', draftId },
+          { kind: 'DUPLICATE', documentId: 'card', draftId, keep: true },
+        ]),
+      );
+    }
+    // 模擬補件前曾儲存、目前已沒有對方帳戶角色的配對。
+    state.matching = [
+      ...state.matching,
+      {
+        documentId: 'card',
+        draftId: 'draft-1',
+        role: 'TRANSFER_ACCOUNT',
+        expiresAt,
+        basisDigest: 'old-basis',
+        value: { kind: 'DEFER', groupId: 'old-group' },
+      },
+    ];
+    const resumed = await view.view(scope, screenScope);
+    expect(resumed.rows).toHaveLength(classified.rows.length);
+    expect((await open().preview(scope, all)).matchingConflicts).toEqual([]);
+    const after = await view.apply(scope, screenScope, resumed.version, {
+      kind: 'setType',
+      id,
+      type: to,
+      flow: directions[to],
+    });
+    expect(after.rows[0]).toMatchObject({
+      type: to,
+      flow: directions[to],
+      amount: '1.00',
+      category:
+        directions[from] === directions[to]
+          ? initialCategory === 'expense'
+            ? '支出'
+            : '收入'
+          : '',
+    });
+    expect(state.decisions.map(({ decision }) => decision)).toEqual(
+      expect.arrayContaining([
+        { kind: 'DETAIL', documentId: 'card', draftId: 'draft-1', detail: { kind: to } },
+      ]),
+    );
+    expect(
+      state.decisions.filter(({ decision }) =>
+        ['TRANSFER', 'SINGLE_TRANSFER', 'REVIEWED', 'DUPLICATE'].includes(decision.kind),
+      ),
+    ).toEqual([]);
+    expect(state.matching.some(({ role }) => role === 'TRANSFER_ACCOUNT')).toBe(false);
+    expect(
+      state.matching.find(({ draftId, role }) => draftId === 'draft-1' && role === 'CATEGORY')
+        ?.value.kind,
+    ).toBe(directions[from] === directions[to] ? 'EXISTING' : 'DEFER');
+    expect((await open().preview(scope, all)).matchingConflicts).toEqual([]);
+  });
+
+  it('IMP-21 保留同方向分類提案，換方向後撤掉提案和可入帳列的選取', async () => {
+    changeSource([statement(2)], 1, [
+      { documentId: 'card', direction: 'EXPENSE', categoryName: '旅費' },
+    ]);
+    const session = open();
+    const view = reviewView(session);
+    const start = await session.preview(scope, all);
+    const category = start.matching.groups.find(({ role }) => role === 'CATEGORY')!;
+    await session.applyMatching(scope, {
+      ...all,
+      version: start.version,
+      selections: [{ groupId: category.id, draftIds: ['draft-1'], choice: { kind: 'PROPOSAL' } }],
+    });
+    await control(session, 3);
+    const originalProposal = state.matching.find(
+      ({ draftId, role }) => draftId === 'draft-1' && role === 'CATEGORY',
+    );
+    expect(originalProposal?.value.kind).toBe('PROPOSAL');
+    const initial = await view.view(scope, screenScope);
+    const selected = await view.apply(scope, screenScope, initial.version, { kind: 'selectScope' });
+    expect(selected.selection.expected).toBe(2);
+    expect(state.selections.map(({ draftId }) => draftId).sort()).toEqual(['draft-1', 'draft-2']);
+    const id = selected.rows[0]!.id;
+    const fee = await view.apply(scope, screenScope, selected.version, {
+      kind: 'setType',
+      id,
+      type: 'FEE',
+      flow: 'OUT',
+    });
+    expect(state.matching).toContainEqual(originalProposal);
+    expect(state.selections).toEqual([]);
+    expect(fee.selection.expected).toBe(0);
+    const reselected = await view.apply(scope, screenScope, fee.version, { kind: 'selectScope' });
+    expect(reselected.selection.expected).toBe(2);
+    const income = await view.apply(scope, screenScope, reselected.version, {
+      kind: 'setType',
+      id,
+      type: 'INCOME',
+      flow: 'IN',
+    });
+    expect(state.matching).not.toContainEqual(originalProposal);
+    expect(
+      state.matching.find(({ draftId, role }) => draftId === 'draft-1' && role === 'CATEGORY')
+        ?.value.kind,
+    ).toBe('DEFER');
+    expect(state.selections).toEqual([]);
+    expect(income.selection.expected).toBe(0);
+  });
+
+  it.each(['EXPENSE', 'FEE'] as const)('負數退款拒絕流入，仍可改成 %s', async (type) => {
+    const source = row(1);
+    changeSource([
+      {
+        page: 1,
+        rows: [source],
+        drafts: [draft(source, { issueCodes: ['RECOGNIZED_REFUND_REVIEW'] })],
+      },
+    ]);
+    const view = reviewView(open());
+    const before = await view.view(scope, screenScope);
+    const item = before.rows[0]!;
+    for (const kind of ['INCOME', 'REFUND'] as const) {
+      await expect(
+        view.apply(scope, screenScope, before.version, {
+          kind: 'setType',
+          id: item.id,
+          type: kind,
+          flow: 'IN',
+        }),
+      ).rejects.toMatchObject({ status: 400 });
+    }
+    const edited = await view.apply(scope, screenScope, before.version, {
+      kind: 'edit',
+      id: item.id,
+      fields: {
+        ...item,
+        direction: '收入',
+        keepDuplicate: false,
+      },
+    });
+    expect(edited.rows[0]?.reasons).toContain('退款金額不可為負數');
+    for (const kind of ['INCOME', 'REFUND'] as const) {
+      await expect(
+        view.apply(scope, screenScope, edited.version, {
+          kind: 'setType',
+          id: item.id,
+          type: kind,
+          flow: 'IN',
+        }),
+      ).rejects.toMatchObject({ status: 400 });
+    }
+    const out = await view.apply(scope, screenScope, edited.version, {
+      kind: 'setType',
+      id: item.id,
+      type,
+      flow: 'OUT',
+    });
+    expect(out.rows[0]).toMatchObject({ type, flow: 'OUT', money: { minor: '-100' } });
+    expect(out.rows[0]?.reasons).not.toContain('退款金額不可為負數');
+  });
+
+  it('IMP-21 雙向切換外幣草稿時同時保存交易及結算的符號', async () => {
+    const source = row(1, { currency: 'USD', amountMinor: '-1000' });
+    changeSource([{ page: 1, rows: [source], drafts: [draft(source)] }]);
+    const session = open();
+    const view = reviewView(session);
+    const before = await view.view(scope, screenScope);
+    const item = before.rows[0]!;
+    let screen = await view.apply(scope, screenScope, before.version, {
+      kind: 'edit',
+      id: item.id,
+      fields: { ...item, direction: '支出', settlement: '320', keepDuplicate: false },
+    });
+    for (const [type, flow, sign] of [
+      ['INCOME', 'IN', ''],
+      ['EXPENSE', 'OUT', '-'],
+    ] as const) {
+      const version = state.decisionVersion;
+      screen = await view.apply(scope, screenScope, screen.version, {
+        kind: 'setType',
+        id: item.id,
+        type,
+        flow,
+      });
+      expect(state.decisionVersion).toBe(version + 1);
+      const decisions = state.decisions.map(({ decision }) => decision);
+      expect(decisions.find(({ kind }) => kind === 'CORRECTION')).toMatchObject({
+        values: { amountMinor: `${sign}1000` },
+      });
+      expect(decisions.find(({ kind }) => kind === 'DETAIL')).toMatchObject({
+        detail: {
+          settlement: { currency: 'TWD', amountMinor: `${sign}32000`, minorUnitDigits: 2 },
+        },
+      });
+      expect((await session.preview(scope, all)).rows[0]?.issues).not.toContain(
+        'LEDGER_SETTLEMENT_REQUIRED',
+      );
+    }
+  });
+
+  it('名稱更正不確認辨識種類，且 edit 和 setType 都拒絕矛盾方向', async () => {
+    const credit = row(1, { amountMinor: '300' });
+    changeSource(
+      [
+        {
+          page: 1,
+          rows: [credit],
+          drafts: [draft(credit, { issueCodes: ['RECOGNIZED_REFUND_REVIEW'] })],
+        },
+      ],
+      1,
+      [],
+    );
+    const session = open();
+    const view = reviewView(session);
+    const before = await view.view(scope, screenScope);
+    const item = before.rows[0]!;
+    expect(item).toMatchObject({ type: 'REFUND', flow: 'IN', canSetType: true });
+    const edit = {
+      title: '新名稱',
+      date: item.date,
+      amount: item.amount,
+      account: item.account,
+      category: item.category,
+      keepDuplicate: false,
+    };
+    const edited = await view.apply(scope, screenScope, before.version, {
+      kind: 'edit',
+      id: item.id,
+      fields: { ...edit, direction: '收入' },
+    });
+    expect(state.decisions.map(({ decision }) => decision)).toEqual([
+      { kind: 'DETAIL', documentId: 'card', draftId: 'draft-1', detail: { merchant: '新名稱' } },
+    ]);
+    expect(edited.rows[0]?.reasons).toContain('退款待核對，請確認種類');
+    await expect(
+      view.apply(scope, screenScope, edited.version, {
+        kind: 'setType',
+        id: item.id,
+        type: 'REFUND',
+        flow: 'OUT',
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+    await expect(
+      view.apply(scope, screenScope, edited.version, {
+        kind: 'edit',
+        id: item.id,
+        fields: { ...edit, direction: '支出' },
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+    expect((await view.view(scope, screenScope)).version).toBe(edited.version);
+  });
+
+  it.each(['繳款', '轉帳辨識', '已定轉帳', '有對方帳戶', '表格方向矛盾'] as const)(
+    'IMP-21 %s 不能改成收入',
+    async (scenario) => {
+      const input = statement(1);
+      const sourceDraft = input.drafts![0]!;
+      if (scenario === '繳款') sourceDraft.issueCodes.push('RECOGNIZED_PAYMENT_MATCH');
+      if (scenario === '轉帳辨識') sourceDraft.issueCodes.push('RECOGNIZED_TRANSFER_MATCH');
+      if (scenario === '表格方向矛盾') sourceDraft.issueCodes.push('TABLE_DIRECTION_CONFLICT');
+      if (scenario === '有對方帳戶')
+        sourceDraft.candidateGroups!.push({
+          role: 'TRANSFER_ACCOUNT',
+          candidates: [
+            { target: { kind: 'ACCOUNT', id: 'bank', ownerId: 'owner' }, reason: 'verified' },
+          ],
+          selection: { candidateIndex: 0, reason: 'verified' },
+        });
+      changeSource([input]);
+      const session = open();
+      if (scenario === '已定轉帳')
+        await decide(session, {
+          kind: 'DETAIL',
+          documentId: 'card',
+          draftId: 'draft-1',
+          detail: { kind: 'TRANSFER' },
+        });
+      const view = reviewView(session);
+      const before = await view.view(scope, screenScope);
+      const item = before.rows[0]!;
+      expect(item).toMatchObject({ type: 'TRANSFER', canSetType: false });
+      await expect(
+        view.apply(scope, screenScope, before.version, {
+          kind: 'setType',
+          id: item.id,
+          type: 'INCOME',
+          flow: 'IN',
+        }),
+      ).rejects.toMatchObject({ status: 400 });
+      expect((await view.view(scope, screenScope)).version).toBe(before.version);
+    },
+  );
+
+  it('金額空白可先確認種類，補金額後驗證流向及分類', async () => {
+    const source = row(1);
+    changeSource([
+      { page: 1, rows: [source], drafts: [draft(source, { amountMinor: undefined })] },
+    ]);
+    catalog = {
+      ...catalog,
+      categories: [
+        ...catalog.categories,
+        { id: 'income', ledgerId: 'ledger', name: '收入', type: 'INCOME' },
+      ],
+    };
+    const view = reviewView(open());
+    const before = await view.view(scope, screenScope);
+    const item = before.rows[0]!;
+    expect(item).toMatchObject({ type: null, flow: null, amount: '' });
+    const action = { kind: 'setType', id: item.id, type: 'INCOME', flow: 'IN' } as const;
+    await expect(
+      view.apply(scope, screenScope, before.version, { ...action, categoryId: 'expense' }),
+    ).rejects.toMatchObject({ status: 400 });
+    await expect(
+      view.apply(scope, screenScope, before.version, { ...action, categoryId: 'other-ledger' }),
+    ).rejects.toMatchObject({ status: 400 });
+    const typed = await view.apply(scope, screenScope, before.version, {
+      ...action,
+      categoryId: 'income',
+    });
+    expect(typed.rows[0]).toMatchObject({
+      type: 'INCOME',
+      flow: 'IN',
+      amount: '',
+      category: '收入',
+    });
+    expect(state.decisions.map(({ decision }) => decision.kind)).toEqual(['DETAIL']);
+    const fields = {
+      title: item.title,
+      date: item.date,
+      amount: '300',
+      account: item.account,
+      category: '收入',
+      keepDuplicate: false,
+    };
+    await expect(
+      view.apply(scope, screenScope, typed.version, {
+        kind: 'edit',
+        id: item.id,
+        fields: { ...fields, direction: '支出' },
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+    const filled = await view.apply(scope, screenScope, typed.version, {
+      kind: 'edit',
+      id: item.id,
+      fields: { ...fields, direction: '收入' },
+    });
+    expect(filled.rows[0]).toMatchObject({ type: 'INCOME', flow: 'IN', amount: '300.00' });
   });
 
   it('集中配對只提供未入帳草稿，已入帳列在目前頁面之外也不會出現在候選', async () => {

@@ -1,5 +1,11 @@
 /** 審核示範使用的虛構來源與草稿。 */
-import type { DraftFields, ReviewAmount, ReviewBatch, ReviewDocument } from './review-service';
+import type {
+  DraftFields,
+  EditableReviewType,
+  ReviewAmount,
+  ReviewBatch,
+  ReviewDocument,
+} from './review-service';
 
 export const EXAMPLE_ACCOUNT = '霧峰銀行・遠行卡';
 export const EXAMPLE_CATEGORY = '旅遊花費';
@@ -21,6 +27,7 @@ export interface FixtureDocument extends ReviewDocument {
 }
 
 export interface FixtureRow extends DraftFields {
+  type?: EditableReviewType;
   id: string;
   documentId: string;
   page: number;

@@ -1807,7 +1807,11 @@ function writeDraft(
   exists: boolean,
 ): void {
   const payload = draftPayload(draft, draftSources(job, rowOrdinals, now));
-  const status = payload.issueCodes.length ? 'NEEDS_REVIEW' : 'READY';
+  const status = payload.issueCodes.some(
+    (code) => code !== 'RECOGNIZED_FEE' && code !== 'RECOGNIZED_CONTINUATION',
+  )
+    ? 'NEEDS_REVIEW'
+    : 'READY';
   if (exists) {
     run(
       `UPDATE drafts SET status = ?, payload = ? WHERE ${documentScoped} AND id = ?`,
@@ -2215,8 +2219,15 @@ function transactionRowsInCall(
 }
 
 function sameRecognitionIssues(head: StoredDraft, tail: StoredDraft): boolean {
-  const left = new Set(head.reportedIssues.filter((code) => code.startsWith('RECOGNIZED_')));
-  const right = new Set(tail.reportedIssues.filter((code) => code.startsWith('RECOGNIZED_')));
+  // 只有一段寫出方向時，仍可辨識出兩段都是手續費。稍後另檢查實際方向。
+  const kinds = (draft: StoredDraft) =>
+    new Set(
+      draft.reportedIssues
+        .filter((code) => code.startsWith('RECOGNIZED_'))
+        .map((code) => (code === 'RECOGNIZED_FEE_DIRECTION' ? 'RECOGNIZED_FEE' : code)),
+    );
+  const left = kinds(head);
+  const right = kinds(tail);
   return left.size === right.size && [...left].every((code) => right.has(code));
 }
 
@@ -2445,9 +2456,11 @@ function reconcileContinuations(
   ) {
     const { id, stored } = headDraft;
     stored.recognized = recognized;
-    stored.reportedIssues = [
-      ...new Set([...stored.reportedIssues, ...tailDraft.stored.reportedIssues]),
-    ];
+    const issues = new Set([...stored.reportedIssues, ...tailDraft.stored.reportedIssues]);
+    issues.delete('RECOGNIZED_CONTINUATION');
+    if (issues.has('RECOGNIZED_FEE') && recognized.amountMinor?.startsWith('-'))
+      issues.delete('RECOGNIZED_FEE_DIRECTION');
+    stored.reportedIssues = [...issues];
     delete stored.continuationReview;
     writeDraft(job, id, stored, [head.ordinal, tail.ordinal], now, true);
     // 只有這個分支可替既有草稿加列。尾列來自同一寫入交易。

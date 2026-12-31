@@ -1,5 +1,9 @@
 /** 審核畫面與文件預覽共用的操作及欄位。 */
-import type { ReceiptControl } from './import-reconciliation.types';
+import type {
+  EditableTransactionKind,
+  ReceiptControl,
+  TransactionFlow,
+} from './import-reconciliation.types';
 
 export const desktopFilters = [
   'all',
@@ -63,6 +67,14 @@ export type CorrectRowAction = {
   reason: string;
 };
 
+export type SetTypeAction = {
+  kind: 'setType';
+  id: string;
+  type: EditableTransactionKind;
+  flow: TransactionFlow;
+  categoryId?: string;
+};
+
 export type ReviewViewAction =
   | { kind: 'select' | 'selectGroup'; id: string; selected: boolean }
   | { kind: 'selectPage'; selected: boolean }
@@ -72,4 +84,5 @@ export type ReviewViewAction =
   | { kind: 'reviewIndividually'; id: string }
   | ReceiptAction
   | CorrectRowAction
+  | SetTypeAction
   | { kind: 'match'; revision: string; ids: string[]; account: string; category: string };

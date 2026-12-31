@@ -172,6 +172,7 @@ function normalizedMoney(row: RecognitionRow, money: SourceMoney, isFlow: boolea
   if (!isFlow) return money;
   // 尾段金額會補進首段草稿，不能用正負號猜方向。
   if (row.part === 'TAIL' && row.direction === undefined) return unit;
+  if (row.kind === 'REFUND' && amountMinor.startsWith('-')) return money;
   if (magnitude === '0' || row.direction === 'IN') return { ...unit, amountMinor: magnitude };
   if (row.direction === 'OUT') return { ...unit, amountMinor: '-' + magnitude };
   return unit;
@@ -208,8 +209,7 @@ function recognitionIssue(row: RecognitionRow): string | undefined {
     case 'REFUND':
       return 'RECOGNIZED_REFUND_REVIEW';
     case 'FEE':
-      if (row.direction !== 'OUT') return 'RECOGNIZED_FEE_DIRECTION';
-      break;
+      return row.direction === 'OUT' ? 'RECOGNIZED_FEE' : 'RECOGNIZED_FEE_DIRECTION';
     case 'RECEIPT_PAID':
       if (row.direction === 'IN' || /^-.*[1-9]/.test(row.amount?.value ?? ''))
         return receiptDirectionIssue;
@@ -273,7 +273,13 @@ function convertRow(row: RecognitionRow, located: SourcePosition, ordinal: numbe
     rowOrdinals: [ordinal],
     issueCodes: [
       ...new Set(
-        [issue, original.issue, recognitionIssue(row)].filter((code) => code !== undefined),
+        // 舊版的流出手續費沒有標記。跨辨識版本的續行交由人工核對。
+        [
+          issue,
+          original.issue,
+          recognitionIssue(row),
+          canContinue ? 'RECOGNIZED_CONTINUATION' : undefined,
+        ].filter((code) => code !== undefined),
       ),
     ],
   };
@@ -303,12 +309,16 @@ function mergeContinuation(head: ConvertedRow | undefined, tail: ConvertedRow): 
     (before.currency !== undefined && before.currency !== after.currency)
   )
     return false;
+  const issueCodes = new Set([...before.issueCodes, ...after.issueCodes]);
+  issueCodes.delete('RECOGNIZED_CONTINUATION');
+  if (issueCodes.has('RECOGNIZED_FEE') && after.amountMinor.startsWith('-'))
+    issueCodes.delete('RECOGNIZED_FEE_DIRECTION');
   Object.assign(before, {
     rowOrdinals: [head.source.ordinal, tail.source.ordinal],
     currency: after.currency,
     minorUnitDigits: after.minorUnitDigits,
     amountMinor: after.amountMinor,
-    issueCodes: [...new Set([...before.issueCodes, ...after.issueCodes])],
+    issueCodes: [...issueCodes],
   });
   return true;
 }

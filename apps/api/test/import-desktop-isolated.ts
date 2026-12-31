@@ -21,6 +21,7 @@ import { initializeGenerationMarker } from '../src/imports/import-staging-disk';
 import {
   fixtureRecognizer,
   receiptPng,
+  refundStatementPdf,
   statementPdf,
   fixtureDate,
 } from './import-desktop-fixtures';
@@ -35,6 +36,8 @@ const ids = {
 };
 const cashId = '89e3e646-5f15-4423-833b-12cf858b4be3';
 const categoryId = '613c7a62-54ce-4a9e-8ffa-bc4910216e68';
+const incomeCategoryId = '613c7a62-54ce-4a9e-8ffa-bc4910216e69';
+const suppliesCategoryId = '613c7a62-54ce-4a9e-8ffa-bc4910216e70';
 
 async function serve(
   app: INestApplication,
@@ -117,7 +120,8 @@ async function start() {
   }
   const statement = statementPdf();
   const receipt = await receiptPng();
-  const recognize = fixtureRecognizer(statement, receipt);
+  const refund = refundStatementPdf();
+  const recognize = fixtureRecognizer(statement, receipt, refund);
   function denyWrite(): never {
     counts.writes++;
     throw new Error('桌機測試不允許正式寫入');
@@ -180,7 +184,11 @@ async function start() {
               isTemporary: false,
             },
           ],
-          categories: [{ id: categoryId, ledgerId, name: '旅遊花費', type: 'EXPENSE' }],
+          categories: [
+            { id: categoryId, ledgerId, name: '旅遊花費', type: 'EXPENSE' },
+            { id: incomeCategoryId, ledgerId, name: '其他收入', type: 'INCOME' },
+            { id: suppliesCategoryId, ledgerId, name: '日常用品', type: 'EXPENSE' },
+          ],
         }),
         references: ({ ledgerId, uploaderId }) => [
           {
@@ -258,6 +266,7 @@ async function start() {
     {
       statement: statement.toString('base64'),
       receipt: receipt.toString('base64'),
+      refund: refund.toString('base64'),
       workbook: zipFixture(
         xlsxFixtureParts([
           { name: '匯出', rows: xlsxAppRows(3) },
