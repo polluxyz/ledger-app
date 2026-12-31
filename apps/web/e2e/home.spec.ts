@@ -20,6 +20,7 @@ import {
 import { API_BASE_URL } from './env';
 import { expect, test } from './fixtures';
 import {
+  expectHomeSectionOrder,
   newTransactionForm,
   openDashboard,
   openNewTransaction,
@@ -315,22 +316,10 @@ test.describe('2l 首頁 A+ 版面端對端', () => {
     });
   });
 
-  test('SC-Y2：390px 與 900px 固定一欄，901px 回到桌機版面', async ({ signedInPage: page }) => {
+  test('SC-Y2：390px 與 900px 顯示手機摘要，901px 回到桌機版面', async ({ signedInPage: page }) => {
     for (const width of [390, 900]) {
       await page.setViewportSize({ width, height: 900 });
-      const layout = page.locator('[data-home-layout="narrow"]');
-      await expect(layout).toBeVisible();
-      const cardIds = await readCardIds(layout);
-      expect(cardIds).toEqual([
-        'net',
-        'income',
-        'expense',
-        'activity',
-        'categories',
-        'trend',
-        'accounts',
-        'debts',
-      ]);
+      await expectHomeSectionOrder(page, width);
       await expectNoHorizontalPageOverflow(page);
     }
 
@@ -387,8 +376,9 @@ test.describe('2l 首頁 A+ 版面端對端', () => {
     const measurements = [];
     for (const width of [1280, 390, 320]) {
       await page.setViewportSize({ width, height: 844 });
-      const [expense, net, pendingBox, plain, named, accept, reject] = await Promise.all([
+      const [expense, income, net, pendingBox, plain, named, accept, reject] = await Promise.all([
         getRect(card('expense')),
+        getRect(card('income')),
         getRect(card('net')),
         getRect(pending),
         getRect(recent.getByRole('listitem').filter({ hasText: '12,345,678' })),
@@ -396,7 +386,11 @@ test.describe('2l 首頁 A+ 版面端對端', () => {
         getRect(pending.getByRole('button', { name: '接受', exact: true })),
         getRect(pending.getByRole('button', { name: '拒絕', exact: true })),
       ]);
-      const summaryHeight = net.y + net.height - expense.y;
+      // 手機結餘在上方，桌機三項並排。以三項共同的上下界量高度。
+      const summaryHeight =
+        Math.max(net.y + net.height, income.y + income.height, expense.y + expense.height) -
+        Math.min(net.y, income.y, expense.y);
+      expect(summaryHeight).toBeGreaterThan(0);
       if (width === 390) {
         expect(summaryHeight).toBeLessThanOrEqual(320);
         expect(pendingBox.y).toBeLessThan(844);

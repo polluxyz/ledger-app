@@ -152,19 +152,30 @@ export async function waitForLoadedHomeCards(page: Page): Promise<void> {
 
 /** 共用首頁卡片順序與響應式排列驗收，直接檢查新版版面資料與實際方框。 */
 export async function expectHomeSectionOrder(page: Page, viewportWidth: number): Promise<void> {
-  const cardIds = [
-    'expense',
-    'income',
-    'net',
-    'trend',
-    'categories',
-    'activity',
-    'accounts',
-    'debts',
-  ] as const;
+  const mobile = viewportWidth <= 900;
+  const cardIds = mobile
+    ? ([
+        'net',
+        'income',
+        'expense',
+        'activity',
+        'categories',
+        'trend',
+        'accounts',
+        'debts',
+      ] as const)
+    : ([
+        'expense',
+        'income',
+        'net',
+        'trend',
+        'categories',
+        'activity',
+        'accounts',
+        'debts',
+      ] as const);
   const pageHeading = page.getByRole('heading', { level: 2, name: '總覽' });
-  const layoutSelector =
-    viewportWidth <= 900 ? '[data-home-layout="narrow"]' : '[data-home-layout="tree"]';
+  const layoutSelector = mobile ? '[data-home-layout="narrow"]' : '[data-home-layout="tree"]';
   const layout = page.locator(layoutSelector);
   await expect(pageHeading).toBeVisible();
   await expect(layout).toBeVisible();
@@ -220,11 +231,20 @@ export async function expectHomeSectionOrder(page: Page, viewportWidth: number):
     cards[cardId] = box;
   }
 
-  if (viewportWidth <= 900) {
-    for (let index = 1; index < cardIds.length; index += 1) {
-      const previous = cards[cardIds[index - 1]!];
-      const current = cards[cardIds[index]!];
-      expect(current.y).toBeGreaterThanOrEqual(previous.y + previous.height - 1);
+  if (mobile) {
+    const { net, income, expense } = cards;
+    expect(Math.min(income.y, expense.y), '結餘在收入與支出上方').toBeGreaterThanOrEqual(
+      net.y + net.height,
+    );
+    expect(Math.abs(expense.y - income.y), '收入與支出位於同一列').toBeLessThanOrEqual(1);
+    expect(expense.x, '收入在左，且與支出不重疊').toBeGreaterThanOrEqual(income.x + income.width);
+
+    let previousBottom = Math.max(income.y + income.height, expense.y + expense.height);
+    // 最近卡接在摘要下方，其後的卡片依序往下排列。
+    for (const cardId of cardIds.slice(3)) {
+      const current = cards[cardId];
+      expect(current.y, `${cardId} 位於前一列下方`).toBeGreaterThanOrEqual(previousBottom - 1);
+      previousBottom = current.y + current.height;
     }
     return;
   }
