@@ -3,7 +3,8 @@ import type { ClaudeCliContent } from './claude-cli.types';
 
 export interface RecognizerOperation<Input, Output> {
   readonly systemPrompt: string;
-  readonly jsonSchema: Record<string, unknown>;
+  /** 文件位置取決於來源類型，表格欄位則使用固定格式。 */
+  readonly jsonSchema: Record<string, unknown> | ((input: Input) => Record<string, unknown>);
   readonly maxOutputTokens: number;
   toContent(input: Input): ClaudeCliContent[];
   /** 格式不符時回傳 undefined。錯誤訊息可能帶有辨識內容，所以不拋出。 */

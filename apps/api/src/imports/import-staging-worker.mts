@@ -3050,7 +3050,7 @@ function handle(request: WorkerRequest): unknown {
         verifyJob(request.job, now);
         run(
           `UPDATE documents SET status = ?, failureCode = ?, executionId = NULL,
-            recognitionMaxPages = CASE WHEN ? THEN max(1, recognitionMaxPages / 2) ELSE recognitionMaxPages END
+            recognitionMaxPages = CASE WHEN ? THEN 1 ELSE recognitionMaxPages END
             WHERE ${documentScoped}`,
           request.operation === 'pause' ? 'PAUSED' : 'FAILED',
           request.operation === 'fail' ? request.failureCode : null,

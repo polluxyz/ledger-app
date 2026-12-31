@@ -54,7 +54,7 @@ export function prepareRecognitionDocument({ sourceType, pages }: DocumentRecogn
         documentRecognition.toContent({ sourceType, pages: prepared }),
       ),
       systemPrompt: documentRecognition.systemPrompt,
-      jsonSchema: JSON.stringify(documentRecognition.jsonSchema),
+      jsonSchema: JSON.stringify(documentRecognition.jsonSchema({ sourceType, pages: prepared })),
     }));
     if (upload.pages.reduce((total, page) => total + page.png.length, 0) > recognizerPngBytes)
       throw new ImportRecognitionFailure('OTHER');

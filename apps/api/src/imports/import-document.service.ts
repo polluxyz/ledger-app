@@ -89,11 +89,16 @@ function accessLost(error: unknown): boolean {
   );
 }
 
+// 第 1 版實機驗過 1、2 頁。保留暫存原值供扣頁前比對，不讓舊文件以 4 頁送件。
+function deliveryLimit(stored: RecognitionBatchSize): 1 | 2 {
+  return stored === 1 ? 1 : 2;
+}
+
 /** 從剩餘頁數與每次上限排定呼叫順序。 */
 function planCalls(remaining: number, maxPages: RecognitionBatchSize): RecognitionBatchSize[] {
   const calls: RecognitionBatchSize[] = [];
-  for (const size of [4, 2, 1] as const) {
-    if (size > maxPages) continue;
+  for (const size of [2, 1] as const) {
+    if (size > deliveryLimit(maxPages)) continue;
     while (remaining >= size) {
       calls.push(size);
       remaining -= size;
@@ -483,7 +488,8 @@ export class ImportDocumentService {
   }
 
   async maxPages(scope: DocumentScope): Promise<RecognitionBatchSize> {
-    return (await this.document(scope))?.recognitionMaxPages ?? 4;
+    const stored = (await this.document(scope))?.recognitionMaxPages ?? 4;
+    return this.trialPlan ? stored : deliveryLimit(stored);
   }
 
   private forget(key: string): void {
