@@ -217,6 +217,107 @@ function readActivityRows(path: string): unknown {
   return fictionalLedgerRead(path);
 }
 
+test('SC-N3：首頁普通交易保留列高並在手機並排金額與操作', async ({ page }, testInfo) => {
+  const ledger: LedgerSummary = { ...activityLedger, kind: 'SHARED' };
+  const plain: Transaction = {
+    ...activityRow,
+    title: null,
+    marked: false,
+    category: { id: 'fictional-food', name: '餐飲', icon: null },
+    payer: activityPayer,
+  };
+  const named: Transaction = { ...plain, id: 'fictional-dinner', title: '晚餐', amount: 4_500 };
+  await useFictionalLedger(page, 'light', [], [ledger], true, (path) => {
+    if (path.endsWith('/transactions')) {
+      return { items: [plain, named], total: 2, page: 1, limit: 5 };
+    }
+    return fictionalLedgerRead(path);
+  });
+  await page.setViewportSize({ width: 1280, height: 844 });
+  await page.goto(origin);
+  await expect(
+    page.locator('[data-home-layout="tree"] [data-home-card-id="activity"]'),
+  ).toBeVisible();
+  const sidebarToggle = page.getByRole('button', { name: '展開側欄', exact: true });
+  if (await sidebarToggle.isVisible()) await sidebarToggle.click();
+
+  const measurements = [];
+  for (const width of [1280, 390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    const layout = page.locator(`[data-home-layout="${width <= 900 ? 'narrow' : 'tree'}"]`);
+    const recent = layout.locator('[data-home-card-id="activity"]').getByRole('tabpanel');
+    await expect(recent.getByRole('listitem')).toHaveCount(2);
+    for (const { amount, maxHeight } of [
+      { amount: '-$12,345,678', maxHeight: 76.59375 },
+      { amount: '-$45', maxHeight: 97 },
+    ]) {
+      const row = recent.getByRole('listitem').filter({ hasText: amount });
+      await expect(row).toBeVisible();
+      const geometry = await row.evaluate((element) => {
+        const part = (name: string) =>
+          element.querySelector<HTMLElement>(`[data-home-activity-part="${name}"]`)!;
+        const icon = part('icon').getBoundingClientRect();
+        const category = part('category').getBoundingClientRect();
+        const name = part('name')?.getBoundingClientRect();
+        const amount = part('amount');
+        const amountBox = amount.getBoundingClientRect();
+        const action = part('actions').querySelector('button')!.getBoundingClientRect();
+        return {
+          height: element.getBoundingClientRect().height,
+          iconInset: icon.left - element.getBoundingClientRect().left,
+          iconCenterY: icon.y + icon.height / 2,
+          amountCenterY: amountBox.y + amountBox.height / 2,
+          actionCenterY: action.y + action.height / 2,
+          amountRight: amountBox.right,
+          actionLeft: action.left,
+          actionRight: action.right,
+          rowRight: element.getBoundingClientRect().right,
+          actionWidth: action.width,
+          actionHeight: action.height,
+          amountOverflow: amount.scrollWidth - amount.clientWidth,
+          nameFirst: name ? name.bottom <= category.top : null,
+        };
+      });
+      const label = `${width}px ${amount}`;
+      if (width !== 320) {
+        expect.soft(geometry.height, `${label} 列高`).toBeLessThanOrEqual(maxHeight);
+      }
+      expect(geometry.iconInset, label).toBeGreaterThanOrEqual(7);
+      expect(geometry.amountOverflow, label).toBeLessThanOrEqual(1);
+      expect(geometry.amountRight, label).toBeLessThanOrEqual(geometry.actionLeft);
+      expect(Math.abs(geometry.amountCenterY - geometry.actionCenterY), label).toBeLessThanOrEqual(
+        1,
+      );
+      if (width <= 900) {
+        expect(geometry.actionWidth, label).toBeGreaterThanOrEqual(44);
+        expect(geometry.actionHeight, label).toBeGreaterThanOrEqual(44);
+        if (geometry.nameFirst !== null) expect(geometry.nameFirst, label).toBe(true);
+      }
+      if (width === 390) {
+        expect
+          .soft(Math.abs(geometry.iconCenterY - geometry.actionCenterY), `${label} 圖示與操作同列`)
+          .toBeLessThanOrEqual(1);
+        expect(
+          Math.abs(geometry.actionRight - geometry.rowRight),
+          `${label} 操作靠右`,
+        ).toBeLessThanOrEqual(1);
+      }
+      measurements.push({ width, amount, ...geometry });
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      width,
+    );
+  }
+  await testInfo.attach('SC-N3 列量測', {
+    body: JSON.stringify(measurements),
+    contentType: 'application/json',
+  });
+  await page.setViewportSize({ width: 1280, height: 844 });
+  await page.goto(`${origin}/transactions`);
+  const desktopRow = page.getByRole('listitem').filter({ hasText: '-$12,345,678' });
+  await expect(desktopRow).toHaveCSS('height', '52px');
+});
+
 for (const width of [320, 390, 430, 900, 901, 1280]) {
   test(`MT3/MT6：${width}px 的長銀行帳戶列在新增前後沒有溢出`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
