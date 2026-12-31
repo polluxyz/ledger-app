@@ -75,6 +75,9 @@ describe('手機共用助手', () => {
         'page',
       );
     }
+    // 借還頁載入後會補上預設分頁，先確認網址穩定再操作助手。
+    const pageUrl = path === '/transactions?view=debts' ? `${path}&tab=overview` : path;
+    await waitFor(() => expect(window.location.pathname + window.location.search).toBe(pageUrl));
     const button = within(navigation).getByRole('button', { name: 'AI 記帳' });
     await user.click(button);
     const dialog = screen.getByRole('dialog', { name: 'AI 記帳助手' });
@@ -82,7 +85,7 @@ describe('手機共用助手', () => {
     await user.click(within(dialog).getByRole('button', { name: '收起對話' }));
 
     expect(screen.queryByRole('dialog', { name: 'AI 記帳助手' })).not.toBeInTheDocument();
-    expect(window.location.pathname + window.location.search).toBe(path);
+    expect(window.location.pathname + window.location.search).toBe(pageUrl);
     expect(button).toHaveFocus();
     expect(ask).toHaveBeenCalledTimes(0);
   });
