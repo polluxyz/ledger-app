@@ -1,11 +1,16 @@
 import { fileURLToPath } from 'node:url';
-import type { LedgerSummary, TransactionDraft } from '@ledger/shared';
+import type { Account, LedgerSummary, Transaction, TransactionDraft } from '@ledger/shared';
 import { expect, test, type Page } from '@playwright/test';
 import {
   fictionalDraft,
   fictionalLedger,
   fictionalLedgerRead,
 } from '../src/test/mobile-assistant-fixtures';
+import {
+  expectActivityRowGeometry,
+  expectTouchActivityRowGeometry,
+  measureHomeActivityRow,
+} from './home-activity-layout';
 
 const origin = 'http://ledger-offline.test';
 const dist = new URL('../dist/', import.meta.url);
@@ -17,6 +22,7 @@ async function useFictionalLedger(
   drafts: readonly TransactionDraft[] = [fictionalDraft],
   ledgers: readonly LedgerSummary[] = [fictionalLedger],
   signedIn = true,
+  read = fictionalLedgerRead,
 ) {
   const requests: { path: string; method: string; body: unknown }[] = [];
   await page.addInitScript(
@@ -66,7 +72,7 @@ async function useFictionalLedger(
       if (method === 'POST' && path.endsWith('/transactions')) {
         return route.fulfill({ json: { id: 'fictional-posted' }, headers, status: 201 });
       }
-      return route.fulfill({ json: fictionalLedgerRead(path), headers });
+      return route.fulfill({ json: read(path), headers });
     }
     if (url.origin === origin) {
       const asset = url.pathname.startsWith('/assets/') || url.pathname === '/theme-init.js';
@@ -89,6 +95,251 @@ const pages = [
   ['/categories', '分類', null],
   ['/counterparties', '對象', null],
 ] as const;
+
+const longAccountName = '長帳戶名稱'.repeat(10);
+const longBankAccount: Account = {
+  id: 'fictional-bank',
+  type: 'BANK',
+  name: longAccountName,
+  institutionId: 'standardchartered',
+  institutionName: '渣打銀行',
+  initialBalance: 1_234_567_800,
+  balance: 1_234_567_800,
+  isTemporary: false,
+  hasTransactions: true,
+  bankAccountLastDigits: null,
+  creditCard: null,
+  createdAt: fictionalLedger.createdAt,
+};
+
+const largeBalanceAccount: Account = {
+  ...longBankAccount,
+  id: 'fictional-large-balance',
+  name: '長期累積餘額帳戶'.repeat(6),
+  balance: -123_456_789_012,
+};
+
+const activityRow: Transaction = {
+  id: 'fictional-expense',
+  type: 'EXPENSE',
+  amount: 1_234_567_800,
+  date: '2026-12-22T04:00:00.000Z',
+  title: '日常用品',
+  note: null,
+  category: { id: 'fictional-food', name: '這是用來檢查版面的很長分類名稱', icon: null },
+  account: { id: longBankAccount.id, name: longAccountName },
+  toAccount: null,
+  creator: { id: 'fictional-user', name: '測試使用者' },
+  debt: null,
+  split: null,
+  payer: null,
+  ledgerSplit: null,
+  settlement: null,
+  accountPending: false,
+  differenceOfId: null,
+  difference: null,
+  merge: null,
+  marked: true,
+  createdAt: '2026-12-22T04:00:00.000Z',
+};
+
+const activityPayer = {
+  id: 'fictional-payer',
+  name: '測試使用者',
+  userId: 'fictional-user',
+  status: 'MEMBER',
+} as const;
+const activityLedger = { ...fictionalLedger, name: '活動資料測試帳本' };
+const longActivityTitle = '這是用來檢查手機換行的交易名稱'.repeat(3);
+const activityRows: Transaction[] = [
+  activityRow,
+  {
+    ...activityRow,
+    id: 'fictional-borrow',
+    type: 'BORROW',
+    title: '短借',
+    category: null,
+    amount: 6000,
+  },
+  {
+    ...activityRow,
+    id: 'fictional-repayment',
+    type: 'REPAY',
+    title: '差額',
+    category: null,
+    amount: 6000,
+    difference: { id: 'fictional-difference', type: 'EXPENSE', amount: 500 },
+  },
+  {
+    ...activityRow,
+    id: 'fictional-split',
+    title: '細項',
+    payer: activityPayer,
+    accountPending: true,
+    ledgerSplit: {
+      method: 'EQUAL',
+      precision: 'CENT',
+      shares: [
+        { person: activityPayer, share: 617_283_900, ratio: null },
+        {
+          person: { id: 'fictional-guest', name: '測試友人', userId: null, status: 'GUEST' },
+          share: 617_283_900,
+          ratio: null,
+        },
+      ],
+    },
+  },
+  {
+    ...activityRow,
+    id: 'fictional-unmarked',
+    title: '未標註',
+    amount: 9000,
+    marked: false,
+  },
+  {
+    ...activityRow,
+    id: 'fictional-long-name',
+    title: longActivityTitle,
+  },
+];
+
+function readActivityRows(path: string): unknown {
+  if (path === '/accounts') return [longBankAccount, largeBalanceAccount];
+  if (path === '/transactions/marked' || path.endsWith('/transactions')) {
+    const items =
+      path === '/transactions/marked'
+        ? activityRows
+            .filter(({ marked }) => marked)
+            .map((row) => ({ ...row, ledger: activityLedger }))
+        : activityRows;
+    return { items, total: items.length, page: 1, limit: 20 };
+  }
+  return fictionalLedgerRead(path);
+}
+
+for (const width of [320, 390, 430, 900, 901, 1280]) {
+  test(`MT3/MT6：${width}px 的長銀行帳戶列在新增前後沒有溢出`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await useFictionalLedger(page, 'light', [], [fictionalLedger], true, readActivityRows);
+    await page.goto(`${origin}/accounts`);
+    await expect(page.getByRole('heading', { name: '渣打銀行' })).toBeVisible();
+    const name = page.getByText(longAccountName, { exact: true });
+    await expect(name).toBeVisible();
+    const row = name.locator('xpath=ancestor::li[1]');
+    await expect(row.getByText('$12,345,678', { exact: true })).toBeVisible();
+    const accumulatedBalance = page.getByText('-$1,234,567,890.12', { exact: true });
+    await expect(accumulatedBalance).toBeVisible();
+    const balanceLines = () =>
+      accumulatedBalance.evaluate((element) => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        return range.getClientRects().length;
+      });
+    const measure = () =>
+      row.evaluate((element) => ({
+        page: document.documentElement.scrollWidth,
+        overflow: [element, ...element.querySelectorAll('div, span')]
+          .filter((part) => part.scrollWidth > part.clientWidth + 1)
+          .map((part) => ({
+            text: part.textContent?.slice(0, 16),
+            width: part.clientWidth,
+            scroll: part.scrollWidth,
+          })),
+        controls: [...element.querySelectorAll('button')].map((button) => {
+          const box = button.getBoundingClientRect();
+          return Math.min(box.width, box.height);
+        }),
+      }));
+    const before = await measure();
+    expect.soft(before.overflow, '開啟前帳戶列不得溢出').toEqual([]);
+    expect.soft(before.page).toBeLessThanOrEqual(width);
+    expect.soft(await balanceLines(), '開啟前完整金額應留在同一行').toBe(1);
+    expect(before.controls).toHaveLength(2);
+    if (width <= 900) expect(Math.min(...before.controls)).toBeGreaterThanOrEqual(44);
+
+    await page.getByRole('button', { name: '新增帳戶' }).click();
+    const dialog = page.getByRole('dialog', { name: '新增帳戶' });
+    await expect(dialog).toBeVisible();
+    if (width <= 900) {
+      await expect(page.locator('dialog:modal')).toHaveCount(1);
+      await expect(page.getByRole('listitem').filter({ hasText: longAccountName })).toHaveCount(0);
+    }
+    // 滿版對話框開啟時，背景退出無障礙樹。直接量同一個帳戶列的 DOM。
+    const during = await measure();
+    expect.soft(during.overflow, '開啟後帳戶列不得溢出').toEqual([]);
+    expect.soft(during.page).toBeLessThanOrEqual(width);
+    expect.soft(await balanceLines(), '開啟後完整金額應留在同一行').toBe(1);
+    expect(during.controls).toEqual(before.controls);
+    await dialog.getByRole('button', { name: '關閉', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(name).toBeVisible();
+  });
+
+  for (const theme of ['light', 'dark'] as const) {
+    test(`MT3/MT6：${width}px ${theme} 的首頁交易列保留名稱、色條、金額和操作`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await useFictionalLedger(page, theme, [], [activityLedger], true, readActivityRows);
+      await page.goto(origin);
+      const card = page.locator('[data-home-card-id="activity"]');
+      await expect(card).toBeVisible();
+      if (width === 1280) {
+        const sidebarToggle = page.getByRole('button', { name: '展開側欄', exact: true });
+        if (await sidebarToggle.isVisible()) await sidebarToggle.click();
+      }
+      const tabCases = [
+        { tab: '最近', rows: activityRows.slice(0, 5) },
+        { tab: '標註 5', rows: activityRows.filter(({ marked }) => marked) },
+      ];
+      for (const { tab, rows } of tabCases) {
+        await card.getByRole('tab', { name: tab, exact: true }).click();
+        const panel = card.getByRole('tabpanel');
+        await expect(panel.locator('[data-home-activity-part="name"]')).toHaveCount(rows.length);
+        for (const entry of rows) {
+          await test.step(`${tab} ${entry.title}`, async () => {
+            const name = panel.getByText(entry.title!, { exact: true });
+            await expect(name).toBeVisible();
+            const row = name.locator('xpath=ancestor::li[1]');
+            if (entry.amount === activityRow.amount) {
+              await expect(row.locator('[data-home-activity-part="amount"]')).toHaveText(
+                '-$12,345,678',
+              );
+            }
+            if (entry.ledgerSplit) {
+              await expect(row.getByText('分帳', { exact: true })).toBeVisible();
+              await expect(row.getByRole('button', { name: '臨時帳戶' })).toBeVisible();
+              await row.getByRole('button', { name: '展開分帳明細' }).click();
+              await expect(row.locator('[data-home-activity-part="details"]')).toBeVisible();
+            }
+            if (entry.difference)
+              await expect(row.getByText('還清', { exact: true })).toBeVisible();
+            const geometry = await measureHomeActivityRow(row);
+            expect(
+              geometry.icon.x - geometry.row.x,
+              '色條和圖示至少相隔 4px',
+            ).toBeGreaterThanOrEqual(7);
+            if (entry.marked) expect(geometry.shadow).toContain('3px 0px 0px 0px inset');
+            else expect(geometry.shadow).toBe('none');
+            if (width <= 900 || entry.title !== longActivityTitle) {
+              expect(geometry.name.scrollWidth).toBeLessThanOrEqual(geometry.name.clientWidth);
+            }
+            const cardBox = await card.boundingBox();
+            expectActivityRowGeometry(geometry, cardBox!);
+            if (width <= 900) {
+              expectTouchActivityRowGeometry(geometry);
+            } else {
+              expect(geometry.category.bottom).toBeLessThanOrEqual(geometry.name.box.y);
+            }
+          });
+        }
+      }
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+        width,
+      );
+    });
+  }
+}
 
 for (const width of [320, 390, 430, 900, 901, 1280]) {
   for (const theme of ['light', 'dark'] as const) {

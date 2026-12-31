@@ -212,7 +212,14 @@
     font-weight: 500;
   }
   .balance {
+    min-width: 0;
     font-size: 18px;
+  }
+  @media (width > 370px) {
+    .section .item:not(.temporaryItem) {
+      /* 先保留操作與金額的空間，避免等寬兩欄把大額拆行。 */
+      grid-template-columns: minmax(4rem, 1fr) fit-content(60%) auto;
+    }
   }
   @media (max-width: 370px) {
     .section .item {
