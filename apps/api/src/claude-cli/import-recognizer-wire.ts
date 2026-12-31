@@ -84,14 +84,18 @@ const money = {
     .optional(),
   minorUnitDigits: z.int().nonnegative().optional(),
 };
-const sourceRow = z.strictObject({
-  ordinal: positive,
-  reference: z.string(),
-  description: z.string().optional(),
-  positions: z.array(position).min(1),
-  disposition: z.string(),
-  ...money,
-});
+const sourceRow = z
+  .strictObject({
+    ordinal: positive,
+    reference: z.string(),
+    description: z.string().optional(),
+    positions: z.array(position).min(1),
+    disposition: z.string(),
+    continuationDirection: z.enum(['IN', 'OUT']).optional(),
+    ...money,
+  })
+  // 只有跨批接續需要方向。其他來源列維持原本的嚴格格式。
+  .refine((row) => row.continuationDirection === undefined || row.disposition === 'continuation');
 const date = z.iso.date().optional();
 const draft = z.strictObject({
   rowOrdinals: z.array(positive).min(1),

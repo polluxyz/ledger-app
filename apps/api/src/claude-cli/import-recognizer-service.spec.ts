@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import sharp from 'sharp';
+import { documentRecognition } from '../imports/import-recognition-format';
 import {
   ImportRecognizerClient,
   type ImportRecognizerGrant,
@@ -312,6 +313,7 @@ describe('辨識服務與 API 用戶端', () => {
     [2, 'IMAGE'],
     [4, 'PDF'],
   ] as const)('收下 %i 頁 %s 並固定執行參數', async (count, sourceType) => {
+    deps.document = { ...operations.document, jsonSchema: documentRecognition.jsonSchema };
     const toContent = jest.spyOn(deps.document, 'toContent');
     const parse = jest.spyOn(deps.document, 'parse');
     const input = documentInput(count, sourceType);
@@ -347,6 +349,10 @@ describe('辨識服務與 API 用戶端', () => {
     });
     expect(launches[2]?.args).toContain('claude-sonnet-5-5');
     expect(launches[2]?.args).toContain('medium');
+    const args = launches[2]!.args!;
+    const schemaIndex = args.indexOf('--json-schema');
+    expect(schemaIndex).toBeGreaterThan(0);
+    expect(args[schemaIndex + 1]).toBe(JSON.stringify(documentRecognition.jsonSchema(input)));
     expect(JSON.stringify(log)).not.toContain(token);
     expect(grantsOpened).toBe(1);
     expect(grantsClosed).toBe(1);

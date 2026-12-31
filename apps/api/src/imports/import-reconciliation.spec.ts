@@ -1173,6 +1173,45 @@ describe('T08 離線逐列核對', () => {
     expect(review.rows[2]?.refundCandidates).toEqual([]);
   });
 
+  it.each([
+    ['Grand total', false],
+    ['Grand total', true],
+    ['Kite Grocery', false],
+    ['Kite Grocery', true],
+  ] as const)('收據說明 %s 不代填店名，含品項 %s', async (description, hasItem) => {
+    const paidOrdinal = hasItem ? 2 : 1;
+    const receipt = document('receipt', {
+      rows: [
+        ...(hasItem ? [row(1, '50000', { disposition: 'receipt-item', description: '食品' })] : []),
+        row(paidOrdinal, '50000', { disposition: 'receipt-paid', reference: '實付', description }),
+      ],
+      drafts: [draft('receipt', paidOrdinal, '-50000')],
+    });
+    const service = openService();
+    const review = (merchant?: string) =>
+      service.review(
+        scope,
+        { scope, documents: [receipt] },
+        {
+          details: { receipt: { accountId: 'cash', categoryId: 'food', merchant } },
+          receipts: {
+            receipt: {
+              mode: 'TOTAL',
+              draftId: 'receipt',
+              paidOrdinal,
+              items: hasItem ? [{ ordinal: 1, categoryId: 'food' }] : [],
+            },
+          },
+        },
+      );
+    const original = await review();
+    expect(original.rows[paidOrdinal - 1]?.title).toBe('');
+    expect(original.entries.map((entry) => entry.amountMinor)).toEqual(['50000']);
+    const edited = await review('手填店名');
+    expect(edited.rows[paidOrdinal - 1]?.title).toBe('手填店名');
+    expect(edited.entries.map((entry) => entry.amountMinor)).toEqual(['50000']);
+  });
+
   it('收據切換 1、4、2 筆，各 50,000 分。折扣、稅與修正須保留來源', async () => {
     const amounts = ['11000', '8000', '12000', '20000', '-2000', '1000', '50000'];
     const receipt = document('receipt', {

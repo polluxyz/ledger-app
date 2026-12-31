@@ -597,7 +597,7 @@ describe('T15b 正式審核與每日頁數', () => {
     },
   );
 
-  it('T15c 33 頁分 9 次交付，8 個空檔各忙碌 1 次，仍保留全部原頁碼', async () => {
+  it('T15c 33 頁分 17 次交付，16 個空檔各忙碌 1 次，仍保留全部原頁碼', async () => {
     now += DAY;
     const source = await upload('PDF', 33);
     useFixturePreview(33);
@@ -634,10 +634,10 @@ describe('T15b 正式審核與每日頁數', () => {
     await approve(source, authorized());
     await review.drain();
     expect((await document(source)).pagesDone).toBe(33);
-    expect(batches.map((batch) => batch.length)).toEqual([...Array<number>(8).fill(4), 1]);
+    expect(batches.map((batch) => batch.length)).toEqual([...Array<number>(16).fill(2), 1]);
     expect(batches.flat()).toEqual(Array.from({ length: 33 }, (_, index) => index + 1));
-    expect(service.connections()).toBe(17);
-    expect(close).toHaveBeenCalledTimes(9);
+    expect(service.connections()).toBe(33);
+    expect(close).toHaveBeenCalledTimes(17);
     expect(debitRecord()?.used).toBe(33);
   });
 
@@ -989,7 +989,7 @@ describe('T15b 正式審核與每日頁數', () => {
   });
 
   it.each(['格式錯誤', '遮蔽中止'] as const)(
-    '第 2 批%s且帳本查詢卡住時，仍釋放文件並保留前 4 頁',
+    '第 2 批%s且帳本查詢卡住時，仍釋放文件並保留前 2 頁',
     async (reason) => {
       now += DAY;
       const delivered = deferred();
@@ -1039,11 +1039,11 @@ describe('T15b 正式審核與每日頁數', () => {
         useFixturePreview(5);
         const revision = await consentFormal(intake, file);
         await delivered.promise;
-        expect(await document(file)).toMatchObject({ status: 'PROCESSING', pagesDone: 4 });
+        expect(await document(file)).toMatchObject({ status: 'PROCESSING', pagesDone: 2 });
         const stopped =
           reason === '格式錯誤'
             ? finished
-            : intake.page(file, actor, 5, {
+            : intake.page(file, actor, 3, {
                 revision,
                 kind: 'replace',
                 rectangles: [{ left: 0, top: 0, right: 1, bottom: 1 }],
@@ -1055,10 +1055,13 @@ describe('T15b 正式審核與每日頁數', () => {
         await finished;
         expect(await document(file)).toMatchObject({
           status: reason === '格式錯誤' ? 'FAILED' : 'PAUSED',
-          pagesDone: 4,
+          pagesDone: 2,
         });
         await delay(50);
-        expect(sends).toEqual([[1, 2, 3, 4], [5]]);
+        expect(sends).toEqual([
+          [1, 2],
+          [3, 4],
+        ]);
         expect(
           channel.mock.calls.filter(([operation]) => operation?.operation === 'publish'),
         ).toHaveLength(1);
@@ -1598,11 +1601,11 @@ describe('T15b 正式審核與每日頁數', () => {
       });
     }
     try {
-      const file = await upload('PDF', second ? 5 : 1);
-      useFixturePreview(second ? 5 : 1);
+      const file = await upload('PDF', second ? 3 : 1);
+      useFixturePreview(second ? 3 : 1);
       const revision = await consentFormal(intake, file);
       await blocked.promise;
-      const change = intake.page(file, actor, second ? 5 : 1, {
+      const change = intake.page(file, actor, second ? 3 : 1, {
         revision,
         kind: 'replace',
         rectangles: [{ left: 0, top: 0, right: 1, bottom: 1 }],
@@ -1614,7 +1617,7 @@ describe('T15b 正式審核與每日頁數', () => {
       );
       late.resolve();
       await finished;
-      expect(await document(file)).toMatchObject({ status: 'PAUSED', pagesDone: second ? 4 : 0 });
+      expect(await document(file)).toMatchObject({ status: 'PAUSED', pagesDone: second ? 2 : 0 });
       if (!second) {
         // 沒有已發布的頁時，頁碼不變。遮蔽成功後可直接檢查並同意，不必重開預覽。
         const inspected = await intake.page(file, actor, 1, {
@@ -1635,12 +1638,12 @@ describe('T15b 正式審核與每日頁數', () => {
         return;
       }
       const preview = await intake.page(file, actor, 1);
-      expect(preview.sourcePage).toBe(second ? 5 : 1);
+      expect(preview.sourcePage).toBe(second ? 3 : 1);
       expect(preview.masked).toBe(true);
       expect(preview.canConsent).toBe(true);
       expect(sends).toHaveBeenCalledTimes(1);
       expect(close).toHaveBeenCalledTimes(second ? 2 : 1);
-      expect(debitRecord()?.used).toBe(second ? 4 : 1);
+      expect(debitRecord()?.used).toBe(second ? 2 : 1);
     } finally {
       late.resolve();
       intake.onModuleDestroy();
@@ -2599,14 +2602,17 @@ describe('T15b 正式審核與每日頁數', () => {
 
   const sent = () => recognize.mock.calls.map(([input]) => input.pages.map(({ page }) => page));
 
-  it('33 頁送 9 次且兩種替身共用固定模型與告知', async () => {
+  it('33 頁送 17 次且兩種替身共用固定模型與告知', async () => {
     now += DAY;
     const pdf = await upload('PDF', 33);
     recognize.mockImplementation(await pixelAnswers(33));
     const first = await approve(pdf);
-    expect(first.disclosure.fields).toContain('這次送 33 頁，每次最多 4 頁');
+    expect(first.disclosure.fields).toContain('這次送 33 頁，每次最多 2 頁');
     await review.drain();
-    expect(sent().map((pages) => pages.length)).toEqual([4, 4, 4, 4, 4, 4, 4, 4, 1]);
+    expect(sent().map((pages) => pages.length)).toEqual([
+      ...Array.from({ length: 16 }, () => 2),
+      1,
+    ]);
     expect(sent().flat()).toEqual(Array.from({ length: 33 }, (_, i) => i + 1));
     const columns = await table();
     expect(first.disclosure).toMatchObject({
@@ -2619,12 +2625,12 @@ describe('T15b 正式審核與每日頁數', () => {
       expect(input).toMatchObject({ model: 'claude-sonnet-5-5', effort: 'medium' });
   });
 
-  it('第 3 次失敗後從原第 9 頁重新同意，已完成的頁及草稿只保留 1 份', async () => {
+  it('第 5 次失敗後從原第 9 頁重新同意，已完成的頁及草稿只保留 1 份', async () => {
     now += DAY;
     const [pdf, byPixels] = await Promise.all([upload('PDF', 13), pixelAnswers(13)]);
     recognize.mockImplementation((input) => {
       const result = byPixels(input);
-      if (recognize.mock.calls.length === 3) throw new ImportRecognitionFailure('OTHER');
+      if (recognize.mock.calls.length === 5) throw new ImportRecognitionFailure('OTHER');
       return result;
     });
     const prior = await approve(pdf);
@@ -2632,9 +2638,11 @@ describe('T15b 正式審核與每日頁數', () => {
     await retry(pdf);
     await review.drain();
     expect(sent()).toEqual([
-      [1, 2, 3, 4],
-      [5, 6, 7, 8],
-      [9, 10, 11, 12],
+      [1, 2],
+      [3, 4],
+      [5, 6],
+      [7, 8],
+      [9, 10],
     ]);
     await expect(
       review.consent(pdf, 'session', { consent: true, revision: prior.revision }),
@@ -2643,7 +2651,7 @@ describe('T15b 正式審核與每日頁數', () => {
     expect(next).toMatchObject({ sourcePage: 9, pageCount: 5 });
     expect(next.revision).not.toBe(prior.revision);
     await review.drain();
-    expect(sent().slice(3)).toEqual([[9, 10, 11, 12], [13]]);
+    expect(sent().slice(5)).toEqual([[9, 10], [11, 12], [13]]);
     const drafts = (await staging.collection(pdf, 'drafts', { page: 1, limit: 100 })) as {
       items: { sourceOrdinals: number[] }[];
     };
@@ -2680,7 +2688,7 @@ describe('T15b 正式審核與每日頁數', () => {
     );
     await approve(pdf);
     await review.drain();
-    expect(sent()).toEqual([[1, 2, 3, 4], [5]]);
+    expect(sent()).toEqual([[1, 2], [3, 4], [5]]);
     const drafts = (await staging.collection(pdf, 'drafts', { page: 1, limit: 100 })) as {
       items: { sourceOrdinals: number[] }[];
     };
@@ -2697,7 +2705,7 @@ describe('T15b 正式審核與每日頁數', () => {
     ]);
   });
 
-  it('逾時、輸出過長與格式錯誤依序降至 2、1、1，重啟仍有效', async () => {
+  it('逾時、輸出過長與格式錯誤依序降至 1、1、1，重啟仍有效', async () => {
     now += DAY;
     const pdf = await upload('PDF', 4);
     const failures: ImportRecognitionFailureKind[] = [
@@ -2707,15 +2715,15 @@ describe('T15b 正式審核與每日頁數', () => {
     ];
     for (const [index, kind] of failures.entries()) {
       useFixturePreview(4);
-      const max = [4, 2, 1][index]!;
+      const max = [2, 1, 1][index]!;
       expect((await approve(pdf)).disclosure.fields).toContain(`每次最多 ${max} 頁`);
       recognize.mockRejectedValueOnce(new ImportRecognitionFailure(kind));
       await review.drain();
       await restart();
       await retry(pdf);
-      expect((await staging.recognitionDocument(pdf))?.recognitionMaxPages).toBe([2, 1, 1][index]);
+      expect((await staging.recognitionDocument(pdf))?.recognitionMaxPages).toBe([1, 1, 1][index]);
     }
-    expect(sent()).toEqual([[1, 2, 3, 4], [1, 2], [1]]);
+    expect(sent()).toEqual([[1, 2], [1], [1]]);
     useFixturePreview(4);
     expect(
       (await review.preview(pdf, await document(pdf), 'session', 1)).disclosure.fields,
@@ -2723,27 +2731,23 @@ describe('T15b 正式審核與每日頁數', () => {
   });
 
   it.each(['TIMEOUT', 'OUTPUT_TOO_LONG', 'INVALID_FORMAT'] as const)(
-    '%s 各自從上限 4 降為 2，重啟後按 2 頁合送',
+    '%s 各自從上限 2 降為 1，重啟後逐頁送',
     async (kind) => {
       now += DAY;
       const pdf = await upload('PDF', 4);
-      expect((await approve(pdf)).disclosure.fields).toContain('每次最多 4 頁');
+      expect((await approve(pdf)).disclosure.fields).toContain('每次最多 2 頁');
       recognize.mockRejectedValueOnce(new ImportRecognitionFailure(kind));
       await review.drain();
       await restart();
       await retry(pdf);
-      expect((await approve(pdf)).disclosure.fields).toContain('每次最多 2 頁');
+      expect((await approve(pdf)).disclosure.fields).toContain('每次最多 1 頁');
       await review.drain();
-      expect(sent()).toEqual([
-        [1, 2, 3, 4],
-        [1, 2],
-        [3, 4],
-      ]);
+      expect(sent()).toEqual([[1, 2], [1], [2], [3], [4]]);
     },
   );
 
   it.each(['LOGIN_EXPIRED', 'QUOTA_EXHAUSTED'] as const)(
-    '%s 後仍維持每次 4 頁',
+    '%s 後仍維持每次 2 頁',
     async (failure) => {
       now += DAY;
       const pdf = await upload('PDF', 4);
@@ -2752,11 +2756,12 @@ describe('T15b 正式審核與每日頁數', () => {
       await review.drain();
       await restart();
       await retry(pdf);
-      expect((await approve(pdf)).disclosure.fields).toContain('每次最多 4 頁');
+      expect((await approve(pdf)).disclosure.fields).toContain('每次最多 2 頁');
       await review.drain();
       expect(sent()).toEqual([
-        [1, 2, 3, 4],
-        [1, 2, 3, 4],
+        [1, 2],
+        [1, 2],
+        [3, 4],
       ]);
     },
   );
@@ -2919,7 +2924,7 @@ describe('T15b 正式審核與每日頁數', () => {
         await expect(draining).rejects.toMatchObject({ errorCode: 'IMPORT_NOT_OPEN' });
       else await draining;
       expect(checks).toBe(5);
-      expect(sent()).toEqual([[1, 2, 3, 4]]);
+      expect(sent()).toEqual([[1, 2]]);
     },
   );
 

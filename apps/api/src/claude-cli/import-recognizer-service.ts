@@ -145,7 +145,10 @@ async function runOperation<Input, Output>(
     maxOutputTokens: operation.maxOutputTokens,
     systemPrompt: operation.systemPrompt,
     content: operation.toContent(input),
-    jsonSchema: operation.jsonSchema,
+    jsonSchema:
+      typeof operation.jsonSchema === 'function'
+        ? operation.jsonSchema(input)
+        : operation.jsonSchema,
     uploadProxyUrl: proxyUrl,
   });
   if (result.kind !== 'success') return failed(result.kind);
