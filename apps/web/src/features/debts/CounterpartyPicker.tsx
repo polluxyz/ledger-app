@@ -1,7 +1,10 @@
-import { useEffect, useId, useState, type KeyboardEvent } from 'react';
+import { useFloatingList } from '../../components/use-floating-list';
+import { useEffect, useId, useLayoutEffect, useState, type KeyboardEvent } from 'react';
 import type { Counterparty } from '@ledger/shared';
+import { useMobileViewport } from '../../app/use-mobile-viewport';
 import { DebtArrow } from '../../components/DebtArrow';
 import { TextField } from '../../components/TextField';
+import { revealListOption } from '../../components/touch-popup-position';
 import { formatMoney } from '../../lib/format';
 import { useCounterparties } from './use-debts';
 import styles from './CounterpartyPicker.module.css';
@@ -31,9 +34,11 @@ export function CounterpartyPicker({
   onAddName,
 }: CounterpartyPickerProps) {
   const listId = `counterparties-${useId()}`;
+  const mobile = useMobileViewport();
   const normalizedValue = value.trim();
   const [isOpen, setIsOpen] = useState(false);
   const [requestedActiveIndex, setActiveIndex] = useState(-1);
+  const [confirmedCounterparty, setConfirmedCounterparty] = useState<Counterparty | null>(null);
   const [debouncedValue, setDebouncedValue] = useState('');
 
   // 把前後空白先收掉再等候，後端收到的 q 才會與畫面上的名字一致。
@@ -67,26 +72,44 @@ export function CounterpartyPicker({
   const showMoreHint =
     hasCurrentResults && (query.data?.total ?? 0) > (query.data?.items.length ?? 0);
 
+  const menuRef = useFloatingList<HTMLUListElement>(
+    isOpen,
+    optionCount + Number(showMoreHint),
+    closeList,
+  );
+
+  useLayoutEffect(() => {
+    const list = menuRef.current;
+    const option = activeOptionId && document.getElementById(activeOptionId);
+    if (mobile && isOpen && list && option) revealListOption(list, option);
+  }, [activeOptionId, isOpen, menuRef, mobile]);
+
+  function closeList() {
+    setIsOpen(false);
+    setActiveIndex(-1);
+  }
+
   function selectExisting(counterparty: Counterparty) {
     onChange(counterparty.displayName);
     onSelect?.(counterparty);
-    setIsOpen(false);
-    setActiveIndex(-1);
+    setConfirmedCounterparty(counterparty);
+    closeList();
   }
 
   function selectNewName() {
     onChange(normalizedValue);
     onSelect?.(null);
     onAddName?.(normalizedValue);
-    setIsOpen(false);
-    setActiveIndex(-1);
+    setConfirmedCounterparty(null);
+    closeList();
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.nativeEvent.isComposing) return;
     if (event.key === 'Escape' && isOpen) {
       event.preventDefault();
-      setIsOpen(false);
-      setActiveIndex(-1);
+      event.stopPropagation();
+      closeList();
       return;
     }
 
@@ -153,17 +176,20 @@ export function CounterpartyPicker({
         aria-controls={listId}
         aria-activedescendant={activeOptionId}
         onFocus={() => setIsOpen(true)}
-        onBlur={() => setIsOpen(false)}
+        onClick={() => setIsOpen(true)}
+        onBlur={closeList}
         onKeyDown={handleKeyDown}
         onChange={(event) => {
           onChange(event.target.value);
           onSelect?.(null);
+          setConfirmedCounterparty(null);
           setActiveIndex(-1);
           setIsOpen(true);
         }}
       />
 
       <ul
+        ref={menuRef}
         className={styles.options}
         id={listId}
         role="listbox"
@@ -176,7 +202,16 @@ export function CounterpartyPicker({
             id={`${listId}-${counterparty.id}`}
             className={`${styles.option} ${activeIndex === index ? styles.active : ''}`}
             role="option"
-            aria-selected={activeIndex === index}
+            data-committed={
+              confirmedCounterparty?.displayName === value &&
+              confirmedCounterparty.id === counterparty.id
+            }
+            aria-selected={
+              mobile
+                ? confirmedCounterparty?.displayName === value &&
+                  confirmedCounterparty.id === counterparty.id
+                : activeIndex === index
+            }
             onMouseDown={(event) => event.preventDefault()}
             onMouseMove={() => setActiveIndex(index)}
             onClick={() => selectExisting(counterparty)}
@@ -191,7 +226,8 @@ export function CounterpartyPicker({
             id={`${listId}-new`}
             className={`${styles.option} ${styles.addOption} ${activeIndex === newNameIndex ? styles.active : ''}`}
             role="option"
-            aria-selected={activeIndex === newNameIndex}
+            data-committed="false"
+            aria-selected={!mobile && activeIndex === newNameIndex}
             onMouseDown={(event) => event.preventDefault()}
             onMouseMove={() => setActiveIndex(newNameIndex)}
             onClick={selectNewName}

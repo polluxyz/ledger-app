@@ -1,9 +1,12 @@
-import { useId, useState } from 'react';
+import { useFloatingList } from '../../components/use-floating-list';
+import { useId, useLayoutEffect, useState, type KeyboardEvent } from 'react';
 import type { LedgerPerson } from '@ledger/shared';
 import type { Account, Counterparty, ManualTransactionType } from '@ledger/shared';
 import { DebtArrow } from '../../components/DebtArrow';
 import { Select } from '../../components/Select';
 import { TextField } from '../../components/TextField';
+import { revealListOption } from '../../components/touch-popup-position';
+import { useMobileViewport } from '../../app/use-mobile-viewport';
 import { CounterpartyPicker } from '../debts/CounterpartyPicker';
 import styles from './PaymentRow.module.css';
 
@@ -160,17 +163,52 @@ function LedgerPersonPicker({
   onSelect,
 }: LedgerPersonPickerProps) {
   const listId = `ledger-people-${useId()}`;
+  const mobile = useMobileViewport();
   const [isOpen, setIsOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(-1);
   const query = value.trim().toLocaleLowerCase();
   const options = people.filter(
     (person) =>
       person.id !== mePersonId && (query === '' || person.name.toLocaleLowerCase().includes(query)),
   );
 
+  const menuRef = useFloatingList<HTMLUListElement>(isOpen, options.length, closeList);
+  const activeId =
+    isOpen && options[activeIndex] ? `${listId}-${options[activeIndex].id}` : undefined;
+
+  useLayoutEffect(() => {
+    const row = activeId && document.getElementById(activeId);
+    if (row && menuRef.current) revealListOption(menuRef.current, row);
+  }, [activeId, menuRef]);
+
+  function closeList() {
+    setIsOpen(false);
+    setActiveIndex(-1);
+  }
+
   function selectPerson(person: LedgerPerson) {
     onChange(person.name);
     onSelect(person);
-    setIsOpen(false);
+    closeList();
+  }
+
+  function handleKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (!mobile || event.nativeEvent.isComposing || !options.length) return;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      setIsOpen(true);
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      setActiveIndex((index) =>
+        index < 0
+          ? step > 0
+            ? 0
+            : options.length - 1
+          : (index + step + options.length) % options.length,
+      );
+    } else if (event.key === 'Enter' && isOpen && options[activeIndex]) {
+      event.preventDefault();
+      selectPerson(options[activeIndex]);
+    }
   }
 
   return (
@@ -182,26 +220,33 @@ function LedgerPersonPicker({
         aria-autocomplete="list"
         aria-expanded={isOpen}
         aria-controls={listId}
+        aria-activedescendant={activeId}
         onFocus={() => setIsOpen(true)}
-        onBlur={() => setIsOpen(false)}
+        onClick={() => setIsOpen(true)}
+        onBlur={closeList}
+        onKeyDown={handleKeyDown}
         onChange={(event) => {
           onChange(event.target.value);
           onSelect(null);
+          setActiveIndex(-1);
           setIsOpen(true);
         }}
       />
       <ul
+        ref={menuRef}
         className={styles.ledgerOptions}
         id={listId}
         role="listbox"
         aria-label={`${label}選項`}
         hidden={!isOpen || options.length === 0}
       >
-        {options.map((person) => (
+        {options.map((person, index) => (
           <li
             key={person.id}
+            id={`${listId}-${person.id}`}
             className={styles.ledgerOption}
             role="option"
+            data-active={index === activeIndex}
             aria-selected={selectedPersonId === person.id}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => selectPerson(person)}

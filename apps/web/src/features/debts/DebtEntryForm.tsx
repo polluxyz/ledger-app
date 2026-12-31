@@ -1,4 +1,11 @@
-import { useState, type ComponentProps, type FormEvent, type ReactNode } from 'react';
+import {
+  useId,
+  useRef,
+  useState,
+  type ComponentProps,
+  type FormEvent,
+  type ReactNode,
+} from 'react';
 import type {
   CategoryType,
   Counterparty,
@@ -9,6 +16,10 @@ import type {
 import { debtCategoryTypeOf, parseMoneyInput } from '@ledger/shared';
 import { Button } from '../../components/Button';
 import { DebtArrow } from '../../components/DebtArrow';
+import { Dialog } from '../../components/Dialog';
+import { EntrySavedStatus } from '../../components/EntrySavedStatus';
+import { OptionalEntryFields } from '../../components/OptionalEntryFields';
+import { useEntrySaved } from '../../components/use-entry-saved';
 import { FormError } from '../../components/FormError';
 import { Select } from '../../components/Select';
 import { TextField } from '../../components/TextField';
@@ -23,6 +34,9 @@ import { CounterpartyPicker, findCounterparty } from './CounterpartyPicker';
 import { useCounterparties, useCreateDebtEntry } from './use-debts';
 import { usePanelFormFields } from '../../app/panel-form-fields';
 import { useFormSubmitFocus } from '../../app/use-form-submit-focus';
+import { useMobileViewport } from '../../app/use-mobile-viewport';
+import { useTouchFormError } from '../../components/use-touch-form-error';
+import { confirmDiscardChanges } from '../../lib/confirm-discard';
 import styles from './DebtEntryForm.module.css';
 
 interface DebtEntryFormProps {
@@ -30,6 +44,7 @@ interface DebtEntryFormProps {
   amountFieldId?: string;
   initialCounterpartyName?: string;
   submitVariant?: ComponentProps<typeof Button>['variant'];
+  standalone?: boolean;
   onSaved?: () => void;
   onCancel?: () => void;
 }
@@ -64,9 +79,14 @@ export function DebtEntryForm({
   amountFieldId,
   initialCounterpartyName = '',
   submitVariant = 'primary',
+  standalone = false,
   onSaved,
   onCancel,
 }: DebtEntryFormProps) {
+  const mobile = useMobileViewport();
+  const { saved, setSaved } = useEntrySaved();
+  const formRef = useRef<HTMLFormElement>(null);
+  const repaymentHintId = useId();
   const [idempotencyKey, setIdempotencyKey] = useState(createIdempotencyKey);
   const [kind, setKind] = useState<DebtEntryFormKind>('LEND');
   const [counterpartyName, setCounterpartyName] = useState(initialCounterpartyName);
@@ -116,22 +136,28 @@ export function DebtEntryForm({
   const categories = useCategories(ledger.id, categoryType ?? undefined);
   // 清單重取可能暫時改變還款方向。顯示相容分類，但保留使用者明確選的值。
   const categoryId = category?.type === categoryType ? category.id : '';
-  const { acceptSavedFields, isSaving, markEdited, runSaving, saving } = usePanelFormFields(
-    {
-      counterparty: counterpartyIdForComparison
-        ? { id: counterpartyIdForComparison }
-        : counterpartyInput,
-      amount,
-      date,
-      accountId,
-      categoryId,
-      title,
-      note,
-      settle: canSettle && settle,
-    },
-    { scope: 'debt', trackEdits: true },
-  );
+  const { acceptSavedFields, isDirty, isSaving, markEdited, runSaving, saving } =
+    usePanelFormFields(
+      {
+        counterparty: counterpartyIdForComparison
+          ? { id: counterpartyIdForComparison }
+          : counterpartyInput,
+        amount,
+        date,
+        accountId,
+        categoryId,
+        title,
+        note,
+        settle: canSettle && settle,
+      },
+      { scope: 'debt', trackEdits: true },
+    );
   const rememberSubmitFocus = useFormSubmitFocus(saving, createEntry.error);
+  function requestClose() {
+    if (isSaving()) return;
+    if (!mobile || !isDirty() || confirmDiscardChanges()) onCancel?.();
+  }
+  useTouchFormError(formRef, createEntry.error);
   const amountCents = parseMoneyInput(amount);
   const dateTimestamp = Date.parse(date);
   const repaymentOverage =
@@ -169,6 +195,19 @@ export function DebtEntryForm({
       repaymentHint = '目前沒有欠款';
     }
   }
+  const personName = counterparty?.displayName ?? normalizedName;
+  if (mobile) {
+    if (!normalizedName) {
+      repaymentHint = '選擇對象後，才能確認是否可還款。';
+    } else if (!repaymentAvailable) {
+      repaymentHint = counterparty
+        ? '這位對象沒有未清欠款，無法還款。'
+        : '選擇有未清欠款的既有對象才能還款。';
+    } else if (kind === 'REPAYMENT') {
+      repaymentHint =
+        counterparty && counterparty.balance > 0 ? `${personName}還給你` : `你還給${personName}`;
+    }
+  }
   const accountLabel =
     kind === 'REPAYMENT' && counterparty && counterparty.balance < 0
       ? '從哪個帳戶付出'
@@ -181,7 +220,12 @@ export function DebtEntryForm({
 
   /** W16 唯一允許在前端加減往來金額的地方；實際餘額仍由 API 回應提供。 */
   let preview: ReactNode = null;
-  if (normalizedName !== '' && amount !== '' && amountCents !== null) {
+  if (
+    normalizedName !== '' &&
+    amount !== '' &&
+    amountCents !== null &&
+    (!mobile || amountCents > 0)
+  ) {
     const before = counterparty?.balance ?? 0;
     const delta = kind === 'LEND' ? amountCents : -amountCents;
     const repaymentDelta = before > 0 ? -amountCents : amountCents;
@@ -190,9 +234,16 @@ export function DebtEntryForm({
     if (canSettle && settle) {
       preview = '記完後兩清';
     } else if (repaymentExceedsBalance && repaymentOverage !== null) {
-      preview = `超過欠款 ${formatMoney(repaymentOverage)}。要兩清請勾『以此結清』，或把多出的部分記成${before > 0 ? '借入' : '借出'}`;
+      preview = mobile
+        ? `超過欠款 ${formatMoney(repaymentOverage)}。請減少金額或勾選「以此結清」。`
+        : `超過欠款 ${formatMoney(repaymentOverage)}。要兩清請勾『以此結清』，或把多出的部分記成${before > 0 ? '借入' : '借出'}`;
     } else if (after === 0) {
       preview = '記完後：兩清';
+    } else if (mobile) {
+      preview =
+        after > 0
+          ? `記完後，${personName}欠你 ${formatMoney(after)}`
+          : `記完後，你欠${personName} ${formatMoney(Math.abs(after))}`;
     } else if (after > 0) {
       const name = counterparty?.displayName ?? normalizedName;
       preview = (
@@ -288,6 +339,7 @@ export function DebtEntryForm({
               current?.id === response.counterparty.id ? response.counterparty : current,
             );
             setAmount('');
+            if (mobile) setSaved(true);
             setTitle('');
             setCategory(null);
             setNote('');
@@ -305,8 +357,14 @@ export function DebtEntryForm({
     });
   }
 
-  return (
-    <form className={styles.form} onSubmit={handleSubmit} noValidate>
+  const form = (
+    <form
+      ref={formRef}
+      className={styles.form}
+      data-touch-form="debt"
+      onSubmit={handleSubmit}
+      noValidate
+    >
       <fieldset style={{ display: 'contents' }} disabled={saving}>
         <FormError error={createEntry.error} />
 
@@ -342,6 +400,11 @@ export function DebtEntryForm({
               aria-pressed={kind === option.value}
               aria-label={option.label}
               disabled={option.value === 'REPAYMENT' && !repaymentAvailable}
+              aria-describedby={
+                mobile && option.value === 'REPAYMENT' && repaymentHint
+                  ? repaymentHintId
+                  : undefined
+              }
               onClick={() => handleKindChange(option.value)}
             >
               {option.label}
@@ -350,7 +413,7 @@ export function DebtEntryForm({
         </div>
 
         {repaymentHint && (
-          <p className={styles.repaymentHint} role="status">
+          <p className={styles.repaymentHint} role="status" id={repaymentHintId}>
             {repaymentHint}
           </p>
         )}
@@ -362,9 +425,15 @@ export function DebtEntryForm({
             type="text"
             inputMode="decimal"
             value={amount}
+            hint={
+              mobile && amount !== '' && (amountCents === null || amountCents <= 0)
+                ? '請輸入大於 0 的金額。'
+                : undefined
+            }
             required
             onChange={(event) => {
               markEdited('amount');
+              setSaved(false);
               setAmount(event.target.value);
             }}
           />
@@ -412,25 +481,27 @@ export function DebtEntryForm({
           ))}
         </Select>
 
-        <TextField
-          label="名稱"
-          value={title}
-          maxLength={100}
-          onChange={(event) => {
-            markEdited('title');
-            setTitle(event.target.value);
-          }}
-        />
+        <OptionalEntryFields className={styles.optional} initiallyExpanded={Boolean(title || note)}>
+          <TextField
+            label="名稱"
+            value={title}
+            maxLength={100}
+            onChange={(event) => {
+              markEdited('title');
+              setTitle(event.target.value);
+            }}
+          />
 
-        <TextField
-          label="備註"
-          value={note}
-          maxLength={500}
-          onChange={(event) => {
-            markEdited('note');
-            setNote(event.target.value);
-          }}
-        />
+          <TextField
+            label="備註"
+            value={note}
+            maxLength={500}
+            onChange={(event) => {
+              markEdited('note');
+              setNote(event.target.value);
+            }}
+          />
+        </OptionalEntryFields>
 
         {canSettle && (
           <label className={styles.toggle}>
@@ -452,23 +523,25 @@ export function DebtEntryForm({
           </p>
         )}
 
-        <div className={styles.actions}>
+        <div className={styles.actions} data-touch-actions>
+          {mobile && saved && amount === '' && <EntrySavedStatus />}
           <Button type="submit" variant={submitVariant} block={!onCancel} disabled={submitDisabled}>
             {saving ? '新增中…' : '新增'}
           </Button>
           {onCancel && (
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => {
-                if (!isSaving()) onCancel();
-              }}
-            >
+            <Button type="button" variant="secondary" onClick={requestClose}>
               取消
             </Button>
           )}
         </div>
       </fieldset>
     </form>
+  );
+  return standalone ? (
+    <Dialog open title="新增借還" fullScreenOnMobile onClose={requestClose}>
+      {form}
+    </Dialog>
+  ) : (
+    form
   );
 }

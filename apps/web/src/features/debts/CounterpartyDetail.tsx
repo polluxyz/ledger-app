@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { LedgerSummary } from '@ledger/shared';
+import { useMobileViewport } from '../../app/use-mobile-viewport';
 import { Button } from '../../components/Button';
 import { Dialog } from '../../components/Dialog';
 import { FormError } from '../../components/FormError';
@@ -44,6 +45,7 @@ export function CounterpartyDetail({
   counterpartyLabel,
   onEditSplit,
 }: CounterpartyDetailProps) {
+  const mobile = useMobileViewport();
   const counterparty = useCounterparty(counterpartyId);
   const entries = useCounterpartyEntryPages(counterpartyId, 'outstanding');
   const ledgers = useLedgers(true);
@@ -214,7 +216,8 @@ export function CounterpartyDetail({
         >
           <DebtEntryForm
             ledger={ledger}
-            submitVariant="secondary"
+            standalone={mobile && entryFormOpen}
+            submitVariant={mobile ? 'primary' : 'secondary'}
             initialCounterpartyName={person.displayName}
             onCancel={() => setEntryFormOpen(false)}
             onSaved={() => setEntryFormOpen(false)}

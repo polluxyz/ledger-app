@@ -93,3 +93,15 @@
   margin: 0 var(--space-sm) 0 0;
   vertical-align: middle;
 }
+
+@media (max-width: 900px) {
+  .options,
+  .remove {
+    width: 44px;
+    height: 44px;
+  }
+
+  .person {
+    grid-template-columns: minmax(0, 1fr) auto 44px;
+  }
+}
