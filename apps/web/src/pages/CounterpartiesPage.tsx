@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { RightPanelContent } from '../app/RightPanel';
+import { useMobileViewport } from '../app/use-mobile-viewport';
+import { Icon } from '../components/Icon';
 import { useRightPanel } from '../app/right-panel-context';
 import { Button } from '../components/Button';
 import { Dialog } from '../components/Dialog';
@@ -19,6 +21,7 @@ import styles from './CounterpartiesPage.module.css';
  * Esc 直接收起，不會跳出「新增一筆交易」。
  */
 export default function CounterpartiesPage() {
+  const mobile = useMobileViewport();
   const { open, close } = useRightPanel();
   const location = useLocation();
   const navigate = useNavigate();
@@ -87,7 +90,17 @@ export default function CounterpartiesPage() {
   return (
     <>
       <PageContent>
-        <PageHeader title="對象" />
+        <PageHeader
+          title="對象"
+          actions={
+            mobile && (
+              <Button onClick={() => setAddOpen(true)}>
+                <Icon name="plus" />
+                新增對象
+              </Button>
+            )
+          }
+        />
 
         <div className={styles.controls}>
           <input
@@ -99,7 +112,7 @@ export default function CounterpartiesPage() {
             onChange={(event) => setSearch(event.target.value)}
           />
           <div className={styles.actions}>
-            <Button onClick={() => setAddOpen(true)}>＋ 新增</Button>
+            {!mobile && <Button onClick={() => setAddOpen(true)}>＋ 新增</Button>}
             <Button variant="secondary" onClick={() => setInviteOpen(true)}>
               邀請連動
             </Button>

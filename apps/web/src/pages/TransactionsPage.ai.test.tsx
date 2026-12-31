@@ -1272,6 +1272,18 @@ describe('AI drafts on the transactions page', () => {
         expect(editForm().getByLabelText('金額')).toBe(newAmount);
         expect(newAmount).toHaveValue('725');
         expect(newAmount.closest('[inert]')).toBeNull();
+        const launcher = screen.getByRole('button', { name: 'AI 記帳' });
+        expect(launcher.closest('[inert]')).not.toBeNull();
+        fireEvent.click(launcher);
+        expect(screen.queryByRole('dialog', { name: 'AI 記帳助手' })).not.toBeInTheDocument();
+        const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+        try {
+          const back = screen.queryByRole('button', { name: '返回' });
+          await user.click(back ?? editForm().getByRole('button', { name: '關閉' }));
+          expect(confirm).toHaveBeenCalledTimes(1);
+        } finally {
+          confirm.mockRestore();
+        }
         expect(
           (await openMobileAssistant(user)).getByRole('button', { name: '修改草稿：早餐' }),
         ).toBeEnabled();
@@ -1321,6 +1333,7 @@ describe('AI drafts on the transactions page', () => {
   });
 
   it('修正 2 R3c 同意側欄交易導覽後，重新新增無舊金額', async () => {
+    vi.unstubAllGlobals();
     const user = userEvent.setup();
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     try {
@@ -1507,7 +1520,7 @@ describe('AI drafts on the transactions page', () => {
       const secondRow = { ...lunch, id: 'txn-dinner', title: '晚餐', amount: 24000 };
       listedTransactions = [lunch, secondRow];
       debtWrite = () => Promise.resolve({ counterparty: { id: 'person-debt', balance: 12000 } });
-      if (action === '開助手草稿') vi.unstubAllGlobals();
+      if (action === '開助手草稿' || action === '側欄連結') vi.unstubAllGlobals();
 
       const chooseRow = (name: string) => screen.findByText(name, { selector: 'span' }, WAIT);
       const clickRow = async (name: string) => user.click(await chooseRow(name));
@@ -1914,6 +1927,11 @@ describe('AI drafts on the transactions page', () => {
       viewport.dispatchEvent(new Event('change'));
     });
     expect(screen.getByLabelText('備註')).toHaveValue('跨寬度保留');
+    const launcher = screen.getByRole('button', { name: 'AI 記帳' });
+    expect(launcher.closest('[inert]')).not.toBeNull();
+    fireEvent.click(launcher);
+    expect(screen.queryByRole('dialog', { name: 'AI 記帳助手' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '回到助手' }));
     const mobile = await openMobileAssistant(user);
     await user.click(mobile.getByRole('button', { name: '修改草稿：早餐' }));
     expect(mobile.getByLabelText('備註')).toHaveValue('跨寬度保留');
@@ -3156,9 +3174,12 @@ describe('AI drafts on the transactions page', () => {
     await user.click(assistant.getByRole('button', { name: '送出' }));
     await user.click(assistant.getByRole('button', { name: '收起對話' }));
     await user.click(
-      within(screen.getByRole('navigation', { name: '手機導覽' })).getByRole('link', {
-        name: '帳戶',
+      within(screen.getByRole('navigation', { name: '手機導覽' })).getByRole('button', {
+        name: '其他',
       }),
+    );
+    await user.click(
+      within(screen.getByRole('dialog', { name: '其他' })).getByRole('link', { name: '帳戶' }),
     );
     resolveParse?.({ drafts: [makeDraft({ title: '晚餐' })] });
     assistant = await openMobileAssistant(user);

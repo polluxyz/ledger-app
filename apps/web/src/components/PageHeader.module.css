@@ -41,3 +41,20 @@
   font-size: var(--text-sm);
   color: var(--color-text-muted);
 }
+
+/* 觸控版面 */
+@media (max-width: 900px) {
+  .header {
+    margin-bottom: 14px;
+    gap: 6px 10px;
+    min-height: 44px;
+  }
+  .header .title {
+    font-size: 22px;
+  }
+  .header .actions > button {
+    min-height: 44px;
+    padding-inline: 12px;
+    font-size: 14px;
+  }
+}

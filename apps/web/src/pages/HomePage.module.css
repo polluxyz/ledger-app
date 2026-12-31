@@ -265,3 +265,54 @@
 .dashboard {
   --control-height: 2.25rem;
 }
+
+/* 觸控版面 */
+@media (max-width: 900px) {
+  .dashboard [data-home-layout='narrow'] .statContent > .statFooter {
+    display: none;
+  }
+  .dashboard [data-home-layout='narrow'] .statContent > .statValue {
+    display: block;
+    max-width: 100%;
+    font-size: clamp(17px, 5.2cqi, 21px);
+    font-weight: 700;
+    line-height: 1.25;
+    letter-spacing: -0.04em;
+    text-align: left;
+    overflow-wrap: anywhere;
+  }
+  .dashboard [data-home-layout='narrow'] .statValue span {
+    color: inherit;
+    font: inherit;
+    vertical-align: baseline;
+    margin: 0;
+  }
+  .dashboard [data-home-layout='narrow'] [data-home-card-id='income'] .statValue {
+    color: var(--color-income);
+  }
+  .dashboard [data-home-layout='narrow'] [data-home-card-id='expense'] .statValue {
+    color: var(--color-expense);
+  }
+  .dashboard [data-home-layout='narrow'] [data-home-card-id='net'] .statValue {
+    color: var(--color-text);
+    font-size: clamp(36px, 12.6cqi, 48px);
+    line-height: 1.16;
+  }
+  .dashboard [data-home-layout='narrow'] .statContent > .statValue[data-long-amount] {
+    font-size: 16px;
+  }
+  .dashboard [data-home-layout='narrow'] [data-home-card-id='net'] .statValue[data-long-amount] {
+    font-size: clamp(24px, 7.5cqi, 32px);
+  }
+  .dashboard [data-home-layout='narrow'] .activityHeader {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .dashboard [data-home-layout='narrow'] .cardLink,
+  .dashboard [data-home-layout='narrow'] .activityTabs button {
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    font-size: 14px;
+  }
+}

@@ -1,5 +1,5 @@
 /*
- * 側欄（黑金 chrome）。三種形態，差別只在 CSS——元件本身只輸出一份 DOM。
+ * 側欄（黑金 chrome）。兩種桌機形態共用一份 DOM。
  *
  * ## icon 為什麼收合前後不動（2i · SC-31.1、D23）
  *
@@ -292,41 +292,5 @@
     z-index: 30;
     width: var(--sidebar-width);
     box-shadow: var(--shadow-md);
-  }
-}
-
-/*
- * ================= ≤ 900px：浮動選單 =================
- *
- * 脫離文件流，變成由 ☰ 展開、浮在內容之上的面板（2f 的做法不變）。
- * 這裡的 `top` 要扣掉頂列——≤ 900px 的頂列是顯示的。
- */
-@media (max-width: 900px) {
-  .sidebar {
-    position: fixed;
-    top: var(--topbar-height);
-    left: 0;
-    z-index: 20;
-    /* 收起時完全不佔位置，也不會被 Tab 走到。 */
-    display: none;
-    width: min(18rem, 85vw);
-    height: auto;
-    max-height: calc(100vh - var(--topbar-height));
-  }
-
-  .sidebar.open {
-    display: block;
-  }
-
-  .panel {
-    border-bottom: 1px solid var(--color-chrome-border);
-    border-bottom-right-radius: var(--radius);
-    /* 比卡片重得多的陰影，才看得出它蓋在內容上面。 */
-    box-shadow: var(--shadow-md);
-  }
-
-  /* ☰ 已經負責開合，再放一顆收合鈕只會讓人按了沒反應。 */
-  .collapseRow {
-    display: none;
   }
 }

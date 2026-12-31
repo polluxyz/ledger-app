@@ -321,7 +321,16 @@ test.describe('2l 首頁 A+ 版面端對端', () => {
       const layout = page.locator('[data-home-layout="narrow"]');
       await expect(layout).toBeVisible();
       const cardIds = await readCardIds(layout);
-      expect(cardIds).toEqual(HOME_CARD_IDS);
+      expect(cardIds).toEqual([
+        'net',
+        'income',
+        'expense',
+        'activity',
+        'categories',
+        'trend',
+        'accounts',
+        'debts',
+      ]);
       await expectNoHorizontalPageOverflow(page);
     }
 

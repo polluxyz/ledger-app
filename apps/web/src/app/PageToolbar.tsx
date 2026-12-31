@@ -8,8 +8,7 @@ import styles from './PageToolbar.module.css';
  * 只有交易頁會把 AI 文字輸入列 portal 到裡層；它從 2i 起就預留給 AI，固定入口
  * 又不額外佔用交易明細的首屏高度。其他頁仍保留空白橫條，讓頁面標題位置一致。
  *
- * 只有登入後才有：訪客首頁沒有側欄，也沒有需要放在這裡的東西。空著的時候仍然
- * 保留高度——每一頁的標題都要從同一條線開始，橫條時有時無的話標題會上下跳。
+ * 橫條只在登入後存在。桌機保留空橫條的高度，手機由共用頂列對齊各頁。
  */
 export function PageToolbar() {
   const { isAuthenticated } = useAuth();

@@ -1,41 +1,49 @@
-import { Link } from 'react-router-dom';
-import { Icon } from '../components/Icon';
+﻿/** 頂列顯示站名。手機登入後也在同一列提供作用中帳本與帳號選單。 */
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { useAuth } from '../features/auth/use-auth';
-import type { Disclosure } from './use-disclosure';
+import { LedgerSwitcher } from '../features/ledgers/LedgerSwitcher';
+import { useRightPanel } from './right-panel-context';
+import { MobileMenu } from './MobileMenu';
 import styles from './AppTopBar.module.css';
 
-interface AppTopBarProps {
-  /** 窄螢幕的選單開關。來自 `App` 的 `useDisclosure`，面板在 `AppSidebar`。 */
-  menuTrigger: Disclosure['triggerProps'];
-}
-
-/**
- * 頂列，兩種形態（D12）：
- *
- * - **訪客**：站名（全站唯一的 `h1`）＋ 深淺切換鈕。訪客沒有側欄，站名只能住在這裡。
- * - **登入後**：☰ ＋ 站名，只在 ≤ 900px 出現（≥ 901px 側欄攤開，整條 CSS 隱藏）。
- *   這裡的站名是**普通文字、不是 heading**——登入後唯一的 `h1` 在側欄裡，
- *   這裡再多一個的話，jsdom 測試與 e2e 都會數到兩個。
- *
- * **刻意不顯示頁面標題**：每頁已有自己的 `h2`，頂列再放一次會讓
- * `getByRole('heading', { name })` 對到兩個（見 `tasks/phase-2f-plan.md` D5）。
- */
-export function AppTopBar({ menuTrigger }: AppTopBarProps) {
+export function AppTopBar({ mobile, blocked }: { mobile: boolean; blocked: boolean }) {
   const { isAuthenticated } = useAuth();
+  const { canReplaceForm } = useRightPanel();
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  // 有指定帳本的網址須同步更新，保留本頁的期間和篩選條件。
+  function updateRouteLedger(id: string) {
+    if (location.pathname !== '/stats' && location.pathname !== '/transactions') return;
+    const search = new URLSearchParams(location.search);
+    if (!search.has('ledger')) return;
+    search.set('ledger', id);
+    void navigate(
+      { pathname: location.pathname, search: search.toString(), hash: location.hash },
+      { replace: location.pathname === '/transactions' },
+    );
+  }
 
   if (isAuthenticated) {
+    if (!mobile) return null;
     return (
-      <header data-chrome="" className={`${styles.topbar} ${styles.signedIn}`}>
-        {/* aria-label 與 useDisclosure 的接法都不變（e2e 靠「主選單」定位）。 */}
-        <button type="button" className={styles.menuButton} aria-label="主選單" {...menuTrigger}>
-          <Icon name="menu" size={20} />
-        </button>
-
-        <span className={styles.brandMark}>
+      <header
+        data-chrome=""
+        data-touch-topbar=""
+        className={`${styles.topbar} ${styles.signedIn}`}
+        inert={blocked}
+      >
+        <h1 className={`${styles.title} ${styles.brandMark}`}>
           <BrandLogo />
           <span>記帳系統</span>
-        </span>
+        </h1>
+        <LedgerSwitcher
+          placement="topbar"
+          beforeChange={() => !blocked && canReplaceForm()}
+          onChange={updateRouteLedger}
+        />
+        <MobileMenu key={location.pathname} avatar blocked={blocked} />
       </header>
     );
   }
@@ -48,16 +56,12 @@ export function AppTopBar({ menuTrigger }: AppTopBarProps) {
           <span>記帳系統</span>
         </Link>
       </h1>
-
       <ThemeToggle />
     </header>
   );
 }
 
-/**
- * 「帳」字標誌方塊。裝飾——站名的無障礙名稱是「記帳系統」，多讀一個「帳」
- * 只會干擾，所以掛 `aria-hidden`（樣式與側欄的標誌同一套規格）。
- */
+/** 帳字方塊是站名旁的裝飾。 */
 function BrandLogo() {
   return (
     <span className={styles.logo} aria-hidden="true">

@@ -1,0 +1,316 @@
+﻿/* 帳號選單與從右下角展開的管理入口。 */
+.avatar {
+  display: grid;
+  place-items: center;
+  flex: 0 0 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--color-chrome-active-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.avatar span {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid color-mix(in srgb, var(--color-chrome-accent) 54%, transparent);
+  border-radius: 50%;
+  background: var(--color-chrome-active-bg);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.avatar:active span {
+  background: var(--color-chrome-border);
+}
+
+.avatar[aria-expanded='true'] span {
+  box-shadow: 0 0 0 2px var(--color-chrome-accent);
+}
+
+.avatar:focus-visible {
+  outline: 2px solid var(--color-chrome-focus-ring);
+}
+
+.more {
+  cursor: pointer;
+}
+
+.more span {
+  transition: background-color var(--motion-fade);
+}
+
+.more svg {
+  grid-area: 1 / 1;
+  transition:
+    opacity var(--motion-fade),
+    transform var(--motion-assistant-open) var(--motion-ease);
+}
+
+.more svg + svg {
+  opacity: 0;
+  transform: rotate(-65deg) scale(0.5);
+}
+
+.more:is([data-child], [aria-expanded='true']) {
+  color: var(--color-accent);
+  font-weight: 750;
+}
+
+.more:is([data-child], [aria-expanded='true']) span {
+  background: var(--color-primary-soft);
+}
+
+.more[aria-expanded='true'] span {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-accent) 34%, transparent);
+}
+
+.more[aria-expanded='true'] svg:first-child {
+  opacity: 0;
+  transform: rotate(65deg) scale(0.55);
+}
+
+.more[aria-expanded='true'] svg + svg {
+  opacity: 1;
+  transform: none;
+}
+
+:global(html):has(.popup[open]) {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+.popup {
+  position: fixed;
+  inset: auto;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  overscroll-behavior: contain;
+  color: var(--color-text);
+  font: inherit;
+}
+
+.popup :is(a, button) {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--color-text);
+  text-decoration: none;
+  font: inherit;
+  font-size: 16px;
+  font-weight: 500;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.profile {
+  top: var(--profile-top, var(--topbar-height));
+  right: max(12px, env(safe-area-inset-right));
+  width: min(200px, 90vw);
+  max-height: calc(100dvh - var(--profile-top, var(--topbar-height)) - 12px);
+  overflow-y: auto;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: var(--color-surface);
+  box-shadow: var(--shadow-md);
+  transform-origin: top right;
+}
+
+.profile::backdrop {
+  background: color-mix(in srgb, var(--color-chrome) 12%, transparent);
+}
+
+.profile[open] {
+  animation: profile-pop var(--motion-fade) var(--motion-ease);
+}
+
+.personal {
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+}
+
+.personal :is(a, button) {
+  padding: 6px 12px;
+  text-align: left;
+}
+
+.personal :is(a, button):is(:hover, :active) {
+  background: var(--color-fill);
+}
+
+.personal svg {
+  color: var(--color-accent);
+}
+
+.personal .signout {
+  position: relative;
+  margin-top: 5px;
+  color: var(--color-danger);
+}
+
+.signout svg {
+  color: inherit;
+}
+
+.signout::before {
+  position: absolute;
+  inset: -3px 11px auto;
+  height: 1px;
+  background: var(--color-border);
+  content: '';
+}
+
+@keyframes profile-pop {
+  from {
+    opacity: 0;
+    transform: translateY(-5px) scale(0.97);
+  }
+}
+
+:global(html[data-motion='off']) .profile[open] {
+  animation: none;
+}
+
+/* 4 個按鈕的圖示與「其他」對齊，底部導覽仍看得見。 */
+.stack {
+  --bar: 62px;
+  --icon-center: 44px;
+  --button-width: 70px;
+  --anchor-right: 6px;
+  --edge: max(12px, calc(var(--icon-center) - 29px));
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  overflow: hidden;
+  border: 0;
+  background: transparent;
+}
+
+.stack::backdrop {
+  background: transparent;
+}
+
+.shade {
+  position: absolute;
+  inset: 0 0 var(--bar);
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--color-chrome) 8%, transparent) 12%,
+    color-mix(in srgb, var(--color-chrome) 28%, transparent) 95%
+  );
+  backdrop-filter: blur(1px);
+}
+
+.tools {
+  position: absolute;
+  right: var(--edge);
+  bottom: calc(var(--bar) + 19px);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  width: 142px;
+}
+
+.tools a {
+  flex-shrink: 0;
+  justify-content: flex-end;
+  gap: 13px;
+  min-height: 50px;
+  padding: 6px 9px 6px 12px;
+  border: 1px solid color-mix(in srgb, var(--color-accent) 26%, var(--color-surface));
+  border-radius: 18px;
+  background: var(--color-surface);
+  box-shadow:
+    0 6px 20px color-mix(in srgb, var(--color-chrome) 12%, transparent),
+    0 1px 3px color-mix(in srgb, var(--color-chrome) 9%, transparent);
+  font-weight: 600;
+  letter-spacing: 0.015em;
+  line-height: 1.35;
+  white-space: nowrap;
+  transform-origin: calc(100% - 28px) center;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background var(--motion-fade),
+    scale var(--motion-fade);
+}
+
+.tools a span {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 12px;
+  background: var(--color-primary-soft);
+  color: var(--color-accent);
+}
+
+.tools a[aria-current='page'] {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
+.tools a[aria-current='page'] span {
+  background: var(--color-accent);
+  color: var(--color-surface);
+}
+
+.tools a:active {
+  background: var(--color-primary-soft);
+  scale: 0.955;
+}
+
+@media (hover: hover) {
+  .tools a:hover {
+    background: var(--color-fill);
+  }
+}
+
+.stack[data-retract] .tools {
+  pointer-events: none;
+}
+
+.stack .dismiss {
+  position: absolute;
+  right: var(--anchor-right);
+  bottom: 0;
+  width: var(--button-width);
+  height: var(--bar);
+}
+
+.dismiss:focus-visible {
+  outline-offset: -4px;
+}
+
+@media (max-height: 352px) {
+  .tools {
+    gap: 5px;
+    bottom: calc(var(--bar) + 6px);
+  }
+  .tools a {
+    min-height: 44px;
+    padding-block: 4px;
+  }
+}
+
+@media (max-height: 275px) {
+  .tools {
+    max-height: calc(100dvh - var(--bar) - 12px);
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+}

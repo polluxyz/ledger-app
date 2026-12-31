@@ -1,8 +1,7 @@
 /*
  * 頂列（黑金 chrome）。底色兩種模式都是黑，文字走 chrome token。
  *
- * 訪客的頂列永遠顯示（站名＋深淺切換）；登入後的頂列只在 ≤ 900px 顯示——
- * ≥ 901px 側欄攤開、站名 h1 也在側欄裡，頂列沒有工作，整條隱藏（D12）。
+ * 訪客頂列顯示站名與深淺切換。手機登入後在同一列顯示帳本與頭像。
  * 兩種形態都用 .topbar 當基底，差異用 .guest / .signedIn 掛。
  */
 .topbar {
@@ -24,13 +23,16 @@
   justify-content: space-between;
 }
 
-/* 登入後 ≥ 901px：側欄攤開，頂列整條退場。斷點硬寫（媒體查詢讀不到變數）。
-   用 901 而不是 900，才接得上側欄的 `max-width: 900px`（浮動選單）——兩邊
-   都寫 900 的話，剛好 900px 寬時頂列與浮動選單會同時成立，畫面會少一截。 */
-@media (min-width: 901px) {
-  .signedIn {
-    display: none;
-  }
+.signedIn {
+  gap: 6px;
+  min-height: var(--topbar-height);
+  padding: env(safe-area-inset-top) 12px 0 16px;
+}
+
+.signedIn .title {
+  flex: none;
+  margin-inline-end: auto;
+  font-size: 18px;
 }
 
 .title {
@@ -64,23 +66,14 @@
   font-weight: 700;
 }
 
-/*
- * ☰：登入後的頂列本身就只在 ≤ 900px 出現，按鈕不必再跟著斷點切換顯示。
- */
-.menuButton {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 2.25rem;
-  height: 2.25rem;
-  padding: 0;
-  border: none;
-  border-radius: var(--radius);
-  background: none;
-  color: var(--color-chrome-text);
-  cursor: pointer;
-}
+@media (max-width: 365px) {
+  .signedIn {
+    gap: 3px;
+    padding-inline: 12px 9px;
+  }
 
-.menuButton:hover {
-  background-color: var(--color-chrome-active-bg);
+  .signedIn .title {
+    gap: 6px;
+    font-size: 16px;
+  }
 }

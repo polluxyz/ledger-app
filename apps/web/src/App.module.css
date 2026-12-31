@@ -1,7 +1,7 @@
 /*
  * 外殼：頂列橫跨全寬，其下才是「側欄 + 內容」。
  *
- * 登入後 ≥ 901px 的頂列整條被 CSS 隱藏（見 `AppTopBar.module.css`），
+ * 登入後 ≥ 901px 由側欄保留站名，
  * 那時畫面上就只有「全高側欄 + 內容」兩欄。訪客與 ≤ 900px 才會看到頂列。
  */
 .shell {
@@ -18,8 +18,7 @@
  * `minmax(0, 1fr)` 每一格都跟著重新分配。所以外殼不需要知道「側欄收合了沒」、
  * 「右側欄開著沒」，中間內容的移動卻是連續的。
  *
- * ≤ 900px 時側欄與右側欄都改成 `position: fixed` 脫離 grid，兩側欄位自然變成 0。
- * 訪客沒有側欄，第一欄同樣是 0。
+ * 手機由底部導覽接手，右側欄浮在頁面上。訪客和手機的第一欄都為 0。
  */
 .body {
   flex: 1;
@@ -51,11 +50,28 @@
   }
 
   .shell:has([data-mobile-navigation]) {
-    --mobile-nav-height: calc(73px + env(safe-area-inset-bottom));
-    padding-bottom: calc(var(--mobile-nav-height) + 9px);
+    --topbar-height: calc(max(52px, 3.25rem) + env(safe-area-inset-top));
+    --mobile-nav-height: calc(max(62px, 3.875rem) + env(safe-area-inset-bottom));
+    min-height: 100dvh;
+    padding-top: 0;
+    padding-bottom: calc(var(--mobile-nav-height) + var(--space-lg));
   }
 
   .content {
     padding: var(--space-md);
+  }
+
+  .shell[data-touch-form-open] :is([data-touch-topbar], [data-mobile-navigation], .main) {
+    visibility: hidden;
+  }
+
+  :global(html):has(.shell[data-touch-form-open]) {
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+
+  :global(html):has([data-touch-topbar]) {
+    scrollbar-gutter: auto;
+    scrollbar-width: none;
   }
 }

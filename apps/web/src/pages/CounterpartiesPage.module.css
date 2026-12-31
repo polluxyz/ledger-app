@@ -30,18 +30,9 @@
   gap: var(--space-sm);
 }
 
-@media (max-width: 560px) {
-  .controls {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .search {
-    flex: none;
-    max-width: none;
-  }
-
-  .actions {
-    justify-content: flex-end;
+@media (max-width: 900px) {
+  .search,
+  .actions button {
+    min-height: 44px;
   }
 }
