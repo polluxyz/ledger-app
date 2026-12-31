@@ -2,6 +2,8 @@ import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { usePanelFormFields } from '../../app/panel-form-fields';
 import { useFormSubmitFocus } from '../../app/use-form-submit-focus';
+import { useTouchFormError } from '../../components/use-touch-form-error';
+import { useMobileViewport } from '../../app/use-mobile-viewport';
 import {
   centsToInput,
   computeSplitShares,
@@ -29,6 +31,9 @@ import {
 } from '@ledger/shared';
 import { Button } from '../../components/Button';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
+import { EntrySavedStatus } from '../../components/EntrySavedStatus';
+import { OptionalEntryFields } from '../../components/OptionalEntryFields';
+import { useEntrySaved } from '../../components/use-entry-saved';
 import { FormError } from '../../components/FormError';
 import { Select } from '../../components/Select';
 import { TextField } from '../../components/TextField';
@@ -248,6 +253,7 @@ function MergedTransactionForm({
   onSaved: onSavedProp,
   onCancel,
 }: MergedTransactionFormProps) {
+  const formRef = useRef<HTMLFormElement>(null);
   const onSaved = useMountedOnSaved(onSavedProp);
   const isTransfer = transaction.type === 'TRANSFER';
   const hasCategory = transaction.type === 'EXPENSE' || transaction.type === 'INCOME';
@@ -291,6 +297,7 @@ function MergedTransactionForm({
     saving,
     updateTransaction.error ?? submissionError,
   );
+  useTouchFormError(formRef, error);
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -317,7 +324,7 @@ function MergedTransactionForm({
 
   return (
     <>
-      <form onSubmit={handleSubmit} noValidate>
+      <form ref={formRef} onSubmit={handleSubmit} noValidate>
         <fieldset disabled={saving} style={{ border: 'none', margin: 0, padding: 0 }}>
           <FormError error={error} />
           <TextField label="類型" value={TRANSACTION_TYPE_LABELS[transaction.type]} readOnly />
@@ -412,7 +419,7 @@ function MergedTransactionForm({
               setTitle(event.target.value);
             }}
           />
-          <div className={styles.actions}>
+          <div className={styles.actions} data-touch-actions>
             <Button type="submit" block disabled={pending}>
               {pending ? '儲存中…' : '儲存'}
             </Button>
@@ -510,6 +517,10 @@ function TransactionFormContent({
   sharedLoadPending,
   createLedgerPerson,
 }: TransactionFormContentProps) {
+  const mobile = useMobileViewport();
+  const { saved, setSaved } = useEntrySaved();
+  const pagesRef = useRef<HTMLDivElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
   const onSaved = useMountedOnSaved(onSavedProp);
   const [idempotencyKey, setIdempotencyKey] = useState(createIdempotencyKey);
   const ledgerId = ledger.id;
@@ -647,6 +658,28 @@ function TransactionFormContent({
   );
   const [ledgerSplitReady, setLedgerSplitReady] = useState(!isSharedLedger);
   const [splitOptionsOpen, setSplitOptionsOpen] = useState(false);
+  const splitScroll = useRef(0);
+  const splitOpener = useRef<HTMLElement | null>(null);
+  function openSplitOptions() {
+    splitOpener.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setSplitOptionsOpen(true);
+  }
+  useLayoutEffect(() => {
+    const dialog = pagesRef.current?.closest<HTMLDialogElement>('dialog[data-touch-panel]');
+    if (!dialog) return;
+    if (splitOptionsOpen) {
+      splitScroll.current = dialog.scrollTop;
+      dialog.scrollTop = 0;
+      dialog
+        .querySelector<HTMLElement>('[aria-label="分帳選項"] button')
+        ?.focus({ preventScroll: true });
+    } else {
+      dialog.scrollTop = splitScroll.current;
+      splitOpener.current?.focus({ preventScroll: true });
+      splitOpener.current = null;
+    }
+  }, [mobile, splitOptionsOpen]);
   const [deleteSplitOpen, setDeleteSplitOpen] = useState(false);
   const [deleteTransactionOpen, setDeleteTransactionOpen] = useState(initialDeleteOpen ?? false);
   const [splitEditWarningOpen, setSplitEditWarningOpen] = useState(false);
@@ -826,6 +859,7 @@ function TransactionFormContent({
     );
   const pending = saving || sharedLoadPending || !ledgerSplitReady;
   const rememberSubmitFocus = useFormSubmitFocus(saving, error);
+  useTouchFormError(formRef, error);
 
   if (
     copyFrom &&
@@ -1341,6 +1375,7 @@ function TransactionFormContent({
       setAccountId('');
       setPayerName('');
       setAmount('');
+      if (mobile) setSaved(true);
       setTitle('');
       setNote('');
       acceptSavedFields();
@@ -1432,6 +1467,7 @@ function TransactionFormContent({
           setIdempotencyKey(createIdempotencyKey());
           createdCounterparties.current.clear();
           setAmount('');
+          if (mobile) setSaved(true);
           setTitle('');
           setNote('');
           // 下一筆回到預設的「我付、不分」（W66）：分帳的人與付款人每筆都不同，留著反而容易記錯。
@@ -1485,6 +1521,7 @@ function TransactionFormContent({
     setIdempotencyKey(createIdempotencyKey());
     createdCounterparties.current.clear();
     setAmount('');
+    if (mobile) setSaved(true);
     setTitle('');
     setNote('');
     acceptSavedFields();
@@ -1506,7 +1543,9 @@ function TransactionFormContent({
   ) {
     return (
       <section>
-        <p className={styles.legend}>新增一筆交易</p>
+        <p className={styles.legend} data-touch-legend>
+          新增一筆交易
+        </p>
         <p className={styles.blocked}>
           記帳前要先有一個帳戶。<Link to="/accounts">前往新增帳戶</Link>
         </p>
@@ -1557,9 +1596,15 @@ function TransactionFormContent({
           type="text"
           inputMode="decimal"
           value={amount}
+          hint={
+            mobile && amount !== '' && (amountCents === null || amountCents <= 0)
+              ? '請輸入大於 0 的金額。'
+              : undefined
+          }
           required
           onChange={(event) => {
             markEdited('amount');
+            setSaved(false);
             setAmount(event.target.value);
           }}
         />
@@ -1658,25 +1703,27 @@ function TransactionFormContent({
         />
       )}
 
-      <TextField
-        label="名稱"
-        value={title}
-        maxLength={200}
-        onChange={(event) => {
-          markEdited('title');
-          setTitle(event.target.value);
-        }}
-      />
+      <OptionalEntryFields className={styles.optional} initiallyExpanded={Boolean(title || note)}>
+        <TextField
+          label="名稱"
+          value={title}
+          maxLength={200}
+          onChange={(event) => {
+            markEdited('title');
+            setTitle(event.target.value);
+          }}
+        />
 
-      <TextField
-        label="備註"
-        value={note}
-        maxLength={500}
-        onChange={(event) => {
-          markEdited('note');
-          setNote(event.target.value);
-        }}
-      />
+        <TextField
+          label="備註"
+          value={note}
+          maxLength={500}
+          onChange={(event) => {
+            markEdited('note');
+            setNote(event.target.value);
+          }}
+        />
+      </OptionalEntryFields>
 
       {type !== 'TRANSFER' && isSharedLedger && (
         <LedgerSplitSection
@@ -1698,7 +1745,7 @@ function TransactionFormContent({
               ),
             );
           }}
-          onOpenOptions={() => setSplitOptionsOpen(true)}
+          onOpenOptions={openSplitOptions}
         />
       )}
       {type !== 'TRANSFER' && !isSharedLedger && !isPayerOther && (
@@ -1742,12 +1789,13 @@ function TransactionFormContent({
               ),
             );
           }}
-          onOpenOptions={() => setSplitOptionsOpen(true)}
+          onOpenOptions={openSplitOptions}
         />
       )}
 
       {/* 編輯模式才有「取消」。新增表單常駐在面板裡，沒有東西可以取消。 */}
-      <div className={styles.actions}>
+      <div className={styles.actions} data-touch-actions>
+        {mobile && saved && amount === '' && <EntrySavedStatus />}
         <Button
           type="submit"
           block
@@ -1799,7 +1847,7 @@ function TransactionFormContent({
   );
 
   const editorPages = (
-    <div className={styles.pages}>
+    <div className={styles.pages} ref={pagesRef}>
       <div
         className={`${styles.mainPage} ${splitOptionsOpen ? styles.mainPageHidden : ''}`}
         aria-hidden={splitOptionsOpen}
@@ -1853,7 +1901,7 @@ function TransactionFormContent({
   if (isEdit) {
     return (
       <>
-        <form onSubmit={handleSubmit} noValidate>
+        <form ref={formRef} onSubmit={handleSubmit} noValidate>
           <fieldset disabled={saving} style={{ border: 'none', margin: 0, padding: 0 }}>
             <FormError error={error} />
             {editorPages}
@@ -1922,7 +1970,9 @@ function TransactionFormContent({
   return (
     // 外框由放它的地方給（右側面板，或窄螢幕的卡片），表單自己不畫框。
     <fieldset disabled={saving} style={{ border: 'none', margin: 0, padding: 0 }}>
-      <legend className={styles.legend}>新增一筆交易</legend>
+      <legend className={styles.legend} data-touch-legend>
+        新增一筆交易
+      </legend>
       {copyFrom && (
         <Select
           label="帳本"
@@ -1952,12 +2002,10 @@ function TransactionFormContent({
           />
         </>
       ) : (
-        <>
+        <form ref={formRef} onSubmit={handleSubmit} noValidate>
           <FormError error={error} />
-          <form onSubmit={handleSubmit} noValidate>
-            {editorPages}
-          </form>
-        </>
+          {editorPages}
+        </form>
       )}
     </fieldset>
   );

@@ -1,0 +1,136 @@
+/* 手機表單保留上下操作，中間共用原生視窗的一條捲動軸。 */
+@media (max-width: 900px) {
+  :root:has(dialog:is([data-touch-panel], [data-touch-standalone]):modal) {
+    overflow: hidden;
+    scrollbar-gutter: auto;
+  }
+
+  .fullScreen:modal {
+    --touch-inline: max(16px, calc((100% - 520px) / 2));
+    --touch-dock: calc(70px + env(safe-area-inset-bottom, 0px));
+    scroll-padding-block: calc(74px + env(safe-area-inset-top, 0px)) var(--touch-dock);
+  }
+
+  dialog[data-touch-standalone]:modal {
+    position: fixed;
+    inset: var(--touch-top, 0px) 0 auto;
+    box-sizing: border-box;
+    margin: 0;
+    width: 100%;
+    max-width: none;
+    height: var(--touch-height, 100dvh);
+    max-height: none;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+
+  [data-touch-workbench],
+  [data-touch-standalone] > form {
+    min-width: 0;
+    padding: 12px var(--touch-inline) var(--touch-dock);
+  }
+
+  [data-touch-header] {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    display: flex;
+    justify-content: flex-start;
+    align-items: center;
+    gap: 8px;
+    min-height: calc(60px + env(safe-area-inset-top, 0px));
+    margin-block: -12px 12px;
+    margin-inline: calc(-1 * var(--touch-inline));
+    padding: env(safe-area-inset-top, 0px) var(--touch-inline) 0;
+    border-bottom: 1px solid var(--color-border);
+    background: var(--color-surface);
+  }
+
+  [data-touch-standalone]:modal > [data-touch-header] {
+    margin: 0;
+  }
+
+  [data-touch-header] :is(h2, h3) {
+    margin: 0;
+    color: var(--color-text);
+    font-size: 20px;
+    line-height: 1.25;
+    font-weight: 700;
+  }
+
+  [data-touch-back],
+  [data-touch-standalone]:modal > [data-touch-header] > button {
+    order: -1;
+    flex: 0 0 44px;
+    width: 44px;
+    height: 44px;
+    display: grid;
+    place-items: center;
+    border: 0;
+    border-radius: var(--radius);
+    background: var(--color-fill);
+    color: var(--color-text);
+    cursor: pointer;
+  }
+
+  [data-touch-workbench] > fieldset > dialog > [data-dialog-header],
+  [data-touch-workbench] button[hidden],
+  [data-touch-workbench]:has([data-touch-split-options]) > [data-touch-header] {
+    display: none;
+  }
+
+  :is([data-touch-workbench], [data-touch-standalone]) [data-touch-actions] {
+    position: fixed;
+    z-index: 4;
+    inset: auto 0 var(--touch-bottom, 0px);
+    display: flex;
+    gap: 8px;
+    padding: 10px var(--touch-inline) calc(10px + env(safe-area-inset-bottom, 0px));
+    border-top: 1px solid var(--color-border);
+    background: var(--color-surface);
+  }
+
+  :is([data-touch-workbench], [data-touch-standalone]) [data-touch-actions] > button {
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  :is([data-touch-workbench], [data-touch-standalone]) [data-touch-actions] > [type='submit'] {
+    flex: 1;
+  }
+
+  :is([data-touch-workbench], [data-touch-standalone])
+    :is(input, select, textarea, [role='combobox']) {
+    font-size: 16px;
+  }
+
+  :is([data-touch-workbench], [data-touch-standalone]) :is(input, select, textarea) {
+    scroll-margin-block: 8px;
+  }
+
+  :is([data-touch-workbench], [data-touch-standalone]) label > span:first-child,
+  :is([data-touch-workbench], [data-touch-standalone])
+    :is([role='alert'], [role='status']:not([data-entry-saved])) {
+    font-size: 13px;
+  }
+
+  :is([data-touch-workbench], [data-touch-standalone]) :is(input, select, textarea) {
+    max-width: 100%;
+  }
+
+  [data-touch-workbench] [data-touch-legend] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  dialog:is([data-touch-panel], [data-touch-standalone]):modal::backdrop {
+    background: var(--color-bg);
+  }
+}

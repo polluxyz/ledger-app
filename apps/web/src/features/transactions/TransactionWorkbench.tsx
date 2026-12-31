@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { ArrowLeft } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   actualAmountOf,
@@ -9,6 +10,7 @@ import {
 } from '@ledger/shared';
 import { RightPanelContent } from '../../app/RightPanel';
 import { useRightPanel } from '../../app/right-panel-context';
+import { useMobileViewport } from '../../app/use-mobile-viewport';
 import { PanelFormFieldsContext, type PanelFormRegistration } from '../../app/panel-form-fields';
 import { Dialog } from '../../components/Dialog';
 import { FormError } from '../../components/FormError';
@@ -111,6 +113,7 @@ export function TransactionWorkbench({
     registerFormGuard,
     canReplaceForm,
   } = useRightPanel();
+  const mobile = useMobileViewport();
   const ai = useOptionalAiSession();
   const formRoot = useRef<HTMLDivElement>(null);
   const lastFormFocus = useRef<HTMLElement | null>(null);
@@ -185,6 +188,17 @@ export function TransactionWorkbench({
       : undefined;
   const draftReview = activeTarget.kind === 'draft' && activeTarget.review;
   const manualEntry = activeTarget.kind === 'new' || activeTarget.kind === 'copy';
+  const touchWorkbench = mobile && !draftReview;
+  const touchTitle = {
+    new: '新增交易',
+    copy: '複製交易',
+    draft: '編輯草稿',
+    transaction: '編輯交易',
+    split: '編輯分帳',
+    debtTransaction: '修改借還',
+    settlement: '結清',
+    fillAccount: '補帳戶',
+  }[activeTarget.kind];
   const saving =
     protectForm && isOpen && (formSaving || ai?.isConfirmingAll || ai?.writingKey != null);
 
@@ -218,10 +232,10 @@ export function TransactionWorkbench({
     }
     seenFocusRequest.current = focusRequest;
     const amountField = document.getElementById(amountFieldId);
-    if (amountField instanceof HTMLInputElement) {
+    if (!mobile && amountField instanceof HTMLInputElement) {
       amountField.focus({ preventScroll: true });
     }
-  }, [focusRequest, amountFieldId]);
+  }, [focusRequest, amountFieldId, mobile]);
 
   useLayoutEffect(() => {
     if (draftKey && (!isOpen || missingDraft)) handleClose();
@@ -234,11 +248,26 @@ export function TransactionWorkbench({
           key={formVersion}
           ref={formRoot}
           className={draftReview ? styles.review : undefined}
+          data-touch-workbench={touchWorkbench ? activeTarget.kind : undefined}
           inert={paused}
           onFocusCapture={(event) => {
             lastFormFocus.current = event.target;
           }}
         >
+          {touchWorkbench && (
+            <header data-touch-header>
+              <button
+                type="button"
+                aria-label={manualEntry ? '收起新增面板' : '返回'}
+                data-touch-back
+                disabled={saving}
+                onClick={requestClose}
+              >
+                <ArrowLeft aria-hidden="true" size={21} />
+              </button>
+              <h2>{touchTitle}</h2>
+            </header>
+          )}
           <fieldset className={styles.controls} disabled={paused || saving}>
             {activeTarget.kind === 'draft' && !missingDraft && draftReview && draftLedger && (
               <AssistantDraftEditor
@@ -266,6 +295,7 @@ export function TransactionWorkbench({
                 <button
                   type="button"
                   className={styles.collapse}
+                  hidden={touchWorkbench}
                   aria-label="收起新增面板"
                   onClick={() => {
                     if (!canReplaceForm()) return;

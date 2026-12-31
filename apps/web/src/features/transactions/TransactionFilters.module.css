@@ -100,3 +100,35 @@
 .clear:hover {
   text-decoration: underline;
 }
+
+/* 觸控版面 */
+@media (max-width: 900px) {
+  .fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px 8px;
+    margin: 0;
+  }
+  .fields > * {
+    margin: 0;
+    min-width: 0;
+  }
+  .fields input,
+  .fields select {
+    font-size: 16px;
+    min-height: 44px;
+    max-width: 100%;
+  }
+  @media (max-width: 374px) {
+    .fields > div:has(input[type='date']) {
+      grid-column: 1/-1;
+      display: grid;
+      align-items: center;
+      grid-template-columns: 42px minmax(0, 1fr);
+      gap: 6px;
+    }
+    .fields label {
+      margin: 0;
+    }
+  }
+}

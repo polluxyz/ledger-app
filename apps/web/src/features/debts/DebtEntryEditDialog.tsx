@@ -1,6 +1,9 @@
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { usePanelFormFields } from '../../app/panel-form-fields';
 import { useFormSubmitFocus } from '../../app/use-form-submit-focus';
+import { useMobileViewport } from '../../app/use-mobile-viewport';
+import { useTouchFormError } from '../../components/use-touch-form-error';
+import { confirmDiscardChanges } from '../../lib/confirm-discard';
 import {
   actualAmountOf,
   centsToInput,
@@ -32,30 +35,29 @@ interface DebtEntryEditDialogProps {
 /** 編輯一般往來紀錄的小視窗；只有 API 有交易的紀錄才帶入交易欄位。 */
 export function DebtEntryEditDialog({ entry, displayName, onClose }: DebtEntryEditDialogProps) {
   return (
-    <Dialog open={entry !== null} title="修改往來紀錄" onClose={onClose}>
-      {entry && (
-        <DebtEntryEditForm
-          key={entry.id}
-          entryId={entry.id}
-          amount={
-            entry.kind === 'COLLECT' || entry.kind === 'REPAY'
-              ? actualAmountOf(entry.kind, Math.abs(entry.delta), entry.difference)
-              : Math.abs(entry.delta)
-          }
-          date={entry.date}
-          note={entry.note}
-          title={entry.recorded?.title ?? null}
-          accountId={entry.recorded?.accountId ?? null}
-          categoryId={entry.recorded?.categoryId ?? null}
-          ledgerId={entry.recorded?.ledgerId ?? ''}
-          kind={entry.kind}
-          paired={entry.paired}
-          counterpartyName={displayName}
-          hasRecordedTransaction={entry.recorded !== null}
-          onClose={onClose}
-        />
-      )}
-    </Dialog>
+    entry && (
+      <DebtEntryEditForm
+        key={entry.id}
+        entryId={entry.id}
+        amount={
+          entry.kind === 'COLLECT' || entry.kind === 'REPAY'
+            ? actualAmountOf(entry.kind, Math.abs(entry.delta), entry.difference)
+            : Math.abs(entry.delta)
+        }
+        date={entry.date}
+        note={entry.note}
+        title={entry.recorded?.title ?? null}
+        accountId={entry.recorded?.accountId ?? null}
+        categoryId={entry.recorded?.categoryId ?? null}
+        ledgerId={entry.recorded?.ledgerId ?? ''}
+        kind={entry.kind}
+        paired={entry.paired}
+        counterpartyName={displayName}
+        hasRecordedTransaction={entry.recorded !== null}
+        standalone
+        onClose={onClose}
+      />
+    )
   );
 }
 
@@ -73,6 +75,7 @@ export interface DebtEntryEditFormProps {
   paired: boolean;
   counterpartyName: string;
   hasRecordedTransaction: boolean;
+  standalone?: boolean;
   onClose: () => void;
   onCancel?: () => void;
 }
@@ -91,9 +94,12 @@ export function DebtEntryEditForm({
   paired,
   counterpartyName,
   hasRecordedTransaction,
+  standalone = false,
   onClose,
   onCancel = onClose,
 }: DebtEntryEditFormProps) {
+  const mobile = useMobileViewport();
+  const formRef = useRef<HTMLFormElement>(null);
   const originalDate = toDateInputValue(new Date(originalDateValue));
   const originalNote = originalNoteValue ?? '';
   const originalTitle = originalTitleValue ?? '';
@@ -137,6 +143,11 @@ export function DebtEntryEditForm({
     titleChanged ||
     accountChanged ||
     categoryChanged;
+  function requestClose() {
+    if (isSaving()) return;
+    if (!standalone || !mobile || !hasChanges || confirmDiscardChanges()) onCancel();
+  }
+  useTouchFormError(formRef, updateEntry.error);
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -175,8 +186,8 @@ export function DebtEntryEditForm({
     );
   }
 
-  return (
-    <form className={styles.form} onSubmit={handleSubmit}>
+  const form = (
+    <form ref={formRef} className={styles.form} onSubmit={handleSubmit}>
       <FormError error={updateEntry.error} />
       {paired && (amountChanged || dateChanged) && <p>會送給{counterpartyName}確認</p>}
       <div className={fieldLayoutStyles.amount}>
@@ -242,15 +253,8 @@ export function DebtEntryEditForm({
         disabled={saving}
         onChange={(event) => setNote(event.target.value)}
       />
-      <div className={styles.actions}>
-        <Button
-          type="button"
-          variant="secondary"
-          disabled={saving}
-          onClick={() => {
-            if (!isSaving()) onCancel();
-          }}
-        >
+      <div className={styles.actions} data-touch-actions>
+        <Button type="button" variant="secondary" disabled={saving} onClick={requestClose}>
           取消
         </Button>
         <Button
@@ -261,5 +265,12 @@ export function DebtEntryEditForm({
         </Button>
       </div>
     </form>
+  );
+  return standalone ? (
+    <Dialog open title="修改往來紀錄" onClose={requestClose} fullScreenOnMobile>
+      {form}
+    </Dialog>
+  ) : (
+    form
   );
 }

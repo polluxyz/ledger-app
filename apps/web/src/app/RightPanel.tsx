@@ -1,7 +1,12 @@
-import { useContext, useEffect, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { useLocation } from 'react-router-dom';
+import { useTouchViewport } from '../components/use-touch-viewport';
+import touchStyles from '../components/TouchForms.module.css';
+import '../components/touch-popups.css';
 import { DialogPauseContext } from '../components/dialog-pause-context';
 import { useRightPanel } from './right-panel-context';
+import { useMobileViewport } from './use-mobile-viewport';
 import styles from './RightPanel.module.css';
 
 /**
@@ -15,24 +20,120 @@ import styles from './RightPanel.module.css';
  * Tab 會走進看不見的欄位。
  */
 export function RightPanel() {
-  const { isRegistered, isOpen, isAssistantOpen, assistantWidthTransition, setSlot } =
-    useRightPanel();
+  const {
+    isRegistered,
+    isOpen,
+    isFormVisible,
+    isAssistantOpen,
+    assistantWidthTransition,
+    setSlot,
+  } = useRightPanel();
   const visible = isOpen || isAssistantOpen;
+  const mobile = useMobileViewport();
+  const { pathname } = useLocation();
+  const touchOpen = mobile && isFormVisible && (pathname === '/' || pathname === '/transactions');
+  const columnRef = useRef<HTMLDivElement>(null);
+  const slotRef = useRef<HTMLDivElement>(null);
+  const touchRef = useRef<HTMLDialogElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  const touched = useRef(false);
   const [assistantWasVisible, setAssistantWasVisible] = useState(false);
   if (visible && assistantWasVisible !== isAssistantOpen) setAssistantWasVisible(isAssistantOpen);
 
+  useLayoutEffect(() => {
+    slotRef.current ??= document.createElement('div');
+    touchRef.current ??= createTouchPanel();
+    setSlot(slotRef.current);
+    return () => setSlot(null);
+  }, [setSlot]);
+
+  useLayoutEffect(() => {
+    const column = columnRef.current;
+    const slot = slotRef.current;
+    const touchDialog = touchRef.current;
+    if (!column || !slot || !touchDialog) return;
+    const focused = document.activeElement;
+    const focusInForm = focused instanceof HTMLElement && slot.contains(focused);
+    if (isFormVisible && focused instanceof HTMLElement && !focusInForm) {
+      opener.current ??= focused;
+    }
+
+    slot.toggleAttribute('inert', !visible);
+    const frame = touchOpen ? touchDialog : column;
+    if (slot.parentElement !== frame) {
+      // 移動同一個插槽保留表單狀態；桌機匯入仍以原生視窗判斷貼上的範圍。
+      const nested = [...slot.querySelectorAll<HTMLDialogElement>('dialog:modal')];
+      const scrollTop = (slot.parentElement === touchDialog ? touchDialog : slot).scrollTop;
+      slot.className = touchOpen ? '' : (styles.inner ?? '');
+      if (touchOpen) column.append(touchDialog);
+      frame.append(slot);
+      if (touchOpen) {
+        touched.current = true;
+        touchDialog.showModal();
+      } else {
+        if (touchDialog.open) touchDialog.close();
+        touchDialog.remove();
+      }
+      // 變更外殼後，將已開啟的確認視窗疊回上層。
+      for (const dialog of nested) {
+        if (dialog.matches(':modal')) dialog.close();
+        else dialog.removeAttribute('open');
+        dialog.showModal();
+      }
+      if (isFormVisible) (touchOpen ? touchDialog : slot).scrollTop = scrollTop;
+      if (isFormVisible && focusInForm) focused.focus({ preventScroll: true });
+      else if (touchOpen && nested.length === 0) {
+        touchDialog.querySelector<HTMLElement>('[data-touch-back]')?.focus({ preventScroll: true });
+      }
+    }
+    if (!visible) {
+      if (touched.current && opener.current?.isConnected)
+        opener.current.focus({ preventScroll: true });
+      opener.current = null;
+      touched.current = false;
+    }
+  }, [isFormVisible, touchOpen, visible]);
+  useTouchViewport(touchRef, touchOpen);
+
   return (
     <div
+      ref={columnRef}
       className={styles.column}
       data-registered={isRegistered ? '' : undefined}
       data-open={visible ? '' : undefined}
       data-assistant={isAssistantOpen ? '' : undefined}
       data-assistant-motion={assistantWasVisible ? '' : undefined}
       data-assistant-width={assistantWidthTransition ?? undefined}
-    >
-      <div ref={setSlot} className={styles.inner} inert={!visible} />
-    </div>
+    />
   );
+}
+
+/** 手機表單獨佔畫面，Esc 交由目前可用的返回動作處理。 */
+function createTouchPanel(): HTMLDialogElement {
+  const dialog = document.createElement('dialog');
+  dialog.className = `${styles.touchPanel} ${touchStyles.fullScreen}`;
+  dialog.setAttribute('aria-label', '記帳表單');
+  dialog.dataset.modalFrame = '';
+  dialog.dataset.touchPanel = '';
+  dialog.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return;
+    const nested = [...dialog.querySelectorAll<HTMLDialogElement>('dialog:modal')].at(-1);
+    if (!nested) return;
+    // 跨寬度同時開回兩層視窗時，Esc 只交給最上層。
+    event.preventDefault();
+    if (typeof nested.requestClose === 'function') nested.requestClose();
+    else if (nested.dispatchEvent(new Event('cancel', { cancelable: true }))) nested.close();
+  });
+  dialog.addEventListener('cancel', (event) => {
+    if (event.target !== dialog) return;
+    event.preventDefault();
+    const back =
+      dialog.querySelector<HTMLButtonElement>(
+        '[data-touch-split-options] button[data-touch-back]',
+      ) ?? dialog.querySelector<HTMLButtonElement>('[data-touch-back], [aria-label="回到助手"]');
+    back?.click();
+  });
+  return dialog;
 }
 
 /**

@@ -32,6 +32,7 @@ export function usePanelFormFields<T extends object>(
   const previousSaveCount = useRef(saveCount);
   const savingRef = useRef(false);
   const [saving, setSaving] = useState(false);
+  const isDirty = useCallback(() => dirty.current, []);
   const isSaving = useCallback(() => savingRef.current, []);
   const runSaving = useCallback(async (write: () => Promise<unknown>) => {
     // 事件可能在同一輪連續送達，先上鎖，再讓畫面反映狀態。
@@ -61,8 +62,8 @@ export function usePanelFormFields<T extends object>(
     dirty.current = JSON.stringify(fields) !== JSON.stringify(initial.current);
   });
   useLayoutEffect(
-    () => register?.({ isDirty: () => dirty.current, isSaving, saving, scope }),
-    [register, isSaving, saving, scope],
+    () => register?.({ isDirty, isSaving, saving, scope }),
+    [register, isDirty, isSaving, saving, scope],
   );
 
   const acceptSavedFields = useCallback(() => {
@@ -75,5 +76,5 @@ export function usePanelFormFields<T extends object>(
       fields.every((field) => current.has(field)) ? current : new Set([...current, ...fields]),
     );
   }, []);
-  return { acceptSavedFields, hasEditedField, isSaving, markEdited, runSaving, saving };
+  return { acceptSavedFields, hasEditedField, isDirty, isSaving, markEdited, runSaving, saving };
 }
