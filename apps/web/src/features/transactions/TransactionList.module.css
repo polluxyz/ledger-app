@@ -564,19 +564,29 @@
   }
 
   @container home-activity-rows (max-width: 360px) {
-    /* 金額與操作移到下一行，讓名稱與徽章共用完整的文字欄。 */
+    /* 文字與金額放不下時，讓金額和操作一起換行。 */
     .dateGroup .homeActivityRows .row {
-      grid-template-columns: 2.25rem minmax(0, 1fr);
-      grid-template-rows: auto auto;
+      display: flex;
+      flex-wrap: wrap;
     }
     .homeActivityRows .iconBadge {
-      grid-row: 1;
+      flex: none;
+    }
+    .homeActivityRows .row .main {
+      flex: 1 1 max-content;
+      max-width: calc(100% - 2.25rem - 6px);
     }
     .homeActivityRows .homeActivityFooter {
-      grid-column: 1 / -1;
+      max-width: 100%;
+      margin-inline-start: auto;
     }
     .dateGroup .homeActivityRows .homeActivityFooter .amount {
       max-width: none;
+      text-align: right;
+    }
+    .homeActivityRows .details {
+      flex: 0 0 100%;
+      min-width: 0;
     }
   }
 }
