@@ -3788,8 +3788,8 @@ describe('正式桌機匯入', () => {
     const preview = await screen.findByRole('dialog', { name: '確認前摘要' });
     expect(within(preview).getByText(/收入 TWD 0 · 支出 TWD −123.45/)).toBeInTheDocument();
     expect(requestCount('/confirmations')).toBe(0);
-    const previewRequest = serve.mock.lastCall?.[1];
-    expect(JSON.parse(previewRequest?.body as string)).toEqual(view.reviewVersion);
+    expect(requestCount('/confirmation-previews')).toBe(1);
+    expect(lastBody('/confirmation-previews')).toEqual(view.reviewVersion);
     await user.click(within(preview).getByRole('button', { name: '確認入帳' }));
     expect(await screen.findByText('已完成 1 / 2 組')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '續辦未完成組別' }));
@@ -3811,7 +3811,8 @@ describe('正式桌機匯入', () => {
     expect(requestCount('/undos')).toBe(0);
     await user.click(within(undoDialog).getByRole('button', { name: '確認撤銷' }));
     expect(await screen.findByText('已撤銷 1 組。')).toBeInTheDocument();
-    expect(JSON.parse(serve.mock.lastCall?.[1].body as string)).toEqual({
+    expect(requestCount('/undos')).toBe(1);
+    expect(lastBody('/undos')).toEqual({
       ...undoApproval,
       confirmed: true,
     });
