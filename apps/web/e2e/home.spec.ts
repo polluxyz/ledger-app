@@ -428,10 +428,12 @@ test.describe('2l 首頁 A+ 版面端對端', () => {
     );
     if (!cash) throw new Error('找不到首頁即時更新測試帳戶。');
 
+    // 首頁統計採台灣月份，跨月時瀏覽器預設日期可能還在上個月。
+    const date = currentTaiwanDate();
     await createTransaction(request, userA.token, setup.ledger.id, {
       type: 'INCOME',
       amount: 5_000,
-      date: currentTaiwanDate(),
+      date,
       categoryId: (await listCategories(request, userA.token, setup.ledger.id)).find(
         (category) => category.type === 'INCOME',
       )!.id,
@@ -441,7 +443,7 @@ test.describe('2l 首頁 A+ 版面端對端', () => {
     await createTransaction(request, userA.token, setup.ledger.id, {
       type: 'EXPENSE',
       amount: 2_500,
-      date: currentTaiwanDate(),
+      date,
       categoryId: setup.expenseCategory.id,
       accountId: cash.id,
       title: '首頁即時更新基準支出',
@@ -506,6 +508,7 @@ test.describe('2l 首頁 A+ 版面端對端', () => {
       await openNewTransaction(page);
       const form = newTransactionForm(page);
       await form.getByLabel('金額').fill('12.34');
+      await form.getByLabel('日期').fill(date.slice(0, 10));
       await form.getByLabel('帳戶').selectOption(cash.id);
       await form.getByLabel('名稱').fill('首頁即時更新新支出');
       await selectCategory(form, setup.expenseCategory.name);
