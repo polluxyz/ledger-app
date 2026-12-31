@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { useMobileViewport } from '../app/use-mobile-viewport';
 import type { Category, CategoryType, LedgerSummary } from '@ledger/shared';
 import { RightPanelContent } from '../app/RightPanel';
 import { useRightPanel } from '../app/right-panel-context';
@@ -35,6 +36,7 @@ import styles from './CategoriesPage.module.css';
  * mutation、載入中與錯誤都在頁面手裡，那兩個元件才通用得起來。
  */
 export default function CategoriesPage() {
+  const mobile = useMobileViewport();
   const { ledger: activeLedger, ledgers, isLoading, error, setActiveLedgerId } = useActiveLedger();
   const confirmImportDiscard = useConfirmImportDiscard();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -82,7 +84,10 @@ export default function CategoriesPage() {
     <section className={styles.page}>
       {/* 說明文字講清楚「現在管的是哪一本」。只有一本帳本時不畫下拉，
           這行就是帳本名的唯一顯示處（比照 LedgerSwitcher 的做法）。 */}
-      <PageHeader title="分類" description={`目前管理「${ledger.name}」的分類`} />
+      <PageHeader
+        title="分類"
+        description={mobile ? undefined : `目前管理「${ledger.name}」的分類`}
+      />
 
       {notFound && (
         <p className={styles.notice}>找不到指定的帳本，已改為顯示『{ledger.name}』的分類。</p>
@@ -109,7 +114,7 @@ export default function CategoriesPage() {
       )}
 
       {/* 帳本選擇器。清單在快取裡，不另外發請求；選擇寫進網址（D7、D9）。 */}
-      {ledgers.length > 1 && (
+      {!mobile && ledgers.length > 1 && (
         // 只有幾個選項的下拉不需要拉滿整頁寬（提案 v2 診斷：原本拉滿 832px）。
         <div className={styles.ledgerPicker}>
           <Select

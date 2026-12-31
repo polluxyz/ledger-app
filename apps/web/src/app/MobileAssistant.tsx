@@ -1,4 +1,4 @@
-import { BookOpen, ChartNoAxesColumn, ChevronDown, House, List, Wallet } from 'lucide-react';
+import { BookOpen, ChartNoAxesColumn, ChevronDown, House, List } from 'lucide-react';
 import { lazy, Suspense, useId, useLayoutEffect, useRef, useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { Button } from '../components/Button';
@@ -7,6 +7,7 @@ import { useAiSession } from '../features/ai/ai-session';
 import { useAuth } from '../features/auth/use-auth';
 import { useActiveLedger } from '../features/ledgers/use-active-ledger';
 import { useRightPanel } from './right-panel-context';
+import { MobileMenu } from './MobileMenu';
 import { isMotionEnabled } from './use-motion';
 import { useMobileViewport } from './use-mobile-viewport';
 import styles from './MobileAssistant.module.css';
@@ -19,7 +20,6 @@ const destinations = [
   { path: '/', label: '首頁', Icon: House },
   { path: '/transactions', label: '交易', Icon: List },
   { path: '/stats', label: '統計', Icon: ChartNoAxesColumn },
-  { path: '/accounts', label: '帳戶', Icon: Wallet },
 ] as const;
 
 function NavigationLink({ destination }: { destination: (typeof destinations)[number] }) {
@@ -55,36 +55,32 @@ function LoadingAssistant({ message, onClose }: { message: string; onClose: () =
   );
 }
 
-/** 只在登入後的 4 個指定頁面提供手機入口。 */
-export function MobileAssistant() {
+/** 登入後共用手機導覽，助手收起時回到開啟前的頁面。 */
+export function MobileAssistant({ blocked }: { blocked: boolean }) {
   const mobile = useMobileViewport();
   const { isAuthenticated } = useAuth();
-  const { pathname, search } = useLocation();
-  const debtView =
-    pathname === '/transactions' && new URLSearchParams(search).get('view') === 'debts';
-  if (
-    !mobile ||
-    !isAuthenticated ||
-    debtView ||
-    !destinations.some(({ path }) => path === pathname)
-  ) {
-    return null;
-  }
-  return <MobileAssistantFrame key={pathname} />;
+  const { pathname } = useLocation();
+  if (!mobile || !isAuthenticated) return null;
+  return <MobileAssistantFrame key={pathname} blocked={blocked} />;
 }
 
 /** 原生對話框隔離背景。圓形遮罩只負責開合，不改變原頁的版面。 */
-function MobileAssistantFrame() {
+function MobileAssistantFrame({ blocked }: { blocked: boolean }) {
   const id = useId();
   const { pathname, search } = useLocation();
   const navigate = useNavigate();
   const panel = useRightPanel();
   const session = useAiSession();
   const { ledger, isLoading, error } = useActiveLedger();
+  const params = new URLSearchParams(search);
+  const view = params.get('view');
+  const debtView = view === 'debts' || view === 'settle';
   const requestedLedger =
-    pathname === '/stats' ? new URLSearchParams(search).get('ledger')?.trim() : undefined;
-  // 統計頁會採用網址指定的帳本。等原頁完成切換或修正網址，避免送到舊帳本。
-  const waiting = isLoading || Boolean(requestedLedger && requestedLedger !== ledger?.id);
+    pathname === '/stats' || pathname === '/transactions'
+      ? params.get('ledger')?.trim()
+      : undefined;
+  // 等原頁採用或修正網址上的帳本，避免送到舊帳本。
+  const waiting = isLoading || Boolean(ledger && requestedLedger && requestedLedger !== ledger.id);
   const readyLedger = waiting || error ? null : ledger;
   const [visible, setVisible] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -150,6 +146,8 @@ function MobileAssistantFrame() {
     function fit() {
       if (!element) return;
       skipToEnd.current?.();
+      // 放大時由瀏覽器平移，不依縮放連續重排對話框。
+      if (viewport && viewport.scale > 1.01) return;
       element.style.setProperty('--assistant-top', `${viewport?.offsetTop ?? 0}px`);
       element.style.setProperty('--assistant-left', `${viewport?.offsetLeft ?? 0}px`);
       element.style.setProperty('--assistant-width', `${viewport?.width ?? window.innerWidth}px`);
@@ -179,7 +177,7 @@ function MobileAssistantFrame() {
 
   function open() {
     const element = dialog.current;
-    if (!element || element.open || !panel.canSwitchForm()) return;
+    if (!element || element.open || blocked || !panel.canSwitchForm()) return;
     pageScroll.current = { x: window.scrollX, y: window.scrollY };
     element.showModal();
     setVisible(true);
@@ -206,14 +204,14 @@ function MobileAssistantFrame() {
       document.activeElement.blur();
     animate(false, () => {
       finishClose();
-      if (showTransactions && pathname !== '/transactions' && !panel.isOpen)
+      if (showTransactions && !panel.isOpen && (pathname !== '/transactions' || debtView))
         void navigate('/transactions');
     });
   }
 
   return (
     <>
-      <nav className={styles.nav} aria-label="手機導覽" data-mobile-navigation="">
+      <nav className={styles.nav} aria-label="手機導覽" data-mobile-navigation="" inert={blocked}>
         <NavigationLink destination={destinations[0]} />
         <NavigationLink destination={destinations[1]} />
         <button
@@ -234,7 +232,7 @@ function MobileAssistantFrame() {
           AI 記帳
         </button>
         <NavigationLink destination={destinations[2]} />
-        <NavigationLink destination={destinations[3]} />
+        <MobileMenu symbol={styles.symbol} blocked={blocked} />
       </nav>
       <dialog
         ref={dialog}
@@ -245,7 +243,18 @@ function MobileAssistantFrame() {
         onCancel={(event) => {
           if (event.target !== event.currentTarget) return;
           event.preventDefault();
-          close();
+          const active = document.activeElement;
+          // 手機返回手勢也由助手先處理語音、說明與明細返回。
+          if (
+            !(active instanceof HTMLElement) ||
+            active === event.currentTarget ||
+            !event.currentTarget.contains(active) ||
+            active.dispatchEvent(
+              new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+            )
+          ) {
+            close();
+          }
         }}
         onClose={(event) => {
           if (event.target === event.currentTarget && !event.currentTarget.open && visible)

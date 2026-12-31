@@ -356,6 +356,21 @@ function LedgerTransactions({ ledger, paused }: { ledger: LedgerSummary; paused:
           ? panelTarget.transaction.id
           : null;
 
+  const filterToggle = (
+    <TransactionFilterToggle
+      filters={filters}
+      expanded={filtersOpen}
+      controlsId={filterPanelId}
+      onToggle={() => setFiltersOpen((current) => !current)}
+    />
+  );
+  const addTransaction = (
+    <Button onClick={startAdding}>
+      <Icon name="plus" />
+      新增交易
+    </Button>
+  );
+
   return (
     <div
       hidden={paused}
@@ -370,7 +385,18 @@ function LedgerTransactions({ ledger, paused }: { ledger: LedgerSummary; paused:
         <AiAssistant ledger={ledger} activeDraftKey={activeDraftKey} onSelect={startEditingDraft} />
       )}
       <PageContent>
-        <PageHeader title="交易" />
+        <PageHeader
+          title="交易"
+          actions={
+            mobile &&
+            view === 'details' && (
+              <>
+                <div className={styles.mobileFilter}>{filterToggle}</div>
+                {addTransaction}
+              </>
+            )
+          }
+        />
 
         {/*
           「明細／借還」的檢視切換（spec 4.2）。狀態在網址上，這裡只反映目前值。
@@ -399,20 +425,12 @@ function LedgerTransactions({ ledger, paused }: { ledger: LedgerSummary; paused:
                 借還
               </button>
             </div>
-            {view === 'details' && <LedgerSwitcher beforeChange={canReplaceForm} />}
+            {!mobile && view === 'details' && <LedgerSwitcher beforeChange={canReplaceForm} />}
           </div>
-          {view === 'details' && (
+          {!mobile && view === 'details' && (
             <div className={styles.toolbarSide}>
-              <Button onClick={startAdding}>
-                <Icon name="plus" />
-                新增交易
-              </Button>
-              <TransactionFilterToggle
-                filters={filters}
-                expanded={filtersOpen}
-                controlsId={filterPanelId}
-                onToggle={() => setFiltersOpen((current) => !current)}
-              />
+              {addTransaction}
+              {filterToggle}
             </div>
           )}
         </div>

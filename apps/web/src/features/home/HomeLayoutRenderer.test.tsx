@@ -71,7 +71,7 @@ afterEach(() => {
 
 /** Renderer 測試涵蓋窄視窗版面、編輯操作、移動選單關閉與焦點返回。 */
 describe('HomeLayoutRenderer', () => {
-  it('uses one fixed column at 900px and places the pending card after the third summary card', () => {
+  it('uses one fixed column at 900px and places the pending card after the grouped summary', () => {
     setViewportWidthMatches(true);
     render(
       <HomeLayoutRenderer
@@ -89,9 +89,11 @@ describe('HomeLayoutRenderer', () => {
       Array.from(layout!.querySelectorAll<HTMLElement>('[data-home-card-id]')).map((card) =>
         card.getAttribute('data-home-card-id'),
       ),
-    ).toEqual([...HOME_CARD_IDS]);
+    ).toEqual(['net', 'income', 'expense', 'activity', 'categories', 'trend', 'accounts', 'debts']);
     const cards = Array.from(layout!.querySelectorAll<HTMLElement>('[data-home-card-id]'));
-    expect(cards[2]?.nextElementSibling).toContainElement(screen.getByTestId('pending-card'));
+    expect(cards[2]?.parentElement?.nextElementSibling).toContainElement(
+      screen.getByTestId('pending-card'),
+    );
     expect(
       screen.getByTestId('pending-card').compareDocumentPosition(cards[3]!) &
         Node.DOCUMENT_POSITION_FOLLOWING,

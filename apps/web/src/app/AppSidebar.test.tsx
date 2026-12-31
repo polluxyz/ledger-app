@@ -3,16 +3,8 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../App';
 
-/**
- * 窄螢幕的浮動選單，接起來之後的行為（2f · D3）。
- *
- * 開闔的規則本身已經在 `use-disclosure.test.tsx` 測過，這裡測的是**接線**：
- * 頂列的 ☰ 真的控制得到側邊欄，以及點了導覽連結之後選單會收起來。
- *
- * 為什麼不模擬視窗寬度：側邊欄在寬窄螢幕是同一份 DOM，差別只在 CSS（D6），
- * 而 jsdom 不套用 CSS。這裡測的是「按鈕與面板的關聯」，那件事與寬度無關。
- */
-describe('AppSidebar 的浮動選單', () => {
+/** 驗證手機對話框的導覽接線，以及桌機側欄的原有入口。 */
+describe('手機與桌機導覽入口', () => {
   beforeEach(() => {
     localStorage.clear();
     localStorage.setItem('ledger.accessToken', 'jwt-abc');
@@ -30,43 +22,45 @@ describe('AppSidebar 的浮動選單', () => {
     );
   });
 
-  function menuButton() {
-    return screen.getByRole('button', { name: '主選單' });
+  afterEach(() => vi.unstubAllGlobals());
+
+  function phoneMenu() {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(max-width: 900px)',
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    render(<App />);
+    return screen.getByRole('button', { name: '其他' });
   }
 
-  it('points the trigger at the sidebar it controls', () => {
-    render(<App />);
-
-    // aria-controls 要指到真的存在的元素，否則螢幕閱讀器跟不過去。
-    const controlledId = menuButton().getAttribute('aria-controls');
+  it('points the trigger at the mobile dialog it controls', () => {
+    const controlledId = phoneMenu().getAttribute('aria-controls');
     expect(controlledId).toBeTruthy();
-    expect(document.getElementById(controlledId as string)).toBeInTheDocument();
+    expect(document.getElementById(controlledId as string)).toHaveAttribute('aria-label', '其他');
   });
 
-  it('toggles open and closed from the top bar button', async () => {
+  it('opens from the bottom navigation and closes from the matching button', async () => {
     const user = userEvent.setup();
-    render(<App />);
-
-    expect(menuButton()).toHaveAttribute('aria-expanded', 'false');
-
-    await user.click(menuButton());
-    expect(menuButton()).toHaveAttribute('aria-expanded', 'true');
-
-    await user.click(menuButton());
-    expect(menuButton()).toHaveAttribute('aria-expanded', 'false');
+    const trigger = phoneMenu();
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    await user.click(trigger);
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    await user.click(screen.getByRole('button', { name: '關閉其他選單' }));
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(trigger).toHaveFocus();
   });
 
   it('closes itself after the user follows a navigation link', async () => {
     const user = userEvent.setup();
-    render(<App />);
-
-    await user.click(menuButton());
-    expect(menuButton()).toHaveAttribute('aria-expanded', 'true');
+    const trigger = phoneMenu();
+    await user.click(trigger);
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
 
     // 頁面已經換了，選單還蓋在上面就是擋路的東西。
     await user.click(screen.getByRole('link', { name: '帳戶' }));
 
-    expect(menuButton()).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('dialog', { name: '其他' })).not.toBeInTheDocument();
     expect(await screen.findByRole('heading', { name: '帳戶' })).toBeInTheDocument();
   });
 
@@ -94,7 +88,7 @@ describe('AppSidebar 的浮動選單', () => {
 
     render(<App />);
 
-    expect(screen.queryByRole('button', { name: '主選單' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '其他' })).not.toBeInTheDocument();
   });
 });
 
@@ -354,10 +348,9 @@ describe('AppSidebar 在 901–1199px 的浮動展開', () => {
   });
 });
 
-/** 側欄本體。用 ☰ 的 `aria-controls` 取，不必另外掛 test id。 */
+/** 從主要導覽找到桌機側欄。 */
 function sidebar(): HTMLElement {
-  const id = screen.getByRole('button', { name: '主選單' }).getAttribute('aria-controls');
-  const element = document.getElementById(id as string);
+  const element = screen.getByRole('navigation', { name: '主要導覽' }).closest('aside');
   if (!element) {
     throw new Error('找不到側欄。');
   }

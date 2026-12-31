@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { StatisticsGroup } from '@ledger/shared';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { useMobileViewport } from '../app/use-mobile-viewport';
 import { useAccounts } from '../features/accounts/use-accounts';
 import { useCurrentUser } from '../features/auth/use-current-user';
 import { useLedgerPeople } from '../features/ledger-people/use-ledger-people';
@@ -56,6 +57,7 @@ const TAB_LABELS: Record<StatsTab, string> = {
  * 一份查詢。收支方向只改呈現，舊網址的圖型參數會移除。
  */
 export default function StatsPage() {
+  const mobile = useMobileViewport();
   const {
     ledger,
     ledgers,
@@ -281,9 +283,11 @@ export default function StatsPage() {
       <PageHeader title="統計" />
       <section className={styles.filters} aria-label="統計篩選">
         <div className={styles.filterRow}>
-          <ActiveLedgerContext.Provider value={switcherContext}>
-            <LedgerSwitcher />
-          </ActiveLedgerContext.Provider>
+          {!mobile && (
+            <ActiveLedgerContext.Provider value={switcherContext}>
+              <LedgerSwitcher />
+            </ActiveLedgerContext.Provider>
+          )}
           <PeriodControls
             period={state.period}
             customRange={customRange}

@@ -449,3 +449,88 @@
     grid-row: 3;
   }
 }
+
+/* 觸控版面 */
+@media (max-width: 900px) {
+  .dateGroup .homeActivityRows.rows {
+    border: 0;
+    border-radius: 0;
+  }
+  .dateGroup .homeActivityRows .row {
+    padding-inline: 0;
+    grid-template-rows: auto;
+    gap: 6px;
+  }
+  .dateGroup .homeActivityRows .homeActivityFooter {
+    display: contents;
+  }
+  .dateGroup .homeActivityRows .iconBadge {
+    grid-row: 1;
+  }
+  .dateGroup .homeActivityRows .homeActivityFooter .amount {
+    grid-row: 1;
+    grid-column: 3;
+  }
+  .dateGroup .homeActivityRows .homeActivityFooter .actions {
+    grid-row: 1;
+    grid-column: 4;
+  }
+  .dateGroup + .dateGroup {
+    margin-top: 14px;
+  }
+  .dateGroup .groupHeading {
+    color: var(--color-text);
+    font-size: 15px;
+    font-weight: 650;
+    line-height: 24px;
+    letter-spacing: 0.015em;
+    font-variant-numeric: tabular-nums;
+    padding: 0 2px 7px;
+    border: 0;
+  }
+  .dateGroup .rows {
+    border: 1px solid var(--color-border);
+    border-radius: 14px;
+    background: var(--color-surface);
+  }
+  .dateGroup .row {
+    min-height: 66px;
+    height: auto;
+    grid-template-columns: 36px minmax(0, 1fr) auto auto;
+    padding: 5px 3px 5px 12px;
+    gap: 6px;
+  }
+  .dateGroup .row:last-child {
+    border-bottom: none;
+  }
+  .dateGroup .row .action,
+  .dateGroup .row .menu button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .dateGroup .row .amount {
+    font-size: 16px;
+    font-weight: 600;
+    max-width: 34vw;
+    overflow-wrap: anywhere;
+  }
+  .dateGroup .row .main {
+    min-height: 44px;
+    justify-content: center;
+  }
+  .dateGroup .row .main:has(.name) .title {
+    order: 2;
+    color: var(--color-text-muted);
+    font-size: 13px;
+  }
+  .dateGroup .row .main:has(.name) .subtitle {
+    order: 1;
+    color: var(--color-text);
+    font-size: 16px;
+    font-weight: 600;
+  }
+  .dateGroup .row .main:has(.name) .titleText {
+    font-size: 13px;
+    font-weight: 400;
+  }
+}

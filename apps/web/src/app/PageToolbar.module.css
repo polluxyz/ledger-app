@@ -31,10 +31,19 @@
   overflow: visible;
 }
 
-/* ≤ 900px 頂列是顯示的（☰ 在那裡），橫條要接在它下面。 */
+/* 手機把可用內容留在頁首；空槽直接收起。統計的固定篩選列也要扣除空白高度。 */
 @media (max-width: 900px) {
+  :global(:root) {
+    --page-toolbar-height: 0px;
+  }
+
   .bar {
-    top: var(--topbar-height);
+    position: static;
     padding: 0 var(--space-md);
+    backdrop-filter: none;
+  }
+
+  .bar:has(> .inner:empty) {
+    display: none;
   }
 }

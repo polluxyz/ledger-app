@@ -171,3 +171,73 @@
 .option[aria-selected='true'] .optionName {
   font-weight: 700;
 }
+
+/* 手機頂列保留帳本類型，長名稱可收合。清單沿用共用的單選樣式。 */
+.root[data-bar-ledger],
+.field[data-bar-ledger] {
+  max-width: 53vw;
+}
+
+[data-bar-ledger] .field,
+.field[data-bar-ledger] {
+  gap: 6px;
+  min-height: 44px;
+  padding-inline: 3px;
+  border: 0;
+  background: transparent;
+  color: var(--color-chrome-active-text);
+  font-size: 14px;
+}
+
+[data-bar-ledger] .field:is(:hover, [aria-expanded='true']) {
+  color: var(--color-chrome-accent);
+}
+
+[data-bar-ledger] .field:focus-visible {
+  outline-color: var(--color-chrome-focus-ring);
+}
+
+[data-bar-ledger] .field .kind,
+.field[data-bar-ledger] .kind {
+  padding: 2px 6px;
+  background: var(--color-chrome-border);
+  color: var(--color-chrome-text);
+  font-size: 12px;
+}
+
+[data-bar-ledger] .field svg,
+.field[data-bar-ledger] svg {
+  color: var(--color-chrome-accent);
+}
+
+[data-bar-ledger] .list {
+  top: calc(100% + 6px);
+  right: 0;
+  left: auto;
+  min-width: min(235px, calc(100vw - 70px));
+  max-height: min(240px, 65dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+[data-bar-ledger] .option {
+  min-height: 44px;
+  font-size: 16px;
+}
+
+@media (max-width: 365px) {
+  [data-bar-ledger] .field,
+  .field[data-bar-ledger] {
+    gap: 4px;
+    padding-inline: 0;
+  }
+
+  [data-bar-ledger] .field .kind,
+  .field[data-bar-ledger] .kind {
+    padding-inline: 4px;
+  }
+
+  [data-bar-ledger] .field .icon {
+    display: none;
+  }
+}

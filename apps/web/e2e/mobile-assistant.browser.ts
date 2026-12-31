@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url';
-import type { TransactionDraft } from '@ledger/shared';
+import type { LedgerSummary, TransactionDraft } from '@ledger/shared';
 import { expect, test, type Page } from '@playwright/test';
 import {
   fictionalDraft,
@@ -15,12 +15,17 @@ async function useFictionalLedger(
   page: Page,
   theme: 'light' | 'dark' = 'light',
   drafts: readonly TransactionDraft[] = [fictionalDraft],
+  ledgers: readonly LedgerSummary[] = [fictionalLedger],
+  signedIn = true,
 ) {
   const requests: { path: string; method: string; body: unknown }[] = [];
-  await page.addInitScript((theme) => {
-    localStorage.setItem('ledger.accessToken', 'fictional-token');
-    localStorage.setItem('ledger.theme', theme);
-  }, theme);
+  await page.addInitScript(
+    ({ theme, signedIn }) => {
+      if (signedIn) localStorage.setItem('ledger.accessToken', 'fictional-token');
+      localStorage.setItem('ledger.theme', theme);
+    },
+    { theme, signedIn },
+  );
   await page.context().route('**/*', async (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -34,7 +39,19 @@ async function useFictionalLedger(
         'Access-Control-Allow-Methods': '*',
       };
       if (method === 'OPTIONS') return route.fulfill({ status: 204, headers });
-      if (path === '/ledgers') return route.fulfill({ json: [fictionalLedger], headers });
+      if (path === '/ledgers') return route.fulfill({ json: ledgers, headers });
+      if (path.startsWith('/ledgers/') && path.split('/').length === 3) {
+        return route.fulfill({
+          json: ledgers.find(({ id }) => id === path.split('/')[2]) ?? null,
+          headers,
+        });
+      }
+      if (path === '/accounts/balance-trend') {
+        return route.fulfill({
+          json: { months: [{ month: url.searchParams.get('endMonth'), total: 160000 }] },
+          headers,
+        });
+      }
       if (path === '/ai/assistant-turns') {
         return route.fulfill({
           json: {
@@ -66,7 +83,11 @@ const pages = [
   ['/', '總覽', '首頁'],
   ['/transactions', '交易', '交易'],
   ['/stats', '統計', '統計'],
-  ['/accounts', '帳戶', '帳戶'],
+  ['/accounts', '帳戶', null],
+  ['/transactions?view=debts&tab=overview', '交易', '交易'],
+  ['/ledgers', '帳本', null],
+  ['/categories', '分類', null],
+  ['/counterparties', '對象', null],
 ] as const;
 
 for (const width of [320, 390, 430, 900, 901, 1280]) {
@@ -83,10 +104,22 @@ for (const width of [320, 390, 430, 900, 901, 1280]) {
         const entry = page.getByRole('button', { name: 'AI 記帳' });
         await expect(entry).toHaveCount(1);
         if (mobile) {
-          await expect(nav.getByRole('link', { name: label })).toHaveAttribute(
-            'aria-current',
-            'page',
-          );
+          if (label) {
+            await expect(nav.getByRole('link', { name: label })).toHaveAttribute(
+              'aria-current',
+              'page',
+            );
+          }
+          await expect(nav.getByRole('button', { name: '其他', exact: true })).toBeVisible();
+          const topbar = page.locator('[data-touch-topbar]');
+          await expect(topbar.getByText(fictionalLedger.name, { exact: true })).toBeVisible();
+          await expect(topbar.locator('[data-bar-ledger] button')).toHaveCount(0);
+          const ledger = await topbar.locator('[data-bar-ledger]').boundingBox();
+          const avatar = await topbar.locator('[data-avatar]').boundingBox();
+          expect(ledger!.x + ledger!.width).toBeLessThanOrEqual(avatar!.x);
+          expect(
+            await page.evaluate(() => document.documentElement.scrollWidth),
+          ).toBeLessThanOrEqual(width);
           const circle = await nav.locator('[data-assistant-circle]').boundingBox();
           expect(circle).toMatchObject({ width: 56, height: 56 });
           const centers = await nav.evaluate((element) => {
@@ -158,15 +191,18 @@ test('遮罩由圓心到四角，快速收起與動畫中斷皆解除背景鎖�
     return { duration: animation.effect?.getTiming().duration, frames, x, y, farthest };
   });
   expect(geometry.duration).toBe(460);
-  expect(geometry.frames[0]?.['clipPath']).toBe(`circle(28px at ${geometry.x}px ${geometry.y}px)`);
-  expect(geometry.frames[1]?.['clipPath']).toBe(
-    `circle(${Math.ceil(geometry.farthest)}px at ${geometry.x}px ${geometry.y}px)`,
-  );
+  for (const [index, radius] of [28, Math.ceil(geometry.farthest)].entries()) {
+    const clip = String(geometry.frames[index]?.['clipPath']);
+    const values = clip.match(/^circle\(([\d.]+)px at ([\d.]+)px ([\d.]+)px\)$/);
+    expect(Number(values?.[1])).toBe(radius);
+    expect(Number(values?.[2])).toBeCloseTo(geometry.x, 2);
+    expect(Number(values?.[3])).toBeCloseTo(geometry.y, 2);
+  }
 
   const dialog = page.getByRole('dialog', { name: 'AI 記帳助手' });
   await expect(dialog).toBeVisible();
   expect(
-    await page.getByRole('button', { name: '主選單' }).evaluate((menu: HTMLButtonElement) => {
+    await page.locator('[data-avatar]').evaluate((menu: HTMLButtonElement) => {
       menu.focus();
       return menu === document.activeElement;
     }),
@@ -216,20 +252,28 @@ test('縮放切換入口但保留交易篩選、表單與未送出的文字', as
   await page.getByRole('textbox', { name: '記帳或查詢' }).fill('還未送出');
 
   await page.setViewportSize({ width: 390, height: 760 });
-  await expect(page.getByRole('button', { name: 'AI 記帳' })).toHaveCount(1);
+  await expect(page.locator('[data-touch-form-open]')).toBeAttached();
+  await expect(page.locator('[data-mobile-navigation]')).toHaveAttribute('inert', '');
+  await expect(page.locator('[data-touch-topbar]')).toHaveAttribute('inert', '');
+  await expect(page.locator('main')).toHaveAttribute('inert', '');
+  await expect(amount).toHaveValue('725');
+  await expect(page.getByRole('dialog', { name: 'AI 記帳助手' })).toHaveCount(0);
+  await page.setViewportSize({ width: 901, height: 760 });
+  await page.getByRole('button', { name: '回到編輯' }).click();
+  await expect(amount).toHaveValue('725');
+  // 只有確認關閉原表單後，手機背景才可開啟助手。
+  const acceptDiscard = (dialog: import('@playwright/test').Dialog) => dialog.accept();
+  page.on('dialog', acceptDiscard);
+  await page.getByRole('button', { name: '收起新增面板' }).click();
+  page.off('dialog', acceptDiscard);
+  await page.setViewportSize({ width: 390, height: 760 });
   const nav = page.getByRole('navigation', { name: '手機導覽' });
-  await nav
-    .getByRole('button', { name: 'AI 記帳' })
-    .evaluate((button: HTMLButtonElement) => button.click());
+  await nav.getByRole('button', { name: 'AI 記帳' }).click();
   const assistant = page.getByRole('dialog', { name: 'AI 記帳助手' });
   await expect(assistant.getByRole('textbox', { name: '記帳或查詢' })).toHaveValue('還未送出');
   await page.setViewportSize({ width: 901, height: 760 });
   await expect(assistant).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'AI 記帳' })).toHaveCount(1);
-  if (await page.getByRole('button', { name: '回到編輯' }).isVisible()) {
-    await page.getByRole('button', { name: '回到編輯' }).click();
-  }
-  await expect(amount).toHaveValue('725');
   await expect(page).toHaveURL(/type=EXPENSE/);
 });
 
@@ -312,4 +356,191 @@ test('帳戶頁修改單筆草稿，連按只入帳一次並到交易明細', as
   await expect(page).toHaveURL(`${origin}/transactions`);
   expect(writes()).toHaveLength(1);
   expect(writes()[0]?.body).toMatchObject({ amount: 15000 });
+});
+
+test('借還頁首次開助手，須核對後才入帳並回到交易明細', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 760 });
+  const requests = await useFictionalLedger(page);
+  await page.goto(`${origin}/transactions?view=debts&tab=overview`);
+  await page.getByRole('button', { name: 'AI 記帳' }).click();
+  const assistant = page.getByRole('dialog', { name: 'AI 記帳助手' });
+  await assistant.getByRole('button', { name: '午餐 145 元' }).click();
+  await assistant.getByRole('button', { name: '送出' }).click();
+  const writes = () =>
+    requests.filter(({ method, path }) => method === 'POST' && path.endsWith('/transactions'));
+  expect(writes()).toHaveLength(0);
+  await assistant.getByRole('button', { name: '確認入帳：午餐' }).click();
+  await expect(page).toHaveURL(`${origin}/transactions`);
+  expect(writes()).toHaveLength(1);
+});
+
+test('MT1：統計、分類與借還共用作用中帳本，分類保留原指定帳本', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 420 });
+  const other = {
+    ...fictionalLedger,
+    id: 'fictional-travel',
+    name: '旅行帳本',
+    kind: 'SHARED',
+  } as const;
+  const requests = await useFictionalLedger(
+    page,
+    'light',
+    [fictionalDraft],
+    [fictionalLedger, other],
+  );
+  await page.goto(`${origin}/stats?ledger=${other.id}&tab=cat&month=2026-11`);
+  const topbar = page.locator('[data-touch-topbar]');
+  const switcher = topbar.getByRole('group', { name: '作用中帳本' });
+  const trigger = switcher.getByRole('button', { name: /旅行帳本/ });
+  await trigger.click();
+  expect(await switcher.getByRole('option', { name: /旅行帳本/ }).textContent()).not.toContain('✓');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await expect(switcher.getByRole('button', { name: /日常帳本/ })).toBeFocused();
+  await expect(page).toHaveURL(/ledger=fictional-ledger/);
+  await expect(page).toHaveURL(/month=2026-11/);
+  await expect
+    .poll(() => requests.some(({ path }) => path === `/ledgers/${fictionalLedger.id}/statistics`))
+    .toBe(true);
+
+  await page.goto(`${origin}/categories?ledgerId=${other.id}`);
+  await expect(
+    page.getByText(
+      `你正在管理「${other.name}」的分類。記帳目前使用的是「${fictionalLedger.name}」。`,
+    ),
+  ).toBeVisible();
+  await expect(page.getByRole('combobox', { name: '管理哪一本帳本的分類' })).toHaveCount(0);
+  const launcher = page.getByRole('button', { name: 'AI 記帳' });
+  await launcher.click();
+  const assistant = page.getByRole('dialog', { name: 'AI 記帳助手' });
+  await assistant.getByRole('textbox').fill('尚未送出');
+  await expect(assistant.getByText(fictionalLedger.name, { exact: true })).toBeVisible();
+  await assistant.getByRole('button', { name: '收起對話' }).click();
+  await expect(launcher).toBeFocused();
+  await expect(page).toHaveURL(/categories\?ledgerId=fictional-travel/);
+  await page.getByRole('link', { name: '交易', exact: true }).click();
+  await page.getByRole('button', { name: '借還', exact: true }).click();
+  await launcher.click();
+  await expect(assistant.getByRole('textbox')).toHaveValue('尚未送出');
+  await assistant.getByRole('button', { name: '收起對話' }).click();
+  await expect(page).toHaveURL(/view=debts/);
+  expect(requests.filter(({ method }) => method === 'POST')).toHaveLength(0);
+});
+
+test('MT2：其他依序升起，短畫面仍可選到底，收起保留捲動與焦點', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 420 });
+  await useFictionalLedger(page);
+  await page.goto(origin);
+  await expect(page.getByRole('heading', { name: '總覽' })).toBeVisible();
+  await page.evaluate(() => window.scrollTo(0, 170));
+  const scrollY = await page.evaluate(() => window.scrollY);
+  expect(scrollY).toBeGreaterThan(0);
+  const launcher = page.getByRole('button', { name: '其他' });
+  const menu = page.getByRole('dialog', { name: '其他' });
+  await launcher.click();
+  expect(await menu.getByRole('link').allTextContents()).toEqual(['帳戶', '帳本', '分類', '對象']);
+  const timings = await menu.getByRole('link').evaluateAll((links) =>
+    links.map((link) => {
+      const timing = link.getAnimations()[0]?.effect?.getTiming();
+      return [timing?.duration, timing?.delay];
+    }),
+  );
+  expect(timings).toEqual([
+    [245, 102],
+    [245, 68],
+    [245, 34],
+    [245, 0],
+  ]);
+  const backgroundCanFocus = await page.locator('[data-avatar]').evaluate((button) => {
+    button.focus();
+    return document.activeElement === button;
+  });
+  expect(backgroundCanFocus).toBe(false);
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+  await expect(launcher).toBeFocused();
+  expect(await page.evaluate(() => window.scrollY)).toBe(scrollY);
+  await expect(page).toHaveURL(`${origin}/`);
+
+  for (let index = 0; index < 3; index++) {
+    await launcher.click();
+    await menu.getByRole('button', { name: '關閉其他選單' }).click();
+    await expect(menu).toBeHidden();
+    await expect(launcher).toBeFocused();
+  }
+  await launcher.click();
+  await page.mouse.click(20, 150);
+  await expect(menu).toBeHidden();
+  await expect(launcher).toBeFocused();
+
+  const avatar = page.locator('[data-avatar]');
+  await avatar.click();
+  const profile = page.getByRole('dialog', { name: '帳號選單' });
+  await profile.getByRole('button', { name: '設定' }).click();
+  const settings = page.getByRole('dialog', { name: '設定' });
+  await settings.getByRole('switch', { name: '動畫', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await expect(settings).toBeHidden();
+  await expect(avatar).toBeFocused();
+  await expect(page.locator('html')).toHaveAttribute('data-motion', 'off');
+
+  for (const [label, path] of [
+    ['對象', '/counterparties'],
+    ['分類', '/categories'],
+    ['帳本', '/ledgers'],
+    ['帳戶', '/accounts'],
+  ]) {
+    await launcher.click();
+    expect(await menu.evaluate((element) => element.getAnimations({ subtree: true }).length)).toBe(
+      0,
+    );
+    await menu.getByRole('link', { name: label, exact: true }).click();
+    await expect(page.getByRole('heading', { name: label, exact: true })).toBeVisible();
+    await expect(page).toHaveURL(`${origin}${path}`);
+  }
+  await expect(page.getByText('本月月底總資產')).toBeVisible();
+  await avatar.click();
+  await profile.getByRole('link', { name: '個人資料' }).click();
+  await expect(page).toHaveURL(`${origin}/profile`);
+  await avatar.click();
+  await profile.getByRole('button', { name: '登出' }).click();
+  await expect(page.getByRole('navigation', { name: '手機導覽' })).toHaveCount(0);
+  await expect(avatar).toHaveCount(0);
+});
+
+test('MT3：兩頁的新增交易按鈕同位置，明細篩選緊鄰左側', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 650 });
+  await useFictionalLedger(page);
+  await page.goto(origin);
+  const add = page.getByRole('button', { name: '新增交易' });
+  await expect(add).toBeVisible();
+  const homeButton = await add.boundingBox();
+  expect(homeButton!.height).toBeGreaterThanOrEqual(44);
+  const summary = page.locator('[data-home-card-id="net"]');
+  await expect(summary).toBeVisible();
+  await summary.click();
+  await expect(page).toHaveURL(/\/stats\?/);
+  await page
+    .getByRole('navigation', { name: '手機導覽' })
+    .getByRole('link', { name: '交易' })
+    .click();
+  await expect(add).toBeVisible();
+  expect(await add.boundingBox()).toEqual(homeButton);
+  const filter = page.getByRole('button', { name: '篩選' });
+  const filterButton = await filter.boundingBox();
+  expect(filterButton!.x + filterButton!.width).toBeLessThan(homeButton!.x);
+  await filter.click();
+  await expect(page.getByRole('region', { name: '篩選交易' })).toBeVisible();
+  await page.getByRole('button', { name: '借還', exact: true }).click();
+  await expect(add).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'AI 記帳' })).toBeVisible();
+});
+
+test('訪客沒有手機導覽，也不請求帳務資料', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 420 });
+  const requests = await useFictionalLedger(page, 'light', [], [], false);
+  await page.goto(origin);
+  await expect(page.getByRole('heading', { name: '記帳系統' })).toBeVisible();
+  await expect(page.locator('[data-touch-topbar], [data-mobile-navigation]')).toHaveCount(0);
+  expect(requests).toHaveLength(0);
 });

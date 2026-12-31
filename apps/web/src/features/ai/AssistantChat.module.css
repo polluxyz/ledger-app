@@ -350,3 +350,25 @@
     transition: none;
   }
 }
+
+@media (max-width: 900px) {
+  :global([data-mobile-assistant])
+    :is(.actionLink, .entryButton, .chipSelect, .chipButton, .segmented button) {
+    min-height: 44px;
+    touch-action: manipulation;
+  }
+
+  :global([data-mobile-assistant]) :is(.periodEditor input[type='date'], .chipSelect) {
+    min-height: 44px;
+    font-size: max(16px, var(--text-base));
+  }
+
+  :global([data-mobile-assistant])
+    :is(.cardSub, .entryMeta, .totalLabel, .inlineField, .detailFields dt) {
+    font-size: var(--text-sm);
+  }
+
+  :global([data-mobile-assistant]) :is(.detail, .detailState, .helpList) {
+    padding-inline: var(--space-md);
+  }
+}
