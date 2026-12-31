@@ -38,8 +38,9 @@ export function touchPopupPosition(trigger: HTMLElement, preferredHeight: number
 
 /** 捲動清單的作用中選項，保留外層表單的捲動位置。 */
 export function revealListOption(list: HTMLElement, option: HTMLElement) {
-  const bounds = list.getBoundingClientRect();
-  const row = option.getBoundingClientRect();
-  if (row.top < bounds.top) list.scrollTop += row.top - bounds.top;
-  else if (row.bottom > bounds.bottom) list.scrollTop += row.bottom - bounds.bottom;
+  // 清單展開動畫會縮放畫面座標。捲動量要用清單內未縮放的位置。
+  const top = option.offsetTop;
+  const bottom = top + option.offsetHeight;
+  if (top < list.scrollTop) list.scrollTop = top;
+  else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
 }

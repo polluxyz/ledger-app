@@ -1,9 +1,34 @@
 import { fileURLToPath } from 'node:url';
-import type { Account, DebtEntry, Transaction } from '@ledger/shared';
+import type {
+  Account,
+  AssistantTurnRequest,
+  AssistantTurnResponse,
+  DebtEntry,
+  StatisticsEntries,
+  StatisticsEntry,
+  Transaction,
+  TransactionDraft,
+} from '@ledger/shared';
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { fictionalLedger, fictionalLedgerRead } from '../src/test/mobile-assistant-fixtures';
+import {
+  fictionalDraft,
+  fictionalLedger,
+  fictionalLedgerRead,
+} from '../src/test/mobile-assistant-fixtures';
+import {
+  exerciseDesktopAssistantChat,
+  exerciseDesktopDraftRetype,
+  TWO_MEALS_TEXT,
+} from './desktop-assistant-scenarios';
+import {
+  closeInstitutionFormWithEscape,
+  expectDeleteConfirmationLayers,
+  expectInstitutionHighlight,
+  expectInstitutionSelection,
+} from './mobile-touch-expectations';
 
 const origin = 'http://ledger-offline.test';
+const cors = { 'Access-Control-Allow-Origin': origin };
 const dist = new URL('../dist/', import.meta.url);
 const cash: Account = {
   id: 'fictional-cash',
@@ -120,6 +145,10 @@ async function mockLedger(page: Page, theme: 'light' | 'dark' = 'light', shared 
         }
         return route.fulfill({ status: 201, json: { id: 'fictional-written' }, headers });
       }
+      if (method === 'DELETE' && /^\/ledgers\/[^/]+\/transactions\/[^/]+$/.test(path)) {
+        writes.push({ method, path });
+        return route.fulfill({ status: 204, headers });
+      }
       if (method === 'POST' && path === '/debt-entries') {
         writes.push(route.request().postDataJSON());
         return route.fulfill({ status: 201, json: { counterparty }, headers });
@@ -189,6 +218,259 @@ async function expectFits(panel: Locator, width: number, height: number) {
     44,
   );
 }
+
+async function openDesktopAssistant(page: Page, path = '/transactions') {
+  await page.setViewportSize({ width: 1280, height: 760 });
+  await mockLedger(page);
+  await page.goto(`${origin}${path}`);
+  const toggle = page.getByRole('button', { name: /^AI 記帳/ });
+  const assistant = page.getByRole('region', { name: 'AI 記帳助手' });
+  return { toggle, assistant, field: assistant.getByRole('textbox', { name: '記帳或查詢' }) };
+}
+
+test('桌機側欄展開首幀即可輸入，游標停在首字後', async ({ page }) => {
+  const { toggle, field } = await openDesktopAssistant(page);
+  const column = page.locator('[data-registered]');
+  await column.evaluate((panel) => {
+    const observer = new MutationObserver(() => {
+      if (!panel.hasAttribute('data-open')) return;
+      const transition = panel
+        .getAnimations()
+        .find(
+          (entry): entry is CSSTransition =>
+            entry instanceof CSSTransition && entry.transitionProperty === 'width',
+        );
+      if (!transition) throw new Error('沒有右側欄寬度動畫');
+      transition.pause();
+      transition.currentTime = 0;
+      observer.disconnect();
+    });
+    observer.observe(panel, { attributes: true, attributeFilter: ['data-open'] });
+  });
+  await toggle.press('Enter');
+  await expect(field).toBeFocused();
+  const frame = await column.evaluate((panel) => {
+    const transition = panel
+      .getAnimations()
+      .find((entry) => entry instanceof CSSTransition && entry.transitionProperty === 'width');
+    return {
+      width: panel.getBoundingClientRect().width,
+      time: transition?.currentTime,
+      duration: transition?.effect?.getTiming().duration,
+    };
+  });
+  expect(frame.time).toBe(0);
+  expect(frame.duration).toBe(240);
+  expect(frame.width).toBeGreaterThanOrEqual(1);
+  await page.keyboard.insertText('早');
+  await expect(field).toHaveValue('早');
+  expect(await field.evaluate((element: HTMLTextAreaElement) => element.selectionStart)).toBe(1);
+  await page.keyboard.insertText('餐');
+  await expect(field).toHaveValue('早餐');
+});
+
+for (const composing of [false, true]) {
+  test(`桌機匯入 403 保留輸入、游標及焦點（組字=${composing}）`, async ({ page }) => {
+    const { toggle, field } = await openDesktopAssistant(page);
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route('**/import-batches?**', async (route) => {
+      await pending;
+      await route.fulfill({
+        status: 403,
+        json: { errorCode: 'IMPORT_NOT_OPEN' },
+        headers: cors,
+      });
+    });
+    const requested = page.waitForRequest((request) => request.url().includes('/import-batches?'));
+    await toggle.press('Enter');
+    await requested;
+    const original = await field.elementHandle();
+    const ime = composing ? await page.context().newCDPSession(page) : null;
+    try {
+      if (ime) {
+        await ime.send('Input.imeSetComposition', {
+          text: '早',
+          selectionStart: 1,
+          selectionEnd: 1,
+        });
+      } else {
+        await page.keyboard.insertText('早');
+      }
+      await expect(field).toHaveValue('早');
+    } finally {
+      release();
+    }
+    await expect(page.getByRole('status').filter({ hasText: '匯入尚未開放' })).toBeVisible();
+    await expect(field).toBeFocused();
+    expect(await field.evaluate((element, previous) => element === previous, original)).toBe(true);
+    expect(await field.evaluate((element: HTMLTextAreaElement) => element.selectionStart)).toBe(1);
+    if (ime) await ime.send('Input.insertText', { text: '早' });
+    await page.keyboard.insertText(TWO_MEALS_TEXT.slice(1));
+    await expect(field).toHaveValue(TWO_MEALS_TEXT);
+  });
+}
+
+test('桌機首頁助手聚焦輸入，收起再開保留原句和錯誤', async ({ page }) => {
+  const { toggle, assistant, field } = await openDesktopAssistant(page, '/');
+  await page.route('**/ai/assistant-turns', (route) =>
+    route.fulfill({
+      status: 503,
+      json: { errorCode: 'AI_UNAVAILABLE' },
+      headers: cors,
+    }),
+  );
+  const toolbarHeight = () =>
+    toggle.evaluate((element) => {
+      let ancestor = element.parentElement;
+      while (ancestor && getComputedStyle(ancestor).position !== 'sticky') {
+        ancestor = ancestor.parentElement;
+      }
+      if (!ancestor) throw new Error('找不到固定在頁面上方的工具列');
+      return ancestor.getBoundingClientRect().height;
+    });
+  const height = await toolbarHeight();
+  await toggle.click();
+  await expect(field).toBeFocused();
+  expect(await toolbarHeight()).toBe(height);
+  await page.keyboard.insertText('早餐 60 現金');
+  await page.keyboard.press('Enter');
+  const error = assistant.getByText('AI 暫時沒有回應，請稍後再試。');
+  const announcement = page
+    .getByRole('status')
+    .filter({ hasText: 'AI 暫時沒有回應，請稍後再試。' });
+  await expect(error).toBeVisible();
+  expect(await toolbarHeight()).toBe(height);
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(announcement).toHaveAttribute('aria-live', 'polite');
+  await expect(toggle).toHaveAttribute('data-error', 'true');
+  await toggle.click();
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue('早餐 60 現金');
+  await expect(error).toBeVisible();
+  expect(await toolbarHeight()).toBe(height);
+});
+
+test('桌機交易頁以鍵盤切換草稿類型、核對及確認入帳', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 760 });
+  await mockLedger(page);
+  const drafts: TransactionDraft[] = [
+    { ...fictionalDraft, title: '早餐', amount: 6000, categoryId: categories[0]!.id },
+    { ...fictionalDraft, title: '午餐', amount: 12000, categoryId: categories[0]!.id },
+  ];
+  const writes: unknown[] = [];
+  const saved: Transaction[] = [];
+  await page.route('**/ledgers/*/transactions*', async (route) => {
+    const method = route.request().method();
+    if (method === 'POST') {
+      const body = route.request().postDataJSON() as Pick<Transaction, 'title' | 'amount'>;
+      writes.push(body);
+      const written = { ...transaction, ...body, id: 'fictional-written' };
+      saved.push(written);
+      return route.fulfill({ status: 201, json: written, headers: cors });
+    }
+    if (method !== 'GET') return route.fallback();
+    return route.fulfill({
+      json: { items: saved, total: saved.length, page: 1, limit: 20 },
+      headers: cors,
+    });
+  });
+  await page.route('**/ai/assistant-turns', async (route) => {
+    await route.fulfill({
+      json: {
+        kind: 'DRAFTS',
+        drafts,
+        hasOtherRequest: false,
+        skippedReadOnlyCount: 0,
+      } satisfies AssistantTurnResponse,
+      headers: cors,
+    });
+  });
+  await page.route('**/ai/parse-transaction', (route) =>
+    route.fulfill({
+      json: { drafts: [{ ...drafts[0], type: 'INCOME', categoryId: null }, drafts[1]] },
+      headers: cors,
+    }),
+  );
+  await page.goto(origin);
+  await exerciseDesktopDraftRetype(page, fictionalLedger.id);
+  expect(writes).toEqual([expect.objectContaining({ title: '午餐', amount: 12000 })]);
+  expect(saved.filter((record) => record.title === '早餐')).toHaveLength(0);
+});
+
+test('桌機交易頁以鍵盤查詢、追問及查看明細，指令不寫入帳本', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 760 });
+  const { writes } = await mockLedger(page);
+  const makeQuery = (month: string): AssistantTurnResponse => ({
+    kind: 'QUERY',
+    ledgerId: fictionalLedger.id,
+    from: `${month}-01`,
+    to: `${month}-30`,
+    perspective: 'LEDGER',
+    direction: 'EXPENSE',
+    categoryIds: [categories[0]!.id],
+    includeUncategorized: false,
+  });
+  const responses: Record<string, AssistantTurnResponse> = {
+    這個月吃飯花多少: makeQuery('2026-12'),
+    那上個月呢: makeQuery('2026-11'),
+    怎麼撤銷上次匯入: { kind: 'HELP', code: 'IMPORT_HISTORY' },
+    推薦一部電影: { kind: 'OUT_OF_SCOPE' },
+    '午餐 120': {
+      kind: 'DRAFTS',
+      drafts: [{ ...fictionalDraft, amount: 12000, categoryId: categories[0]!.id }],
+      hasOtherRequest: false,
+      skippedReadOnlyCount: 0,
+    },
+    全部入帳: { kind: 'ENTRY_ACTION', action: 'CONFIRM' },
+    撤銷上次匯入: { kind: 'ENTRY_ACTION', action: 'UNDO' },
+    全部刪除: { kind: 'ENTRY_ACTION', action: 'DELETE' },
+  };
+  await page.route('**/ai/assistant-turns', (route) => {
+    const { text } = route.request().postDataJSON() as AssistantTurnRequest;
+    return route.fulfill({ json: responses[text] ?? { kind: 'UNCLEAR' }, headers: cors });
+  });
+  const entries: StatisticsEntry[] = Array.from({ length: 6 }, (_, index) => ({
+    date: `2026-12-0${index + 1}`,
+    title: `本月餐飲 ${index + 1}`,
+    category: categories[0]!,
+    groupKind: 'CATEGORY',
+    direction: 'EXPENSE',
+    amount: (index + 1) * 10000,
+    transactionId: `fictional-meal-${index + 1}`,
+  }));
+  await page.route('**/statistics/entries?**', (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const priorMonth = params.get('from') === '2026-11-01';
+    const all = priorMonth ? [{ ...entries[0]!, title: '上月餐飲 1', amount: 25000 }] : entries;
+    const offset = Number(params.get('offset') ?? 0);
+    const limit = Number(params.get('limit') ?? 5);
+    const expense = priorMonth ? 25000 : 210000;
+    const totals = { expense, income: 0, net: -expense };
+    return route.fulfill({
+      json: {
+        totals: { ledger: totals, mine: totals },
+        count: all.length,
+        entries: all.slice(offset, offset + limit),
+        nextOffset: offset + limit < all.length ? offset + limit : null,
+        version: '0'.repeat(64),
+      } satisfies StatisticsEntries,
+      headers: cors,
+    });
+  });
+  await page.route('**/transactions/fictional-meal-6', (route) =>
+    route.fulfill({
+      json: { ...transaction, id: 'fictional-meal-6', title: '本月餐飲 6', amount: 60000 },
+      headers: cors,
+    }),
+  );
+  await page.goto(origin);
+  await exerciseDesktopAssistantChat(page);
+  expect(writes).toHaveLength(0);
+});
 
 async function openNewTransaction(page: Page) {
   await page.goto(origin);
@@ -423,6 +705,98 @@ test('帳戶新增與編輯滿版，機構搜尋與原生種類選單可操作',
   expect(writes).toHaveLength(1);
 });
 
+for (const [width, theme] of [
+  [1280, 'light'],
+  [1280, 'dark'],
+  [390, 'light'],
+  [390, 'dark'],
+] as const) {
+  test(`${width}px ${theme} 機構清單高亮末項並可用鍵盤選定`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const { writes } = await mockLedger(page, theme);
+    await page.goto(`${origin}/accounts`);
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    await page.getByRole('button', { name: '新增帳戶' }).click();
+    const form = page.getByRole('dialog', { name: '新增帳戶' });
+    await form.getByLabel('名稱').fill('虛構銀行帳戶');
+    await form.getByLabel('種類').selectOption('BANK');
+    const combo = form.getByRole('combobox', { name: '機構' });
+    const list = form.getByRole('listbox', { name: '機構選項' });
+    await combo.click({ trial: true });
+    const nextField = form.getByLabel('帳號末碼');
+    const previous = {
+      document: await page.evaluate(() => window.scrollY),
+      field: (await nextField.boundingBox())!.y,
+    };
+    await combo.click();
+    await expect(list.getByRole('option')).toHaveCount(41);
+    if (width === 390) {
+      await list.evaluate((element) => {
+        const animation = element
+          .getAnimations()
+          .find(
+            (entry): entry is CSSAnimation =>
+              entry instanceof CSSAnimation && entry.animationName === 'unified-picker-in',
+          );
+        if (!animation) throw new Error('沒有機構清單展開動畫');
+        animation.pause();
+        animation.currentTime = 0;
+      });
+    }
+    await combo.press('ArrowUp');
+    const last = list.getByRole('option', { name: '其他', exact: true });
+    await expectInstitutionHighlight(combo, last, width === 390);
+    if (width === 390) {
+      // 首幀縮放會讓瀏覽器回傳略低於 1 的交集比例。直接驗證未縮放的捲動範圍。
+      const edges = await last.evaluate((option: HTMLElement) => {
+        const menu = option.parentElement!;
+        return {
+          top: option.offsetTop - menu.scrollTop,
+          bottom: menu.scrollTop + menu.clientHeight - option.offsetTop - option.offsetHeight,
+        };
+      });
+      expect(edges.top).toBeGreaterThanOrEqual(0);
+      expect(edges.bottom).toBeGreaterThanOrEqual(0);
+      await list.evaluate((element) => {
+        for (const animation of element.getAnimations()) animation.play();
+      });
+    }
+    await expect(last).toBeInViewport({ ratio: 1 });
+    expect(await list.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+    expect(await page.evaluate(() => window.scrollY)).toBe(previous.document);
+    await combo.fill('81');
+    await expect(list.getByRole('option')).toHaveText([
+      '810 星展銀行',
+      '812 台新銀行',
+      '816 安泰銀行',
+    ]);
+    const popup = (await list.boundingBox())!;
+    const bounds = (await form.boundingBox())!;
+    expect(popup.x).toBeGreaterThanOrEqual(bounds.x);
+    expect(popup.x + popup.width).toBeLessThanOrEqual(bounds.x + bounds.width + 1);
+    expect(popup.y).toBeGreaterThanOrEqual(0);
+    expect(popup.y + popup.height).toBeLessThanOrEqual(900);
+    expect(await page.evaluate(() => window.scrollY)).toBe(previous.document);
+    expect((await nextField.boundingBox())!.y).toBeCloseTo(previous.field, 0);
+    await combo.press('Escape');
+    await expect(list).toBeHidden();
+    await expect(combo).toBeFocused();
+    await expect(combo).toHaveValue('');
+    await expect(form).toBeVisible();
+    await combo.press('ArrowUp');
+    await combo.press('Enter');
+    await expect(combo).toHaveValue('其他');
+    await expect(list).toBeHidden();
+    await combo.click();
+    await expectInstitutionSelection(last, width === 390);
+    await combo.press('Escape');
+    await expect(list).toBeHidden();
+    await closeInstitutionFormWithEscape(page, width === 390);
+    await expect(form).toHaveCount(0);
+    expect(writes).toHaveLength(0);
+  });
+}
+
 test('不支援 base-select 時可用原生單選欄位', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 600 });
   await page.addInitScript(() => {
@@ -532,6 +906,29 @@ test('跨寬度保留覆蓋編輯表單的確認視窗', async ({ page }) => {
   await expect(form.getByLabel('名稱', { exact: true })).toHaveValue('測試支出');
   expect(writes).toHaveLength(0);
 });
+
+for (const width of [1280, 820]) {
+  test(`${width}px 瀏覽器返回後釋放交易表單及刪除確認`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 720 });
+    const { writes } = await mockLedger(page);
+    await page.goto(`${origin}/transactions`);
+    await page.getByText(transaction.title!, { exact: true }).click();
+    const editor = page.getByRole('dialog', { name: '編輯交易', exact: true });
+    await editor.getByRole('button', { name: '刪除', exact: true }).click();
+    await expectDeleteConfirmationLayers(page, width === 820);
+    await page.evaluate(() => {
+      const { idx, key, usr } = history.state as { idx: number; key: string; usr?: unknown };
+      history.replaceState({ idx, key: 'previous-page', usr }, '', '/transactions');
+      history.pushState({ idx: idx + 1, key, usr }, '', '/transactions');
+    });
+    await page.goBack();
+    await expect(page.locator('[data-registered]')).not.toHaveAttribute('data-open');
+    await expect(page.locator('dialog:modal')).toHaveCount(0);
+    await page.getByRole('button', { name: '新增交易', exact: true }).click();
+    await expect(page.getByRole('group', { name: '新增一筆交易' })).toBeVisible();
+    expect(writes).toHaveLength(0);
+  });
+}
 
 test('整合入口從其他導覽開啟帳戶滿版表單', { tag: '@touch-shell' }, async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 620 });

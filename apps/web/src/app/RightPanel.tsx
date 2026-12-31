@@ -58,7 +58,6 @@ export function RightPanel() {
       opener.current ??= focused;
     }
 
-    slot.toggleAttribute('inert', !visible);
     const frame = touchOpen ? touchDialog : column;
     if (slot.parentElement !== frame) {
       // 移動同一個插槽保留表單狀態；桌機匯入仍以原生視窗判斷貼上的範圍。
@@ -99,6 +98,8 @@ export function RightPanel() {
     <div
       ref={columnRef}
       className={styles.column}
+      // 在 DOM 更新時解除 inert，讓插槽內容的 layout effect 能在首幀聚焦。
+      inert={!visible}
       data-registered={isRegistered ? '' : undefined}
       data-open={visible ? '' : undefined}
       data-assistant={isAssistantOpen ? '' : undefined}
