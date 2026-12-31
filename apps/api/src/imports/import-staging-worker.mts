@@ -14,6 +14,7 @@ import { basename, join } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { parentPort, workerData } from 'node:worker_threads';
+import type { ReviewReason } from './import-review-reasons.js';
 import type {
   BatchScope,
   DocumentScope,
@@ -1710,7 +1711,7 @@ function draftPayload(
   const date = adoptedDate(values);
   const expectedScale = scaleFor(values.currency);
   const minorUnitDigits = values.minorUnitDigits ?? expectedScale;
-  const issueCodes = new Set(draft.reportedIssues);
+  const issueCodes = new Set<ReviewReason>();
   if (
     !date ||
     !values.currency ||
@@ -1737,7 +1738,12 @@ function draftPayload(
   if (draft.recognitionChanged) issueCodes.add('RECOGNITION_CHANGED');
   if (draft.unresolvedMatchRoles?.length) issueCodes.add('MATCH_SELECTION_CHANGED');
   if (draft.continuationReview) issueCodes.add(continuationIssue);
-  return { ...draft, values: { ...values, date, minorUnitDigits }, issueCodes: [...issueCodes] };
+  return {
+    ...draft,
+    values: { ...values, date, minorUnitDigits },
+    // 舊暫存保留原始代碼。新產生的代碼必須有桌機文案。
+    issueCodes: [...new Set([...draft.reportedIssues, ...issueCodes])],
+  };
 }
 
 function draftSources(job: DocumentScope, rowOrdinals: number[], now: number) {
@@ -1807,7 +1813,11 @@ function writeDraft(
   exists: boolean,
 ): void {
   const payload = draftPayload(draft, draftSources(job, rowOrdinals, now));
-  const status = payload.issueCodes.length ? 'NEEDS_REVIEW' : 'READY';
+  const status = payload.issueCodes.some(
+    (code) => code !== 'RECOGNIZED_FEE' && code !== 'RECOGNIZED_CONTINUATION',
+  )
+    ? 'NEEDS_REVIEW'
+    : 'READY';
   if (exists) {
     run(
       `UPDATE drafts SET status = ?, payload = ? WHERE ${documentScoped} AND id = ?`,
@@ -2215,8 +2225,15 @@ function transactionRowsInCall(
 }
 
 function sameRecognitionIssues(head: StoredDraft, tail: StoredDraft): boolean {
-  const left = new Set(head.reportedIssues.filter((code) => code.startsWith('RECOGNIZED_')));
-  const right = new Set(tail.reportedIssues.filter((code) => code.startsWith('RECOGNIZED_')));
+  // 只有一段寫出方向時，仍可辨識出兩段都是手續費。稍後另檢查實際方向。
+  const kinds = (draft: StoredDraft) =>
+    new Set(
+      draft.reportedIssues
+        .filter((code) => code.startsWith('RECOGNIZED_'))
+        .map((code) => (code === 'RECOGNIZED_FEE_DIRECTION' ? 'RECOGNIZED_FEE' : code)),
+    );
+  const left = kinds(head);
+  const right = kinds(tail);
   return left.size === right.size && [...left].every((code) => right.has(code));
 }
 
@@ -2263,8 +2280,11 @@ function continuationDrafts(
       get(
         `SELECT 1 FROM review_decisions WHERE ${scoped} AND expiresAt > ? AND (
         (documentId = ? AND subjectKind = 'DRAFT' AND subjectId = ? AND (
-          ? > 1 OR decisionKind IN ('TRANSFER', 'RECEIPT') OR (decisionKind = 'SKIP' AND value = 'true')
-          OR (decisionKind = 'DETAIL' AND json_extract(value, '$.fee.draftId') IS NOT NULL)
+          ? > 1 OR decisionKind IN ('TRANSFER', 'RECEIPT')
+          OR (decisionKind = 'SKIP' AND (value = 'true' OR json_extract(value, '$.transactionId') IS NOT NULL))
+          OR (decisionKind = 'DETAIL' AND (
+            json_extract(value, '$.fee.draftId') IS NOT NULL OR json_extract(value, '$.linkedTransferId') IS NOT NULL
+          ))
         )) OR (decisionKind = 'TRANSFER' AND json_extract(value, '$.toDraftId') = ?)
            OR (decisionKind = 'DETAIL' AND json_extract(value, '$.fee.draftId') = ?)
       )`,
@@ -2445,9 +2465,11 @@ function reconcileContinuations(
   ) {
     const { id, stored } = headDraft;
     stored.recognized = recognized;
-    stored.reportedIssues = [
-      ...new Set([...stored.reportedIssues, ...tailDraft.stored.reportedIssues]),
-    ];
+    const issues = new Set([...stored.reportedIssues, ...tailDraft.stored.reportedIssues]);
+    issues.delete('RECOGNIZED_CONTINUATION');
+    if (issues.has('RECOGNIZED_FEE') && recognized.amountMinor?.startsWith('-'))
+      issues.delete('RECOGNIZED_FEE_DIRECTION');
+    stored.reportedIssues = [...issues];
     delete stored.continuationReview;
     writeDraft(job, id, stored, [head.ordinal, tail.ordinal], now, true);
     // 只有這個分支可替既有草稿加列。尾列來自同一寫入交易。
@@ -2791,6 +2813,14 @@ function handle(request: WorkerRequest): unknown {
         request.previewId,
         now,
       );
+    case 'readFailedPostingPreviewIds':
+      return all<{ previewId: string }>(
+        `SELECT DISTINCT previewId FROM posting_failures
+        WHERE ${scoped} AND code = ? AND expiresAt > ?`,
+        ...batch(request.scope),
+        request.code,
+        now,
+      ).map(({ previewId }) => previewId);
     case 'recordPostingFailure':
       return transaction(() => {
         const { scope, groupId, previewId, code, expiresAt } = request;

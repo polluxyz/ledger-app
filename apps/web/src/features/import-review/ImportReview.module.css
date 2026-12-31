@@ -666,6 +666,10 @@
   padding: 0;
 }
 
+.receiptForm .formGrid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+}
+
 .formGrid label {
   display: grid;
   gap: var(--space-xs);
@@ -704,4 +708,10 @@
     display: block;
     padding: var(--space-xl);
   }
+}
+.transferList {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0.4rem 0;
+  padding-inline-start: 1rem;
 }

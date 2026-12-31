@@ -1,5 +1,6 @@
 /** 正式匯入的審核、配對及文件回應結構。 */
 import { desktopFilters, receiptAdjustmentKinds, receiptModes } from './import-review-view.types';
+import { editableTransactionKinds, transactionFlows } from './import-reconciliation.types';
 import { record, type ImportResponseSchema } from './import-staging.responses';
 
 type Schema = ImportResponseSchema;
@@ -21,6 +22,8 @@ const receiptSource = {
   money: { ...money, nullable: true },
 } satisfies Record<string, Schema>;
 const receipt = record({
+  date: string,
+  merchant: string,
   mode: { type: 'string', enum: [...receiptModes, null], nullable: true },
   paid: { ...record(receiptSource), nullable: true },
   items: array(record({ ...receiptSource, categoryId: { ...uuid, nullable: true } })),
@@ -72,7 +75,46 @@ const drafts = record(
     date: string,
     amount: string,
     direction: string,
+    type: { type: 'string', enum: [...editableTransactionKinds, 'TRANSFER', null], nullable: true },
+    flow: { type: 'string', enum: [...transactionFlows, null], nullable: true },
+    canSetType: boolean,
+    typeConfirmationRequired: boolean,
+    refundReferences: array(
+      record(
+        { id: uuid, extent: { type: 'string', enum: ['FULL', 'PARTIAL'] }, reference: string },
+        ['reference'],
+      ),
+    ),
     account: string,
+    accountId: uuid,
+    transferAccountId: uuid,
+    transfer: record(
+      {
+        kind: { type: 'string', enum: ['PAIR', 'ACCOUNT', 'LINK'] },
+        from: string,
+        to: string,
+        otherDraftId: uuid,
+      },
+      ['otherDraftId'],
+    ),
+    transferCandidates: array(
+      record(
+        {
+          id: uuid,
+          kind: { type: 'string', enum: ['PAIR', 'EXISTING', 'DUPLICATE'] },
+          documentId: uuid,
+          date: string,
+          title: string,
+          account: string,
+          money: { ...money, nullable: true },
+          dayGap: { ...integer, nullable: true },
+          canLink: boolean,
+          canSkipDuplicate: boolean,
+        },
+        ['documentId'],
+      ),
+    ),
+    groupMembers: array(record({ id: string, documentId: uuid, title: string })),
     category: string,
     money: { ...money, nullable: true },
     sourceMoney: { ...money, nullable: true },
@@ -95,69 +137,105 @@ const drafts = record(
     draftId: uuid,
     receipt,
   },
-  ['settlementCurrency', 'draftId', 'receipt'],
+  [
+    'settlementCurrency',
+    'draftId',
+    'receipt',
+    'type',
+    'flow',
+    'canSetType',
+    'typeConfirmationRequired',
+    'refundReferences',
+    'accountId',
+    'transferAccountId',
+    'transfer',
+    'transferCandidates',
+    'groupMembers',
+  ],
 );
 
-export const reviewResponse: Schema = record({
-  batch: record({ id: uuid, title: string, pending: integer, expiryNotice: optionalText }),
-  version: string,
-  reviewVersion,
-  scope,
-  pages: integer,
-  documents: array(
-    record({
-      id: uuid,
-      name: string,
-      state: {
-        type: 'string',
-        enum: ['preview', 'declined', 'columns', 'ready', 'failed', 'paused', 'queued', 'reading'],
-      },
-      pageCount: integer,
-      pagesDone: integer,
-      contentVersion: integer,
-      draftCount: integer,
-      exclusion: { ...record({ position: string, reason: string }), nullable: true },
-      error: optionalText,
-    }),
-  ),
-  rows: array(drafts),
-  counts: record(Object.fromEntries(desktopFilters.map((key) => [key, integer]))),
-  statusCounts: record(
-    Object.fromEntries(
-      [
-        'READY',
-        'NEEDS_DATA',
-        'DUPLICATE',
-        'NEEDS_MATCH',
-        'RECONCILIATION_ISSUE',
-        'SKIPPED',
-        'POSTED',
-        'UNDONE',
-      ].map((key) => [key, integer]),
+export const reviewResponse: Schema = record(
+  {
+    batch: record({ id: uuid, title: string, pending: integer, expiryNotice: optionalText }),
+    version: string,
+    reviewVersion,
+    scope,
+    pages: integer,
+    documents: array(
+      record({
+        id: uuid,
+        name: string,
+        state: {
+          type: 'string',
+          enum: [
+            'preview',
+            'declined',
+            'columns',
+            'ready',
+            'failed',
+            'paused',
+            'queued',
+            'reading',
+          ],
+        },
+        pageCount: integer,
+        pagesDone: integer,
+        contentVersion: integer,
+        draftCount: integer,
+        exclusion: { ...record({ position: string, reason: string }), nullable: true },
+        error: optionalText,
+      }),
     ),
-  ),
-  batchTotals: record({ sourceRows: integer, drafts: integer, booked: integer, undone: integer }),
-  bulkCount: integer,
-  canMatch: boolean,
-  accounts: array(string),
-  categories: array(string),
-  selection: record({
-    scope: string,
-    selected: integer,
-    remaining: integer,
-    sourceRows: integer,
-    drafts: integer,
-    expected: integer,
-    links: integer,
-    totals: array(
-      record({ currency: string, count: integer, income: money, expense: money, transfer: money }),
+    rows: array(drafts),
+    counts: record(Object.fromEntries(desktopFilters.map((key) => [key, integer]))),
+    statusCounts: record(
+      Object.fromEntries(
+        [
+          'READY',
+          'NEEDS_DATA',
+          'DUPLICATE',
+          'NEEDS_MATCH',
+          'RECONCILIATION_ISSUE',
+          'SKIPPED',
+          'POSTED',
+          'UNDONE',
+        ].map((key) => [key, integer]),
+      ),
     ),
+    batchTotals: record({ sourceRows: integer, drafts: integer, booked: integer, undone: integer }),
+    bulkCount: integer,
+    canMatch: boolean,
     accounts: array(string),
+    accountOptions: array(record({ id: uuid, name: string })),
     categories: array(string),
-    notices: array(string),
-    canSummarize: boolean,
-  }),
-});
+    categoryOptions: array(
+      record({ id: uuid, name: string, type: { type: 'string', enum: ['EXPENSE', 'INCOME'] } }),
+    ),
+    selection: record({
+      scope: string,
+      selected: integer,
+      remaining: integer,
+      sourceRows: integer,
+      drafts: integer,
+      expected: integer,
+      links: integer,
+      totals: array(
+        record({
+          currency: string,
+          count: integer,
+          income: money,
+          expense: money,
+          transfer: money,
+        }),
+      ),
+      accounts: array(string),
+      categories: array(string),
+      notices: array(string),
+      canSummarize: boolean,
+    }),
+  },
+  ['categoryOptions', 'accountOptions'],
+);
 
 const proposal = record({ kind: string, name: string, type: string, institutionId: optionalText }, [
   'institutionId',
@@ -167,6 +245,7 @@ export const matchingResponse: Schema = record({
   revision: string,
   account: record({ name: string, kind: string, institution: string }),
   category: string,
+  categoryId: { ...uuid, nullable: true },
   candidates: array(record({ id: uuid, title: string, source: string, exception: optionalText })),
   suggestedIds: array(uuid),
   accountOptions: array(

@@ -112,6 +112,8 @@ export interface ReceiptSource {
 }
 
 export interface ReviewReceipt {
+  date: string;
+  merchant: string;
   mode: ReceiptMode | null;
   paid: ReceiptSource | null;
   items: (ReceiptSource & { categoryId: string | null })[];
@@ -137,6 +139,37 @@ export interface DraftFields {
   statementReason?: string;
 }
 
+export const REVIEW_TYPE_LABELS = {
+  EXPENSE: '支出',
+  INCOME: '收入',
+  REFUND: '退款',
+  FEE: '手續費',
+  TRANSFER: '轉帳',
+} as const;
+
+export type ReviewType = keyof typeof REVIEW_TYPE_LABELS;
+export type EditableReviewType = ReviewType;
+export type ReviewFlow = 'IN' | 'OUT';
+
+export interface ReviewCategory {
+  id: string;
+  name: string;
+  type: 'EXPENSE' | 'INCOME';
+}
+
+export interface ReviewTransferCandidate {
+  id: string;
+  kind: 'PAIR' | 'EXISTING' | 'DUPLICATE';
+  documentId?: string;
+  title: string;
+  date: string;
+  account: string;
+  money: ReviewAmount | null;
+  dayGap: number | null;
+  canLink: boolean;
+  canSkipDuplicate: boolean;
+}
+
 export interface ReviewDraft extends DraftFields {
   id: string;
   /** 收據決定使用的草稿識別碼。一般操作仍使用清單列的 id。 */
@@ -156,8 +189,18 @@ export interface ReviewDraft extends DraftFields {
   duplicateReference: string | null;
   group: string | null;
   canSelectGroup?: boolean;
+  accountId?: string;
+  transferAccountId?: string;
+  transfer?: { kind: 'PAIR' | 'ACCOUNT' | 'LINK'; from: string; to: string; otherDraftId?: string };
+  transferCandidates?: ReviewTransferCandidate[];
+  groupMembers?: { id: string; documentId: string; title: string }[];
   staged?: boolean;
   settlementCurrency?: string;
+  type?: ReviewType | null;
+  flow?: ReviewFlow | null;
+  canSetType?: boolean;
+  typeConfirmationRequired?: boolean;
+  refundReferences?: { id: string; extent: 'FULL' | 'PARTIAL'; reference?: string }[];
 }
 
 export type ReviewStatusCode =
@@ -186,6 +229,8 @@ export interface ReviewView {
   canMatch: boolean;
   accounts: string[];
   categories: string[];
+  categoryOptions?: ReviewCategory[];
+  accountOptions?: { id: string; name: string }[];
   selection: {
     selected: number;
     remaining: number;
@@ -201,6 +246,7 @@ export interface MatchingPreview {
   revision: string;
   account: { name: string; kind: string; institution: string };
   category: string;
+  categoryId?: string | null;
   candidates: { id: string; title: string; source: string; exception: string | null }[];
   suggestedIds: string[];
 }
@@ -228,12 +274,23 @@ export interface ConfirmationPreview {
   posting?: PostingSummary;
 }
 
+export type SetDraftType = {
+  kind: 'setType';
+  id: string;
+  type: EditableReviewType;
+  flow: ReviewFlow;
+  categoryId?: string;
+  transferAccountId?: string;
+};
+export type EditDraft = { kind: 'edit'; id: string; fields: DraftFields };
+
 export type ReviewAction =
   | { kind: 'select'; id: string; selected: boolean }
   | { kind: 'selectGroup'; id: string; selected: boolean }
   | { kind: 'selectPage'; selected: boolean }
   | { kind: 'selectScope' | 'clearScope' }
-  | { kind: 'edit'; id: string; fields: DraftFields }
+  | EditDraft
+  | SetDraftType
   | {
       kind: 'receipt';
       id: string;
@@ -242,10 +299,21 @@ export type ReviewAction =
       items: Pick<ReviewReceipt['items'][number], 'id' | 'categoryId'>[];
       adjustments: Pick<ReviewReceipt['adjustments'][number], 'id' | 'itemId' | 'kind'>[];
     }
+  | { kind: 'receiptDetails'; id: string; date?: string; merchant?: string }
   | { kind: 'correctRow'; id: string; itemId: string; amount: string; reason: string }
-  | { kind: 'skip'; id: string; skipped: boolean }
+  | { kind: 'skip'; id: string; skipped: boolean; existingId?: string }
+  | { kind: 'pairTransfer'; id: string; otherDraftId: string; existingId?: string }
+  | { kind: 'linkTransfer'; id: string; existingId: string }
+  | { kind: 'unlinkTransfer'; id: string }
   | { kind: 'reviewIndividually'; id: string }
-  | { kind: 'match'; revision: string; ids: string[]; account: string; category: string }
+  | {
+      kind: 'match';
+      revision: string;
+      ids: string[];
+      account: string;
+      category?: string;
+      categoryId?: string;
+    }
   | { kind: 'consent' | 'decline'; documentId: string; revision: string; reviewedPages?: number[] }
   | { kind: 'applyColumns'; documentId: string; revision: string; fields: ColumnFields };
 

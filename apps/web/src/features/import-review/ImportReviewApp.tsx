@@ -111,6 +111,7 @@ export function ReviewSession({
     changeScope,
     request,
     apply,
+    saveDraft,
     preview,
     columns,
     unavailable,
@@ -135,7 +136,10 @@ export function ReviewSession({
       ? record
       : null;
   const editing =
-    dialog?.kind === 'edit' ? view?.rows.find(({ id }) => id === dialog.row.id) : undefined;
+    dialog?.kind === 'edit'
+      ? (view?.rows.find(({ id }) => id === dialog.row.id) ??
+        (dialog.afterType ? dialog.row : undefined))
+      : undefined;
   const scopeStale =
     (activeView && staleReview) ||
     (activeRecord && staleRecord) ||
@@ -418,9 +422,17 @@ export function ReviewSession({
         <DraftEditDialog
           {...dialogProps}
           row={editing}
+          typeVersion={dialog?.kind === 'edit' ? dialog.afterType?.version : undefined}
+          typeLocked={
+            dialog?.kind === 'edit' &&
+            !!dialog.afterType &&
+            !view.rows.some(({ id }) => id === editing.id)
+          }
           accounts={view.accounts}
           categories={view.categories}
-          onApply={applyDialog}
+          onSave={(edit, setType) => {
+            if (isDialogCurrent(operationDialog)) saveDraft(edit, setType, inPanel);
+          }}
         />
       )}
       {dialog?.kind === 'correctReceipt' && view && (

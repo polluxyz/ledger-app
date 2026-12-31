@@ -481,6 +481,41 @@ describe('匯入核對儲存', () => {
     ).toBe(true);
   });
 
+  it('讀回新舊單列轉帳決定，拒絕一般收支夾帶對方帳戶', async () => {
+    const scope = await create();
+    await stage(scope, 2);
+    const [first, second] = (await drafts(scope)).items;
+    const legacy = {
+      documentId: first!.documentId,
+      subjectKind: 'DRAFT',
+      subjectId: first!.id,
+      decisionKind: 'SINGLE_TRANSFER',
+      value: true,
+    } as const;
+    const detail = {
+      ...legacy,
+      subjectId: second!.id,
+      decisionKind: 'DETAIL',
+      value: { kind: 'TRANSFER', transferAccountId: randomUUID() },
+    } as const;
+    const { version } = await service.readReviewState(scope);
+    const { version: updated } = await service.saveReviewState(scope, {
+      expected: version,
+      decisions: [legacy, detail],
+    });
+    const restored = await service.readReviewState(scope);
+    expect(restored.decisions).toEqual(
+      expect.arrayContaining([expect.objectContaining(legacy), expect.objectContaining(detail)]),
+    );
+    await expect(
+      service.saveReviewState(scope, {
+        expected: updated,
+        decisions: [{ ...detail, value: { ...detail.value, kind: 'EXPENSE' } }],
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(await service.readReviewState(scope)).toEqual(restored);
+  });
+
   it('保留核對服務的摘要與較短期限，超過預覽期限時拒絕更新', async () => {
     const scope = await create();
     await stage(scope);

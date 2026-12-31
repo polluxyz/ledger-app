@@ -14,12 +14,27 @@ import {
   checkReceipt,
   checkStatement,
   correctedSource,
+  ledgerAmountCents,
   money,
   validTransactionAmount,
 } from './import-reconciliation-amounts';
 import { canPair, findCandidates, visibleReferences } from './import-reconciliation-candidates';
-import { checkDraft, checkFeeLink, posted, undone } from './import-reconciliation-drafts';
-import { checkSingleTransfers } from './import-reconciliation-transfers';
+import {
+  checkDraft,
+  checkFeeLink,
+  independentFeeDraftIds,
+  posted,
+  undone,
+} from './import-reconciliation-drafts';
+import {
+  checkFormalTransfers,
+  checkPairedTransferDuplicates,
+  checkSingleTransfers,
+  legacyPairedLinks,
+  type CheckedTransferPair,
+  type TransferMovements,
+} from './import-reconciliation-transfers';
+import type { ReviewReason } from './import-review-reasons';
 import { hasReceiptComponents } from './import-review-receipt';
 import { sourceUnit } from './import-review-session-digest';
 import type { ImportStagingService } from './import-staging.service';
@@ -50,7 +65,7 @@ const priority: ReviewStatus[] = [
   'RECONCILIATION_ISSUE',
   'READY',
 ];
-const sourceIssues = new Map<string, string>([
+const sourceIssues = new Map<string, ReviewReason>([
   ['clipped', 'SOURCE_CLIPPED'],
   ['overlap', 'POSSIBLE_OVERLAP'],
   ['continuation', 'CONTINUATION_REQUIRED'],
@@ -162,20 +177,17 @@ function draftPointers(draft: CheckedDraft): RowPointer[] {
   return draft.sources.map(({ ordinal }) => ({ documentId: draft.documentId, ordinal }));
 }
 
-function transferPairs(
-  byId: ReadonlyMap<string, CheckedDraft>,
-  options: ReconciliationOptions,
-  history: ReconciliationReference[],
-  singles: ReadonlyMap<string, string>,
-) {
+function plannedTransfers(byId: ReadonlyMap<string, CheckedDraft>, options: ReconciliationOptions) {
   const counts = new Map<string, number>();
-  const existingCounts = new Map<string, number>();
-  for (const { fromDraftId, toDraftId, existingId } of options.transfers ?? []) {
+  const singles = new Set(options.singleTransferDraftIds);
+  const fees = independentFeeDraftIds([...byId.values()].map(({ data }) => data));
+  for (const { fromDraftId, toDraftId } of options.transfers ?? []) {
     for (const id of [fromDraftId, toDraftId]) counts.set(id, (counts.get(id) ?? 0) + 1);
-    if (existingId) existingCounts.set(existingId, (existingCounts.get(existingId) ?? 0) + 1);
   }
-  const paired = new Map<string, { from: CheckedDraft; to: CheckedDraft; existingId?: string }>();
-  for (const { fromDraftId, toDraftId, existingId } of options.transfers ?? []) {
+  const paired = new Map<string, CheckedTransferPair>();
+  const invalid: NonNullable<ReconciliationReview['invalidTransfers']> = [];
+  for (const transfer of options.transfers ?? []) {
+    const { fromDraftId, toDraftId, existingId } = transfer;
     const from = byId.get(fromDraftId);
     const to = byId.get(toDraftId);
     if (
@@ -183,45 +195,53 @@ function transferPairs(
       !to ||
       counts.get(fromDraftId) !== 1 ||
       counts.get(toDraftId) !== 1 ||
+      singles.has(fromDraftId) ||
+      singles.has(toDraftId) ||
+      fees.has(fromDraftId) ||
+      fees.has(toDraftId) ||
+      (options.details?.[fromDraftId]?.transferAccountId !== undefined &&
+        from.data.kind === 'TRANSFER') ||
+      (options.details?.[toDraftId]?.transferAccountId !== undefined &&
+        to.data.kind === 'TRANSFER') ||
       !canPair(from, to)
-    )
+    ) {
+      invalid.push(transfer);
       continue;
-    if (from.data.settlement || to.data.settlement) {
-      const debit = from.data.settlement && money(from.data.settlement);
-      const credit = to.data.settlement && money(to.data.settlement);
-      if (debit === undefined || credit === undefined || debit !== -credit) {
-        from.issues.set('TRANSFER_SETTLEMENT_MISMATCH', 'NEEDS_DATA');
-        to.issues.set('TRANSFER_SETTLEMENT_MISMATCH', 'NEEDS_DATA');
-      }
     }
-    const existing = history
-      .filter(
-        (entry) =>
-          entry.origin === 'EXISTING' &&
-          entry.accountId === from.data.accountId &&
-          entry.transferAccountId === to.data.accountId &&
-          entry.currency === from.data.currency &&
-          money(entry) === from.amount &&
-          (entry.date === from.data.date || entry.date === to.data.date),
-      )
-      .map(({ id }) => id);
-    from.existingTransfers = [...new Set([...from.existingTransfers, ...existing])];
-    to.existingTransfers = [...new Set([...to.existingTransfers, ...existing])];
-    if (
-      existingId === undefined
-        ? existing.length > 0
-        : existingCounts.get(existingId) !== 1 || !existing.includes(existingId)
-    )
-      continue;
     const pair = { from, to, existingId };
     paired.set(fromDraftId, pair);
     paired.set(toDraftId, pair);
   }
-  for (const [id, draft] of byId) {
-    if (draft.data.kind === 'TRANSFER' && !paired.has(id) && !singles.has(id))
-      draft.issues.set('TRANSFER_MATCH_REQUIRED', 'NEEDS_MATCH');
-  }
-  for (const { from, to } of new Set(paired.values())) {
+  return { paired, invalid };
+}
+
+function checkTransferPairs(
+  paired: ReturnType<typeof plannedTransfers>['paired'],
+  history: ReconciliationReference[],
+  pairLinks: ReadonlySet<CheckedTransferPair>,
+  ledgerCurrency: string | undefined,
+): void {
+  for (const pair of new Set(paired.values())) {
+    const { from, to, existingId } = pair;
+    if (from.data.settlement || to.data.settlement) {
+      const debit =
+        ledgerCurrency && ledgerAmountCents(from.data.settlement ?? from.data, ledgerCurrency);
+      const credit =
+        ledgerCurrency && ledgerAmountCents(to.data.settlement ?? to.data, ledgerCurrency);
+      if (!debit || !credit || debit >= 0 || credit <= 0 || debit !== -credit) {
+        from.issues.set('TRANSFER_SETTLEMENT_MISMATCH', 'NEEDS_DATA');
+        to.issues.set('TRANSFER_SETTLEMENT_MISMATCH', 'NEEDS_DATA');
+      }
+    }
+    const legacyExisting = legacyPairedLinks(pair, history);
+    const formal = [...new Set([...from.existingTransfers, ...to.existingTransfers])];
+    const existing = [...formal, ...legacyExisting];
+    from.existingTransfers = [...new Set([...from.existingTransfers, ...existing])];
+    to.existingTransfers = [...new Set([...to.existingTransfers, ...existing])];
+    if (existingId === undefined ? legacyExisting.length > 0 : !pairLinks.has(pair)) {
+      from.issues.set('TRANSFER_MATCH_REQUIRED', 'NEEDS_MATCH');
+      to.issues.set('TRANSFER_MATCH_REQUIRED', 'NEEDS_MATCH');
+    }
     if (posted(from) && posted(to)) continue;
     const blocked = (draft: CheckedDraft): boolean =>
       posted(draft) ||
@@ -232,7 +252,6 @@ function transferPairs(
       to.issues.set('TRANSFER_PARTNER_NEEDS_REVIEW', 'NEEDS_MATCH');
     }
   }
-  return paired;
 }
 
 function applyChecks(draft: CheckedDraft, checks: CurrencyCheck[], status: string): void {
@@ -310,16 +329,23 @@ function normalEntry(
   };
 }
 
-function transferEntry(from: CheckedDraft, destination: string, to?: CheckedDraft): EntryPreview {
-  const entry = normalEntry(from);
+function transferEntry(
+  source: CheckedDraft,
+  { from, to, debit }: TransferMovements,
+  partner?: CheckedDraft,
+): EntryPreview {
+  const entry = normalEntry(source);
   return {
     ...entry,
     kind: 'TRANSFER',
-    title: entryTitle(from, to) || undefined,
+    title: entryTitle(source, partner) || undefined,
     categoryId: undefined,
-    draftIds: to ? [...entry.draftIds, to.data.id] : entry.draftIds,
-    sources: to ? [...entry.sources, ...draftPointers(to)] : entry.sources,
-    movements: [...entry.movements, { accountId: destination, amountMinor: entry.amountMinor }],
+    draftIds: partner ? [...entry.draftIds, partner.data.id] : entry.draftIds,
+    sources: partner ? [...entry.sources, ...draftPointers(partner)] : entry.sources,
+    movements: [
+      { accountId: from, amountMinor: debit.toString() },
+      { accountId: to, amountMinor: (-debit).toString() },
+    ],
   };
 }
 
@@ -407,6 +433,24 @@ function reconcile(
     return { doc, drafts, byOrdinal, sourceRows, isReceipt, postedOrdinals, undoneOrdinals };
   });
   const allDrafts = [...byId.values()];
+  const { paired: pairs, invalid: invalidTransfers } = plannedTransfers(byId, options);
+  // 配對成立後以轉帳種類重驗兩端，帳單合計也使用此種類。
+  for (const { doc, drafts, sourceRows, isReceipt } of prepared) {
+    for (const [index, draft] of drafts.entries()) {
+      const pair = pairs.get(draft.data.id);
+      if (!pair) continue;
+      const partner = pair.from === draft ? pair.to : pair.from;
+      const source = doc.drafts[index]!;
+      Object.assign(
+        draft,
+        checkDraft(doc, source, sourceRows, access, options, isReceipt, partner.data.accountId),
+      );
+    }
+  }
+  for (const { fromDraftId, toDraftId } of invalidTransfers) {
+    for (const id of [fromDraftId, toDraftId])
+      byId.get(id)?.issues.set('TRANSFER_MATCH_REQUIRED', 'NEEDS_MATCH');
+  }
   // 費用可以跨文件配對。核算各份帳單前要先看到兩端草稿。
   for (const draft of allDrafts) checkFeeLink(draft, byId);
 
@@ -430,7 +474,7 @@ function reconcile(
           unrepresented,
           options.controls?.[doc.documentId] ?? [],
           sourceRows,
-        );
+        ).filter(({ status }) => !isReceipt || status !== 'TOTAL_UNAVAILABLE');
     if (receipt && receiptDraft) {
       if (drafts.length !== 1 || drafts.some(posted))
         for (const draft of drafts) draft.issues.set('RECEIPT_GROUP_REVIEW_REQUIRED', 'NEEDS_DATA');
@@ -483,9 +527,44 @@ function reconcile(
     return { doc, drafts, byOrdinal, checks, receipt, postedOrdinals, undoneOrdinals };
   });
 
-  const overlapCandidates = findCandidates(allDrafts, history);
+  const { links: formalLinks, pairLinks } = checkFormalTransfers(
+    allDrafts,
+    history,
+    options,
+    access.ledgerCurrency,
+    pairs,
+  );
+  const resolvedTransfers = new Set([
+    ...pairs.keys(),
+    ...formalLinks.keys(),
+    ...(options.singleTransferDraftIds ?? []),
+  ]);
+  for (const draft of allDrafts)
+    if (
+      options.details?.[draft.data.id]?.kind === 'TRANSFER' &&
+      options.details[draft.data.id]?.transferAccountId
+    )
+      resolvedTransfers.add(draft.data.id);
+  const overlapCandidates = findCandidates(allDrafts, history, resolvedTransfers);
   const singles = checkSingleTransfers(byId, history, options);
-  const pairs = transferPairs(byId, options, history, singles);
+  checkPairedTransferDuplicates(
+    allDrafts,
+    new Map(
+      [...pairs].map(([id, { from, to }]) => [id, from.data.id === id ? to.data.id : from.data.id]),
+    ),
+  );
+  for (const [id, draft] of byId) {
+    if (
+      !pairs.has(id) &&
+      !singles.has(id) &&
+      !formalLinks.has(id) &&
+      ((draft.data.kind === 'TRANSFER' &&
+        (!draft.transferCounterpartResolved || draft.decision === 'KEEP')) ||
+        (draft.transfers.length && draft.decision !== 'KEEP'))
+    )
+      draft.issues.set('TRANSFER_MATCH_REQUIRED', 'NEEDS_MATCH');
+  }
+  checkTransferPairs(pairs, history, pairLinks, access.ledgerCurrency);
   const selected = options.selectedDraftIds && new Set(options.selectedDraftIds);
   const reviewed = new Set(options.reviewedDraftIds);
   const eligible = (draft: CheckedDraft): boolean =>
@@ -523,7 +602,23 @@ function reconcile(
             transactionId: existingId,
             sources: [...draftPointers(from), ...draftPointers(to)],
           });
-        else entries.push(transferEntry(from, to.data.accountId!, to));
+        else
+          entries.push(
+            transferEntry(
+              from,
+              {
+                from: from.data.accountId!,
+                to: to.data.accountId!,
+                debit: from.amount!,
+              },
+              to,
+            ),
+          );
+      } else if (formalLinks.has(draft.data.id)) {
+        links.push({
+          transactionId: formalLinks.get(draft.data.id)!,
+          sources: draftPointers(draft),
+        });
       } else if (single) {
         entries.push(transferEntry(draft, single));
       } else entries.push(normalEntry(draft));
@@ -535,6 +630,9 @@ function reconcile(
       const pointer = { documentId: doc.documentId, ordinal: source.ordinal };
       const drafts = byOrdinal.get(source.ordinal) ?? [];
       const draft = drafts[0];
+      const resolvedCounterpartDraftIds = drafts.flatMap(({ data, transferCounterpartResolved }) =>
+        transferCounterpartResolved ? [data.id] : [],
+      );
       const pair = draft && pairs.get(draft.data.id);
       const issues = new Map(drafts.flatMap((draft) => [...draft.issues]));
       const exclusion =
@@ -585,6 +683,7 @@ function reconcile(
             ? overlapCandidates(doc.documentId, source)
             : drafts.flatMap(({ duplicates }) => duplicates),
         transferCandidates: [...new Set(drafts.flatMap(({ transfers }) => transfers))],
+        ...(resolvedCounterpartDraftIds.length && { resolvedCounterpartDraftIds }),
         existingTransferCandidates: [
           ...new Set(drafts.flatMap(({ existingTransfers }) => existingTransfers)),
         ],
@@ -605,6 +704,7 @@ function reconcile(
     statusCounts,
     entries,
     links,
+    ...(invalidTransfers.length && { invalidTransfers }),
     totals: reconciliationTotals(entries),
   };
 }

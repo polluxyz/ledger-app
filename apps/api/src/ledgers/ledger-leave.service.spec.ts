@@ -407,7 +407,7 @@ describe('removeInTransaction ledger-leave option', () => {
       },
       transaction: { updateMany: jest.fn() },
       debtProposal: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
-      $queryRaw: jest.fn(),
+      $queryRaw: jest.fn().mockResolvedValue([{ id: 'source' }]),
     };
     const service =
       kind === 'debt'

@@ -461,7 +461,11 @@ export function createProductionReviewService(ledgerId: string): ProductionRevie
             : 'decisions';
       const next = await send<ReviewView>(`${base}/${endpoint}`, body, signal);
       // 收據決定可能改變整組草稿。重讀目前範圍及最新的確認版本。
-      if (action.kind === 'receipt' || action.kind === 'correctRow') {
+      if (
+        action.kind === 'receipt' ||
+        action.kind === 'correctRow' ||
+        action.kind === 'receiptDetails'
+      ) {
         if (!signal.aborted) onWritten?.();
         return readAfterWrite(readView(batchId, scope, signal));
       }

@@ -82,6 +82,24 @@ describe('正式匯入 HTTP 用戶端', () => {
     );
   });
 
+  it('從正式決定端點送出種類、流向及分類識別碼', async () => {
+    const next = { batch, version: 'after-type', rows: [{ type: 'REFUND', flow: 'IN' }] };
+    serve.mockResolvedValueOnce(json(next));
+    const service = createProductionReviewService('ledger-a');
+    const action = {
+      kind: 'setType',
+      id: 'draft',
+      type: 'REFUND',
+      flow: 'IN',
+      categoryId: 'income-id',
+    } as const;
+    await expect(service.apply(request, action)).resolves.toMatchObject(next);
+    expect(serve).toHaveBeenCalledTimes(1);
+    const [url, init] = serve.mock.calls[0]!;
+    expect(new URL(url).pathname).toBe('/api/ledgers/ledger-a/import-batches/batch/decisions');
+    expect(init.body).toBe(JSON.stringify({ scope, version: request.version, action }));
+  });
+
   it('F2 429 後續傳第 2 檔，沿用批次與防重鍵', async () => {
     serve.mockResolvedValueOnce(json(batch, 201));
     serve.mockResolvedValueOnce(json({ version: 8 }, 201));

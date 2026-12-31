@@ -18,7 +18,12 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { LedgerDebtsService } from '../ledger-groups/ledger-debts.service';
 import { TransactionsService } from '../transactions/transactions.service';
-import { assertLedgerWritable } from './debt-ledger-access';
+import {
+  assertLedgerLocksCurrent,
+  assertLedgerWritable,
+  lockLedgerTransactionWrites,
+  retryLedgerLocks,
+} from './debt-ledger-access';
 import { forgivenessTypeFor } from './debt-recording';
 import {
   counterpartyLinked,
@@ -404,12 +409,16 @@ export class CounterpartiesService {
 
   /** 合併前先驗兩邊都屬於呼叫者，避免從錯誤碼探測別人的對象。 */
   async merge(userId: string, targetId: string, sourceId: string): Promise<Counterparty> {
-    const updated = await this.prisma.$transaction(async (tx) => {
+    const mergeCounterparties = async (tx: Prisma.TransactionClient) => {
       await loadOwnedCounterparty(tx, userId, targetId);
       await loadOwnedCounterparty(tx, userId, sourceId);
+      // 合併會改動分帳交易的金額及刪除狀態，先和這些帳本的匯入排隊。
+      const ledgers = () => mergeLedgerIds(tx, sourceId, targetId);
+      const locked = await lockLedgerTransactionWrites(tx, await ledgers());
       for (const id of [targetId, sourceId].sort()) await lockCounterparty(tx, id);
       const target = await loadOwnedCounterparty(tx, userId, targetId);
       const source = await loadOwnedCounterparty(tx, userId, sourceId);
+      assertLedgerLocksCurrent(locked, await ledgers());
       const targetLink = await findLinkOfCounterparty(tx, target.id);
       const sourceLink = await findLinkOfCounterparty(tx, source.id);
       if (target.id === source.id || targetLink === null || sourceLink !== null) {
@@ -511,7 +520,17 @@ export class CounterpartiesService {
         data: { name: target.name ?? source.name, askMerge: false },
       });
       return updated;
-    });
+    };
+    const updated = await retryLedgerLocks(
+      this.prisma,
+      mergeCounterparties,
+      () =>
+        new AppException(
+          HttpStatus.CONFLICT,
+          ErrorCode.MERGE_NOT_ALLOWED,
+          'The counterparties changed while acquiring locks.',
+        ),
+    );
     return this.present(this.prisma, updated);
   }
 
@@ -535,6 +554,23 @@ export class CounterpartiesService {
     ]);
     return toCounterparty(row, balance, links.get(row.id) ?? null, parts.get(row.id) ?? []);
   }
+}
+
+async function mergeLedgerIds(
+  tx: Prisma.TransactionClient,
+  sourceId: string,
+  targetId: string,
+): Promise<string[]> {
+  const rows = await tx.$queryRaw<{ ledgerId: string }[]>`
+    SELECT t."ledgerId" FROM "Transaction" t JOIN "DebtEntry" d ON d."transactionId" = t.id
+      WHERE d."counterpartyId" IN (${sourceId}, ${targetId}) AND d."splitId" IS NOT NULL
+    UNION
+    SELECT s."ledgerId" FROM "Split" s
+      WHERE s."payerCounterpartyId" = ${sourceId} OR EXISTS (
+        SELECT 1 FROM "SplitParticipant" p WHERE p."splitId" = s.id AND p."counterpartyId" = ${sourceId}
+      )
+  `;
+  return rows.map(({ ledgerId }) => ledgerId);
 }
 
 function mapNameTaken(error: unknown): unknown {

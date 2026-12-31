@@ -16,6 +16,7 @@ import type {
   ReconciliationReview,
   RowPointer,
 } from './import-reconciliation.types';
+import { reasonText } from './import-review-reasons';
 import type { SourceRow } from './import-staging.types';
 
 type AdjustmentKind = NonNullable<ReceiptControl['adjustments']>[number]['kind'];
@@ -62,6 +63,22 @@ export function hasReceiptComponents(doc: Pick<ReconciliationDocument, 'rows'>):
   return doc.rows.some((row) => row.disposition === 'receipt-paid' || isReceiptComponent(row));
 }
 
+/** 品項可能只是附屬來源列。只有草稿或實付列的略過決定代表整張收據已略過。 */
+export function isReceiptSkipped(
+  doc: Pick<ReconciliationDocument, 'documentId' | 'drafts' | 'rows'>,
+  options: ReconciliationOptions,
+): boolean {
+  return (
+    doc.drafts.some(({ id }) => options.decisions?.[id] === 'SKIP') ||
+    (options.skippedRows?.some(
+      ({ documentId, ordinal }) =>
+        documentId === doc.documentId &&
+        doc.rows.some((row) => row.ordinal === ordinal && isReceiptPaidSource(row)),
+    ) ??
+      false)
+  );
+}
+
 function classifyReceipt(doc: ReconciliationDocument) {
   const issues: string[] = [];
   const paidRows = doc.rows.filter(isReceiptPaidSource);
@@ -92,7 +109,7 @@ function classifyReceipt(doc: ReconciliationDocument) {
   if (paid && !draft) issues.push('實付來源無法對應唯一草稿');
   if (unknown || (!items.length && components.length > 0))
     issues.push('有品項或調整無法從來源辨識');
-  if (paid && (money(paid) ?? 0n) <= 0n) issues.push('實付金額不明');
+  if (paid && (money(paid) ?? 0n) <= 0n) issues.push(reasonText.RECEIPT_PAID_REQUIRED);
   if (doc.drafts.some(({ issueCodes }) => issueCodes.includes(receiptDirectionIssue)))
     issues.push(receiptDirectionReason);
   if (doc.status !== 'REVIEW_READY' || doc.pagesDone !== doc.pageCount)
@@ -171,7 +188,7 @@ export function reviewReceipts(
     const undone = documentRows.some(({ status }) => status === 'UNDONE');
     const posted = undone || documentRows.some(({ status }) => status === 'POSTED');
     const issues = [...evidence.issues];
-    const canEdit = issues.length === 0 && !posted;
+    const canEdit = issues.length === 0 && !posted && !isReceiptSkipped(doc, options);
     const unresolved = adjustments.some(({ itemOrdinal }) => itemOrdinal === undefined);
     if (unresolved) issues.push('請指定折扣或稅額所屬的品項');
     const check =
@@ -195,8 +212,11 @@ export function reviewReceipts(
             },
           ).check
         : undefined;
-    if (check?.status === 'DIFFERENCE') issues.push('品項含折扣與稅額的合計和實付不符');
-    else if (check && check.status !== 'MATCHED') issues.push('請核對實付、品項、折扣及稅額的金額');
+    if (check?.status === 'DIFFERENCE') {
+      // 小計差額已顯示於草稿的核對原因。保留有品項收據的細項說明。
+      if (items.length) issues.push('品項含折扣與稅額的合計和實付不符');
+    } else if (check && check.status !== 'MATCHED')
+      issues.push('請核對實付、品項、折扣及稅額的金額');
     if (
       (saved?.mode === 'ITEMS' || saved?.mode === 'CATEGORY') &&
       items.some(({ categoryId }) => !categoryId)

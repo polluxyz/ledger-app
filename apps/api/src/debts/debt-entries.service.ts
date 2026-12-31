@@ -38,7 +38,12 @@ import {
   DEBT_ENTRY_INCLUDE,
 } from './debt-entry-rules';
 import { linkInfoFor } from './counterparty-links';
-import { assertLedgerWritable } from './debt-ledger-access';
+import {
+  assertLedgerLocksCurrent,
+  assertLedgerWritable,
+  lockLedgerTransactionWrites,
+  retryLedgerLocks,
+} from './debt-ledger-access';
 import type { RecordedDebtEntryKind } from './debt-entry-rules';
 import type { CreateDebtEntryDto } from './dto/create-debt-entry.dto';
 
@@ -74,6 +79,7 @@ export class DebtEntriesService {
     assertEntryShape(input);
     let response: CreateDebtEntryResponse | undefined;
     const write = async (tx: Prisma.TransactionClient): Promise<string> => {
+      if (input.record) await lockLedgerTransactionWrites(tx, [input.record.ledgerId]);
       const counterparty = await this.resolveCounterparty(tx, userId, input.counterparty);
       // 先鎖對象再讀餘額：還款方向、超額檢查與分支金額都依賴「寫入前的餘額」（決策 50）。
       await lockCounterparty(tx, counterparty.id);
@@ -212,15 +218,9 @@ export class DebtEntriesService {
    * 兩邊對配對狀態的讀寫要排隊。
    */
   update(userId: string, entryId: string, input: UpdateDebtEntryRequest): Promise<DebtEntry> {
-    return this.prisma.$transaction(async (tx) => {
-      const existing = await loadOwnedEntry(tx, userId, entryId);
-      if (existing.splitId != null)
-        throw new AppException(
-          HttpStatus.CONFLICT,
-          ErrorCode.SPLIT_ENTRY_READ_ONLY,
-          'Change this entry through its split.',
-        );
-      await lockCounterparty(tx, existing.counterpartyId);
+    const updateEntry = async (tx: Prisma.TransactionClient) => {
+      const existing = await this.lockEntry(tx, userId, entryId);
+      assertIndependentEntry(existing);
       if (isAdjustment(existing.kind)) {
         throw new AppException(
           HttpStatus.CONFLICT,
@@ -323,7 +323,8 @@ export class DebtEntriesService {
         sync: sync.get(updated.id),
         difference,
       });
-    });
+    };
+    return retryLedgerLocks(this.prisma, updateEntry, debtEntryChanged);
   }
 
   /**
@@ -334,7 +335,11 @@ export class DebtEntriesService {
    * 有交易就先驗其帳本寫入權，讓還款與分支的連帶撤銷也受同一個唯讀限制（3j 決策 183）。
    */
   remove(userId: string, entryId: string): Promise<void> {
-    return this.prisma.$transaction((tx) => this.removeInTransaction(tx, userId, entryId));
+    return retryLedgerLocks(
+      this.prisma,
+      (tx) => this.removeInTransaction(tx, userId, entryId),
+      debtEntryChanged,
+    );
   }
 
   /** 供帳本刪除共用；呼叫端負責整批撤銷與刪除的原子性。 */
@@ -344,7 +349,7 @@ export class DebtEntriesService {
     entryId: string,
     options?: { purpose: 'ledger-leave' },
   ): Promise<void> {
-    const existing = await loadOwnedEntry(tx, userId, entryId);
+    const existing = await this.lockEntry(tx, userId, entryId);
     if (existing.transaction !== null) {
       if (options?.purpose === 'ledger-leave') {
         // 退出只撤銷本人紀錄，檢視者也可以；這個選項不接受 HTTP 輸入。
@@ -362,13 +367,7 @@ export class DebtEntriesService {
           );
       } else await assertLedgerWritable(tx, userId, existing.transaction.ledgerId);
     }
-    if (existing.splitId != null)
-      throw new AppException(
-        HttpStatus.CONFLICT,
-        ErrorCode.SPLIT_ENTRY_READ_ONLY,
-        'Change this entry through its split.',
-      );
-    await lockCounterparty(tx, existing.counterpartyId);
+    assertIndependentEntry(existing);
     if (existing.kind === 'SETTLEMENT' && existing.settlesEntryId !== null) {
       throw new AppException(
         HttpStatus.CONFLICT,
@@ -379,6 +378,22 @@ export class DebtEntriesService {
     const deletedAt = new Date();
     await voidRepaymentWithSettlement(tx, this.transactions, existing, deletedAt);
     await proposeDelete(tx, { fromUserId: userId, entry: existing, now: deletedAt });
+  }
+
+  private async lockEntry(tx: Prisma.TransactionClient, userId: string, entryId: string) {
+    const initial = await loadOwnedEntry(tx, userId, entryId);
+    const locked = await lockLedgerTransactionWrites(
+      tx,
+      initial.transaction ? [initial.transaction.ledgerId] : [],
+    );
+    await lockCounterparty(tx, initial.counterpartyId);
+    const current = await loadOwnedEntry(tx, userId, entryId);
+    assertLedgerLocksCurrent(
+      locked,
+      current.transaction ? [current.transaction.ledgerId] : [],
+      initial.counterpartyId === current.counterpartyId,
+    );
+    return current;
   }
 
   /**
@@ -443,6 +458,23 @@ export class DebtEntriesService {
         }
       : null;
   }
+}
+
+function assertIndependentEntry(entry: { splitId: string | null }): void {
+  if (entry.splitId != null)
+    throw new AppException(
+      HttpStatus.CONFLICT,
+      ErrorCode.SPLIT_ENTRY_READ_ONLY,
+      'Change this entry through its split.',
+    );
+}
+
+function debtEntryChanged(): AppException {
+  return new AppException(
+    HttpStatus.CONFLICT,
+    ErrorCode.DEBT_ENTRY_NOT_EDITABLE,
+    'This entry changed while acquiring locks.',
+  );
 }
 
 /**

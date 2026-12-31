@@ -605,6 +605,12 @@ describe('T09 審核 SQLite 接線', () => {
     await decide({ documentId, kind: 'DUPLICATE', draftId: skippedId, keep: true });
     await decide({ documentId, kind: 'SINGLE_TRANSFER', draftId: skippedId }, true);
     await restart();
+    expect(
+      (await staging.readReviewState(scope)).decisions.some(
+        ({ decisionKind }) => decisionKind === 'DUPLICATE',
+      ),
+    ).toBe(false);
+    await decide({ documentId, kind: 'DUPLICATE', draftId: skippedId, keep: true });
     const restored = (await staging.readReviewState(scope)).decisions;
     expect(
       restored.filter(({ decisionKind }) => decisionKind === 'SKIP').map(({ value }) => value),

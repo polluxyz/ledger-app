@@ -4,10 +4,27 @@ import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { setTimeout } from 'node:timers/promises';
+import type { Server } from 'node:http';
+import { ValidationPipe, type ExecutionContext, type INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
+import { AccountsService } from '../src/accounts/accounts.service';
+import { JwtAuthGuard } from '../src/auth/guards/jwt-auth.guard';
 import { CategoriesService } from '../src/categories/categories.service';
 import { AppException } from '../src/common/exceptions/app.exception';
+import type { Prisma } from '../src/generated/prisma/client';
 import { IdempotencyService } from '../src/idempotency/idempotency.service';
 import { IMPORT_RELEASE_CONFIRMATION, manageImportPermit } from '../src/imports/import-boot-permit';
+import { ImportIntakeController } from '../src/imports/import-intake.controller';
+import { ImportIntakeService } from '../src/imports/import-intake.service';
+import {
+  ImportAccountingBatchController,
+  ImportAccountingLedgerController,
+} from '../src/imports/import-accounting.controller';
+import { ImportAccountingService } from '../src/imports/import-accounting.service';
+import { ImportPostingService, type PostingApproval } from '../src/imports/import-posting.service';
+import { ImportStagingService } from '../src/imports/import-staging.service';
+import { PrismaService } from '../src/prisma/prisma.service';
 import type { OwnerScope } from '../src/imports/import-staging.types';
 import * as postingData from '../src/imports/import-posting-data';
 import { postingCatalog, postingReferences } from '../src/imports/import-posting-data';
@@ -25,14 +42,19 @@ import { createStagedReviewSession } from '../src/imports/import-review-staging'
 import { reviewRowView } from '../src/imports/import-review-view';
 import { ImportReviewViewService } from '../src/imports/import-review-view.service';
 import { ImportUndoService } from '../src/imports/import-undo.service';
+import { ImportHistoryService } from '../src/imports/import-history.service';
 import { convertImportTable, readLocalImportTable } from '../src/imports/import-table';
 import { applyImportTableAssistMapping } from '../src/imports/import-table-assist-mapping';
 import { readImportXlsx } from '../src/imports/import-xlsx';
 import { xlsxAppRows, xlsxFixtureParts, zipFixture } from '../src/imports/import-xlsx.fixture-spec';
 import { makePdf } from '../src/imports/import-test-pdf.fixture-spec';
 import { DAY } from '../src/imports/import-staging.types';
+import { transferProbe } from '../src/imports/import-transfer-probes';
 import { LedgerPeopleService } from '../src/ledger-people/ledger-people.service';
+import { SplitsService } from '../src/splits/splits.service';
 import { TransactionsService } from '../src/transactions/transactions.service';
+import { deferred, holdLock, waitForBlockedQueries } from './concurrency-utils';
+import type { ReconciliationReference } from '../src/imports/import-reconciliation.types';
 import { ImportPostingFixture, postingSource } from './import-posting.fixture';
 
 // 每案使用獨立暫存及虛構帳本，驗證確認後的正式資料。
@@ -50,6 +72,1713 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
 
   afterEach(async () => {
     await fixture?.close();
+  });
+
+  const receiptPage = { filter: 'all', page: 1, documentId: '' } as const;
+
+  const allTransfers = { filter: 'ALL' } as const;
+
+  function transactionService() {
+    const { prisma } = fixture;
+    return new TransactionsService(
+      prisma,
+      new IdempotencyService(prisma),
+      new LedgerPeopleService(prisma),
+      new CategoriesService(prisma),
+    );
+  }
+
+  async function transferLeg({
+    accountId,
+    amount,
+    date = '2026-02-01',
+    otherAccountId,
+    categoryId,
+    pdf,
+    reference,
+  }: {
+    accountId: string;
+    amount: number;
+    date?: string;
+    otherAccountId?: string;
+    categoryId?: string;
+    pdf?: Buffer;
+    reference?: string;
+  }) {
+    const rows = [postingSource(1, amount), postingSource(2, amount, 'subtotal')];
+    if (reference) rows[0]!.reference = reference;
+    if (pdf) for (const row of rows) row.positions = [{ page: 1, row: row.ordinal }];
+    const documentId = await fixture.publish(
+      {
+        page: 1,
+        rows,
+        drafts: [
+          {
+            date,
+            currency: 'TWD',
+            amountMinor: String(amount),
+            rowOrdinals: [1],
+            issueCodes: [],
+            candidateGroups: [
+              fixture.match(accountId),
+              ...(categoryId ? [fixture.categoryMatch(categoryId)] : []),
+            ],
+          },
+        ],
+      },
+      pdf,
+    );
+    await fixture.control(documentId, 2);
+    const session = fixture.posting.reviewSession();
+    const before = await session.preview(fixture.scope, { ...allTransfers, documentId });
+    const draftId = before.rows[0]!.draftIds[0]!;
+    if (otherAccountId)
+      await session.setType(
+        fixture.scope,
+        { ...allTransfers, documentId, version: before.version },
+        {
+          documentId,
+          draftId,
+          type: 'TRANSFER',
+          flow: amount < 0 ? 'OUT' : 'IN',
+          transferAccountId: otherAccountId,
+        },
+      );
+    return { documentId, ordinal: 1, draftId };
+  }
+
+  async function formalTransfer(
+    from: string,
+    to: string,
+    amount: number,
+    date = '2026-02-04T00:00:00+08:00',
+  ) {
+    return transactionService().create(
+      fixture.ledgerId,
+      fixture.uploaderId,
+      {
+        type: 'TRANSFER',
+        accountId: from,
+        toAccountId: to,
+        amount,
+        date,
+      },
+      randomUUID(),
+    );
+  }
+
+  async function savedLeg(target: { documentId: string; ordinal: number }) {
+    const session = fixture.posting.reviewSession();
+    const version = await session.preview(fixture.scope, {
+      ...allTransfers,
+      documentId: target.documentId,
+    });
+    return {
+      session,
+      request: { ...allTransfers, documentId: target.documentId, version: version.version },
+      row: version.rows.find(({ ordinal }) => ordinal === target.ordinal)!,
+    };
+  }
+
+  async function formalApi() {
+    const { prisma, posting, uploaderId, root, generation } = fixture;
+    const stage = fixture.stage();
+    const intake = new ImportIntakeService(stage, prisma, {
+      staging: { root: root!, generation, clock: () => fixture.now },
+    });
+    const history = new ImportHistoryService(prisma);
+    const login = {
+      canActivate(context: ExecutionContext) {
+        context.switchToHttp().getRequest<{ user: { sub: string } }>().user = { sub: uploaderId };
+        return true;
+      },
+    };
+    const module = await Test.createTestingModule({
+      controllers: [
+        ImportIntakeController,
+        ImportAccountingBatchController,
+        ImportAccountingLedgerController,
+      ],
+      providers: [
+        { provide: ImportIntakeService, useValue: intake },
+        { provide: ImportStagingService, useValue: { allows: stage.allows.bind(stage) } },
+        {
+          provide: ImportAccountingService,
+          useValue: new ImportAccountingService(posting, history),
+        },
+        { provide: ImportHistoryService, useValue: history },
+        { provide: ImportPostingService, useValue: posting },
+        { provide: ImportUndoService, useValue: new ImportUndoService(prisma) },
+        {
+          provide: PrismaService,
+          useValue: { ledgerMember: prisma.ledgerMember, ledger: prisma.ledger },
+        },
+      ],
+    })
+      .overrideGuard(JwtAuthGuard)
+      .useValue(login)
+      .compile();
+    const app = module.createNestApplication<INestApplication<Server>>();
+    app.useGlobalGuards(login);
+    app.setGlobalPrefix('api');
+    app.useGlobalPipes(
+      new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }),
+    );
+    await app.init();
+    const client = request(app.getHttpServer());
+    const ledgerPath = `/api/ledgers/${fixture.ledgerId}`;
+    const batchPath = (batchId = fixture.scope.batchId) =>
+      `${ledgerPath}/import-batches/${batchId}`;
+    type View = Awaited<ReturnType<ImportIntakeService['review']>>;
+    const read = async (documentId?: string, filter?: View['scope']['filter']): Promise<View> =>
+      (
+        await client
+          .get(`${batchPath()}/reviews`)
+          .query({ ...(documentId && { documentId }), ...(filter && { filter }) })
+          .expect(200)
+      ).body as View;
+    const apply = async (
+      view: View,
+      action: object,
+      endpoint = 'decisions',
+      status = 200,
+    ): Promise<View> =>
+      (
+        await client
+          .post(`${batchPath()}/${endpoint}`)
+          .send({
+            scope: view.scope,
+            version: view.version,
+            action,
+          })
+          .expect(status)
+      ).body as View;
+    const preview = async (view: View) =>
+      (
+        await client
+          .post(`${batchPath()}/confirmation-previews`)
+          .send(view.reviewVersion)
+          .expect(200)
+      ).body as Awaited<ReturnType<ImportAccountingService['preview']>>;
+    const confirm = async (
+      approval: PostingApproval,
+      status = 201,
+      key = randomUUID(),
+      resume?: boolean,
+    ) =>
+      (
+        await client
+          .post(`${batchPath()}/confirmations`)
+          .set('Idempotency-Key', key)
+          .send({ ...approval, confirmed: true, ...(resume && { resume }) })
+          .expect(status)
+      ).body as Awaited<ReturnType<ImportPostingService['confirm']>>;
+    return { app, client, ledgerPath, batchPath, read, apply, preview, confirm };
+  }
+
+  const pointerId = ({ documentId, ordinal }: { documentId: string; ordinal: number }) =>
+    `${documentId}:${ordinal}`;
+
+  it('正式控制器先標記一般支出並更正摘要，再將兩端配對入帳', async () => {
+    const bank = await fixture.createAccount('虛構轉出帳戶');
+    const card = await fixture.createAccount('虛構轉入帳戶', true);
+    const expense = await fixture.createCategory('虛構支出');
+    const income = await fixture.prisma.category.create({
+      data: { ledgerId: fixture.ledgerId, name: '虛構收入', type: 'INCOME' },
+    });
+    const debit = await transferLeg({ accountId: bank.id, amount: -100, categoryId: expense.id });
+    const credit = await transferLeg({ accountId: card.id, amount: 100, categoryId: income.id });
+    const api = await formalApi();
+    try {
+      let view = await api.read(undefined, 'ready');
+      const original = view.rows.find(({ id }) => id === pointerId(debit))!;
+      expect(original).toMatchObject({ type: 'EXPENSE', status: 'ready' });
+      expect(original.transferCandidates ?? []).toHaveLength(0);
+      expect(view.rows.find(({ id }) => id === pointerId(credit))).toMatchObject({
+        type: 'INCOME',
+        status: 'ready',
+      });
+      view = await api.apply(view, {
+        kind: 'setType',
+        id: original.id,
+        type: 'TRANSFER',
+        flow: 'OUT',
+      });
+      expect(view.rows.some(({ id }) => id === original.id)).toBe(false);
+      expect((await api.read()).rows.find(({ id }) => id === original.id)?.category).toBe('');
+      await api.apply(view, {
+        kind: 'edit',
+        id: original.id,
+        fields: {
+          title: '虛構繳款更正摘要',
+          date: original.date,
+          amount: original.amount,
+          direction: '轉帳',
+          account: original.account,
+          category: '',
+          keepDuplicate: false,
+        },
+      });
+      view = await api.read();
+      const named = view.rows.find(({ id }) => id === original.id)!;
+      expect(named).toMatchObject({ title: '虛構繳款更正摘要', type: 'TRANSFER' });
+      expect(named.transferAccountId).toBeUndefined();
+      expect(named.transferCandidates).toEqual([
+        expect.objectContaining({ kind: 'PAIR', id: credit.draftId }),
+      ]);
+      view = await api.apply(view, {
+        kind: 'pairTransfer',
+        id: original.id,
+        otherDraftId: credit.draftId,
+      });
+      view = await api.apply(
+        view,
+        {
+          kind: 'selectGroup',
+          id: original.id,
+          selected: true,
+        },
+        'selections',
+      );
+      const { approval, summary } = await api.preview(view);
+      expect(summary.entries).toMatchObject([
+        {
+          kind: 'TRANSFER',
+          movements: [
+            { accountId: bank.id, amountMinor: '-100' },
+            { accountId: card.id, amountMinor: '100' },
+          ],
+        },
+      ]);
+      expect((await api.confirm(approval)).groups).toMatchObject([{ status: 'POSTED' }]);
+      expect(await fixture.transactions()).toMatchObject([
+        {
+          type: 'TRANSFER',
+          accountId: bank.id,
+          toAccountId: card.id,
+          title: '虛構繳款更正摘要',
+          amount: 100,
+        },
+      ]);
+    } finally {
+      await api.app.close();
+    }
+  });
+
+  it('正式配對拒絕其他帳本、其他批次、已略過與已入帳的目標', async () => {
+    const bank = await fixture.createAccount('虛構銀行');
+    const card = await fixture.createAccount('虛構卡片', true);
+    const ownBatch = fixture.scope;
+    const posted = await transferLeg({ accountId: card.id, amount: 100, reference: '已入帳繳款' });
+    const api = await formalApi();
+    try {
+      let view = await api.read(posted.documentId);
+      view = await api.apply(view, {
+        kind: 'setType',
+        id: pointerId(posted),
+        type: 'TRANSFER',
+        flow: 'IN',
+        transferAccountId: bank.id,
+      });
+      view = await api.apply(
+        view,
+        { kind: 'select', id: pointerId(posted), selected: true },
+        'selections',
+      );
+      expect((await api.confirm((await api.preview(view)).approval)).groups).toMatchObject([
+        { status: 'POSTED' },
+      ]);
+      const skipped = await transferLeg({ accountId: card.id, amount: 100, reference: '略過繳款' });
+      view = await api.read(skipped.documentId);
+      expect(
+        (await api.apply(view, { kind: 'skip', id: pointerId(skipped), skipped: true })).rows[0]
+          ?.status,
+      ).toBe('skipped');
+      await fixture.newBatch();
+      const anotherBatch = await transferLeg({
+        accountId: card.id,
+        amount: 100,
+        reference: '其他批次繳款',
+      });
+      await fixture.prisma.ledgerMember.create({
+        data: { ledgerId: fixture.otherLedgerId, userId: fixture.uploaderId, role: 'EDITOR' },
+      });
+      await fixture.newBatch(fixture.otherLedgerId);
+      const anotherLedger = await transferLeg({
+        accountId: card.id,
+        amount: 100,
+        reference: '其他帳本繳款',
+      });
+      fixture.scope = ownBatch;
+      const debit = await transferLeg({ accountId: bank.id, amount: -100, reference: '新的扣款' });
+      view = await api.read(debit.documentId);
+      view = await api.apply(view, {
+        kind: 'setType',
+        id: pointerId(debit),
+        type: 'TRANSFER',
+        flow: 'OUT',
+      });
+      const before = await fixture.stage().readReviewState(ownBatch);
+      const expected = await api.apply(
+        view,
+        {
+          kind: 'pairTransfer',
+          id: pointerId(debit),
+          otherDraftId: randomUUID(),
+        },
+        'decisions',
+        400,
+      );
+      for (const target of [anotherLedger, anotherBatch, skipped, posted]) {
+        const candidates = view.rows[0]?.transferCandidates ?? [];
+        expect(candidates.some(({ id }) => id === target.draftId)).toBe(false);
+        expect(
+          await api.apply(
+            view,
+            {
+              kind: 'pairTransfer',
+              id: pointerId(debit),
+              otherDraftId: target.draftId,
+            },
+            'decisions',
+            400,
+          ),
+        ).toEqual(expected);
+      }
+      expect(await fixture.stage().readReviewState(ownBatch)).toEqual(before);
+    } finally {
+      await api.app.close();
+    }
+  });
+
+  it('IMP-15、18：正式控制器列出日差、明選跨文件配對並入帳', async () => {
+    const bank = await fixture.createAccount('虛構銀行');
+    const card = await fixture.createAccount('虛構卡片', true);
+    const cash = await fixture.createAccount('虛構收支帳戶');
+    const category = await fixture.createCategory('虛構支出');
+    const debit = await transferLeg({ accountId: bank.id, amount: -1500000, date: '2026-01-30' });
+    const credits = [];
+    // 同額候選是不同扣款的繳款列，沒有共用來源編號。
+    for (const date of ['2026-01-30', '2026-02-02', '2026-02-04', '2026-02-05'])
+      credits.push(
+        await transferLeg({ accountId: card.id, amount: 1500000, date, reference: `卡片-${date}` }),
+      );
+    const day = '2026-02-01';
+    const expense = await transferLeg({
+      accountId: cash.id,
+      categoryId: category.id,
+      amount: -80,
+      date: day,
+    });
+    await fixture.prisma.transaction.createMany({
+      data: [
+        [day, '同日支出'],
+        ['2026-02-02', '隔日支出'],
+      ].map(([date, title]) => ({
+        ledgerId: fixture.ledgerId,
+        creatorId: fixture.uploaderId,
+        accountId: cash.id,
+        type: 'EXPENSE',
+        amount: 80,
+        title,
+        date: new Date(date!),
+      })),
+    });
+    const api = await formalApi();
+    try {
+      const ordinary = (await api.read(expense.documentId)).rows[0]!;
+      expect(ordinary.duplicateReference).toContain('同日支出');
+      expect(ordinary.duplicateReference).not.toContain('隔日支出');
+      expect(ordinary.transferCandidates ?? []).toHaveLength(0);
+      let view = await api.read(debit.documentId);
+      view = await api.apply(view, {
+        kind: 'setType',
+        id: pointerId(debit),
+        type: 'TRANSFER',
+        flow: 'OUT',
+      });
+      expect(
+        view.rows[0]?.transferCandidates
+          ?.filter(({ kind }) => kind === 'PAIR')
+          .map(({ id, dayGap }) => [id, dayGap]),
+      ).toEqual([
+        [credits[0]!.draftId, 0],
+        [credits[1]!.draftId, 3],
+        [credits[2]!.draftId, 5],
+      ]);
+      expect(view.selection.expected).toBe(0);
+      const pair = {
+        kind: 'pairTransfer',
+        id: pointerId(debit),
+        otherDraftId: credits[1]!.draftId,
+      };
+      await api.apply(view, { ...pair, otherDraftId: credits[3]!.draftId }, 'decisions', 400);
+      const paired = await api.apply(view, pair);
+      await api.apply(view, pair, 'decisions', 409);
+      expect(paired.rows[0]?.groupMembers?.map(({ id }) => id)).toEqual(
+        expect.arrayContaining([pointerId(debit), pointerId(credits[1]!)]),
+      );
+      expect(paired.selection.expected).toBe(0);
+      const all = await api.read();
+      const selected = await api.apply(
+        all,
+        { kind: 'selectGroup', id: pointerId(debit), selected: true },
+        'selections',
+      );
+      const { approval, summary } = await api.preview(selected);
+      expect(summary.entries).toMatchObject([
+        {
+          kind: 'TRANSFER',
+          movements: [
+            { accountId: bank.id, amountMinor: '-1500000' },
+            { accountId: card.id, amountMinor: '1500000' },
+          ],
+        },
+      ]);
+      expect(summary.totals).toMatchObject([{ incomeMinor: '0', expenseMinor: '0' }]);
+      expect((await api.confirm(approval)).groups).toMatchObject([{ status: 'POSTED' }]);
+      expect(
+        (await fixture.transactions()).filter(({ type }) => type === 'TRANSFER'),
+      ).toMatchObject([{ accountId: bank.id, toAccountId: card.id, amount: 1500000 }]);
+      expect(await fixture.balances()).toEqual(expect.arrayContaining([-1500000, 1500000]));
+    } finally {
+      await api.app.close();
+    }
+  });
+
+  it.each(['IN', 'OUT'] as const)(
+    'IMP-16、17：正式控制器單列 %s 入帳，下一批可只連結來源',
+    async (flow) => {
+      const bank = await fixture.createAccount('虛構銀行');
+      const card = await fixture.createAccount('虛構卡片', true);
+      const inbound = flow === 'IN';
+      const first = await transferLeg({
+        accountId: inbound ? card.id : bank.id,
+        amount: inbound ? 1500000 : -1500000,
+      });
+      const api = await formalApi();
+      try {
+        let view = await api.read();
+        view = await api.apply(view, {
+          kind: 'setType',
+          id: pointerId(first),
+          flow,
+          type: 'TRANSFER',
+          transferAccountId: inbound ? bank.id : card.id,
+        });
+        expect(view.rows[0]?.transfer).toMatchObject({
+          kind: 'ACCOUNT',
+          from: bank.name,
+          to: card.name,
+        });
+        const bulk = await api.apply(view, { kind: 'selectScope' }, 'selections');
+        expect(bulk.selection.expected).toBe(0);
+        view = await api.apply(
+          bulk,
+          { kind: 'select', id: pointerId(first), selected: true },
+          'selections',
+        );
+        const firstPreview = await api.preview(view);
+        expect(firstPreview.summary.entries[0]?.movements).toEqual([
+          { accountId: bank.id, amountMinor: '-1500000' },
+          { accountId: card.id, amountMinor: '1500000' },
+        ]);
+        const created = await api.confirm(firstPreview.approval);
+        const createdPath = api.batchPath();
+        const [original] = await fixture.transactions();
+        const balances = await fixture.balances();
+        await fixture.newBatch();
+        const second = await transferLeg({
+          accountId: inbound ? bank.id : card.id,
+          amount: inbound ? -1500000 : 1500000,
+        });
+        view = await api.read();
+        if (inbound)
+          view = await api.apply(view, {
+            kind: 'setType',
+            id: pointerId(second),
+            type: 'TRANSFER',
+            flow: 'OUT',
+          });
+        expect(view.rows[0]?.transferCandidates).toEqual(
+          expect.arrayContaining([expect.objectContaining({ id: original!.id, canLink: true })]),
+        );
+        expect(view.rows[0]?.selection).toBe('none');
+        view = await api.apply(view, {
+          kind: 'linkTransfer',
+          id: pointerId(second),
+          existingId: original!.id,
+        });
+        view = await api.apply(
+          view,
+          { kind: 'select', id: pointerId(second), selected: true },
+          'selections',
+        );
+        const link = await api.preview(view);
+        expect(link.summary.entries).toHaveLength(0);
+        expect(link.summary.links).toMatchObject([{ transactionId: original!.id }]);
+        const linked = await api.confirm(link.approval);
+        expect(await fixture.transactions()).toHaveLength(1);
+        expect(await fixture.balances()).toEqual(balances);
+        await api.client
+          .get(`${api.ledgerPath}/transactions/${original!.id}/import-sources`)
+          .expect(200)
+          .expect((response) => {
+            const sources = response.body as Awaited<ReturnType<ImportHistoryService['sources']>>;
+            expect(sources.map(({ source }) => source.documentId).sort()).toEqual(
+              [first.documentId, second.documentId].sort(),
+            );
+          });
+        for (const [path, confirmationId] of [
+          [createdPath, created.confirmationId],
+          [api.batchPath(), linked.confirmationId],
+        ]) {
+          const response = await api.client
+            .post(`${path}/undo-previews`)
+            .send({ confirmationId })
+            .expect(200);
+          expect(response.body).toMatchObject({ groups: [{ eligible: false }] });
+        }
+      } finally {
+        await api.app.close();
+      }
+    },
+  );
+
+  it.each(['撤銷', '改金額'] as const)(
+    'IMP-19、26：正式控制器拒絕同批連結，交易%s後恢復待核對',
+    async (change) => {
+      const from = await fixture.createAccount('虛構銀行');
+      const to = await fixture.createAccount('虛構卡片', true);
+      const stranger = await fixture.prisma.account.create({
+        data: { userId: fixture.strangerId, name: '虛構他人帳戶', type: 'CASH' },
+      });
+      const temporary = await fixture.createTemporaryAccount();
+      const first = await transferLeg({ accountId: from.id, amount: -100 });
+      const api = await formalApi();
+      try {
+        let view = await api.read();
+        const base = { kind: 'setType', id: pointerId(first), flow: 'OUT', type: 'TRANSFER' };
+        expect(view.accountOptions?.map(({ id }) => id)).toEqual(
+          expect.arrayContaining([from.id, to.id]),
+        );
+        for (const account of [stranger, temporary]) {
+          expect(view.accountOptions?.map(({ id }) => id)).not.toContain(account.id);
+          await api.apply(view, { ...base, transferAccountId: account.id }, 'decisions', 400);
+        }
+        view = await api.apply(view, { ...base, transferAccountId: to.id });
+        view = await api.apply(
+          view,
+          { kind: 'select', id: pointerId(first), selected: true },
+          'selections',
+        );
+        const { approval } = await api.preview(view);
+        const posted = await api.confirm(approval);
+        const [created] = await fixture.transactions();
+        const hidden = await fixture.prisma.transaction.createManyAndReturn({
+          data: [
+            { ledgerId: fixture.otherLedgerId, accountId: from.id },
+            { ledgerId: fixture.ledgerId, accountId: stranger.id },
+            { ledgerId: fixture.ledgerId, accountId: temporary.id },
+          ].map((data) => ({
+            ...data,
+            creatorId: fixture.uploaderId,
+            type: 'TRANSFER',
+            toAccountId: to.id,
+            amount: 100,
+            date: new Date('2026-02-01'),
+          })),
+        });
+        const second = await transferLeg({ accountId: to.id, amount: 100 });
+        view = await api.read(second.documentId);
+        expect(view.rows[0]?.transferCandidates).toEqual([
+          expect.objectContaining({ id: created!.id, canLink: false, canSkipDuplicate: true }),
+        ]);
+        for (const { id } of [created!, ...hidden])
+          await api.apply(
+            view,
+            { kind: 'linkTransfer', id: pointerId(second), existingId: id },
+            'decisions',
+            400,
+          );
+        view = await api.apply(view, {
+          kind: 'skip',
+          id: pointerId(second),
+          skipped: true,
+          existingId: created!.id,
+        });
+        expect(view.rows[0]?.status).toBe('skipped');
+        if (change === '改金額') {
+          await transactionService().update(fixture.ledgerId, created!.id, fixture.uploaderId, {
+            amount: 101,
+          });
+        } else {
+          const undo = (
+            await api.client
+              .post(`${api.batchPath()}/undo-previews`)
+              .send({ confirmationId: posted.confirmationId })
+              .expect(200)
+          ).body as Awaited<ReturnType<ImportUndoService['preview']>>;
+          await api.client
+            .post(`${api.batchPath()}/undos`)
+            .set('Idempotency-Key', randomUUID())
+            .send({ ...undo.approval, confirmed: true })
+            .expect(201);
+        }
+        view = await api.read(second.documentId);
+        expect(view.rows[0]?.status).toBe('match');
+        expect(view.selection.expected).toBe(0);
+        await fixture.prisma.ledgerMember.update({
+          where: { ledgerId_userId: { ledgerId: fixture.ledgerId, userId: fixture.uploaderId } },
+          data: { role: 'VIEWER' },
+        });
+        await api.client.get(`${api.batchPath()}/reviews`).expect(403);
+        await api.apply(
+          view,
+          { kind: 'pairTransfer', id: pointerId(second), otherDraftId: first.draftId },
+          'decisions',
+          403,
+        );
+      } finally {
+        await api.app.close();
+      }
+    },
+  );
+
+  it('IMP-20：正式確認中斷後用同一鍵續辦，已提交的轉帳不重記', async () => {
+    const bank = await fixture.createAccount('虛構銀行');
+    const card = await fixture.createAccount('虛構卡片', true);
+    const rows = [
+      await transferLeg({
+        accountId: bank.id,
+        amount: -100,
+        date: '2026-02-01',
+        reference: '扣款甲',
+      }),
+      await transferLeg({
+        accountId: bank.id,
+        amount: -100,
+        date: '2026-02-04',
+        reference: '扣款乙',
+      }),
+    ];
+    const api = await formalApi();
+    try {
+      let view = await api.read();
+      for (const row of rows)
+        view = await api.apply(view, {
+          kind: 'setType',
+          id: pointerId(row),
+          type: 'TRANSFER',
+          flow: 'OUT',
+          transferAccountId: card.id,
+        });
+      for (const row of rows)
+        view = await api.apply(
+          view,
+          { kind: 'select', id: pointerId(row), selected: true },
+          'selections',
+        );
+      const { approval } = await api.preview(view);
+      fixture.interrupt('afterCommit');
+      const key = randomUUID();
+      await api.confirm(approval, 500, key);
+      expect(await fixture.counts()).toMatchObject({ transactions: 1, groups: 1 });
+      const result = await api.confirm(approval, 201, key, true);
+      expect(result.groups).toMatchObject([{ status: 'POSTED' }, { status: 'POSTED' }]);
+      expect(await fixture.counts()).toMatchObject({ transactions: 2, groups: 2, claims: 2 });
+    } finally {
+      await api.app.close();
+    }
+  });
+
+  it('IMP-20：正式送出遇到新轉入候選而停止，重預覽後只入帳一筆', async () => {
+    const from = await fixture.createAccount('虛構銀行');
+    const to = await fixture.createAccount('虛構卡片', true);
+    const alternate = await fixture.createAccount('虛構另一銀行');
+    const row = await transferLeg({ accountId: to.id, amount: 100 });
+    const api = await formalApi();
+    try {
+      let view = await api.read();
+      view = await api.apply(view, {
+        kind: 'setType',
+        id: pointerId(row),
+        type: 'TRANSFER',
+        flow: 'IN',
+        transferAccountId: from.id,
+      });
+      view = await api.apply(
+        view,
+        { kind: 'select', id: pointerId(row), selected: true },
+        'selections',
+      );
+      const first = await api.preview(view);
+      let candidate: string | undefined;
+      fixture.at('beforeGroupLock', async () => {
+        candidate = (await formalTransfer(alternate.id, to.id, 100)).id;
+      });
+      expect((await api.confirm(first.approval)).groups).toMatchObject([
+        { status: 'FAILED', code: 'IMPORT_MATCH_CONFLICT' },
+      ]);
+      expect(await fixture.counts()).toMatchObject({ groups: 0 });
+      await transactionService().remove(fixture.ledgerId, candidate!);
+      const second = await api.preview(view);
+      expect(second.approval.previewId).not.toBe(first.approval.previewId);
+      expect((await api.confirm(second.approval)).groups).toMatchObject([{ status: 'POSTED' }]);
+      expect((await fixture.transactions()).filter(({ deletedAt }) => !deletedAt)).toHaveLength(1);
+    } finally {
+      await api.app.close();
+    }
+  });
+
+  it.each(['CSV', 'PDF'] as const)(
+    'IMP-21：正式控制器逐一切換 %s 的 5 種交易種類',
+    async (sourceType) => {
+      const bank = await fixture.createAccount('虛構銀行');
+      const card = await fixture.createAccount('虛構卡片', true);
+      const expense = await fixture.createCategory('房租');
+      const income = await fixture.prisma.category.create({
+        data: { ledgerId: fixture.ledgerId, name: '虛構收入', type: 'INCOME' },
+      });
+      const pdf = sourceType === 'PDF' ? makePdf([{}]) : undefined;
+      const debit = await transferLeg({
+        accountId: bank.id,
+        amount: -100,
+        categoryId: expense.id,
+        pdf,
+      });
+      const credit = await transferLeg({
+        accountId: card.id,
+        amount: 100,
+        categoryId: income.id,
+        pdf,
+      });
+      const api = await formalApi();
+      const options = [
+        { type: 'EXPENSE', flow: 'OUT', categoryId: expense.id },
+        { type: 'INCOME', flow: 'IN', categoryId: income.id },
+        { type: 'TRANSFER', flow: 'OUT', transferAccountId: card.id },
+        { type: 'REFUND', flow: 'IN', categoryId: income.id },
+        { type: 'FEE', flow: 'OUT', categoryId: expense.id },
+      ] as const;
+      const change = (id: string, entry: (typeof options)[number]) => ({
+        kind: 'setType',
+        id,
+        ...entry,
+      });
+      try {
+        for (const end of [debit, credit]) {
+          let view = await api.read();
+          view = await api.apply(view, {
+            kind: 'setType',
+            id: pointerId(debit),
+            type: 'TRANSFER',
+            flow: 'OUT',
+          });
+          view = await api.apply(view, {
+            kind: 'pairTransfer',
+            id: pointerId(debit),
+            otherDraftId: credit.draftId,
+          });
+          const changed = await api.apply(view, change(pointerId(end), options[0]));
+          expect(changed.rows.find(({ id }) => id === pointerId(end))?.type).toBe('EXPENSE');
+          expect(changed.rows.every(({ transfer }) => transfer?.kind !== 'PAIR')).toBe(true);
+          expect(changed.selection.selected).toBe(0);
+        }
+        let view = await api.read();
+        const id = pointerId(debit);
+        for (const previous of options)
+          for (const next of options) {
+            view = await api.apply(view, change(id, previous));
+            view = await api.apply(view, change(id, next));
+            const row = view.rows.find((item) => item.id === id)!;
+            expect(row).toMatchObject({ type: next.type, flow: next.flow });
+            expect(row.transferAccountId).toBe(next.type === 'TRANSFER' ? card.id : undefined);
+            expect(row.category).toBe(
+              next.type === 'TRANSFER' ? '' : next.flow === 'OUT' ? expense.name : income.name,
+            );
+          }
+        view = await api.apply(view, change(id, options[0]));
+        await api.apply(view, { ...change(id, options[0]), flow: 'IN' }, 'decisions', 400);
+        view = await api.read();
+        const row = view.rows.find((item) => item.id === id)!;
+        expect(row).toMatchObject({ type: 'EXPENSE', money: { minor: '-100' }, category: '房租' });
+        await api.apply(
+          view,
+          {
+            kind: 'edit',
+            id,
+            fields: {
+              title: row.title,
+              account: row.account,
+              amount: row.amount,
+              category: row.category,
+              date: row.date,
+              direction: '轉帳',
+              keepDuplicate: false,
+            },
+          },
+          'decisions',
+          400,
+        );
+        expect(await fixture.transactions()).toHaveLength(0);
+      } finally {
+        await api.app.close();
+      }
+    },
+    25_000,
+  );
+
+  it('IMP-17、27：一般收入連結前批轉帳，重啟後餘額相同且兩批都不能撤銷', async () => {
+    const from = await fixture.createAccount('付款');
+    const to = await fixture.createAccount('信用卡', true);
+    const original = await transferLeg({
+      accountId: from.id,
+      amount: -1500000,
+      otherAccountId: to.id,
+    });
+    const createdScope = { ...fixture.scope };
+    const created = await fixture.confirm(await fixture.pick([original]));
+    const transactionId = (await fixture.transactions())[0]!.id;
+    const accounts = new AccountsService(fixture.prisma);
+    const balances = async () =>
+      (await accounts.list(fixture.uploaderId))
+        .map(({ id, balance }) => [id, balance] as const)
+        .sort(([left], [right]) => left.localeCompare(right));
+    const before = await balances();
+    expect(before).toEqual(
+      expect.arrayContaining([
+        [from.id, -1500000],
+        [to.id, 1500000],
+      ]),
+    );
+    await fixture.newBatch();
+    const income = await fixture.prisma.category.create({
+      data: { ledgerId: fixture.ledgerId, name: '虛構收入', type: 'INCOME' },
+    });
+    const credit = await transferLeg({
+      accountId: to.id,
+      amount: 1500000,
+      date: '2026-02-04',
+      categoryId: income.id,
+    });
+    const pending = await savedLeg(credit);
+    expect(pending.row.existingTransferCandidates).toEqual([transactionId]);
+    expect(pending.row.status).toBe('DUPLICATE');
+    await pending.session.linkTransfer(fixture.scope, pending.request, {
+      ...credit,
+      existingId: transactionId,
+    });
+    await fixture.restart();
+    const preview = await fixture.pick([credit]);
+    expect(preview.summary.counts).toMatchObject({ linkOnly: 1, plannedEntries: 0 });
+    const linked = await fixture.confirm(preview);
+    expect(linked.groups).toMatchObject([{ status: 'POSTED', transactionIds: [transactionId] }]);
+    expect(await fixture.transactions()).toHaveLength(1);
+    expect(await balances()).toEqual(before);
+    const history = new ImportHistoryService(fixture.prisma);
+    expect(await history.sources(fixture.uploaderId, fixture.ledgerId, transactionId)).toHaveLength(
+      2,
+    );
+    const undo = new ImportUndoService(fixture.prisma);
+    for (const [scope, id] of [
+      [createdScope, created.confirmationId],
+      [fixture.scope, linked.confirmationId],
+    ] as const)
+      expect((await undo.preview(fixture.uploaderId, scope, id!)).groups).toMatchObject([
+        { eligible: false },
+      ]);
+  });
+
+  it.each(['撤銷', '刪除', '改金額'] as const)(
+    'IMP-19、27：同批轉帳略過可續辦，原交易%s後回待核對',
+    async (change) => {
+      const from = await fixture.createAccount('付款');
+      const to = await fixture.createAccount('信用卡', true);
+      const debit = await transferLeg({ accountId: from.id, amount: -100, otherAccountId: to.id });
+      const created = await fixture.confirm(await fixture.pick([debit]));
+      const [prior] = await fixture.transactions();
+      const credit = await transferLeg({ accountId: to.id, amount: 100, date: '2026-02-04' });
+      const pending = await savedLeg(credit);
+      expect(pending.row.existingTransferCandidates).toEqual([prior!.id]);
+      expect(pending.row.transferCandidates).toEqual([]);
+      await expect(
+        pending.session.linkTransfer(fixture.scope, pending.request, {
+          ...credit,
+          existingId: prior!.id,
+        }),
+      ).rejects.toMatchObject({ status: 400 });
+      await pending.session.setDecision(fixture.scope, {
+        ...pending.request,
+        decision: { ...credit, kind: 'SKIP', skipped: true, existingId: prior!.id },
+      });
+      await fixture.restart();
+      expect((await savedLeg(credit)).row.status).toBe('SKIPPED');
+      if (change === '撤銷') {
+        const undo = new ImportUndoService(fixture.prisma);
+        const { approval } = await undo.preview(
+          fixture.uploaderId,
+          fixture.scope,
+          created.confirmationId!,
+        );
+        await undo.execute(fixture.uploaderId, fixture.scope, {
+          ...approval,
+          confirmed: true,
+          key: randomUUID(),
+        });
+      } else if (change === '刪除') await transactionService().remove(fixture.ledgerId, prior!.id);
+      else {
+        await fixture.createTemporaryAccount();
+        await transactionService().update(fixture.ledgerId, prior!.id, fixture.uploaderId, {
+          amount: 101,
+        });
+      }
+      const reopened = (await savedLeg(credit)).row;
+      expect(reopened.issues).toContain('TRANSFER_DUPLICATE_CHANGED');
+      expect(reopened.selectable.explicit).toBe(false);
+      expect(
+        await fixture.prisma.importGroupTransaction.count({
+          where: { batchId: fixture.scope.batchId },
+        }),
+      ).toBe(1);
+    },
+  );
+
+  it.each(['afterLock', 'beforeGroupLock'] as const)(
+    'IMP-20：%s 新增只符合轉入端的候選後匯入 0 筆',
+    async (point) => {
+      const from = await fixture.createAccount('付款');
+      const to = await fixture.createAccount('信用卡', true);
+      const income = await fixture.prisma.category.create({
+        data: { ledgerId: fixture.ledgerId, name: '虛構收入', type: 'INCOME' },
+      });
+      const credit = await transferLeg({ accountId: to.id, amount: 100, categoryId: income.id });
+      expect((await savedLeg(credit)).row.existingTransferCandidates).toEqual([]);
+      const preview = await fixture.pick([credit]);
+      fixture.at(point, async () => {
+        await formalTransfer(from.id, to.id, 100);
+      });
+      if (point === 'afterLock')
+        await expect(fixture.confirm(preview)).rejects.toMatchObject({
+          errorCode: 'IMPORT_SNAPSHOT_CHANGED',
+        });
+      else
+        expect((await fixture.confirm(preview)).groups).toMatchObject([
+          {
+            status: 'FAILED',
+            code: 'IMPORT_MATCH_CONFLICT',
+          },
+        ]);
+      expect(await fixture.counts()).toMatchObject({ transactions: 1, groups: 0 });
+    },
+  );
+
+  it.each(['改日期', '刪除'] as const)(
+    'IMP-20：已核對的轉入候選在各組鎖前%s會停止',
+    async (change) => {
+      const from = await fixture.createAccount('付款');
+      const to = await fixture.createAccount('信用卡', true);
+      const prior = await formalTransfer(from.id, to.id, 100);
+      const credit = await transferLeg({ accountId: to.id, amount: 100, otherAccountId: from.id });
+      await fixture.decide({ ...credit, kind: 'DUPLICATE', keep: true });
+      const preview = await fixture.pick([credit]);
+      if (change === '改日期') await fixture.createTemporaryAccount();
+      fixture.at('beforeGroupLock', async () => {
+        if (change === '刪除') await transactionService().remove(fixture.ledgerId, prior.id);
+        else
+          await transactionService().update(fixture.ledgerId, prior.id, fixture.uploaderId, {
+            date: '2026-03-01T00:00:00.000Z',
+          });
+      });
+      expect((await fixture.confirm(preview)).groups).toMatchObject([
+        { status: 'FAILED', code: 'IMPORT_MATCH_CONFLICT' },
+      ]);
+      expect((await fixture.counts()).groups).toBe(0);
+    },
+  );
+
+  it('B5：候選恢復後重新預覽可送出，舊編號仍遭拒', async () => {
+    const from = await fixture.createAccount('付款');
+    const to = await fixture.createAccount('收款');
+    const debit = await transferLeg({ accountId: from.id, amount: -100, otherAccountId: to.id });
+    const preview = await fixture.pick([debit]);
+    let duplicateId: string | undefined;
+    fixture.at('beforeGroupLock', async () => {
+      duplicateId = (await formalTransfer(from.id, to.id, 100)).id;
+    });
+    expect((await fixture.confirm(preview)).groups).toMatchObject([
+      { status: 'FAILED', code: 'IMPORT_MATCH_CONFLICT' },
+    ]);
+    await expect(fixture.confirm(preview)).rejects.toMatchObject({
+      errorCode: 'IMPORT_SNAPSHOT_CHANGED',
+    });
+    await transactionService().remove(fixture.ledgerId, duplicateId!);
+    const fresh = await fixture.posting.preview(fixture.uploaderId, fixture.scope, preview.review);
+    expect(fresh.previewId).not.toBe(preview.previewId);
+    await expect(fixture.confirm(preview)).rejects.toMatchObject({
+      errorCode: 'IMPORT_SNAPSHOT_CHANGED',
+    });
+    expect((await fixture.confirm(fresh)).groups).toMatchObject([{ status: 'POSTED' }]);
+    expect(await fixture.counts()).toMatchObject({ transactions: 2, groups: 1 });
+    expect(
+      (await fixture.transactions()).filter(({ deletedAt }) => deletedAt === null),
+    ).toHaveLength(1);
+  });
+
+  it.each(['IN', 'OUT'] as const)('C5：%s 候選跨月且以台灣午夜界定第 5 天', async (flow) => {
+    const main = await fixture.createAccount('來源帳戶');
+    const chosen = await fixture.createAccount('選定對方');
+    const different = await fixture.createAccount('既有交易的對方');
+    const target = await transferLeg({
+      accountId: main.id,
+      otherAccountId: chosen.id,
+      amount: flow === 'IN' ? 100 : -100,
+    });
+    const [from, to] = flow === 'IN' ? [different.id, main.id] : [main.id, different.id];
+    const previousSix = await formalTransfer(from, to, 100, '2026-01-26T15:59:59.999Z');
+    const previousFive = await formalTransfer(from, to, 100, '2026-01-26T16:00:00.000Z');
+    const nextFive = await formalTransfer(from, to, 100, '2026-02-06T15:59:59.999Z');
+    const nextSix = await formalTransfer(from, to, 100, '2026-02-06T16:00:00.000Z');
+    const hits = (await savedLeg(target)).row.existingTransferCandidates;
+    expect(hits).toHaveLength(2);
+    expect(hits).toEqual(expect.arrayContaining([previousFive.id, nextFive.id]));
+    expect(hits).not.toContain(previousSix.id);
+    expect(hits).not.toContain(nextSix.id);
+  });
+
+  it('B2：外幣轉帳用台幣結算額比對，鎖內重查採用同一金額', async () => {
+    const from = await fixture.createAccount('外幣來源');
+    const to = await fixture.createAccount('台幣帳戶');
+    const amountMinor = '-3000';
+    const documentId = await fixture.publish({
+      page: 1,
+      rows: [{ ...postingSource(1, Number(amountMinor)), currency: 'USD' }],
+      drafts: [
+        {
+          date: '2026-02-01',
+          currency: 'USD',
+          amountMinor,
+          rowOrdinals: [1],
+          issueCodes: [],
+          candidateGroups: [fixture.match(from.id)],
+        },
+      ],
+    });
+    await fixture.decide({
+      kind: 'CONTROL',
+      documentId,
+      origin: 'MANUAL',
+      reason: '虛構外幣來源合計',
+      control: { kind: 'NET', currency: 'USD', expectedMinor: amountMinor },
+    });
+    const before = await savedLeg({ documentId, ordinal: 1 });
+    const target = { documentId, ordinal: 1, draftId: before.row.draftIds[0]! };
+    const prior = await formalTransfer(from.id, to.id, 91_000);
+    expect((await savedLeg(target)).row.existingTransferCandidates).toEqual([]);
+    await fixture.decide({
+      ...target,
+      kind: 'DETAIL',
+      detail: { settlement: { currency: 'TWD', amountMinor: '-91000' } },
+    });
+    const current = await savedLeg(target);
+    await current.session.setType(fixture.scope, current.request, {
+      ...target,
+      type: 'TRANSFER',
+      flow: 'OUT',
+      transferAccountId: to.id,
+    });
+    expect((await savedLeg(target)).row.existingTransferCandidates).toEqual([prior.id]);
+    await fixture.decide({ ...target, kind: 'DUPLICATE', keep: true });
+    const approval = await fixture.pick([target]);
+    fixture.at('beforeGroupLock', () => transactionService().remove(fixture.ledgerId, prior.id));
+    expect((await fixture.confirm(approval)).groups).toMatchObject([
+      { status: 'FAILED', code: 'IMPORT_MATCH_CONFLICT' },
+    ]);
+  });
+
+  it.each(['金額', '日期', '種類', '略過'] as const)(
+    'C5：連結後改%s，另一列可連結原交易',
+    async (change) => {
+      const from = await fixture.createAccount('付款');
+      const to = await fixture.createAccount('收款');
+      const prior = await formalTransfer(from.id, to.id, 100);
+      const first = await transferLeg({ accountId: to.id, amount: 100 });
+      const opening = await savedLeg(first);
+      await opening.session.linkTransfer(fixture.scope, opening.request, {
+        ...first,
+        existingId: prior.id,
+      });
+      expect((await savedLeg(first)).row.selectable.explicit).toBe(true);
+      if (change === '略過') await fixture.decide({ ...first, kind: 'SKIP', skipped: true });
+      else if (change === '種類') {
+        const current = await savedLeg(first);
+        await current.session.setType(fixture.scope, current.request, {
+          ...first,
+          type: 'FEE',
+          flow: 'OUT',
+        });
+      } else
+        await fixture.decide({
+          ...first,
+          kind: 'CORRECTION',
+          values: change === '金額' ? { amountMinor: '99' } : { date: '2026-03-01' },
+        });
+      await fixture.restart();
+      expect((await savedLeg(first)).row.selectable.explicit).toBe(false);
+      const second = await transferLeg({ accountId: from.id, amount: -100 });
+      const next = await savedLeg(second);
+      await next.session.linkTransfer(fixture.scope, next.request, {
+        ...second,
+        existingId: prior.id,
+      });
+      const approval = await fixture.pick([second]);
+      expect(approval.summary.links).toEqual([
+        { transactionId: prior.id, sources: [{ documentId: second.documentId, ordinal: 1 }] },
+      ]);
+      expect((await fixture.confirm(approval)).groups).toMatchObject([{ status: 'POSTED' }]);
+      expect(await fixture.counts()).toMatchObject({ transactions: 1, groups: 1 });
+    },
+  );
+
+  it('IMP-20：鎖內首次查無候選，第二次查詢仍可發現轉入端', async () => {
+    const from = await fixture.createAccount('付款');
+    const to = await fixture.createAccount('信用卡', true);
+    const credit = await transferLeg({ accountId: to.id, amount: 100, otherAccountId: from.id });
+    const preview = await fixture.pick([credit]);
+    const originalRecheck = postingData.recheckCandidates;
+    const recheck = jest
+      .spyOn(postingData, 'recheckCandidates')
+      .mockImplementationOnce(async (tx, ...rest) => {
+        const findMany = tx.transaction.findMany.bind(tx.transaction);
+        const reads = jest
+          .spyOn(tx.transaction, 'findMany')
+          .mockImplementationOnce(findMany)
+          .mockImplementationOnce(
+            (query) =>
+              findMany(query).then(async (rows) => {
+                expect(rows).toHaveLength(0);
+                // 同一測試交易內注入，驗證沒有舊候選可鎖時也會執行第二次查詢。
+                await tx.transaction.create({
+                  data: {
+                    ledgerId: fixture.ledgerId,
+                    creatorId: fixture.uploaderId,
+                    accountId: from.id,
+                    toAccountId: to.id,
+                    type: 'TRANSFER',
+                    amount: 100,
+                    date: new Date('2026-02-04'),
+                  },
+                });
+                return rows;
+              }) as ReturnType<typeof findMany>,
+          );
+        try {
+          await originalRecheck(tx, ...rest);
+        } finally {
+          reads.mockRestore();
+        }
+      });
+    try {
+      expect((await fixture.confirm(preview)).groups).toMatchObject([
+        { status: 'FAILED', code: 'IMPORT_MATCH_CONFLICT' },
+      ]);
+      expect(await fixture.counts()).toMatchObject({ transactions: 0, groups: 0 });
+    } finally {
+      recheck.mockRestore();
+    }
+  });
+
+  it('IMP-20：第一組提交後出現候選，保留第一組並停止後續', async () => {
+    const from = await fixture.createAccount('付款');
+    const to = await fixture.createAccount('信用卡', true);
+    const rows = [];
+    for (const amount of [100, 200, 300])
+      rows.push(await transferLeg({ accountId: to.id, amount, otherAccountId: from.id }));
+    const preview = await fixture.pick(rows);
+    const second = preview.summary.entries[1]!;
+    fixture.at('afterCommit', async () => {
+      await formalTransfer(from.id, to.id, Number(second.amountMinor));
+    });
+    const key = randomUUID();
+    const result = await fixture.confirm(preview, key);
+    expect(result.groups.map(({ status }) => status)).toEqual(['POSTED', 'FAILED', 'PENDING']);
+    expect(await fixture.counts()).toMatchObject({ transactions: 2, groups: 1 });
+    await expect(fixture.confirm(preview, key, true)).rejects.toMatchObject({
+      errorCode: 'IMPORT_SNAPSHOT_CHANGED',
+    });
+  });
+
+  it('先提交一組後連續兩次候選衝突，重新預覽只入帳剩餘來源', async () => {
+    const from = await fixture.createAccount('付款');
+    const to = await fixture.createAccount('收款');
+    const rows = await transferLeg({ accountId: from.id, amount: -100, otherAccountId: to.id });
+    const other = await transferLeg({ accountId: from.id, amount: -200, otherAccountId: to.id });
+    const first = await fixture.pick([rows, other]);
+    const failedEntry = first.summary.entries[1]!;
+    let candidate: string | undefined;
+    const insert = async () => {
+      candidate = (await formalTransfer(from.id, to.id, Number(failedEntry.amountMinor))).id;
+    };
+    fixture.at('afterCommit', insert);
+    expect((await fixture.confirm(first)).groups.map(({ status }) => status)).toEqual([
+      'POSTED',
+      'FAILED',
+    ]);
+    await expect(fixture.confirm(first)).rejects.toMatchObject({
+      errorCode: 'IMPORT_SNAPSHOT_CHANGED',
+    });
+    await transactionService().remove(fixture.ledgerId, candidate!);
+    const remaining = failedEntry.sources;
+    const second = await fixture.pick(remaining);
+    fixture.at('beforeGroupLock', insert);
+    expect((await fixture.confirm(second)).groups.map(({ status }) => status)).toEqual(['FAILED']);
+    await transactionService().remove(fixture.ledgerId, candidate!);
+    await expect(fixture.confirm(second)).rejects.toMatchObject({
+      errorCode: 'IMPORT_SNAPSHOT_CHANGED',
+    });
+    const third = await fixture.posting.preview(fixture.uploaderId, fixture.scope, second.review);
+    expect(new Set([first.previewId, second.previewId, third.previewId]).size).toBe(3);
+    expect((await fixture.confirm(third)).groups.map(({ status }) => status)).toEqual(['POSTED']);
+    expect(await fixture.counts()).toMatchObject({ groups: 2, claims: 2 });
+    expect(
+      (await fixture.transactions())
+        .filter(({ deletedAt }) => !deletedAt)
+        .map(({ amount }) => amount)
+        .sort((a, b) => a - b),
+    ).toEqual([100, 200]);
+  });
+
+  it('IMP-27：同帳戶同額轉帳中斷後使用同鍵續辦，排除本次確認的交易', async () => {
+    const from = await fixture.createAccount('付款');
+    const to = await fixture.createAccount('信用卡', true);
+    const rows = [
+      await transferLeg({ accountId: from.id, amount: -100, otherAccountId: to.id }),
+      await transferLeg({
+        accountId: from.id,
+        amount: -100,
+        otherAccountId: to.id,
+        date: '2026-02-04',
+      }),
+    ];
+    const preview = await fixture.pick(rows);
+    const key = randomUUID();
+    fixture.interrupt('afterCommit');
+    await expect(fixture.confirm(preview, key)).rejects.toThrow('中斷驗收');
+    await fixture.restart();
+    expect((await fixture.confirm(preview, key, true)).groups.map(({ status }) => status)).toEqual([
+      'POSTED',
+      'POSTED',
+    ]);
+    expect(await fixture.counts()).toMatchObject({ transactions: 2, groups: 2, keys: 1 });
+  });
+
+  it('IMP-20：匯入重讀後的正式日期編輯等到提交才成功', async () => {
+    await fixture.createTemporaryAccount();
+    const from = await fixture.createAccount('付款');
+    const to = await fixture.createAccount('信用卡', true);
+    const prior = await formalTransfer(from.id, to.id, 100, '2026-01-01T00:00:00.000Z');
+    const credit = await transferLeg({ accountId: to.id, amount: 100, otherAccountId: from.id });
+    const preview = await fixture.pick([credit]);
+    const edits: Promise<unknown>[] = [];
+    fixture.at('beforeCommit', async () => {
+      const edit = transactionService().update(fixture.ledgerId, prior.id, fixture.uploaderId, {
+        date: '2026-02-02T00:00:00.000Z',
+      });
+      edits.push(edit);
+      void edit.catch(() => undefined);
+      await waitForBlockedQueries(fixture.prisma, 1);
+      expect(
+        (await fixture.prisma.transaction.findUniqueOrThrow({ where: { id: prior.id } })).date,
+      ).toEqual(new Date('2026-01-01T00:00:00.000Z'));
+    });
+    try {
+      expect((await fixture.confirm(preview)).groups[0]?.status).toBe('POSTED');
+    } finally {
+      await Promise.all(edits);
+    }
+    expect(
+      (await fixture.prisma.transaction.findUniqueOrThrow({ where: { id: prior.id } })).date,
+    ).toEqual(new Date('2026-02-02T00:00:00.000Z'));
+  });
+
+  it('IMP-20：正式日期編輯先提交時，匯入重讀後停止', async () => {
+    await fixture.createTemporaryAccount();
+    const from = await fixture.createAccount('付款');
+    const to = await fixture.createAccount('信用卡', true);
+    const prior = await formalTransfer(from.id, to.id, 100, '2026-01-01T00:00:00.000Z');
+    const credit = await transferLeg({ accountId: to.id, amount: 100, otherAccountId: from.id });
+    const preview = await fixture.pick([credit]);
+    fixture.at('beforeGroupLock', async () => {
+      await transactionService().update(fixture.ledgerId, prior.id, fixture.uploaderId, {
+        date: '2026-02-02T00:00:00.000Z',
+      });
+    });
+    expect((await fixture.confirm(preview)).groups).toMatchObject([
+      { status: 'FAILED', code: 'IMPORT_MATCH_CONFLICT' },
+    ]);
+    expect(await fixture.counts()).toMatchObject({ transactions: 1, groups: 0 });
+  });
+
+  it('C5：分帳移入匯入帳本後，等舊帳本的撤銷改等新帳本', async () => {
+    const { prisma, ledgerId, otherLedgerId, uploaderId } = fixture;
+    const account = await fixture.createAccount('虛構分帳帳戶');
+    const category = await fixture.createCategory('虛構分帳支出');
+    const sourceCategory = await prisma.category.create({
+      data: { ledgerId: otherLedgerId, name: '虛構原分帳支出', type: 'EXPENSE' },
+    });
+    const date = new Date('2026-03-01');
+    const split = await prisma.split.create({
+      data: {
+        ledgerId: otherLedgerId,
+        ownerId: uploaderId,
+        accountId: account.id,
+        categoryId: sourceCategory.id,
+        type: 'EXPENSE',
+        method: 'AMOUNT',
+        date,
+        total: 500,
+      },
+    });
+    const share = await prisma.transaction.create({
+      data: {
+        ledgerId: otherLedgerId,
+        splitId: split.id,
+        creatorId: uploaderId,
+        accountId: account.id,
+        categoryId: sourceCategory.id,
+        type: 'EXPENSE',
+        date,
+        amount: 500,
+      },
+    });
+    const approval = await fixture.prepare(1);
+    const moving = await holdLock(prisma, async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Ledger" WHERE id = ${otherLedgerId} FOR UPDATE`;
+      await tx.split.update({
+        where: { id: split.id },
+        data: { ledgerId, categoryId: category.id },
+      });
+      await tx.transaction.update({
+        where: { id: share.id },
+        data: { ledgerId, categoryId: category.id },
+      });
+    });
+    const retryWaiting = deferred();
+    const allowRetry = deferred();
+    let attempts = 0;
+    // 讓重試等匯入進入交易，兩個服務仍透過 PostgreSQL 取得各自的鎖。
+    const splitClient = {
+      async $transaction<T>(run: (tx: Prisma.TransactionClient) => Promise<T>) {
+        if (++attempts > 1) {
+          retryWaiting.resolve();
+          await allowRetry.promise;
+        }
+        return prisma.$transaction(run);
+      },
+    } as PrismaService;
+    const splits = new SplitsService(
+      splitClient,
+      new IdempotencyService(prisma),
+      transactionService(),
+    );
+    const removal = splits.remove(uploaderId, split.id);
+    void removal.catch(() => undefined);
+    let confirmation: ReturnType<ImportPostingFixture['confirm']> | undefined;
+    let checkedInsideCommit = false;
+    fixture.at('beforeCommit', async () => {
+      await Promise.race([
+        retryWaiting.promise,
+        removal.then(() => {
+          throw new Error('撤銷在取得新帳本鎖前完成');
+        }),
+      ]);
+      allowRetry.resolve();
+      await waitForBlockedQueries(prisma, 1);
+      expect(
+        (await prisma.split.findUniqueOrThrow({ where: { id: split.id } })).deletedAt,
+      ).toBeNull();
+      checkedInsideCommit = true;
+    });
+    try {
+      try {
+        await waitForBlockedQueries(prisma, 1);
+        confirmation = fixture.confirm(approval);
+        void confirmation.catch(() => undefined);
+        await waitForBlockedQueries(prisma, 2);
+      } finally {
+        await moving.release();
+      }
+      await confirmation;
+    } finally {
+      allowRetry.resolve();
+      await removal;
+    }
+    expect(attempts).toBe(2);
+    expect(checkedInsideCommit).toBe(true);
+    expect((await confirmation)?.groups).toMatchObject([{ status: 'POSTED' }]);
+    const removedSplit = await prisma.split.findUniqueOrThrow({ where: { id: split.id } });
+    expect(removedSplit.ledgerId).toBe(ledgerId);
+    expect(removedSplit.deletedAt).toBeInstanceOf(Date);
+    const removedShare = await prisma.transaction.findUniqueOrThrow({ where: { id: share.id } });
+    expect(removedShare.ledgerId).toBe(ledgerId);
+    expect(removedShare.deletedAt).toBeInstanceOf(Date);
+  }, 15_000);
+
+  it('IMP-26：他人、跨帳本與臨時帳戶的轉帳無法讀取或連結，唯讀成員亦拒絕', async () => {
+    const from = await fixture.createAccount('付款');
+    const to = await fixture.createAccount('信用卡', true);
+    const other = await fixture.prisma.account.create({
+      data: { userId: fixture.strangerId, type: 'CASH', name: '他人帳戶' },
+    });
+    const temporary = await fixture.createTemporaryAccount();
+    const hidden = await fixture.prisma.transaction.createManyAndReturn({
+      data: [
+        { accountId: other.id, ledgerId: fixture.ledgerId },
+        { accountId: from.id, ledgerId: fixture.otherLedgerId },
+        { accountId: temporary.id, ledgerId: fixture.ledgerId },
+      ].map((item) => ({
+        ...item,
+        creatorId: fixture.uploaderId,
+        type: 'TRANSFER',
+        toAccountId: to.id,
+        amount: 100,
+        date: new Date('2026-02-04'),
+      })),
+    });
+    const credit = await transferLeg({ accountId: to.id, amount: 100 });
+    const pending = await savedLeg(credit);
+    expect(pending.row.existingTransferCandidates).toEqual([]);
+    for (const { id } of hidden)
+      await expect(
+        pending.session.linkTransfer(fixture.scope, pending.request, { ...credit, existingId: id }),
+      ).rejects.toMatchObject({ status: 400 });
+    await fixture.prisma.ledgerMember.update({
+      where: { ledgerId_userId: { ledgerId: fixture.ledgerId, userId: fixture.uploaderId } },
+      data: { role: 'VIEWER' },
+    });
+    await expect(pending.session.preview(fixture.scope, allTransfers)).rejects.toMatchObject({
+      status: 403,
+    });
+    await expect(
+      pending.session.linkTransfer(fixture.scope, pending.request, {
+        ...credit,
+        existingId: hidden[0]!.id,
+      }),
+    ).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('同額一般收支的帳戶、方向或日差不符時可確認單列轉帳', async () => {
+    const from = await fixture.createAccount('付款');
+    const to = await fixture.createAccount('信用卡', true);
+    const other = await fixture.createAccount('另一帳戶');
+    await fixture.prisma.transaction.createMany({
+      data: [
+        { accountId: other.id, date: new Date('2026-02-01'), type: 'EXPENSE' },
+        { accountId: from.id, date: new Date('2026-02-01'), type: 'INCOME' },
+        { accountId: from.id, date: new Date('2026-02-07'), type: 'EXPENSE' },
+      ].map((item) => ({
+        ...item,
+        type: item.type === 'INCOME' ? ('INCOME' as const) : ('EXPENSE' as const),
+        ledgerId: fixture.ledgerId,
+        creatorId: fixture.uploaderId,
+        amount: 100,
+      })),
+    });
+    const credit = await transferLeg({ accountId: to.id, amount: 100, otherAccountId: from.id });
+    expect((await savedLeg(credit)).row.duplicates).toEqual([]);
+    expect((await fixture.confirm(await fixture.pick([credit]))).groups[0]?.status).toBe('POSTED');
+  });
+
+  it('IMP-24、25、27：正式 API 補填無品項收據，重開後依支出分類記 500 元', async () => {
+    const account = await fixture.createAccount('現金');
+    const category = await fixture.createCategory('其他');
+    const income = await fixture.prisma.category.create({
+      data: { name: '其他', type: 'INCOME', ledgerId: fixture.ledgerId },
+    });
+    const documentId = await fixture.publish({
+      page: 1,
+      rows: [{ ...postingSource(1, 50000, 'receipt-paid'), reference: '實付' }],
+      drafts: [
+        {
+          currency: 'TWD',
+          amountMinor: '-50000',
+          rowOrdinals: [1],
+          issueCodes: [],
+        },
+      ],
+    });
+    const stage = fixture.stage();
+    const intake = new ImportIntakeService(stage, fixture.prisma, {
+      staging: { root: fixture.root!, generation: fixture.generation, clock: () => fixture.now },
+    });
+    // 只注入測試登入身分。路由驗證、成員檢查、暫存與資料庫仍使用正式程式。
+    const module = await Test.createTestingModule({
+      controllers: [ImportIntakeController],
+      providers: [
+        {
+          provide: ImportIntakeService,
+          useValue: {
+            apply: intake.apply.bind(intake),
+            review: intake.review.bind(intake),
+            matching: intake.matching.bind(intake),
+          },
+        },
+        { provide: ImportStagingService, useValue: { allows: stage.allows.bind(stage) } },
+        {
+          provide: PrismaService,
+          useValue: {
+            ledgerMember: fixture.prisma.ledgerMember,
+            ledger: fixture.prisma.ledger,
+          },
+        },
+      ],
+    })
+      .overrideGuard(JwtAuthGuard)
+      .useValue({
+        canActivate(context: ExecutionContext) {
+          context.switchToHttp().getRequest<{ user: { sub: string } }>().user = {
+            sub: fixture.uploaderId,
+          };
+          return true;
+        },
+      })
+      .compile();
+    const app = module.createNestApplication<INestApplication<Server>>();
+    app.setGlobalPrefix('api');
+    app.useGlobalPipes(
+      new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }),
+    );
+    await app.init();
+    const client = request(app.getHttpServer());
+    const path = `/api/ledgers/${fixture.ledgerId}/import-batches/${fixture.scope.batchId}`;
+    type ReceiptView = Awaited<ReturnType<ImportIntakeService['review']>>;
+    let view: ReceiptView;
+    const act = (endpoint: string, action: object, status = 200) =>
+      client
+        .post(`${path}/${endpoint}`)
+        .send({ scope: view.scope, version: view.version, action })
+        .expect(status);
+    const save = async (endpoint: string, action: object) => {
+      view = (await act(endpoint, action)).body as ReceiptView;
+    };
+    try {
+      view = (await client.get(`${path}/reviews`).expect(200)).body as ReceiptView;
+      const row = view.rows[0]!;
+      const id = row.draftId!;
+      const receipt = {
+        kind: 'receipt',
+        id,
+        paid: row.receipt!.paid!.id,
+        items: [],
+        adjustments: [],
+      };
+      for (const mode of ['ITEMS', 'CATEGORY']) await act('decisions', { ...receipt, mode }, 400);
+      await save('decisions', { ...receipt, mode: 'TOTAL' });
+      const { revision, suggestedIds } = (
+        await client.get(`${path}/matching`).query({ version: view.version }).expect(200)
+      ).body as Awaited<ReturnType<ImportIntakeService['matching']>>;
+      const match = { kind: 'match', revision, ids: suggestedIds, account: account.name };
+      await act('matching', { ...match, categoryId: income.id }, 400);
+      await save('matching', { ...match, categoryId: category.id });
+      await save('selections', { kind: 'selectScope' });
+      expect(view.selection.expected).toBe(0);
+      expect(await fixture.transactions()).toHaveLength(0);
+      const balances = await fixture.balances();
+      const details = { kind: 'receiptDetails', id };
+      for (const extra of [
+        {},
+        { date: '2026-02-30' },
+        { merchant: '虛構商店', amount: '499' },
+        { date: '2026-12-18', accountId: account.id },
+        { merchant: '虛構商店', categoryId: category.id },
+        { merchant: '虛構商店', direction: '收入' },
+      ])
+        await act('decisions', { ...details, ...extra }, 400);
+      expect(await fixture.transactions()).toHaveLength(0);
+      expect(await fixture.balances()).toEqual(balances);
+      await save('decisions', { ...details, date: '2026-12-18' });
+      expect(view.rows[0]).toMatchObject({ title: '', receipt: { merchant: '' } });
+      await save('decisions', { ...details, merchant: ' 虛構商店 ' });
+    } finally {
+      await app.close();
+      intake.onModuleDestroy();
+    }
+    await fixture.restart();
+    const views = new ImportReviewViewService(
+      fixture.stage(),
+      fixture.posting.reviewSession(),
+      () => false,
+    );
+    expect((await views.view(fixture.scope, receiptPage)).rows[0]).toMatchObject({
+      title: '虛構商店',
+      type: 'EXPENSE',
+      date: '2026-12-18',
+      category: '其他',
+      receipt: { date: '2026-12-18', merchant: '虛構商店', mode: 'TOTAL', plannedEntries: 1 },
+    });
+    const preview = await fixture.pick([{ documentId, ordinal: 1 }]);
+    expect(preview.summary.counts.plannedEntries).toBe(1);
+    await fixture.confirm(preview);
+    const transactions = await fixture.transactions();
+    expect(transactions).toHaveLength(1);
+    expect(transactions[0]).toMatchObject({
+      type: 'EXPENSE',
+      amount: 50000,
+      title: '虛構商店',
+      categoryId: category.id,
+    });
+    expect(await fixture.balances()).toEqual([-50000]);
+  });
+
+  // 在第一個操作持鎖時送第二個操作，確認兩種順序都重查狀態。
+  it.each(['入帳', '補填'] as const)('收據%s先持鎖，另一個操作使用最新版本', async (first) => {
+    const { preview, receipt } = await fixture.prepareReceipt('TOTAL');
+    const stage = fixture.stage();
+    const views = new ImportReviewViewService(stage, fixture.posting.reviewSession(), () => false);
+    const view = await views.view(fixture.scope, receiptPage);
+    const held = deferred();
+    const queued = deferred();
+    const release = deferred();
+    const serialize = stage.serializeWithPosting.bind(stage);
+    let calls = 0;
+    const spy = jest.spyOn(stage, 'serializeWithPosting').mockImplementation((scope, run) => {
+      const call = ++calls;
+      const result = serialize(scope, async () => {
+        if (call === 1) {
+          held.resolve();
+          await release.promise;
+        }
+        return run();
+      });
+      if (call === 2) queued.resolve();
+      return result;
+    });
+    const edit = () =>
+      views.apply(fixture.scope, receiptPage, view.version, {
+        kind: 'receiptDetails',
+        id: receipt.draftId,
+        merchant: '虛構新店名',
+      });
+    const post = () => fixture.confirm(preview);
+    try {
+      const firstOperation = first === '入帳' ? post() : edit();
+      await held.promise;
+      const secondOperation = first === '入帳' ? edit() : post();
+      const rejected = expect(secondOperation).rejects.toMatchObject({ status: 409 });
+      await queued.promise;
+      release.resolve();
+      await firstOperation;
+      await rejected;
+      expect(await fixture.transactions()).toHaveLength(first === '入帳' ? 1 : 0);
+      expect(await fixture.balances()).toEqual([first === '入帳' ? -50000 : 0]);
+      const latest = await views.view(fixture.scope, receiptPage);
+      expect(latest.rows.find(({ receipt }) => receipt)?.receipt).toMatchObject(
+        first === '入帳' ? { canEdit: false, merchant: '' } : { merchant: '虛構新店名' },
+      );
+    } finally {
+      release.resolve();
+      spy.mockRestore();
+    }
   });
 
   it('分次入帳刷新同頁、各篩選及版本，重送與並行都不重記', async () => {
@@ -454,9 +2183,37 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
 
     it('收據拆帳撤銷後整張列為已撤銷且不可修改', async () => {
       const { preview, documentId, receipt } = await fixture.prepareReceipt('ITEMS');
-      const posted = await fixture.confirm(preview);
-      await undoConfirmation(posted.confirmationId!);
       const { session, views } = desktop();
+      const totals = () => views.view(fixture.scope, page);
+      const change = async () =>
+        views.apply(fixture.scope, page, (await totals()).version, {
+          kind: 'receiptDetails',
+          id: receipt.draftId,
+          merchant: '不可保存',
+        });
+      const before = await totals();
+      await expect(
+        views.apply(fixture.scope, page, before.version, {
+          kind: 'receipt',
+          id: receipt.draftId,
+          paid: `${documentId}:1`,
+          mode: 'TOTAL',
+          items: [],
+          adjustments: [],
+        }),
+      ).rejects.toMatchObject({ status: 400 });
+      expect(await fixture.transactions()).toHaveLength(0);
+      expect(await fixture.balances()).toEqual([0]);
+      const posted = await fixture.confirm(preview);
+      const postedTransactions = await fixture.transactions();
+      await expect(change()).rejects.toMatchObject({ status: 409 });
+      expect(await fixture.transactions()).toEqual(postedTransactions);
+      expect(await fixture.balances()).toEqual([-50000]);
+      await undoConfirmation(posted.confirmationId!);
+      const undoneTransactions = await fixture.transactions();
+      await expect(change()).rejects.toMatchObject({ status: 409 });
+      expect(await fixture.transactions()).toEqual(undoneTransactions);
+      expect(await fixture.balances()).toEqual([0]);
       const after = await session.preview(fixture.scope, { filter: 'ALL' });
       expect(after.rows.map(({ status }) => status)).toEqual(Array(6).fill('UNDONE'));
       expect(after.receipts.get(documentId)).toMatchObject({ canEdit: false, plannedEntries: 0 });
@@ -1033,7 +2790,7 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
     },
   );
 
-  it('IMP-08、09：帳單差 1 元、缺結算額、退款及金額超限皆暫留待核對', async () => {
+  it('IMP-08、09：帳單差 1 元、缺結算額、負數退款及金額超限皆暫留待核對', async () => {
     const account = await fixture.createAccount('虛構帳戶');
     const category = await fixture.createCategory('虛構分類');
     const matches = [fixture.match(account.id), fixture.categoryMatch(category.id)];
@@ -1055,10 +2812,10 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
       page: 1,
       rows: [
         { ...postingSource(1, -500), currency: 'USD' },
-        postingSource(2, 500),
+        postingSource(2, -700),
         postingSource(3, -2_000_000_001),
       ],
-      drafts: [makeDraft(1, '-500', 'USD'), makeDraft(2, '500'), makeDraft(3, '-2000000001')],
+      drafts: [makeDraft(1, '-500', 'USD'), makeDraft(2, '-700'), makeDraft(3, '-2000000001')],
     });
     const session = fixture.posting.reviewSession();
     const before = await session.preview(fixture.scope, { filter: 'ALL' });
@@ -1072,6 +2829,10 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
       detail: { kind: 'REFUND' },
     });
     const blocked = await session.preview(fixture.scope, { filter: 'ALL' });
+    expect(
+      blocked.rows.find(({ documentId, ordinal }) => documentId === exceptions && ordinal === 2)
+        ?.issues,
+    ).toContain('REFUND_AMOUNT_NEGATIVE');
     expect(
       blocked.documents.find(({ documentId }) => documentId === statement)?.checks[0],
     ).toMatchObject({
@@ -1662,13 +3423,55 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
       select: postingCandidateFields(scope),
       orderBy: { id: 'asc' },
     });
+    // 對照組讀整本帳本內可見的正式轉帳，自行從交易列取得比對資料。
+    const transfers = await prisma.transaction.findMany({
+      where: {
+        ledgerId: scope.ledgerId,
+        deletedAt: null,
+        type: 'TRANSFER',
+        account: { userId: scope.uploaderId, isTemporary: false },
+        toAccount: { userId: scope.uploaderId, isTemporary: false },
+      },
+      include: {
+        importGroupLinks: {
+          where: { batchId: scope.batchId, ledgerId: scope.ledgerId },
+          select: { disposition: true },
+        },
+      },
+    });
+    const transferHistory: ReconciliationReference[] = transfers.map((row) => ({
+      id: row.id,
+      origin: 'EXISTING',
+      ledgerId: row.ledgerId,
+      visibleTo: scope.uploaderId,
+      accountId: row.accountId!,
+      transferAccountId: row.toAccountId!,
+      currency: 'TWD',
+      transactionType: 'TRANSFER',
+      date: row.date.toISOString(),
+      amountMinor: String(-row.amount),
+      merchant: row.title ?? undefined,
+      transferEvidence: {
+        at: row.date,
+        cents: row.amount,
+        batchDisposition: row.importGroupLinks.some(({ disposition }) => disposition === 'CREATED')
+          ? 'CREATED'
+          : row.importGroupLinks[0]?.disposition,
+      },
+    }));
     const full = createStagedReviewSession(fixture.stage(), {
       canEdit: () => true,
       clock: () => fixture.now,
-      hints: () => [],
       readCatalog: () => postingCatalog(prisma, scope),
       readLedgerCurrency: () => 'TWD',
-      references: () => postingDuplicateReferences(history, scope, 'TWD'),
+      references: () => [
+        ...postingDuplicateReferences(
+          history.filter(({ toAccountId }) => !toAccountId),
+          scope,
+          'TWD',
+        ),
+        ...transferHistory,
+      ],
     });
     const session = fixture.posting.reviewSession();
     const query = { filter: 'ALL' } as const;
@@ -1719,7 +3522,8 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
     expect(reviewRowView(after, result[0]!).duplicateReference).toContain('金額不同，可能漏記代付');
     expect(result[3]!.duplicates.map(({ id }) => id)).toEqual([olderId]);
     expect(result[4]?.refundCandidates).toEqual([{ id: originalId, extent: 'FULL' }]);
-    expect(result[4]?.issues).toContain('REFUND_RULE_REQUIRED');
+    expect(result[4]?.drafts[0]?.kind).toBe('REFUND');
+    expect(result[4]?.issues).not.toContain('REFUND_RULE_REQUIRED');
   });
 
   it('西元 0000 年的草稿可預覽，且同批有效日期仍提示重複', async () => {
@@ -1773,6 +3577,23 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
     expect(invalid?.issues).not.toContain('DATE_REQUIRED');
   });
 
+  it('B8：資料庫可在西元 0001 年初及 9999 年底查到轉帳', async () => {
+    const from = await fixture.createAccount('付款');
+    const to = await fixture.createAccount('收款');
+    const dates = ['0001-01-01', '9999-12-31'];
+    for (const [index, date] of dates.entries()) {
+      const amount = 100 + index;
+      const prior = await formalTransfer(
+        from.id,
+        to.id,
+        amount,
+        date + (index === 0 ? 'T00:00:00.000Z' : 'T23:59:59.999Z'),
+      );
+      const target = await transferLeg({ accountId: from.id, amount: -amount, date });
+      expect((await savedLeg(target)).row.existingTransferCandidates).toEqual([prior.id]);
+    }
+  });
+
   it('一般收入和支出沿用原預覽編號與入帳結果', async () => {
     const { prisma, scope } = fixture;
     const account = await fixture.createAccount('虛構收支帳戶');
@@ -1816,10 +3637,13 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
       select: postingCandidateFields(scope),
     });
     // 基準版只把同帳戶同日的歷史放進該組摘要。收入組沒有歷史。
-    const legacyGroups = postingGroups(selection).map((group) => [
-      group,
-      reviewDigest([catalogTargets(group, catalog), group.draftDates.includes(spent) ? rows : []]),
-    ]);
+    const legacyGroups = postingGroups(selection).map((group) => {
+      const { id, entries, links, sources, proposals, draftDates } = group;
+      return [
+        { id, entries, links, sources, proposals, draftDates },
+        reviewDigest([catalogTargets(group, catalog), draftDates.includes(spent) ? rows : []]),
+      ];
+    });
     expect(preview.previewId).toBe(reviewDigest([preview.review, legacyGroups]));
     expect((await fixture.confirm(preview)).groups).toMatchObject([
       { status: 'POSTED' },
@@ -1920,14 +3744,40 @@ describe('T10c 匯入確認（兩個實際資料庫，虛構來源）', () => {
       id: 'link-only',
       entries: [],
       links: [{ id: linked.id, sources: [] }],
+      transferProbes: [
+        transferProbe(
+          {
+            accountId: account.id,
+            transferAccountId: destination.id,
+            amountMinor: '-100',
+            currency: 'TWD',
+            date: day,
+          },
+          'TWD',
+        )!,
+      ],
     };
     const catalog = await postingCatalog(prisma, scope);
     const expenseEvidence = postingData.groupEvidence(expense, catalog, history);
-    const linkEvidence = postingData.groupEvidence(linkOnly, catalog, history);
+    const formal = await postingReferences(prisma, scope, 'TWD', [
+      {
+        accountId: account.id,
+        transferAccountId: destination.id,
+        amountMinor: '-100',
+        currency: 'TWD',
+        date: day,
+      },
+    ]);
+    const linkEvidence = postingData.groupEvidence(
+      linkOnly,
+      catalog,
+      formal.rows,
+      formal.transferRows,
+    );
     expect(expenseEvidence.related.map(({ id }) => id)).toEqual(
       history.filter(({ id }) => id !== linked.id).map(({ id }) => id),
     );
-    expect(linkEvidence.related.map(({ id }) => id)).toEqual([linked.id]);
+    expect(linkEvidence.transfers.map(({ id }) => id)).toEqual([linked.id]);
     await prisma.$transaction(async (tx) => {
       const recheckScope = { ...scope, confirmationId: randomUUID() };
       await postingData.recheckCandidates(tx, recheckScope, expense, expenseEvidence);

@@ -97,7 +97,7 @@ describe('DebtEntriesService', () => {
         findUnique: jest.fn().mockResolvedValue({ role: 'EDITOR', ledger: { archivedAt: null } }),
       },
       // 鎖對象（`SELECT … FOR UPDATE`）。真正的並發行為由 e2e 對 PostgreSQL 驗（SC-L21）。
-      $queryRaw: jest.fn().mockResolvedValue([]),
+      $queryRaw: jest.fn().mockResolvedValue([{ id: LEDGER }]),
       // 回傳型別要明寫成 unknown，否則 `mock` 引用自己會讓 TypeScript 把整個物件推成 any。
       $transaction: jest.fn((callback: (tx: unknown) => unknown): unknown => callback(mock)),
     };
@@ -291,8 +291,11 @@ describe('DebtEntriesService', () => {
         '00000000-0000-0000-0000-000000000001',
       );
 
-      expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
-      expect(prisma.$queryRaw.mock.invocationCallOrder[0]!).toBeLessThan(
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
+      const locks = prisma.$queryRaw.mock.calls as [[TemplateStringsArray], [TemplateStringsArray]];
+      expect(locks[0][0].join('')).toContain('FROM "Ledger"');
+      expect(locks[1][0].join('')).toContain('FROM "Counterparty"');
+      expect(prisma.$queryRaw.mock.invocationCallOrder[1]!).toBeLessThan(
         prisma.debtEntry.aggregate.mock.invocationCallOrder[0]!,
       );
     });
@@ -453,6 +456,7 @@ describe('DebtEntriesService', () => {
     it('updates delta on an ordinary repayment without a branch', async () => {
       prisma.debtEntry.findFirst
         .mockResolvedValueOnce(boundRepayment())
+        .mockResolvedValueOnce(boundRepayment())
         .mockResolvedValueOnce(null);
 
       await service.update(USER, 'repay-1', { amount: 9100 });
@@ -472,6 +476,23 @@ describe('DebtEntriesService', () => {
   });
 
   describe('update', () => {
+    it('B6：等鎖時往來交易換帳本，重試才寫入', async () => {
+      const before = entryRow();
+      const after = entryRow({ transaction: { ...before.transaction, ledgerId: 'new-ledger' } });
+      prisma.debtEntry.findFirst.mockResolvedValueOnce(before).mockResolvedValue(after);
+      prisma.$queryRaw
+        .mockResolvedValueOnce([{ id: LEDGER }])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ id: 'new-ledger' }]);
+      await service.update(USER, 'entry-1', { note: '備註' });
+      expect(prisma.$transaction).toHaveBeenCalledTimes(2);
+      expect(prisma.ledgerMember.findUnique).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { ledgerId_userId: { ledgerId: 'new-ledger', userId: USER } },
+        }),
+      );
+      expect(prisma.debtEntry.update).toHaveBeenCalledTimes(1);
+    });
     function linkedEntry() {
       const entry = entryRow({ pairedEntryId: 'their-entry' });
       prisma.debtEntry.findFirst.mockResolvedValue(entry);
@@ -603,6 +624,7 @@ describe('DebtEntriesService', () => {
     it('keeps the sign of the entry and updates its transaction', async () => {
       // loadOwnedEntry 回那筆紀錄；recalculateSettlement 找不到綁定的差額（回 null）。
       prisma.debtEntry.findFirst
+        .mockResolvedValueOnce(entryRow({ kind: 'BORROW', delta: -111 }))
         .mockResolvedValueOnce(entryRow({ kind: 'BORROW', delta: -111 }))
         .mockResolvedValueOnce(null);
 

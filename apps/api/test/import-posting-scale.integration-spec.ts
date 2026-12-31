@@ -859,7 +859,7 @@ describe('整批 1,999 筆經 HTTP 入帳與撤銷', () => {
         .send(body)
         .expect(status);
     const accounts = await prisma.account.findMany({
-      where: { userId, name: `虛構現金 ${scope.batchId}` },
+      where: { userId, name: { startsWith: '虛構現金 ' } },
     });
     const balance = async () => {
       const { balances } = await new AccountsService(prisma).calculateBalances(accounts);

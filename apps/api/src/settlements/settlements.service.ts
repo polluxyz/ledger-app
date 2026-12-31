@@ -9,6 +9,7 @@ import {
   type UpdateSettlementRequest,
 } from '@ledger/shared';
 import { AppException } from '../common/exceptions/app.exception';
+import { lockLedgerTransactionWrites } from '../debts/debt-ledger-access';
 import { Prisma } from '../generated/prisma/client';
 import {
   LedgerPeopleService,
@@ -23,7 +24,7 @@ import { computeLedgerSummary } from './ledger-summary';
 
 /**
  * 結清是一筆 TRANSFER 與一筆 LedgerSettlement 的配對。所有寫入放在同一個資料庫交易；
- * 修改既有結清時先鎖交易列，再依序鎖兩位帳本裡的人，避免帳戶與欠款關係被併發寫入拆開。
+ * 修改既有結清時依序鎖帳本、交易與帳本裡的人，避免同時入帳或拆開欠款關係。
  * summary 只撈原始交易數字，淨額與建議交給 shared 純函式計算。
  */
 
@@ -92,6 +93,7 @@ export class SettlementsService {
     key: string,
   ): Promise<Transaction> {
     const write = async (tx: Prisma.TransactionClient): Promise<string> => {
+      await lockLedgerTransactionWrites(tx, [ledgerId]);
       await this.assertSharedLedger(tx, ledgerId);
       let fromPersonId = input.fromPersonId;
       if (fromPersonId === undefined) {
@@ -304,6 +306,7 @@ export class SettlementsService {
     ledgerId: string,
     settlementId: string,
   ): Promise<LockedSettlement> {
+    await lockLedgerTransactionWrites(tx, [ledgerId]);
     const rows = await tx.$queryRawUnsafe<LockedSettlement[]>(
       LOCK_SETTLEMENT_SQL,
       settlementId,
