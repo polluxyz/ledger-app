@@ -18,7 +18,7 @@ Apply the coordinator rows to bot home and task chats, the main workspace and wo
 
 For coordinator startup, resume, handoff and fallback, allow only `claude-opus-5-6` at `high` or `gpt-6.3-astra` at `high`. For general implementation allow only the Sol and Sonnet assignments above. These limits apply even if an old handoff, Orca default or earlier role table lists other models or effort. Use explicit agent, model ID and effort in Orca. Verify the effective settings before work begins or resumes. If they differ from the selected assignment, stop and preserve progress.
 
-Honor developer restrictions on providers and models for their stated scope and duration. While Claude is paused, use Astra for coordination and Sol for eligible implementation. Check eligibility before applying any fallback or retry. Skip disabled or unavailable assignments and preserve the Task, progress and handoff if none remain. A disabled model cannot be used for advice either. Apply shared-quota limits below to eligible worker tiers.
+Honor developer restrictions on providers and models for their stated scope and duration. Check eligibility before applying any fallback or retry. Skip disabled or unavailable assignments and preserve the Task, progress and handoff if none remain. A disabled model cannot be used for advice either. Apply shared-quota limits below to eligible worker tiers.
 
 ## Shared-quota dispatch limits
 
