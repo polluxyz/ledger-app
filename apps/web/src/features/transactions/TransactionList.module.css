@@ -429,7 +429,9 @@
   .homeActivityRows .amount {
     flex: 0 1 auto;
     min-width: 0;
+    overflow-wrap: anywhere;
     text-align: left;
+    white-space: normal;
   }
 
   .homeActivityRows .actions {
@@ -442,6 +444,12 @@
     grid-column: 2;
     grid-row: 3;
     padding-left: 0;
+  }
+
+  .homeActivityRows .details:not(.differenceDetails) {
+    /* 分帳圖需要 232px，文字欄放不下時從圖示欄借空間。 */
+    grid-column: 1 / -1;
+    padding-left: clamp(0px, calc(100cqi - 15rem), calc(2.25rem + var(--space-sm)));
   }
 
   .homeActivityRows .differenceDetails {
@@ -457,23 +465,10 @@
     border-radius: 0;
   }
   .dateGroup .homeActivityRows .row {
+    padding-inline: calc(3px + var(--space-xs)) 0;
+  }
+  .dateGroup:has(.homeActivityRows) .groupHeading {
     padding-inline: 0;
-    grid-template-rows: auto;
-    gap: 6px;
-  }
-  .dateGroup .homeActivityRows .homeActivityFooter {
-    display: contents;
-  }
-  .dateGroup .homeActivityRows .iconBadge {
-    grid-row: 1;
-  }
-  .dateGroup .homeActivityRows .homeActivityFooter .amount {
-    grid-row: 1;
-    grid-column: 3;
-  }
-  .dateGroup .homeActivityRows .homeActivityFooter .actions {
-    grid-row: 1;
-    grid-column: 4;
   }
   .dateGroup + .dateGroup {
     margin-top: 14px;
@@ -532,5 +527,56 @@
   .dateGroup .row .main:has(.name) .titleText {
     font-size: 13px;
     font-weight: 400;
+  }
+  .homeActivityRows .row .main {
+    height: auto;
+    min-height: 44px;
+  }
+  .homeActivityRows .subtitle {
+    flex-wrap: wrap;
+  }
+  .homeActivityRows .name,
+  .homeActivityRows .titleText,
+  .homeActivityRows .payer,
+  .homeActivityRows .mergeSource,
+  .homeActivityRows .ledgerName,
+  .homeActivityRows .differenceDetailAmount {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+  .homeActivityRows .payer {
+    flex: 0 1 auto;
+  }
+  .dateGroup .homeActivityRows .amount {
+    max-width: min(34vw, 12rem);
+    white-space: normal;
+  }
+  .homeActivityRows .pendingButton {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .homeActivityRows .differenceDetails {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 7rem);
+  }
+  .dateGroup .homeActivityRows .rowExpanded {
+    grid-template-rows: auto auto;
+  }
+
+  @container home-activity-rows (max-width: 360px) {
+    /* 金額與操作移到下一行，讓名稱與徽章共用完整的文字欄。 */
+    .dateGroup .homeActivityRows .row {
+      grid-template-columns: 2.25rem minmax(0, 1fr);
+      grid-template-rows: auto auto;
+    }
+    .homeActivityRows .iconBadge {
+      grid-row: 1;
+    }
+    .homeActivityRows .homeActivityFooter {
+      grid-column: 1 / -1;
+    }
+    .dateGroup .homeActivityRows .homeActivityFooter .amount {
+      max-width: none;
+    }
   }
 }
