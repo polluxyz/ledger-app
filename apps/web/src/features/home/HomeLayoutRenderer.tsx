@@ -281,11 +281,13 @@ export function HomeLayoutRenderer({
     if (isNarrow && wrapMode === 'responsive') {
       return (
         <div className={styles.fixedLayout} data-home-layout="narrow">
-          {(['expense', 'income', 'net'] as const).map((cardId) => (
-            <CardView key={cardId} cardId={cardId} cards={cards} />
-          ))}
+          <div className={styles.mobileSummary}>
+            {(['net', 'income', 'expense'] as const).map((cardId) => (
+              <CardView key={cardId} cardId={cardId} cards={cards} />
+            ))}
+          </div>
           {pendingCard && <div className={styles.pendingSlot}>{pendingCard}</div>}
-          {(['trend', 'categories', 'activity', 'accounts', 'debts'] as const).map((cardId) => (
+          {(['activity', 'categories', 'trend', 'accounts', 'debts'] as const).map((cardId) => (
             <CardView key={cardId} cardId={cardId} cards={cards} />
           ))}
         </div>

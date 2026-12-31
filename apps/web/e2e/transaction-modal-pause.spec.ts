@@ -1,6 +1,7 @@
 /** 瀏覽器返回時觸發帳本清單失敗，實測原生視窗有沒有攔住重試。 */
 import { createCategory, createTransaction, listAccounts, personalLedger } from './api';
 import { expect, test } from './fixtures';
+import { expectDeleteConfirmationLayers } from './mobile-touch-expectations';
 import type { APIRequestContext, Page } from '@playwright/test';
 
 async function failLedgerReadOnBack(page: Page) {
@@ -132,7 +133,7 @@ for (const width of [1280, 820]) {
   }) => {
     await page.setViewportSize({ width, height: 720 });
     await openDeleteConfirmation(page, request, userA.token);
-    await expect(page.locator('dialog:modal')).toHaveCount(1);
+    await expectDeleteConfirmationLayers(page, width === 820);
     await page.evaluate(() => {
       const { idx, key, usr } = history.state as { idx: number; key?: string; usr?: unknown };
       history.replaceState({ idx, key: 'previous-page', usr }, '', '/transactions');

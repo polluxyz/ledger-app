@@ -64,3 +64,17 @@
 .categoryOption[aria-selected='true'] {
   background-color: var(--color-fill);
 }
+
+@media (max-width: 900px) {
+  .categoryField > span:first-child {
+    font-size: 13px;
+  }
+
+  .categoryChevron {
+    transition: transform var(--motion-fade) var(--motion-ease);
+  }
+  .categoryTrigger[aria-expanded='true'] .categoryChevron {
+    transform: rotate(180deg);
+    color: var(--color-accent);
+  }
+}

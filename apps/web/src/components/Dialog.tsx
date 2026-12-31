@@ -1,7 +1,10 @@
 import { useContext, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from 'react';
+import { useMobileViewport } from '../app/use-mobile-viewport';
 import { Icon } from './Icon';
 import { DialogPauseContext } from './dialog-pause-context';
+import { useTouchViewport } from './use-touch-viewport';
 import styles from './Dialog.module.css';
+import touchStyles from './TouchForms.module.css';
 
 /**
  * - `modal`：蓋在頁面上的彈窗，背景被鎖住。編輯、改名、所有確認都用這個。
@@ -22,6 +25,8 @@ interface DialogProps {
   /** modal 尺寸需由內容調整時，附加在原生 `<dialog>` 的 CSS Module class。 */
   className?: string;
   hideClose?: boolean;
+  /** 手機顯示滿版表單，切換寬度時保留子元件。 */
+  fullScreenOnMobile?: boolean;
   children: ReactNode;
 }
 
@@ -43,6 +48,7 @@ export function Dialog({
   variant = 'modal',
   className,
   hideClose,
+  fullScreenOnMobile = false,
   children,
 }: DialogProps) {
   // 關閉時整個卸載（而非只是隱藏），因此下次開啟的內容必定是乾淨的——不會殘留
@@ -52,11 +58,17 @@ export function Dialog({
     return null;
   }
   return variant === 'panel' ? (
-    <PanelFrame title={title} onClose={onClose}>
+    <PanelFrame title={title} onClose={onClose} fullScreenOnMobile={fullScreenOnMobile}>
       {children}
     </PanelFrame>
   ) : (
-    <ModalFrame title={title} onClose={onClose} className={className} hideClose={hideClose}>
+    <ModalFrame
+      title={title}
+      onClose={onClose}
+      className={className}
+      hideClose={hideClose}
+      fullScreenOnMobile={fullScreenOnMobile}
+    >
       {children}
     </ModalFrame>
   );
@@ -67,6 +79,7 @@ interface FrameProps {
   onClose: () => void;
   className?: string;
   hideClose?: boolean;
+  fullScreenOnMobile: boolean;
   children: ReactNode;
 }
 
@@ -74,9 +87,14 @@ function Header({
   title,
   onClose,
   hideClose,
-}: Pick<FrameProps, 'title' | 'onClose' | 'hideClose'>) {
+  fullScreen,
+}: Pick<FrameProps, 'title' | 'onClose' | 'hideClose'> & { fullScreen: boolean }) {
   return (
-    <div className={styles.header}>
+    <div
+      className={styles.header}
+      data-dialog-header
+      data-touch-header={fullScreen ? '' : undefined}
+    >
       <h2 className={styles.title}>{title}</h2>
       {!hideClose && (
         <button type="button" className={styles.close} onClick={onClose} aria-label="關閉">
@@ -95,9 +113,19 @@ function showNestedModal(dialog: HTMLDialogElement) {
   dialog.showModal();
 }
 
-function ModalFrame({ title, onClose, className, hideClose, children }: FrameProps) {
+function ModalFrame({
+  title,
+  onClose,
+  className,
+  hideClose,
+  fullScreenOnMobile,
+  children,
+}: FrameProps) {
+  const mobile = useMobileViewport();
+  const fullScreen = fullScreenOnMobile && mobile;
   const paused = useContext(DialogPauseContext);
   const dialogRef = useRef<HTMLDialogElement>(null);
+  useTouchViewport(dialogRef, fullScreen && !paused);
 
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
@@ -107,19 +135,35 @@ function ModalFrame({ title, onClose, className, hideClose, children }: FramePro
     if (!paused) showNestedModal(dialog);
   }, [paused]);
 
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    return () => {
+      // 滿版表單卸載前先還原原生視窗記住的焦點。
+      if (dialog?.open && dialog.hasAttribute('data-touch-standalone')) dialog.close();
+    };
+  }, []);
+
   return (
     <dialog
-      className={className ? `${styles.dialog} ${className}` : styles.dialog}
+      className={[styles.dialog, className, fullScreen && touchStyles.fullScreen]
+        .filter(Boolean)
+        .join(' ')}
       ref={dialogRef}
       aria-label={title}
       data-modal-frame=""
       data-modal-paused={paused ? '' : undefined}
+      data-touch-standalone={fullScreen ? '' : undefined}
+      onCancel={(event) => {
+        if (!fullScreen || event.target !== event.currentTarget || event.defaultPrevented) return;
+        event.preventDefault();
+        onClose();
+      }}
       // 略過子視窗的事件，以及暫停後延遲送達的事件。
       onClose={(event) => {
         if (event.target === event.currentTarget && !paused && !event.currentTarget.open) onClose();
       }}
     >
-      <Header title={title} onClose={onClose} hideClose={hideClose} />
+      <Header title={title} onClose={onClose} hideClose={hideClose} fullScreen={fullScreen} />
       {children}
     </dialog>
   );
@@ -138,10 +182,13 @@ const FIRST_FIELD =
  * 2. **焦點的去與回**：打開時移到第一個欄位；關閉時回到打開它的那顆按鈕。
  *    少了第二件，鍵盤使用者按完「取消」焦點會掉回頁面最上面，得從頭 Tab 一次。
  */
-function PanelFrame({ title, onClose, children }: FrameProps) {
+function PanelFrame({ title, onClose, fullScreenOnMobile, children }: FrameProps) {
+  const mobile = useMobileViewport();
+  const fullScreen = fullScreenOnMobile && mobile;
   const dialogRef = useRef<HTMLDialogElement>(null);
   // 打開前焦點所在的元素，通常就是觸發面板的那顆按鈕。
   const returnFocusRef = useRef<Element | null>(null);
+  useTouchViewport(dialogRef, fullScreen);
 
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
@@ -149,17 +196,13 @@ function PanelFrame({ title, onClose, children }: FrameProps) {
       return;
     }
     returnFocusRef.current = document.activeElement;
-    dialog.show();
-    const first = dialog.querySelector<HTMLElement>(FIRST_FIELD);
-    (first ?? dialog).focus();
-
     return () => {
       // 只在焦點還在面板裡時才搬回去。使用者若已經點到別處（例如直接點另一列），
       // 不該把他的焦點硬拉回來。這一段必須是 layout effect：卸載時它在 DOM 被移除
       // 之前執行，才讀得到「焦點是不是在面板裡」。
       const previous = returnFocusRef.current;
       if (
-        dialog.contains(document.activeElement) &&
+        (dialog.contains(document.activeElement) || document.activeElement === document.body) &&
         previous instanceof HTMLElement &&
         previous.isConnected
       ) {
@@ -168,8 +211,32 @@ function PanelFrame({ title, onClose, children }: FrameProps) {
     };
   }, []);
 
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    const previous = document.activeElement;
+    const focusedField =
+      previous instanceof HTMLElement && dialog.contains(previous) ? previous : null;
+    if (dialog.open) dialog.removeAttribute('open');
+    if (fullScreen) showNestedModal(dialog);
+    else dialog.show();
+    const first = dialog.querySelector<HTMLElement>(
+      fullScreen ? '[data-touch-header] button' : FIRST_FIELD,
+    );
+    (focusedField ?? first ?? dialog).focus({ preventScroll: fullScreen || focusedField !== null });
+    return () => {
+      if (dialog.open) dialog.close();
+    };
+  }, [fullScreen]);
+
   function handleKeyDown(event: KeyboardEvent<HTMLDialogElement>) {
-    if (event.key === 'Escape' && !event.defaultPrevented) {
+    if (
+      !fullScreen &&
+      event.key === 'Escape' &&
+      !event.defaultPrevented &&
+      event.target instanceof Element &&
+      event.target.closest('dialog') === event.currentTarget
+    ) {
       event.preventDefault();
       onClose();
     }
@@ -177,14 +244,21 @@ function PanelFrame({ title, onClose, children }: FrameProps) {
 
   return (
     <dialog
-      className={styles.panel}
+      className={fullScreen ? `${styles.dialog} ${touchStyles.fullScreen}` : styles.panel}
       ref={dialogRef}
       aria-label={title}
+      data-modal-frame={fullScreen ? '' : undefined}
+      data-touch-standalone={fullScreen ? '' : undefined}
       // 沒有欄位可聚焦時，焦點落在面板本身，Esc 才接得到。
-      tabIndex={-1}
+      tabIndex={fullScreen ? undefined : -1}
       onKeyDown={handleKeyDown}
+      onCancel={(event) => {
+        if (!fullScreen || event.target !== event.currentTarget || event.defaultPrevented) return;
+        event.preventDefault();
+        onClose();
+      }}
     >
-      <Header title={title} onClose={onClose} />
+      <Header title={title} onClose={onClose} fullScreen={fullScreen} />
       {children}
     </dialog>
   );

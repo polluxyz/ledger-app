@@ -1,4 +1,8 @@
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
+import { useMobileViewport } from '../../app/use-mobile-viewport';
+import { usePanelFormFields } from '../../app/panel-form-fields';
+import { useTouchFormError } from '../../components/use-touch-form-error';
+import { confirmDiscardChanges } from '../../lib/confirm-discard';
 import {
   ACCOUNT_TYPES,
   isInstitutionAllowed,
@@ -87,6 +91,8 @@ function AccountDialogForm({
   variant: DialogVariant;
 }) {
   const isNew = target === 'new';
+  const mobile = useMobileViewport();
+  const formRef = useRef<HTMLFormElement>(null);
   const [name, setName] = useState(isNew ? '' : target.name);
   const [initialBalance, setInitialBalance] = useState('0');
   const [type, setType] = useState<AccountType | ''>(isNew ? '' : (target.type ?? ''));
@@ -97,6 +103,14 @@ function AccountDialogForm({
   const [creditCard, setCreditCard] = useState<CreditCardDetails>(
     isNew || !target.creditCard ? { statementDay: null, paymentDueDay: null } : target.creditCard,
   );
+  const { isDirty, isSaving, runSaving } = usePanelFormFields({
+    name,
+    initialBalance,
+    type,
+    institutionId,
+    digits,
+    creditCard,
+  });
   const hasInstitution = type !== '' && type !== 'CASH';
   const digitsInvalid =
     type === 'BANK' &&
@@ -111,7 +125,17 @@ function AccountDialogForm({
     !type ||
     digitsInvalid ||
     (isInstitutionRequired(type) && institutionId === null) ||
-    (isNew && initialBalanceCents === null);
+    (isNew && initialBalanceCents === null) ||
+    (mobile && name.trim() === '');
+
+  function requestClose() {
+    if (!mobile) {
+      onClose();
+      return;
+    }
+    if (!isSaving() && (!isDirty() || confirmDiscardChanges())) onClose();
+  }
+  useTouchFormError(formRef, mutation.error);
 
   function changeType(value: string) {
     const next = ACCOUNT_TYPES.find((candidate) => candidate === value) ?? '';
@@ -124,7 +148,7 @@ function AccountDialogForm({
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (invalid || !type || mutation.isPending) return;
+    if (invalid || !type || isSaving()) return;
 
     const details = {
       name,
@@ -132,34 +156,42 @@ function AccountDialogForm({
       institutionId: hasInstitution ? institutionId : null,
       bankAccountLastDigits: type === 'BANK' ? digits.trim() || null : null,
     };
-    if (isNew) {
-      if (initialBalanceCents === null) {
-        return;
+    void runSaving(async () => {
+      if (isNew) {
+        if (initialBalanceCents === null) return;
+        await createAccount.mutateAsync(
+          {
+            ...details,
+            initialBalance: initialBalanceCents,
+            ...(type === 'CREDIT_CARD' ? { creditCard } : {}),
+          },
+          { onSuccess: onClose },
+        );
+      } else {
+        // PATCH 明確清空隱藏的欄位；初始餘額仍不允許修改。
+        await updateAccount.mutateAsync(
+          {
+            id: target.id,
+            ...details,
+            creditCard: type === 'CREDIT_CARD' ? creditCard : null,
+          },
+          { onSuccess: onClose },
+        );
       }
-      createAccount.mutate(
-        {
-          ...details,
-          initialBalance: initialBalanceCents,
-          ...(type === 'CREDIT_CARD' ? { creditCard } : {}),
-        },
-        { onSuccess: onClose },
-      );
-    } else {
-      // PATCH 明確清空隱藏的欄位；初始餘額仍不允許修改。
-      updateAccount.mutate(
-        {
-          id: target.id,
-          ...details,
-          creditCard: type === 'CREDIT_CARD' ? creditCard : null,
-        },
-        { onSuccess: onClose },
-      );
-    }
+    }).catch(() => {
+      // 表單會顯示請求錯誤。
+    });
   }
 
   return (
-    <Dialog open title={isNew ? '新增帳戶' : '編輯帳戶'} onClose={onClose} variant={variant}>
-      <form onSubmit={handleSubmit} noValidate>
+    <Dialog
+      open
+      title={isNew ? '新增帳戶' : '編輯帳戶'}
+      onClose={requestClose}
+      variant={variant}
+      fullScreenOnMobile
+    >
+      <form ref={formRef} onSubmit={handleSubmit} noValidate>
         <FormError error={mutation.error} />
 
         <TextField
@@ -230,9 +262,11 @@ function AccountDialogForm({
           />
         )}
 
-        <Button type="submit" block disabled={mutation.isPending || invalid}>
-          {mutation.isPending ? '儲存中…' : isNew ? '新增' : '儲存'}
-        </Button>
+        <div data-touch-actions>
+          <Button type="submit" block disabled={mutation.isPending || invalid}>
+            {mutation.isPending ? '儲存中…' : isNew ? '新增' : '儲存'}
+          </Button>
+        </div>
       </form>
     </Dialog>
   );

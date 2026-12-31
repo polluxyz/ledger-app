@@ -184,3 +184,58 @@
     height: var(--control-height);
   }
 }
+
+/* 觸控版面 */
+@media (max-width: 900px) {
+  .cards {
+    gap: 20px;
+  }
+  .card,
+  .temporaryList {
+    box-shadow: none;
+    border-radius: 14px;
+  }
+  .section .item {
+    gap: 6px;
+    min-height: 68px;
+    padding: 8px 6px 8px 14px;
+  }
+  .item .actions {
+    gap: 2px;
+  }
+  .item .actions .action {
+    width: 44px;
+    height: 44px;
+  }
+  .heading {
+    font-size: 14px;
+    font-weight: 500;
+  }
+  .balance {
+    min-width: 0;
+    font-size: 18px;
+  }
+  @media (width > 370px) {
+    .section .item:not(.temporaryItem) {
+      /* 先保留操作與金額的空間，避免等寬兩欄把大額拆行。 */
+      grid-template-columns: minmax(4rem, 1fr) fit-content(60%) auto;
+    }
+  }
+  @media (max-width: 370px) {
+    .section .item {
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 1px 8px;
+    }
+    .item .actions {
+      grid-row: 1/3;
+      grid-column: 2;
+    }
+    .item .balance {
+      grid-row: 2;
+      text-align: left;
+    }
+    .item .name {
+      font-size: 14px;
+    }
+  }
+}

@@ -20,6 +20,13 @@ import {
 import { API_BASE_URL } from './env';
 import { expect, test } from './fixtures';
 import {
+  expectActivityRowGeometry,
+  expectTouchActivityRowGeometry,
+  measureHomeActivityRow,
+  type HomeActivityRowGeometry,
+} from './home-activity-layout';
+import {
+  expectHomeSectionOrder,
   newTransactionForm,
   openDashboard,
   openNewTransaction,
@@ -73,23 +80,6 @@ interface ActivityRowCase {
   expand?: boolean;
   temporaryAccount?: boolean;
   marked?: boolean;
-}
-
-interface MeasuredBox extends Rect {
-  right: number;
-  bottom: number;
-}
-
-interface HomeActivityRowGeometry {
-  row: MeasuredBox;
-  icon: MeasuredBox;
-  category: MeasuredBox;
-  name: { box: MeasuredBox; text: string; clientWidth: number; scrollWidth: number };
-  amount: MeasuredBox;
-  badges: MeasuredBox[];
-  actions: MeasuredBox;
-  controls: MeasuredBox[];
-  details: MeasuredBox | null;
 }
 
 const HOME_CARD_IDS = [
@@ -315,13 +305,10 @@ test.describe('2l 首頁 A+ 版面端對端', () => {
     });
   });
 
-  test('SC-Y2：390px 與 900px 固定一欄，901px 回到桌機版面', async ({ signedInPage: page }) => {
+  test('SC-Y2：390px 與 900px 顯示手機摘要，901px 回到桌機版面', async ({ signedInPage: page }) => {
     for (const width of [390, 900]) {
       await page.setViewportSize({ width, height: 900 });
-      const layout = page.locator('[data-home-layout="narrow"]');
-      await expect(layout).toBeVisible();
-      const cardIds = await readCardIds(layout);
-      expect(cardIds).toEqual(HOME_CARD_IDS);
+      await expectHomeSectionOrder(page, width);
       await expectNoHorizontalPageOverflow(page);
     }
 
@@ -378,8 +365,9 @@ test.describe('2l 首頁 A+ 版面端對端', () => {
     const measurements = [];
     for (const width of [1280, 390, 320]) {
       await page.setViewportSize({ width, height: 844 });
-      const [expense, net, pendingBox, plain, named, accept, reject] = await Promise.all([
+      const [expense, income, net, pendingBox, plain, named, accept, reject] = await Promise.all([
         getRect(card('expense')),
+        getRect(card('income')),
         getRect(card('net')),
         getRect(pending),
         getRect(recent.getByRole('listitem').filter({ hasText: '12,345,678' })),
@@ -387,7 +375,11 @@ test.describe('2l 首頁 A+ 版面端對端', () => {
         getRect(pending.getByRole('button', { name: '接受', exact: true })),
         getRect(pending.getByRole('button', { name: '拒絕', exact: true })),
       ]);
-      const summaryHeight = net.y + net.height - expense.y;
+      // 手機結餘在上方，桌機三項並排。以三項共同的上下界量高度。
+      const summaryHeight =
+        Math.max(net.y + net.height, income.y + income.height, expense.y + expense.height) -
+        Math.min(net.y, income.y, expense.y);
+      expect(summaryHeight).toBeGreaterThan(0);
       if (width === 390) {
         expect(summaryHeight).toBeLessThanOrEqual(320);
         expect(pendingBox.y).toBeLessThan(844);
@@ -1013,6 +1005,8 @@ test.describe('2l 首頁 A+ 版面端對端', () => {
       expect(recentRowLayout.paddingLeft).toBe('7px');
       expect(recentRowLayout.paddingRight).toBe('0px');
       expect(recentRowLayout.height).toBeGreaterThanOrEqual(52);
+      const recentGeometry = await measureHomeActivityRow(recentRow);
+      expectTouchActivityRowGeometry(recentGeometry);
 
       await markedTab.click();
       const markedPanel = page.getByRole('tabpanel');
@@ -1312,6 +1306,7 @@ test.describe('2l 首頁 A+ 版面端對端', () => {
     ];
     const viewportCases = [
       { name: '309px', width: 1280, layout: 'tree' as const },
+      { name: '320px', width: 320, layout: 'narrow' as const },
       { name: '390px', width: 390, layout: 'narrow' as const },
       { name: 'wide-card', width: 900, layout: 'narrow' as const },
     ];
@@ -1349,7 +1344,7 @@ test.describe('2l 首頁 A+ 版面端對端', () => {
           viewport.layout,
         );
         const activityCard = page.locator('[data-home-card-id="activity"]');
-        if (viewport.width === 390) {
+        if (viewport.layout === 'narrow') {
           await expect(page.locator('[data-home-layout="narrow"]')).toBeVisible();
           await expectNoHorizontalPageOverflow(page);
         }
@@ -1419,6 +1414,9 @@ test.describe('2l 首頁 A+ 版面端對端', () => {
             expect([...rowCase.name]).toHaveLength(rowCase.name === '未標註' ? 3 : 2);
             expect(geometry.name.scrollWidth).toBeLessThanOrEqual(geometry.name.clientWidth);
             expectActivityRowGeometry(geometry, cardBox);
+            if (viewport.layout === 'narrow') {
+              expectTouchActivityRowGeometry(geometry);
+            }
             if (isMarked) {
               expect(
                 geometry.icon.x - (geometry.row.x + 3),
@@ -2035,100 +2033,6 @@ async function measureRectOnce(locator: Locator): Promise<Rect> {
   const rect = await locator.boundingBox();
   if (!rect) throw new Error('無法取得首頁元件的實際方框。');
   return rect;
-}
-
-/** 以真實 DOM 方框檢查窄版首頁列的可用空間、文字截斷與重疊。 */
-async function measureHomeActivityRow(row: Locator): Promise<HomeActivityRowGeometry> {
-  return row.evaluate((element) => {
-    function part(name: string): HTMLElement {
-      const target = element.querySelector<HTMLElement>(`[data-home-activity-part="${name}"]`);
-      if (!target) throw new Error(`首頁交易列缺少 ${name} 元素。`);
-      return target;
-    }
-
-    function box(target: Element): MeasuredBox {
-      const rect = target.getBoundingClientRect();
-      return {
-        x: rect.x,
-        y: rect.y,
-        width: rect.width,
-        height: rect.height,
-        right: rect.right,
-        bottom: rect.bottom,
-      };
-    }
-
-    const name = part('name');
-    const actions = part('actions');
-    const details = element.querySelector<HTMLElement>('[data-home-activity-part="details"]');
-    return {
-      row: box(element),
-      icon: box(part('icon')),
-      category: box(part('category')),
-      name: {
-        box: box(name),
-        text: name.textContent?.trim() ?? '',
-        clientWidth: name.clientWidth,
-        scrollWidth: name.scrollWidth,
-      },
-      amount: box(part('amount')),
-      badges: Array.from(
-        element.querySelectorAll<HTMLElement>('[data-home-activity-part="badge"]'),
-      ).map(box),
-      actions: box(actions),
-      controls: Array.from(actions.querySelectorAll('button')).map(box),
-      details: details ? box(details) : null,
-    };
-  });
-}
-
-function expectActivityRowGeometry(geometry: HomeActivityRowGeometry, card: Rect): void {
-  const boxes = [
-    { name: '整列', box: geometry.row },
-    { name: '圖示', box: geometry.icon },
-    { name: '分類', box: geometry.category },
-    { name: '名稱', box: geometry.name.box },
-    ...geometry.badges.map((box, index) => ({ name: `徽章 ${index + 1}`, box })),
-    { name: '金額', box: geometry.amount },
-    ...geometry.controls.map((box, index) => ({ name: `操作 ${index + 1}`, box })),
-    ...(geometry.details ? [{ name: '展開細項', box: geometry.details }] : []),
-  ];
-  const cardRight = card.x + card.width;
-  const cardBottom = card.y + card.height;
-  for (const item of boxes) {
-    expect(item.box.width, `${item.name} 寬度`).toBeGreaterThan(0);
-    expect(item.box.x, `${item.name} 超出卡片左側`).toBeGreaterThanOrEqual(card.x - 1);
-    expect(item.box.right, `${item.name} 超出卡片右側`).toBeLessThanOrEqual(cardRight + 1);
-    expect(item.box.y, `${item.name} 超出卡片上方`).toBeGreaterThanOrEqual(card.y - 1);
-    expect(item.box.bottom, `${item.name} 超出卡片下方`).toBeLessThanOrEqual(cardBottom + 1);
-  }
-  expect(geometry.controls.length).toBeGreaterThan(0);
-  expect(geometry.actions.width).toBeGreaterThan(0);
-  const amountActionsOverlap =
-    geometry.amount.x < geometry.actions.right - 0.5 &&
-    geometry.amount.right > geometry.actions.x + 0.5 &&
-    geometry.amount.y < geometry.actions.bottom - 0.5 &&
-    geometry.amount.bottom > geometry.actions.y + 0.5;
-  expect(amountActionsOverlap, '金額與操作不得重疊').toBe(false);
-  const amountCenterY = geometry.amount.y + geometry.amount.height / 2;
-  const actionsCenterY = geometry.actions.y + geometry.actions.height / 2;
-  expect(Math.abs(amountCenterY - actionsCenterY), '金額與操作要排在同一行').toBeLessThanOrEqual(1);
-  if (geometry.details) {
-    expect(geometry.details.y).toBeGreaterThanOrEqual(geometry.actions.bottom - 1);
-  }
-
-  for (let firstIndex = 1; firstIndex < boxes.length; firstIndex += 1) {
-    const first = boxes[firstIndex]!;
-    for (let secondIndex = firstIndex + 1; secondIndex < boxes.length; secondIndex += 1) {
-      const second = boxes[secondIndex]!;
-      const overlaps =
-        first.box.x < second.box.right - 0.5 &&
-        first.box.right > second.box.x + 0.5 &&
-        first.box.y < second.box.bottom - 0.5 &&
-        first.box.bottom > second.box.y + 0.5;
-      expect(overlaps, `${first.name} 與 ${second.name} 不得重疊`).toBe(false);
-    }
-  }
 }
 
 async function expectTextInsideCard(card: Locator, text: Locator): Promise<void> {

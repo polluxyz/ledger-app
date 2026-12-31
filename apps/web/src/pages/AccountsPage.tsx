@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { Account } from '@ledger/shared';
 import { RightPanelContent } from '../app/RightPanel';
+import { useMobileViewport } from '../app/use-mobile-viewport';
 import { useRightPanel } from '../app/right-panel-context';
 import { Button } from '../components/Button';
 import { ConfirmDialog } from '../components/ConfirmDialog';
@@ -10,6 +11,8 @@ import { AccountDialog } from '../features/accounts/AccountDialog';
 import { AccountList } from '../features/accounts/AccountList';
 import { useAccounts, useDeleteAccount } from '../features/accounts/use-accounts';
 import styles from './AccountsPage.module.css';
+import { useBalanceTrend } from '../features/statistics/use-balance-trend';
+import { formatMoney } from '../lib/format';
 
 /**
  * 帳戶管理頁：列表（含即時餘額）、新增、改名、調整初始餘額、刪除。
@@ -26,6 +29,7 @@ import styles from './AccountsPage.module.css';
  * 載入中與錯誤都在這裡。這樣那兩個元件才通用得起來。
  */
 export default function AccountsPage() {
+  const mobile = useMobileViewport();
   const accounts = useAccounts();
   const deleteAccount = useDeleteAccount();
   const { isOpen, open, close } = useRightPanel();
@@ -79,7 +83,7 @@ export default function AccountsPage() {
       */}
       <PageHeader
         title="帳戶"
-        description="餘額由伺服器依交易即時計算"
+        description={mobile ? undefined : '餘額由伺服器依交易即時計算'}
         actions={
           <Button aria-expanded={showCreate} onClick={toggleCreate}>
             <Icon name="plus" />
@@ -88,6 +92,7 @@ export default function AccountsPage() {
         }
       />
 
+      {mobile && <Assets />}
       <AccountList
         accounts={accounts.data ?? []}
         isLoading={accounts.isLoading}
@@ -113,5 +118,18 @@ export default function AccountsPage() {
         onCancel={closeRemove}
       />
     </section>
+  );
+}
+
+/** 取用伺服器給的月底總資產。 */
+function Assets() {
+  const query = useBalanceTrend();
+  const latest = query.data?.months.at(-1);
+  if (!latest || query.isError) return null;
+  return (
+    <div className={styles.assets}>
+      <span>本月月底總資產</span>
+      <strong>{formatMoney(latest.total)}</strong>
+    </div>
   );
 }

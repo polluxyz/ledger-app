@@ -1,4 +1,4 @@
-import type { ParseTransactionRequest } from '@ledger/shared';
+import { exerciseDesktopDraftRetype, TWO_MEALS_TEXT } from './desktop-assistant-scenarios';
 import {
   createAccount,
   createCategory,
@@ -18,8 +18,6 @@ import {
   switchLedger,
   transactionRow,
 } from './ui';
-
-const TWO_MEALS_TEXT = '早餐 60 現金、午餐 120 刷卡';
 
 /**
  * 真瀏覽器連到真實 API，以固定假 provider 驗證 AI 草稿確認、表單修改與跨帳本寫入。
@@ -125,49 +123,7 @@ test.describe('AI 文字記帳草稿', () => {
     request,
   }) => {
     const { personal } = await createAiDraftCatalog(request, userA.token);
-    const parseRequests: ParseTransactionRequest[] = [];
-    page.on('request', (sent) => {
-      if (
-        sent.method() === 'POST' &&
-        (sent.url().endsWith('/ai/parse-transaction') || sent.url().endsWith('/ai/assistant-turns'))
-      ) {
-        parseRequests.push(sent.postDataJSON() as ParseTransactionRequest);
-      }
-    });
-    await page.reload();
-    await openTransactions(page);
-    const star = page.getByRole('button', { name: /^AI 記帳/ });
-    await star.press('Enter');
-    const assistant = page.getByRole('region', { name: 'AI 記帳助手' });
-    const text = assistant.getByRole('textbox', { name: '記帳或查詢' });
-    await expect(text).toBeFocused();
-    await text.pressSequentially('早餐 60 現金、午餐 120 刷卡');
-    await text.press('Enter');
-    await assistant
-      .getByRole('region', { name: '請核對交易草稿' })
-      .filter({ hasText: '早餐' })
-      .getByRole('button', { name: '切換類型' })
-      .press('Enter');
-    await assistant.getByRole('radio', { name: /^收入/ }).press('Space');
-    await assistant.getByRole('button', { name: '重新檢整' }).press('Enter');
-    await expect(assistant.getByRole('region', { name: '已重新檢整' })).toBeVisible();
-    const original = assistant.getByRole('region', { name: '原草稿已取代' });
-    await expect(original).toBeVisible();
-    await expect(original.getByRole('button', { name: /確認入帳/ })).toHaveCount(0);
-    await expect(assistant.getByRole('button', { name: '確認入帳：早餐' })).toBeDisabled();
-    expect(parseRequests).toHaveLength(2);
-    const [firstParse, retype] = parseRequests;
-    expect(firstParse).toEqual({
-      text: TWO_MEALS_TEXT,
-      ledgerId: personal.id,
-      today: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
-    });
-    expect(firstParse).not.toHaveProperty('requestedType');
-    expect(retype).toEqual({ ...firstParse, requestedType: 'INCOME' });
-    await assistant.getByRole('button', { name: '確認入帳：午餐' }).press('Enter');
-    await expect(transactionRow(page, '-$120')).toContainText('午餐');
-    await assistant.getByRole('button', { name: '關閉助手' }).press('Enter');
-    await expect(star).toBeFocused();
+    await exerciseDesktopDraftRetype(page, personal.id);
     const records = await listLedgerTransactions(request, userA.token, personal.id);
     expect(records.items.filter((record) => record.title === '早餐')).toHaveLength(0);
   });

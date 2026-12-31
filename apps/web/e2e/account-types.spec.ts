@@ -122,14 +122,26 @@ test('SC-AT10 帳戶種類必選，信用卡日期儲存後改銀行清空', asy
     initialBalance: 1_234_567_800,
   });
   await page.reload();
-  for (const width of [1280, 390]) {
+  for (const width of [1280, 900, 390, 320]) {
     await page.setViewportSize({ width, height: 900 });
     await expect(page.getByRole('heading', { name: '渣打銀行' })).toBeVisible();
-    await expect(page.getByText(longName, { exact: true })).toBeVisible();
+    const accountName = page.getByText(longName, { exact: true });
+    await expect(accountName).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
       width,
     );
-    const longRow = page.getByRole('listitem').filter({ hasText: longName });
+    // 滿版對話框會讓背景退出無障礙樹，但同一個帳戶列仍須留在頁面內。
+    const longRow = accountName.locator('xpath=ancestor::li[1]');
+    await expect(longRow.getByText('$12,345,678', { exact: true })).toBeVisible();
+    if (width <= 900) {
+      const actions = await longRow.getByRole('button').all();
+      expect(actions).toHaveLength(2);
+      for (const action of actions) {
+        const bounds = await action.boundingBox();
+        expect(bounds?.width).toBeGreaterThanOrEqual(44);
+        expect(bounds?.height).toBeGreaterThanOrEqual(44);
+      }
+    }
     const hasRowOverflow = () =>
       longRow.evaluate((row) =>
         [row, ...row.querySelectorAll('div, span')].some(
@@ -138,14 +150,15 @@ test('SC-AT10 帳戶種類必選，信用卡日期儲存後改銀行清空', asy
       );
     await expect.poll(hasRowOverflow).toBe(false);
     await page.getByRole('button', { name: '新增帳戶' }).click();
-    await expect(page.getByRole('dialog', { name: '新增帳戶' })).toBeVisible();
+    const dialog = page.getByRole('dialog', { name: '新增帳戶' });
+    await expect(dialog).toBeVisible();
+    if (width <= 900) await expect(page.locator('dialog:modal')).toHaveCount(1);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
       width,
     );
     await expect.poll(hasRowOverflow).toBe(false);
-    await page
-      .getByRole('dialog', { name: '新增帳戶' })
-      .getByRole('button', { name: '關閉', exact: true })
-      .click();
+    await dialog.getByRole('button', { name: '關閉', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(accountName).toBeVisible();
   }
 });

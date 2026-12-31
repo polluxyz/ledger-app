@@ -84,3 +84,63 @@
 .debtsTabs {
   margin-top: calc(-1 * var(--space-sm));
 }
+
+/* 觸控版面 */
+@media (max-width: 900px) {
+  .mobileFilter button {
+    width: 44px;
+    height: 44px;
+    color: var(--color-text);
+  }
+  .mobileFilter svg {
+    width: 20px;
+    height: 20px;
+  }
+  .toolbarRow,
+  .toolbarMain {
+    gap: 6px;
+    margin-bottom: 0;
+  }
+  .toolbarRow {
+    margin-bottom: 14px;
+  }
+  .toolbarMain {
+    display: contents;
+  }
+  .toolbarRow .viewSwitch {
+    order: 2;
+    flex: 1 0 100%;
+    display: flex;
+  }
+  .toolbarRow .viewSwitch button,
+  .debtsTabs button {
+    font-size: 15px;
+    flex: 1;
+    min-height: 44px;
+    padding-inline: 8px;
+  }
+  .toolbarSide {
+    margin-left: auto;
+  }
+  .toolbarSide button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .debtsTabs {
+    width: 100%;
+    display: flex;
+    gap: 2px;
+    margin: 8px 0 14px;
+  }
+  .debtsTabs button {
+    min-width: 44px;
+    font-size: 14px;
+    flex: 1;
+  }
+  .listCard {
+    overflow: visible;
+    box-shadow: none;
+    background: none;
+    border: 0;
+  }
+}

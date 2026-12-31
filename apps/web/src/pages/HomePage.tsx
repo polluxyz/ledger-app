@@ -531,7 +531,7 @@ function Dashboard({
             title="總覽"
             actions={
               <>
-                <LedgerSwitcher beforeChange={canReplaceForm} />
+                {!mobile && <LedgerSwitcher beforeChange={canReplaceForm} />}
                 {homeLayout.isEditing ? (
                   <>
                     <Button

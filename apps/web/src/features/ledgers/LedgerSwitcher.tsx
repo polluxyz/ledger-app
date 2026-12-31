@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import type { LedgerSummary } from '@ledger/shared';
 import { Icon } from '../../components/Icon';
@@ -15,8 +15,7 @@ import styles from './LedgerSwitcher.module.css';
  * 「私人／共享」小標籤、向下箭頭。滑過時邊框與文字轉成強調色——外觀本身就要
  * 說出「這個可以點」。
  *
- * 放進內容的是頁面（`HomePage`、`TransactionsPage`），不是這裡；管理頁不放，
- * 所以管理頁沒有切換器（SC-33.4）。
+ * 桌機由首頁、交易或統計頁放置切換器。手機在共用頂列顯示切換器，讓管理頁也能切換。
  *
  * 只列**未封存**的帳本（2h · D8）。封存帳本切過去之後，記帳表單的每一次送出都會是
  * 409；與其做一個註定失敗的表單，不如讓它只在 `/ledgers` 與明細頁看得到。清單來自
@@ -31,7 +30,13 @@ import styles from './LedgerSwitcher.module.css';
  * 系統的**白底藍框清單，在黑金主題裡像是別的網站的東西（開發者的回饋）。換成自己
  * 畫的 listbox 之後，鍵盤與焦點要自己接，那些都在 `LedgerListbox` 裡。
  */
-export function LedgerSwitcher({ beforeChange }: { beforeChange?: () => boolean }) {
+interface LedgerSwitcherProps {
+  beforeChange?: () => boolean;
+  onChange?: (id: string) => void;
+  placement?: 'topbar';
+}
+
+export function LedgerSwitcher({ beforeChange, onChange, placement }: LedgerSwitcherProps) {
   const { ledger, ledgers, setActiveLedgerId } = useActiveLedger();
   const confirmImportDiscard = useConfirmImportDiscard();
 
@@ -46,11 +51,13 @@ export function LedgerSwitcher({ beforeChange }: { beforeChange?: () => boolean 
       <LedgerListbox
         ledger={ledger}
         ledgers={ledgers}
+        placement={placement}
         onSelect={(id) => {
           if (id === ledger.id) return true;
           if (!confirmImportDiscard()) return false;
           if (beforeChange?.() === false) return false;
           setActiveLedgerId(id);
+          onChange?.(id);
           return true;
         }}
       />
@@ -58,7 +65,7 @@ export function LedgerSwitcher({ beforeChange }: { beforeChange?: () => boolean 
   }
 
   return (
-    <span className={styles.field}>
+    <span className={styles.field} data-bar-ledger={placement === 'topbar' ? '' : undefined}>
       <Icon name="book" className={styles.icon} />
       <span className={styles.name}>{ledger.name}</span>
       <span className={styles.kind}>{kindLabelOf(ledger)}</span>
@@ -71,6 +78,7 @@ interface LedgerListboxProps {
   /** 一定有兩本以上——只有一本時呼叫端根本不會渲染這個元件。 */
   ledgers: LedgerSummary[];
   onSelect: (ledgerId: string) => boolean;
+  placement?: 'topbar';
 }
 
 /**
@@ -89,11 +97,12 @@ interface LedgerListboxProps {
  * 3. **焦點一直留在按鈕上**，用 `aria-activedescendant` 指出「鍵盤現在停在哪一項」。
  *    真的把焦點移進清單的話，收起時還要自己把焦點送回來；少一段狀態就少一種錯。
  */
-function LedgerListbox({ ledger, ledgers, onSelect }: LedgerListboxProps) {
+function LedgerListbox({ ledger, ledgers, onSelect, placement }: LedgerListboxProps) {
   const baseId = useId();
   const listId = `${baseId}-list`;
   const rootRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const listRef = useRef<HTMLUListElement>(null);
   const [open, setOpen] = useState(false);
   /** 鍵盤停在第幾項。打開的瞬間對齊目前這一本，不是從頭開始。 */
   const [highlighted, setHighlighted] = useState(0);
@@ -104,6 +113,16 @@ function LedgerListbox({ ledger, ledgers, onSelect }: LedgerListboxProps) {
   );
   const optionId = (ledgerId: string) => `${baseId}-option-${ledgerId}`;
 
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    const item = list?.children.item(highlighted);
+    if (!open || !list || !item) return;
+    const viewport = list.getBoundingClientRect();
+    const option = item.getBoundingClientRect();
+    if (option.top < viewport.top) list.scrollTop += option.top - viewport.top;
+    else if (option.bottom > viewport.bottom) list.scrollTop += option.bottom - viewport.bottom;
+  }, [open, highlighted]);
+
   const openList = useCallback(() => {
     setHighlighted(currentIndex);
     setOpen(true);
@@ -112,7 +131,7 @@ function LedgerListbox({ ledger, ledgers, onSelect }: LedgerListboxProps) {
   /** 收起並把焦點送回按鈕——鍵盤使用者不該在清單關掉之後掉到頁面最上面。 */
   const close = useCallback(() => {
     setOpen(false);
-    triggerRef.current?.focus();
+    triggerRef.current?.focus({ preventScroll: true });
   }, []);
 
   const select = useCallback(
@@ -182,7 +201,13 @@ function LedgerListbox({ ledger, ledgers, onSelect }: LedgerListboxProps) {
   }
 
   return (
-    <div ref={rootRef} className={styles.root} role="group" aria-label="作用中帳本">
+    <div
+      ref={rootRef}
+      className={styles.root}
+      data-bar-ledger={placement === 'topbar' ? '' : undefined}
+      role="group"
+      aria-label="作用中帳本"
+    >
       <button
         ref={triggerRef}
         type="button"
@@ -201,7 +226,13 @@ function LedgerListbox({ ledger, ledgers, onSelect }: LedgerListboxProps) {
         <Icon name="chevronDown" className={styles.chevron} />
       </button>
 
-      <ul id={listId} role="listbox" className={styles.list} data-open={open ? '' : undefined}>
+      <ul
+        ref={listRef}
+        id={listId}
+        role="listbox"
+        className={styles.list}
+        data-open={open ? '' : undefined}
+      >
         {ledgers.map((item, index) => {
           const selected = item.id === ledger.id;
           return (
@@ -216,9 +247,11 @@ function LedgerListbox({ ledger, ledgers, onSelect }: LedgerListboxProps) {
               onMouseEnter={() => setHighlighted(index)}
             >
               {/* 勾選記號佔固定寬度，沒被選中的那幾項名稱才不會往左跑一格。 */}
-              <span className={styles.check} aria-hidden="true">
-                {selected ? '✓' : ''}
-              </span>
+              {placement !== 'topbar' && (
+                <span className={styles.check} aria-hidden="true">
+                  {selected ? '✓' : ''}
+                </span>
+              )}
               {/* `data-ledger-name` 是「帳本名」這一格的穩定抓取點：清單的樣式是
                   CSS Modules（class 名是編譯出來的），測試不該去猜它。 */}
               <span className={styles.optionName} data-ledger-name={item.name}>

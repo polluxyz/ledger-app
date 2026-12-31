@@ -50,7 +50,12 @@ describe('手機共用助手', () => {
     ['/', '首頁'],
     ['/transactions', '交易'],
     ['/stats', '統計'],
-    ['/accounts', '帳戶'],
+    ['/accounts', '其他'],
+    ['/transactions?view=debts', '交易'],
+    ['/ledgers', '其他'],
+    ['/categories', '其他'],
+    ['/counterparties', '其他'],
+    ['/profile', null],
   ])('在 %s 共用同一個入口，收起後仍在原頁', async (path, current) => {
     const user = userEvent.setup();
     window.history.replaceState({}, '', path);
@@ -62,12 +67,17 @@ describe('手機共用助手', () => {
       '交易',
       'AI 記帳',
       '統計',
-      '帳戶',
+      '其他',
     ]);
-    expect(within(navigation).getByRole('link', { name: current })).toHaveAttribute(
-      'aria-current',
-      'page',
-    );
+    if (current && current !== '其他') {
+      expect(within(navigation).getByRole('link', { name: current })).toHaveAttribute(
+        'aria-current',
+        'page',
+      );
+    }
+    // 借還頁載入後會補上預設分頁，先確認網址穩定再操作助手。
+    const pageUrl = path === '/transactions?view=debts' ? `${path}&tab=overview` : path;
+    await waitFor(() => expect(window.location.pathname + window.location.search).toBe(pageUrl));
     const button = within(navigation).getByRole('button', { name: 'AI 記帳' });
     await user.click(button);
     const dialog = screen.getByRole('dialog', { name: 'AI 記帳助手' });
@@ -75,16 +85,46 @@ describe('手機共用助手', () => {
     await user.click(within(dialog).getByRole('button', { name: '收起對話' }));
 
     expect(screen.queryByRole('dialog', { name: 'AI 記帳助手' })).not.toBeInTheDocument();
-    expect(window.location.pathname).toBe(path);
+    expect(window.location.pathname + window.location.search).toBe(pageUrl);
     expect(button).toHaveFocus();
     expect(ask).toHaveBeenCalledTimes(0);
   });
 
-  it.each(['/transactions?view=debts', '/ledgers', '/profile'])('在 %s 維持原有導覽', (url) => {
-    window.history.replaceState({}, '', url);
+  it('其他選單保留原頁，Esc 還原焦點，選取才換頁', async () => {
+    const user = userEvent.setup();
+    window.history.replaceState({}, '', '/stats');
     render(<App />);
+    const trigger = screen.getByRole('button', { name: '其他' });
+    await user.click(trigger);
+    const popup = screen.getByRole('dialog', { name: '其他' });
+    expect(
+      within(popup)
+        .getAllByRole('link')
+        .map((link) => link.textContent),
+    ).toEqual(['帳戶', '帳本', '分類', '對象']);
+    expect(window.location.pathname).toBe('/stats');
+    fireEvent(popup, new Event('cancel', { cancelable: true }));
+    expect(trigger).toHaveFocus();
+    await user.click(trigger);
+    await user.click(within(popup).getByRole('link', { name: '帳戶' }));
+    expect(window.location.pathname).toBe('/accounts');
+    expect(screen.queryByRole('dialog', { name: '其他' })).not.toBeInTheDocument();
+  });
 
-    expect(screen.queryByRole('navigation', { name: '手機導覽' })).not.toBeInTheDocument();
+  it('手機頂列放置唯一的作用中帳本與帳號選單', async () => {
+    const user = userEvent.setup();
+    ledgers = [ledger, { ...ledger, id: 'second-book', name: '旅行帳本' }];
+    window.history.replaceState({}, '', '/');
+    render(<App />);
+    const topbar = screen.getByRole('heading', { name: '記帳系統' }).closest('header')!;
+    const switcher = await within(topbar).findByRole('group', { name: '作用中帳本' });
+    expect(screen.getAllByRole('group', { name: '作用中帳本' })).toEqual([switcher]);
+    expect(screen.queryByRole('button', { name: '主選單' })).not.toBeInTheDocument();
+    await user.click(within(topbar).getByRole('button', { name: /選單$/ }));
+    const menu = within(screen.getByRole('dialog', { name: '帳號選單' }));
+    expect(menu.getByRole('link', { name: '個人資料' })).toBeVisible();
+    expect(menu.getByRole('button', { name: '設定' })).toBeVisible();
+    expect(menu.getByRole('button', { name: '登出' })).toBeVisible();
   });
 
   it('訪客看不到手機導覽', () => {
@@ -115,16 +155,19 @@ describe('手機共用助手', () => {
     expect(write).toHaveBeenCalledTimes(0);
   });
 
-  it('沒有帳本時不提供送出', async () => {
-    ledgers = [];
-    window.history.replaceState({}, '', '/accounts');
-    render(<App />);
-    await userEvent.click(screen.getByRole('button', { name: 'AI 記帳' }));
-    const dialog = within(screen.getByRole('dialog', { name: 'AI 記帳助手' }));
-    expect(await dialog.findByText('請先選擇帳本')).toBeVisible();
-    expect(dialog.queryByRole('button', { name: '送出' })).not.toBeInTheDocument();
-    expect(ask).toHaveBeenCalledTimes(0);
-  });
+  it.each(['/accounts', '/stats?ledger=missing', '/transactions?ledger=missing'])(
+    '在 %s 沒有帳本時不提供送出',
+    async (path) => {
+      ledgers = [];
+      window.history.replaceState({}, '', path);
+      render(<App />);
+      await userEvent.click(screen.getByRole('button', { name: 'AI 記帳' }));
+      const dialog = within(screen.getByRole('dialog', { name: 'AI 記帳助手' }));
+      expect(await dialog.findByText('請先選擇帳本')).toBeVisible();
+      expect(dialog.queryByRole('button', { name: '送出' })).not.toBeInTheDocument();
+      expect(ask).toHaveBeenCalledTimes(0);
+    },
+  );
 
   it.each([
     ['檢視者', { ...ledger, role: 'VIEWER' }],

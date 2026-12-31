@@ -97,3 +97,14 @@
   gap: var(--space-xs);
   padding: var(--space-xs) 0;
 }
+
+@media (max-width: 900px) {
+  .options {
+    width: 44px;
+    height: 44px;
+  }
+
+  .name {
+    min-height: 44px;
+  }
+}

@@ -16,7 +16,7 @@ import {
   ChartNoAxesColumn,
   ChevronDown,
   ChevronLeft,
-  ChevronRight,
+  CircleHelp,
   Clock3,
   History,
   Paperclip,
@@ -1128,6 +1128,16 @@ export function AiAssistant(props: AssistantProps) {
                   )}
                 </div>
                 <div className={styles.row}>
+                  {mobile && (
+                    <button
+                      type="button"
+                      className={styles.square}
+                      aria-label="可以做什麼"
+                      onClick={openHelp}
+                    >
+                      <CircleHelp size={21} aria-hidden="true" />
+                    </button>
+                  )}
                   {!mobile && (
                     <button
                       type="button"
@@ -1240,7 +1250,6 @@ export function AiAssistant(props: AssistantProps) {
                             >
                               <ExampleIcon size={20} aria-hidden="true" />
                               {example}
-                              <ChevronRight size={16} aria-hidden="true" />
                             </Button>
                           ))}
                       </div>
@@ -1421,20 +1430,22 @@ export function AiAssistant(props: AssistantProps) {
                     }}
                   />
                   <div className={styles.spread}>
-                    <div className={chatStyles.composerTools}>
-                      {writable && active && attachment.desktop && (
-                        <AssistantAttachment
-                          key={ledger.id}
-                          enabled={canAttach}
-                          label={attachment.label}
-                          input={filePicker}
-                          onFiles={addFiles}
-                        />
-                      )}
-                      <button type="button" className={chatStyles.helpTrigger} onClick={openHelp}>
-                        可以做什麼
-                      </button>
-                    </div>
+                    {!mobile && (
+                      <div className={chatStyles.composerTools}>
+                        {writable && active && attachment.desktop && (
+                          <AssistantAttachment
+                            key={ledger.id}
+                            enabled={canAttach}
+                            label={attachment.label}
+                            input={filePicker}
+                            onFiles={addFiles}
+                          />
+                        )}
+                        <button type="button" className={chatStyles.helpTrigger} onClick={openHelp}>
+                          可以做什麼
+                        </button>
+                      </div>
+                    )}
                     <div className={styles.row}>
                       {writable && voice.isSupported && (
                         <button

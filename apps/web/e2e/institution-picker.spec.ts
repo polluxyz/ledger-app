@@ -2,6 +2,11 @@ import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { createAccount, listAccounts } from './api';
 import { expect, test } from './fixtures';
+import {
+  closeInstitutionFormWithEscape,
+  expectInstitutionHighlight,
+  expectInstitutionSelection,
+} from './mobile-touch-expectations';
 
 /** SC-IP11：走真實帳戶表單與 API，並驗證原生 modal 的兩段 Escape。 */
 test('SC-IP11 代碼選定儲存、兩段 Escape、切換種類清空機構', async ({
@@ -169,8 +174,8 @@ test('SC-IP12 機構分組與選單不裁切、可捲到最後一項', async ({
       await combo.press('ArrowUp');
       const last = list.getByRole('option').last();
       await expect(last).toHaveText('其他');
-      await expect(last).toHaveAttribute('aria-selected', 'true');
-      await expect(last).toBeInViewport();
+      await expectInstitutionHighlight(combo, last, width === 390);
+      await expect(last).toBeInViewport({ ratio: 1 });
       expect(await list.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
       expect(await page.evaluate(() => window.scrollY)).toBe(initialScroll);
       await combo.fill('81');
@@ -194,8 +199,18 @@ test('SC-IP12 機構分組與選單不裁切、可捲到最後一項', async ({
         });
       await combo.press('Escape');
       await expect(list).toHaveCount(0);
+      await expect(combo).toBeFocused();
+      await expect(combo).toHaveValue('');
       await expect(form).toBeVisible();
+      await combo.press('ArrowUp');
+      await combo.press('Enter');
+      await expect(combo).toHaveValue('其他');
+      await expect(list).toHaveCount(0);
+      await combo.click();
+      await expectInstitutionSelection(last, width === 390);
       await combo.press('Escape');
+      await expect(list).toHaveCount(0);
+      await closeInstitutionFormWithEscape(page, width === 390);
       await expect(form).toHaveCount(0);
     }
   }

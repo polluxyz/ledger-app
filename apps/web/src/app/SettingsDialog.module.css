@@ -207,3 +207,24 @@
   background-color: var(--color-on-primary);
   transform: translateX(1rem);
 }
+
+@media (max-width: 900px) {
+  .dialog:modal {
+    padding: var(--space-md);
+    max-height: calc(
+      100dvh - max(16px, env(safe-area-inset-top)) - max(16px, env(safe-area-inset-bottom))
+    );
+    overscroll-behavior: contain;
+  }
+
+  .dialog button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .dialog .hint,
+  .dialog .groupLabel,
+  .dialog .card {
+    font-size: var(--text-sm);
+  }
+}

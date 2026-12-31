@@ -193,9 +193,15 @@ export function SplitOptionsView({
   }
 
   return (
-    <section className={styles.view} aria-label="分帳選項">
-      <header className={styles.header}>
-        <button type="button" className={styles.back} aria-label="返回" onClick={onBack}>
+    <section className={styles.view} aria-label="分帳選項" data-touch-split-options>
+      <header className={styles.header} data-touch-header>
+        <button
+          type="button"
+          className={styles.back}
+          aria-label="返回"
+          data-touch-back
+          onClick={onBack}
+        >
           ‹
         </button>
         <h3>分帳選項</h3>

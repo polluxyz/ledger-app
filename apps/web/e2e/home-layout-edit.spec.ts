@@ -11,7 +11,13 @@ import {
   wideCategoriesDefaultLayout,
   watchHomeLayoutRequests,
 } from './home-layout-edit-helpers';
-import { newTransactionForm, openUserMenu, switchLedger, waitForLoadedHomeCards } from './ui';
+import {
+  expectHomeSectionOrder,
+  newTransactionForm,
+  openUserMenu,
+  switchLedger,
+  waitForLoadedHomeCards,
+} from './ui';
 import {
   DEFAULT_HOME_LAYOUT_V1,
   parseHomeLayoutV1,
@@ -1216,13 +1222,12 @@ test('SC-Y27：離開首頁、切帳本與窄螢幕時保留草稿，另一帳�
   await expect.poll(() => firstSeparatorValue(page)).toBe(draftedWeight);
 
   await page.setViewportSize({ width: 900, height: 1200 });
-  await expect(page.locator('[data-home-layout="narrow"]')).toBeVisible();
   await expect(page.locator('[data-home-drag-handle]')).toHaveCount(0);
   await expect(page.getByRole('button', { name: '完成', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: '取消', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: '重設為預設' })).toHaveCount(0);
   await expect(page.getByRole('separator', { name: /分隔線|列高度/ })).toHaveCount(0);
-  await expectCardOrder(page, ALL_CARD_IDS);
+  await expectHomeSectionOrder(page, 900);
 
   await page.setViewportSize({ width: 1280, height: 1200 });
   await expect(page.getByTestId('home-layout-edit-viewport')).toBeVisible();

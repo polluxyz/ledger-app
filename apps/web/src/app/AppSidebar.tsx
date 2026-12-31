@@ -2,45 +2,34 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { Link, NavLink, useLocation } from 'react-router-dom';
 import { Icon } from '../components/Icon';
 import { useAuth } from '../features/auth/use-auth';
-import type { Disclosure } from './use-disclosure';
 import { useSidebarCollapsed, useSidebarFloatingRange } from './use-sidebar-collapsed';
 import { UserMenu } from './UserMenu';
 import styles from './AppSidebar.module.css';
 
-interface AppSidebarProps {
-  /** 浮動選單的面板身分。窄螢幕時它就是被 ☰ 展開的那個面板。 */
-  panel: Disclosure['panelProps'];
-  isOpen: boolean;
-  /** 點了導覽連結之後呼叫，用來收起窄螢幕的浮動選單。 */
-  onNavigate: () => void;
-}
-
 /**
  * 側欄：站名 ＋ 主導覽 ＋ 收合鈕 ＋ 使用者選單（2i · SC-31、D23、D27）。
  *
- * **站名 `h1` 住在這裡**，不在頂列：登入後 ≥ 901px 整條頂列被 CSS 隱藏，站名只剩
- * 側欄這一份。訪客沒有側欄，所以訪客的 `h1` 在頂列。全站任何時刻只有一個 `h1`，
- * `AppShell.test.tsx` 會擋住回歸。
+ * 桌機登入後由側欄顯示站名 `h1`。手機與訪客由頂列顯示站名。
+ * `AppShell.test.tsx` 驗證頁面只有一個站名標題。
  *
  * 2h 的帳本卡與深淺切換列都拿掉了：帳本切換器搬到記帳頁的頁首，深淺切換進了
  * 使用者選單（spec 2i §4.3、§4.4、§4.6）。「個人資料」也從導覽改到選單裡。
  *
- * 三種形態共用同一份 DOM，寬度差別在 CSS（2h D10）：
+ * 桌機側欄的兩種形態共用同一份 DOM（2h D10）：
  *
  * - ≥ 1200px：展開，按收合鈕改成 72px 窄欄，選擇記在 localStorage。
  * - 901–1199px：外殼第一欄固定 72px。按收合鈕是**暫時**展開，側欄浮在內容上、
  *   中間區不動，點連結 / Esc / 點外面就收回，不記憶（D27）。
- * - ≤ 900px：收起來，由頂列的 ☰ 展開成浮在內容之上的面板。
  *
  * 收合時所有文字只是往左滑出並淡掉（`transform` ＋ `opacity`），不是移除——
  * 螢幕閱讀器與 e2e 讀的就是那些文字。動畫的細節見 `AppSidebar.module.css` 檔頭。
  */
-export function AppSidebar({ panel, isOpen, onNavigate }: AppSidebarProps) {
+export function AppSidebar() {
   const { isAuthenticated } = useAuth();
   const { collapsed: storedCollapsed, toggle: toggleStored } = useSidebarCollapsed();
   const inFloatingRange = useSidebarFloatingRange();
   const [floatingRequested, setFloatingRequested] = useState(false);
-  const panelId = panel.id;
+  const sidebarRef = useRef<HTMLElement>(null);
   const { pathname } = useLocation();
   const navRef = useRef<HTMLElement | null>(null);
   const [marker, setMarker] = useState<{ top: number; height: number } | null>(null);
@@ -97,9 +86,7 @@ export function AppSidebar({ panel, isOpen, onNavigate }: AppSidebarProps) {
     }
     function handlePointerDown(event: PointerEvent) {
       const target = event.target as Node | null;
-      // 用 id 取回自己這個節點，而不是另外掛一個 ref：`panel.ref` 已經被
-      // `useDisclosure` 佔住了，一個元素只能綁一個 ref。
-      if (target && document.getElementById(panelId)?.contains(target)) {
+      if (target && sidebarRef.current?.contains(target)) {
         return;
       }
       setFloatingRequested(false);
@@ -115,12 +102,11 @@ export function AppSidebar({ panel, isOpen, onNavigate }: AppSidebarProps) {
       document.removeEventListener('pointerdown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isFloatingOpen, panelId]);
+  }, [isFloatingOpen]);
 
   const handleNavigate = useCallback(() => {
     setFloatingRequested(false);
-    onNavigate();
-  }, [onNavigate]);
+  }, []);
 
   /*
    * 同一顆按鈕，兩種行為：901–1199px 是「暫時浮出來看一眼」，不寫 localStorage
@@ -142,7 +128,6 @@ export function AppSidebar({ panel, isOpen, onNavigate }: AppSidebarProps) {
   const collapsed = inFloatingRange ? !isFloatingOpen : storedCollapsed;
   const classes = [
     styles.sidebar,
-    isOpen ? styles.open : '',
     collapsed ? styles.collapsed : '',
     isFloatingOpen ? styles.floating : '',
   ]
@@ -150,7 +135,7 @@ export function AppSidebar({ panel, isOpen, onNavigate }: AppSidebarProps) {
     .join(' ');
 
   return (
-    <aside {...panel} data-chrome="" className={classes}>
+    <aside ref={sidebarRef} data-chrome="" className={classes}>
       {/*
         內層 `.panel` 不是多餘的包裝：901–1199px 浮動展開時，外層 `<aside>`
         要維持 72px（外殼第一欄不動、中間內容不位移），真正變寬並浮起來的是它。
@@ -191,7 +176,7 @@ export function AppSidebar({ panel, isOpen, onNavigate }: AppSidebarProps) {
             連結文字一個字都不能改——`e2e/ledgers.spec.ts` 有多處靠
             `getByRole('link', { name })` 定位它們。圖示是裝飾（aria-hidden），
             名稱仍然來自旁邊的 `<span>`，收合時那個 span 只是透明而已。
-            每個連結都要 onNavigate：窄螢幕點完連結後頁面已經換了，
+            每個連結都要 onNavigate：浮動側欄點完連結後頁面已經換了，
             選單還蓋在上面就變成擋路的東西。
           */}
           <NavLink to="/" className={navLinkClass} onClick={handleNavigate} end>

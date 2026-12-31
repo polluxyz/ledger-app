@@ -4,11 +4,11 @@
   z-index: 12;
   inset: auto 0 0;
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  align-items: end;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(56px, 1fr) repeat(2, minmax(0, 1fr));
+  align-items: center;
   min-height: var(--mobile-nav-height);
-  padding: 0 max(5px, env(safe-area-inset-right)) calc(4px + env(safe-area-inset-bottom))
-    max(5px, env(safe-area-inset-left));
+  padding: 0 max(6px, env(safe-area-inset-right)) calc(4px + env(safe-area-inset-bottom))
+    max(6px, env(safe-area-inset-left));
   border-top: 1px solid var(--color-border);
   background: var(--color-surface);
 }
@@ -19,15 +19,17 @@
   align-content: center;
   gap: 2px;
   min-width: 44px;
-  min-height: 53px;
-  padding: 3px 0 2px;
+  min-height: 50px;
+  padding: 2px 0;
   border: 0;
   border-radius: var(--radius);
   background: transparent;
   color: var(--color-text-muted);
   text-decoration: none;
   font: inherit;
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
+  line-height: 1.2;
+  -webkit-tap-highlight-color: transparent;
   touch-action: manipulation;
 }
 
@@ -48,9 +50,13 @@
   background: var(--color-primary-soft);
 }
 
+.nav > :active .symbol {
+  background: var(--color-fill);
+}
+
 .nav .launcher {
   --ring: color-mix(in srgb, var(--color-accent) 61%, var(--color-chrome));
-  margin-top: -14px;
+  margin-top: -19px;
   color: var(--color-text);
   cursor: pointer;
   font-weight: 750;
@@ -67,9 +73,8 @@
   color: var(--color-chrome);
   background: color-mix(in srgb, var(--color-assistant-gold) 87%, var(--color-accent));
   box-shadow:
-    0 0 0 4px var(--color-surface),
-    inset 0 0 0 1.5px var(--ring),
-    var(--shadow-sm);
+    0 0 0 3px var(--color-surface),
+    inset 0 0 0 1.5px var(--ring);
 }
 
 .circle::before {
@@ -79,6 +84,10 @@
   border: 1px solid color-mix(in srgb, var(--ring) 66%, transparent);
   border-radius: inherit;
   pointer-events: none;
+}
+
+.launcher:active .circle {
+  background: var(--color-assistant-gold);
 }
 
 .dialog {
@@ -110,7 +119,8 @@
   display: flex;
   align-items: center;
   gap: var(--space-xs);
-  padding: var(--space-xs) var(--space-md);
+  min-height: 56px;
+  padding: var(--space-xs) var(--space-md) var(--space-xs) var(--space-sm);
   border-bottom: 1px solid var(--color-border);
 }
 

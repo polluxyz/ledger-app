@@ -1,0 +1,242 @@
+/* 共用手機選單外觀。帳本、欄位和動作選單保留各自的操作。 */
+@media (max-width: 900px) {
+  :root {
+    --picker-shadow:
+      0 8px 22px color-mix(in srgb, var(--color-chrome) 16%, transparent),
+      0 2px 4px color-mix(in srgb, var(--color-chrome) 6%, transparent);
+  }
+  :root [role='listbox'] {
+    box-sizing: border-box;
+    border: 1px solid var(--color-border);
+    border-radius: 12px;
+    background: var(--color-surface);
+    color: var(--color-text);
+    box-shadow: var(--picker-shadow);
+    padding: 4px;
+    margin: 0;
+    max-height: 240px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  :root [role='listbox'] [role='option'] {
+    box-sizing: border-box;
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    min-height: 44px;
+    padding: 6px 9px;
+    border: 0;
+    border-radius: 8px;
+    color: var(--color-text);
+    font-size: 16px;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+  }
+  :root
+    [role='listbox']
+    [role='option']:is([aria-selected='true']:not([data-committed]), [data-committed='true']) {
+    color: var(--color-accent);
+    font-weight: 600;
+    background: var(--color-primary-soft);
+  }
+  :root
+    [role='listbox']
+    [role='option']:is(
+      [aria-selected='true']:not([data-committed]),
+      [data-committed='true']
+    )::after {
+    content: '';
+    flex: none;
+    width: 6px;
+    height: 11px;
+    border: solid currentColor;
+    border-width: 0 2px 2px 0;
+    transform: translateY(-2px) rotate(45deg);
+    margin-inline: auto 4px;
+  }
+  :root [role='listbox'] [role='option'][aria-disabled='true'] {
+    color: var(--color-text-muted);
+    cursor: default;
+  }
+  :root [role='listbox'] [role='option']:focus-visible {
+    outline-offset: -2px;
+  }
+  :root [role='listbox'] [role='option'][data-active='true']:not([aria-selected='true']) {
+    background: var(--color-fill);
+  }
+  :root [role='listbox']:empty {
+    display: none;
+  }
+  :root select:not([multiple], [size]:not([size='1'])) {
+    font-size: 16px;
+    min-height: 44px;
+  }
+  @supports (appearance: base-select) {
+    :root select:not([multiple], [size]:not([size='1'])),
+    :root select:not([multiple], [size]:not([size='1']))::picker(select) {
+      appearance: base-select;
+    }
+    :root select:not([multiple], [size]:not([size='1'])) {
+      align-items: center;
+      min-width: 0;
+      gap: 8px;
+      cursor: pointer;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      overflow: hidden;
+    }
+    :root select:not([multiple], [size]:not([size='1'])):disabled {
+      cursor: default;
+    }
+    :root select:not([multiple], [size]:not([size='1']))::picker-icon {
+      content: '';
+      width: 7px;
+      height: 7px;
+      border: solid currentColor;
+      border-width: 0 1.6px 1.6px 0;
+      transform: translateY(-2px) rotate(45deg);
+      margin-inline: auto 6px;
+      flex: none;
+      color: var(--color-text-muted);
+      transition: transform var(--motion-fade) var(--motion-ease);
+    }
+    :root select:not([multiple], [size]:not([size='1'])):open::picker-icon {
+      transform: translateY(2px) rotate(225deg);
+      color: var(--color-accent);
+    }
+    :root select:not([multiple], [size]:not([size='1'])):open {
+      border-color: var(--color-accent);
+    }
+    :root select:not([multiple], [size]:not([size='1']))::picker(select) {
+      box-sizing: border-box;
+      width: anchor-size(width);
+      max-width: calc(100vw - 24px);
+      position-area: var(--dropdown-edge, self-end span-self-end);
+      position-try-fallbacks: flip-block;
+      max-height: var(--dropdown-height, min(240px, 52dvh));
+      padding: 4px;
+      margin-block: 6px;
+      border: 1px solid var(--color-border);
+      border-radius: 12px;
+      background: var(--color-surface);
+      color: var(--color-text);
+      box-shadow: var(--picker-shadow);
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      animation: dropdown-in var(--motion-fade) var(--motion-ease);
+    }
+    :root select:not([multiple], [size]:not([size='1'])) option {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 44px;
+      border-radius: 8px;
+      padding: 6px 9px;
+      line-height: 1.35;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      font-size: 16px;
+      cursor: pointer;
+    }
+    :root select:not([multiple], [size]:not([size='1'])) option::checkmark {
+      display: none;
+    }
+    :root select:not([multiple], [size]:not([size='1'])) option:is(:hover, :focus) {
+      background: var(--color-fill);
+      outline-offset: -2px;
+    }
+    :root select:not([multiple], [size]:not([size='1'])) option:checked {
+      background: var(--color-primary-soft);
+      color: var(--color-accent);
+      font-weight: 600;
+    }
+    :root select:not([multiple], [size]:not([size='1'])) option:checked::after {
+      content: '';
+      flex: none;
+      width: 6px;
+      height: 11px;
+      border: solid currentColor;
+      border-width: 0 2px 2px 0;
+      transform: translateY(-2px) rotate(45deg);
+      margin-inline: auto 4px;
+    }
+  }
+  @keyframes dropdown-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+}
+@media (max-width: 900px) {
+  :root body [role='listbox'][data-float-picker] {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    z-index: 25;
+    transform-origin: top;
+    animation: unified-picker-in var(--motion-fade) var(--motion-ease);
+  }
+  :root body [role='listbox'][data-float-picker][data-side='above'] {
+    transform-origin: bottom;
+  }
+  :root [role='listbox'][popover] {
+    max-height: min(240px, var(--available-height, 60dvh));
+  }
+  @keyframes unified-picker-in {
+    from {
+      opacity: 0;
+      transform: scaleY(0.94);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @media (max-width: 350px) {
+    button[role='combobox'][aria-label='分類'] {
+      padding-inline: 6px;
+      gap: 3px;
+    }
+  }
+}
+@media (max-width: 900px) {
+  :root [role='menu'] {
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: 12px;
+    box-shadow: var(--picker-shadow);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  :root [role='menu'] {
+    max-height: min(240px, 60dvh);
+    padding: 4px;
+    min-width: 136px;
+    animation: dropdown-in var(--motion-fade) var(--motion-ease);
+  }
+  :root [role='menu'] [role='menuitem'] {
+    font-size: 16px;
+    min-height: 44px;
+    padding: 6px 12px;
+    border-radius: 8px;
+    text-align: left;
+  }
+  @supports (position-anchor: --touch-actions) {
+    :root [aria-haspopup='menu'][aria-expanded='true'] {
+      anchor-name: --touch-actions;
+    }
+    :root [role='menu'] {
+      position: fixed;
+      position-anchor: --touch-actions;
+      inset: auto;
+      position-area: bottom span-left;
+      position-try-fallbacks: flip-block;
+      margin: 6px 0 calc(6px + var(--mobile-nav-height, 62px));
+      z-index: 28;
+    }
+  }
+}

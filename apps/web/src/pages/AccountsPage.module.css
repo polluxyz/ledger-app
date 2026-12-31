@@ -5,3 +5,40 @@
 .page {
   composes: content from '../components/PageContent.module.css';
 }
+
+/* 觸控版面 */
+@media (max-width: 900px) {
+  .assets {
+    background: var(--color-chrome);
+    color: var(--color-chrome-active-text);
+    padding: 18px 20px;
+    display: grid;
+    gap: 4px;
+    border-radius: 16px;
+    margin-bottom: 20px;
+    position: relative;
+    overflow: hidden;
+  }
+  .assets:after {
+    content: '';
+    width: 156px;
+    height: 156px;
+    position: absolute;
+    right: -30px;
+    top: -24px;
+    border-radius: 50%;
+    border: 1px solid color-mix(in srgb, var(--color-assistant-gold) 25%, transparent);
+    box-shadow:
+      0 0 0 22px color-mix(in srgb, var(--color-assistant-gold) 5%, transparent),
+      0 0 0 46px color-mix(in srgb, var(--color-assistant-gold) 4%, transparent);
+  }
+  .assets span {
+    color: var(--color-chrome-text);
+    font-size: 14px;
+  }
+  .assets strong {
+    font-size: 32px;
+    letter-spacing: -0.035em;
+    overflow-wrap: anywhere;
+  }
+}

@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from 'react';
 import { BrowserRouter } from 'react-router-dom';
 import { AppRoutes } from './app/routes';
 import { AppSidebar } from './app/AppSidebar';
@@ -9,7 +10,8 @@ import { PageToolbarSlotProvider } from './app/PageToolbarSlotProvider';
 import { AppProviders } from './app/providers';
 import { RightPanel } from './app/RightPanel';
 import { RightPanelProvider } from './app/RightPanelProvider';
-import { useDisclosure } from './app/use-disclosure';
+import { useRightPanel } from './app/right-panel-context';
+import { useMobileViewport } from './app/use-mobile-viewport';
 import { AiSessionProvider } from './features/ai/ai-session';
 import styles from './App.module.css';
 
@@ -29,43 +31,71 @@ import styles from './App.module.css';
  * 頁面內容包在 `PageErrorBoundary` 裡：某一頁渲染出錯時只換掉中間欄，側欄還能切到
  * 別頁，切頁就恢復。
  *
- * 窄螢幕的浮動選單狀態放在這一層：**觸發鈕在頂列、面板是側邊欄**，兩個元件
- * 各自持有一半，狀態只能放在它們共同的父層。`useDisclosure` 不依賴任何
- * Provider，所以擺在這裡不需要多包一層元件。
+ * 手機表單開啟時隔離背景，右欄保留互動，供表單及未儲存確認使用。
  */
 export default function App() {
-  const menu = useDisclosure();
-
   return (
     <BrowserRouter>
       <AppProviders>
         <AiSessionProvider>
           <RightPanelProvider>
             <PageToolbarSlotProvider>
-              <div className={styles.shell}>
-                <AppTopBar menuTrigger={menu.triggerProps} />
-                <div className={styles.body}>
-                  <AppSidebar
-                    panel={menu.panelProps}
-                    isOpen={menu.isOpen}
-                    onNavigate={menu.close}
-                  />
-                  <main className={styles.main}>
-                    <PageToolbar />
-                    <div className={styles.content}>
-                      <PageErrorBoundary>
-                        <AppRoutes />
-                      </PageErrorBoundary>
-                    </div>
-                  </main>
-                  <RightPanel />
-                </div>
-                <MobileAssistant />
-              </div>
+              <AppShell />
             </PageToolbarSlotProvider>
           </RightPanelProvider>
         </AiSessionProvider>
       </AppProviders>
     </BrowserRouter>
+  );
+}
+
+function AppShell() {
+  const { isFormVisible, slot } = useRightPanel();
+  const mobile = useMobileViewport();
+  const formOpen = mobile && isFormVisible;
+  const pageFocus = useRef<HTMLElement | null>(null);
+  const wasFormOpen = useRef(false);
+
+  useLayoutEffect(() => {
+    const current = document.activeElement;
+    if (
+      wasFormOpen.current &&
+      !isFormVisible &&
+      current &&
+      !document.querySelector('dialog[open]:not([role="presentation"], [inert])')
+    ) {
+      const previous = pageFocus.current;
+      if ((current === document.body || slot?.contains(current)) && previous?.isConnected) {
+        previous.focus({ preventScroll: true });
+      }
+    }
+    wasFormOpen.current = formOpen;
+  }, [formOpen, isFormVisible, slot]);
+
+  return (
+    <div className={styles.shell} data-touch-form-open={formOpen ? '' : undefined}>
+      <AppTopBar mobile={mobile} blocked={formOpen} />
+      <div className={styles.body}>
+        {!mobile && <AppSidebar />}
+        <main
+          className={styles.main}
+          inert={formOpen}
+          onFocusCapture={(event) => {
+            if (event.target instanceof HTMLElement && event.currentTarget.contains(event.target)) {
+              pageFocus.current = event.target;
+            }
+          }}
+        >
+          <PageToolbar />
+          <div className={styles.content}>
+            <PageErrorBoundary>
+              <AppRoutes />
+            </PageErrorBoundary>
+          </div>
+        </main>
+        <RightPanel />
+      </div>
+      <MobileAssistant blocked={formOpen} />
+    </div>
   );
 }

@@ -429,7 +429,9 @@
   .homeActivityRows .amount {
     flex: 0 1 auto;
     min-width: 0;
+    overflow-wrap: anywhere;
     text-align: left;
+    white-space: normal;
   }
 
   .homeActivityRows .actions {
@@ -444,8 +446,147 @@
     padding-left: 0;
   }
 
+  .homeActivityRows .details:not(.differenceDetails) {
+    /* 分帳圖需要 232px，文字欄放不下時從圖示欄借空間。 */
+    grid-column: 1 / -1;
+    padding-left: clamp(0px, calc(100cqi - 15rem), calc(2.25rem + var(--space-sm)));
+  }
+
   .homeActivityRows .differenceDetails {
     grid-column: 2;
     grid-row: 3;
+  }
+}
+
+/* 觸控版面 */
+@media (max-width: 900px) {
+  .dateGroup .homeActivityRows.rows {
+    border: 0;
+    border-radius: 0;
+  }
+  .dateGroup .homeActivityRows .row {
+    padding-inline: calc(3px + var(--space-xs)) 0;
+  }
+  .dateGroup:has(.homeActivityRows) .groupHeading {
+    padding-inline: 0;
+  }
+  .dateGroup + .dateGroup {
+    margin-top: 14px;
+  }
+  .dateGroup .groupHeading {
+    color: var(--color-text);
+    font-size: 15px;
+    font-weight: 650;
+    line-height: 24px;
+    letter-spacing: 0.015em;
+    font-variant-numeric: tabular-nums;
+    padding: 0 2px 7px;
+    border: 0;
+  }
+  .dateGroup .rows {
+    border: 1px solid var(--color-border);
+    border-radius: 14px;
+    background: var(--color-surface);
+  }
+  .dateGroup .row {
+    min-height: 66px;
+    height: auto;
+    grid-template-columns: 36px minmax(0, 1fr) auto auto;
+    padding: 5px 3px 5px 12px;
+    gap: 6px;
+  }
+  .dateGroup .row:last-child {
+    border-bottom: none;
+  }
+  .dateGroup .row .action,
+  .dateGroup .row .menu button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .dateGroup .row .amount {
+    font-size: 16px;
+    font-weight: 600;
+    max-width: 34vw;
+    overflow-wrap: anywhere;
+  }
+  .dateGroup .row .main {
+    min-height: 44px;
+    justify-content: center;
+  }
+  .dateGroup .row .main:has(.name) .title {
+    order: 2;
+    color: var(--color-text-muted);
+    font-size: 13px;
+  }
+  .dateGroup .row .main:has(.name) .subtitle {
+    order: 1;
+    color: var(--color-text);
+    font-size: 16px;
+    font-weight: 600;
+  }
+  .dateGroup .row .main:has(.name) .titleText {
+    font-size: 13px;
+    font-weight: 400;
+  }
+  .homeActivityRows .row .main {
+    height: auto;
+    min-height: 44px;
+  }
+  .homeActivityRows .subtitle {
+    flex-wrap: wrap;
+  }
+  .homeActivityRows .name,
+  .homeActivityRows .titleText,
+  .homeActivityRows .payer,
+  .homeActivityRows .mergeSource,
+  .homeActivityRows .ledgerName,
+  .homeActivityRows .differenceDetailAmount {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+  .homeActivityRows .payer {
+    flex: 0 1 auto;
+  }
+  .dateGroup .homeActivityRows .amount {
+    max-width: min(34vw, 12rem);
+    white-space: normal;
+  }
+  .homeActivityRows .pendingButton {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .homeActivityRows .differenceDetails {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 7rem);
+  }
+  .dateGroup .homeActivityRows .rowExpanded {
+    grid-template-rows: auto auto;
+  }
+
+  @container home-activity-rows (max-width: 360px) {
+    /* 文字與金額放不下時，讓金額和操作一起換行。 */
+    .dateGroup .homeActivityRows .row {
+      display: flex;
+      flex-wrap: wrap;
+    }
+    .homeActivityRows .iconBadge {
+      flex: none;
+    }
+    .homeActivityRows .row .main {
+      flex: 1 1 max-content;
+      max-width: calc(100% - 2.25rem - 6px);
+    }
+    .homeActivityRows .homeActivityFooter {
+      max-width: 100%;
+      margin-inline-start: auto;
+    }
+    .dateGroup .homeActivityRows .homeActivityFooter .amount {
+      max-width: none;
+      text-align: right;
+    }
+    .homeActivityRows .details {
+      flex: 0 0 100%;
+      min-width: 0;
+    }
   }
 }

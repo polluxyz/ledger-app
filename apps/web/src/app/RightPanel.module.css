@@ -73,6 +73,28 @@
  * `visibility` 晚一個動畫時間才變 hidden，收起的滑出動畫才看得到。
  */
 @media (max-width: 900px) {
+  .column:has(.touchPanel) {
+    transform: none;
+  }
+
+  .touchPanel:modal {
+    position: fixed;
+    inset: var(--touch-top, 0px) 0 auto;
+    width: 100%;
+    height: var(--touch-height, 100dvh);
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    overflow: auto;
+    padding: 0;
+    border: 0;
+    background: var(--color-surface);
+    color: var(--color-text);
+    box-shadow: none;
+    overscroll-behavior: contain;
+    transition: none;
+  }
+
   .column {
     position: fixed;
     top: var(--topbar-height);

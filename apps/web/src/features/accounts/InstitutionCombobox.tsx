@@ -9,6 +9,9 @@ import {
   type Institution,
   type InstitutionId,
 } from '@ledger/shared';
+import { useMobileViewport } from '../../app/use-mobile-viewport';
+import { useFloatingList } from '../../components/use-floating-list';
+import { revealListOption } from '../../components/touch-popup-position';
 import { Icon } from '../../components/Icon';
 import fieldStyles from '../../components/TextField.module.css';
 import styles from './InstitutionCombobox.module.css';
@@ -21,6 +24,7 @@ interface InstitutionComboboxProps {
 
 /** 機構只能選取目錄的代號；搜尋文字是暫時的，不會寫入帳戶（2s W346～W350）。 */
 export function InstitutionCombobox({ type, value, onChange }: InstitutionComboboxProps) {
+  const mobile = useMobileViewport();
   const inputId = useId();
   const listId = `${inputId}-list`;
   const inputRef = useRef<HTMLInputElement>(null);
@@ -34,7 +38,14 @@ export function InstitutionCombobox({ type, value, onChange }: InstitutionCombob
   const options = searchInstitutions(query ?? '', type);
   const active = open ? options[activeIndex] : undefined;
   const optionId = (id: string) => `${listId}-${id}`;
-  const supportsPopover = typeof HTMLElement.prototype.showPopover === 'function';
+  const supportsPopover = !mobile && typeof HTMLElement.prototype.showPopover === 'function';
+
+  const mobileListRef = useFloatingList<HTMLDivElement>(
+    open,
+    Math.max(1, options.length),
+    closeList,
+  );
+  const visibleListRef = mobile ? mobileListRef : listRef;
 
   function closeList() {
     setOpen(false);
@@ -63,7 +74,7 @@ export function InstitutionCombobox({ type, value, onChange }: InstitutionCombob
   // Popover（瀏覽器最上層的浮動框）不受原生 dialog 或右側欄的 overflow 裁切。
   // 用輸入框的位置與視窗剩餘高度限制清單，開啟時不改表單高度或捲動頁面。
   useLayoutEffect(() => {
-    if (!open || !inputRef.current || !listRef.current) return;
+    if (mobile || !open || !inputRef.current || !listRef.current) return;
     const input = inputRef.current;
     const list = listRef.current;
     const dialog = input.closest('dialog');
@@ -103,18 +114,22 @@ export function InstitutionCombobox({ type, value, onChange }: InstitutionCombob
       observer?.disconnect();
       if (supportsPopover && list.matches(':popover-open')) list.hidePopover();
     };
-  }, [open, supportsPopover]);
+  }, [mobile, open, supportsPopover]);
 
   // 只捲動清單本身，不使用可能捲動外層表單或頁面的 scrollIntoView。
   useLayoutEffect(() => {
-    if (!active || !listRef.current) return;
-    const list = listRef.current;
+    if (!active || !visibleListRef.current) return;
+    const list = visibleListRef.current;
     const row = document.getElementById(`${listId}-${active.id}`);
     if (!row) return;
+    if (mobile) {
+      revealListOption(list, row);
+      return;
+    }
     if (row.offsetTop < list.scrollTop) list.scrollTop = row.offsetTop;
     else if (row.offsetTop + row.offsetHeight > list.scrollTop + list.clientHeight)
       list.scrollTop = row.offsetTop + row.offsetHeight - list.clientHeight;
-  }, [active, listId]);
+  }, [active, listId, mobile, visibleListRef]);
 
   function handleKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (event.nativeEvent.isComposing) return;
@@ -191,7 +206,7 @@ export function InstitutionCombobox({ type, value, onChange }: InstitutionCombob
         </button>
         {open && (
           <div
-            ref={listRef}
+            ref={visibleListRef}
             id={listId}
             className={styles.list}
             role="listbox"
@@ -208,7 +223,9 @@ export function InstitutionCombobox({ type, value, onChange }: InstitutionCombob
                   key={institution.id}
                   id={optionId(institution.id)}
                   role="option"
-                  aria-selected={activeIndex === index}
+                  data-committed={institution.id === value}
+                  data-active={activeIndex === index}
+                  aria-selected={mobile ? institution.id === value : activeIndex === index}
                   className={styles.option}
                   onMouseDown={(event) => event.preventDefault()}
                   onMouseMove={() => setActiveIndex(index)}
